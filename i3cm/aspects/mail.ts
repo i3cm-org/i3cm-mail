@@ -1,5 +1,12 @@
 import { aspect } from "@i3cm/lib";
 
+/** An attachment below its mail: the file under its own name, its full text, and what it concerns. */
+const attachmentNode = {
+  attributes: { file: "_content.filename", title: "title" },
+  files: { "{_content.filename}": "_content", "text.txt": "_texts.plain" },
+  tabs: { concerns: { path: "concerns" } },
+};
+
 /** Mail filing: one folder per day of receipt, then one entry per mail with its files and attachments. */
 export const mailbox = aspect("mailbox", {
   entry: { type: "mail:Mail", groupBy: ["receivedAt.toString().substring(0, 10)"] },
@@ -8,13 +15,9 @@ export const mailbox = aspect("mailbox", {
       attributes: { sender: "sender", subject: "subject", received: "receivedAt", attachmentCount: "attachments.count()" },
       subNodes: { attachments: { path: "attachments", folder: true, dropType: "mail:MailAttachment" } }, // files copied in become attachments
       files: { "mail.eml": "_content", "mail.md": "_texts.markdown", "body.html": "_texts.html" },
-      tabs: { attachments: { path: "attachments", columns: { file: "filename", added: "_createdAt" } } },
+      tabs: { attachments: { path: "attachments", columns: { file: "_content.filename", added: "_createdAt" } } },
     },
-    "mail:MailAttachment": {
-      attributes: { file: "filename", title: "title" },
-      files: { "{filename}": "_content", "text.txt": "_texts.plain" },
-      tabs: { concerns: { path: "concerns" } },
-    },
+    "mail:MailAttachment": attachmentNode,
   },
 });
 
@@ -38,12 +41,8 @@ export const withAttachments = aspect("withAttachments", {
       attributes: { sender: "sender", subject: "subject", received: "receivedAt", attachmentCount: "attachments.count()" },
       subNodes: { attachments: { path: "attachments", folder: true } },
       files: { "mail.eml": "_content" },
-      tabs: { attachments: { path: "attachments", columns: { file: "filename", added: "_createdAt" } } },
+      tabs: { attachments: { path: "attachments", columns: { file: "_content.filename", added: "_createdAt" } } },
     },
-    "mail:MailAttachment": {
-      attributes: { file: "filename", title: "title" },
-      files: { "{filename}": "_content", "text.txt": "_texts.plain" },
-      tabs: { concerns: { path: "concerns" } },
-    },
+    "mail:MailAttachment": attachmentNode,
   },
 });

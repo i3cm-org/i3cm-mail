@@ -17,7 +17,7 @@ export class Mail {
 }
 
 /**
- * An attachment of a mail. It is a document of `dms`: it has content, a file name, full text and can
+ * An attachment of a mail. It is a document of `dms`: it has content (with its file name), full text and can
  * be attached to further objects. It is part of its mail and is deleted with it.
  */
 @ns("mail")

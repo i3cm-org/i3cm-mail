@@ -3,7 +3,6 @@ mail-Mail-name = { $sender } - { $subject }
     .fallback = { $sender } - { $subject } ({ TIME($receivedAt) })
 mail-Mail-description = Mail vom { $receivedAt }
 mail-MailAttachment-name = { $title }
-    .fallback = { $title } ({ $filename })
 mail-MailAttachment-description = Mail-Anhang
 
 ## Sicht mailbox
@@ -28,6 +27,7 @@ mail-recipients--mail-Mail-name = { $sender } - { $subject }
 mail-recipients--label-sender = Absender
 mail-recipients--label-subject = Betreff
 mail-recipients--label-received = Empfangen
+mail-recipients--label-_none = Ohne Empfänger
 mail-recipients--label-attachments = Anhänge
 
 ## Sicht withAttachments

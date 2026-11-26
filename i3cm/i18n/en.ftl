@@ -3,7 +3,6 @@ mail-Mail-name = { $sender } - { $subject }
     .fallback = { $sender } - { $subject } ({ TIME($receivedAt) })
 mail-Mail-description = Mail received { $receivedAt }
 mail-MailAttachment-name = { $title }
-    .fallback = { $title } ({ $filename })
 mail-MailAttachment-description = Mail attachment
 
 ## Aspect mailbox
@@ -28,6 +27,7 @@ mail-recipients--mail-Mail-name = { $sender } - { $subject }
 mail-recipients--label-sender = Sender
 mail-recipients--label-subject = Subject
 mail-recipients--label-received = Received
+mail-recipients--label-_none = Without recipient
 mail-recipients--label-attachments = Attachments
 
 ## Aspect withAttachments
