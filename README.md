@@ -10,6 +10,24 @@ objects. Views file mails by day, by recipient and with their attachments.
 Mails enter through the API, the tools or the FUSE file system. The module does not
 fetch mail itself.
 
-Status: concept and specification in progress.
+## Layout
+
+```
+i3cm/
+  module.ts            module "mail", requires base and dms; profiles reader and clerk
+  index.ts             re-exports the types (import from "@i3cm/mail")
+  types/mail.ts        Mail, MailAttachment (a dms Document that is part of its mail)
+  aspects/mail.ts      views: mailbox (by day), recipients, withAttachments
+  i18n/{de,en}.ftl     display texts
+  ui/mail.html         templates for the UI frame
+```
+
+Check against the kernel with its type compiler:
+
+```sh
+node tools/typecat/typecat.mjs types --module <path>/i3cm-dms --module <path>/i3cm-mail
+```
+
+Status: declarative part in progress; concept and specification in progress.
 
 License: Apache-2.0, see [LICENSE](LICENSE).

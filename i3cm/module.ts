@@ -1,0 +1,12 @@
+import type { ProfileDef } from "@i3cm/lib";
+
+/** The mail module. Attachments are documents of `dms`, so it requires that module. Not mandatory. */
+export const module = { name: "mail", requires: ["base", "dms"] };
+export const rooms: string[] = ["mail"];
+export const profiles: ProfileDef[] = [
+  { name: "reader", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mail", "mail:MailAttachment"], room: "root" } ] },
+  { name: "clerk", includes: ["mail:reader"], rights: [
+    { sign: "+", art: ["write", "create", "delete"], types: ["mail:Mail", "mail:MailAttachment"], room: "root" },
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mail", "mail:MailAttachment"], room: "root" } ] },
+];
