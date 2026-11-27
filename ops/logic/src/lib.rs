@@ -252,7 +252,8 @@ fn part<'a>(view: &'a Value, t: &str) -> Option<&'a Map<String, Value>> {
 /// Subject of a reply: `Re: ` once.
 pub fn reply_subject(subject: &str) -> String {
     let s = subject.trim();
-    if s.len() >= 3 && s[..3].eq_ignore_ascii_case("re:") { s.to_string() } else { format!("Re: {s}") }
+    // compare bytes, not a str slice: a slice through a multi-byte character would panic
+    if s.as_bytes().get(..3).is_some_and(|p| p.eq_ignore_ascii_case(b"re:")) { s.to_string() } else { format!("Re: {s}") }
 }
 
 /// A reply draft as RFC 822 text (UTF-8 subject encoded per RFC 2047 when needed).

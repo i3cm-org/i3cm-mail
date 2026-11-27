@@ -251,3 +251,40 @@ fn reply_needs_a_mail() {
     host.view = json!({ "parts": [ { "type": "dms:Document", "attributes": {} } ] });
     assert!(reply(&host, &json!({ "id": "d1" })).unwrap_err().contains("mail.not_a_mail"));
 }
+
+#[test]
+fn reply_subject_with_multibyte_characters() {
+    assert_eq!(reply_subject("Grüße"), "Re: Grüße");
+    assert_eq!(reply_subject("Ü"), "Re: Ü");
+    assert_eq!(reply_subject("über"), "Re: über");
+    assert_eq!(reply_subject("Re: Grüße"), "Re: Grüße");
+    assert_eq!(reply_subject(""), "Re: ");
+}
+
+/// The object view as the kernel's `get` returns it (types, parts per type and supertype,
+/// content metadata, text names, references), for a mail with a non-ASCII subject.
+#[test]
+fn reply_against_the_kernel_view() {
+    let mut host = Fake::new();
+    host.view = json!({
+        "id": "0b6f2c1e-0000-4000-8000-000000000001", "room": "0b6f2c1e-0000-4000-8000-000000000002",
+        "deleted": false, "created_by": null, "created_at": "2026-11-27T12:50:00.123456Z",
+        "types": [ { "type": MAIL, "implied": false, "displayName": "a@example.org - Grüße", "displayDescription": "" } ],
+        "parts": [ { "type": MAIL, "attributes": {
+            "receivedAt": "2026-11-26T09:00:00+00:00", "sender": "a@example.org", "subject": "Grüße",
+            "recipients": ["b@example.com"], "messageId": "m-1@example.org" } } ],
+        "content": { "mediaType": "message/rfc822", "filename": "mail.eml", "size": 1234, "sha256": "00" },
+        "texts": [ TEXT_MARKDOWN, TEXT_HTML ],
+        "references": { "attachments": ["0b6f2c1e-0000-4000-8000-000000000003"] }
+    });
+    let out = reply(&host, &json!({ "id": "0b6f2c1e-0000-4000-8000-000000000001" })).unwrap();
+    assert_eq!(out["subject"], "Re: Grüße");
+    let eml = String::from_utf8(B64.decode(out["eml"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(eml.contains("Subject: =?UTF-8?B?"), "non-ASCII subject encoded: {eml}");
+    assert!(eml.contains("2026-11-26T09:00:00+00:00"));
+    // a mail without messageId and with missing optional attributes
+    host.view["parts"][0]["attributes"] = json!({ "receivedAt": "2026-11-26T09:00:00+00:00", "sender": "a@example.org", "subject": "x" });
+    let out = reply(&host, &json!({ "id": "m" })).unwrap();
+    assert_eq!(out["inReplyTo"], Value::Null);
+}
+
