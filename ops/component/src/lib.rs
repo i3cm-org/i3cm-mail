@@ -1,0 +1,42 @@
+//! The mail module's code as a WebAssembly component (world `i3cm:module`): dispatches operations
+//! by name to `mail-logic`, with the kernel's connection as host.
+
+wit_bindgen::generate!({ path: "../wit", world: "module" });
+
+use serde_json::{Value, json};
+
+struct Mail;
+
+struct Kernel<'a>(&'a Connection);
+
+fn parse(text: String) -> Result<Value, String> {
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+impl mail_logic::Host for Kernel<'_> {
+    fn get(&self, id: &str) -> Result<Value, String> {
+        parse(self.0.get(id)?)
+    }
+
+    fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        parse(self.0.query(type_, &filter.to_string())?)
+    }
+
+    fn order(&self, ops: &Value) -> Result<Value, String> {
+        parse(self.0.order(&ops.to_string())?)
+    }
+}
+
+impl Guest for Mail {
+    fn run(conn: &Connection, op: String, params: String) -> Result<String, String> {
+        let params: Value = serde_json::from_str(&params).unwrap_or(Value::Null);
+        let host = Kernel(conn);
+        match op.as_str() {
+            "import" => mail_logic::import(&host, &params).map(|v| v.to_string()),
+            "reply" => mail_logic::reply(&host, &params).map(|v| v.to_string()),
+            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other }))),
+        }
+    }
+}
+
+export!(Mail);

@@ -13,7 +13,7 @@ export class Mail {
   @indexed sender!: Formatted<"email">;
   @indexed subject!: string;
   recipients?: Formatted<"email">[];
-  messageId?: string;
+  @indexed messageId?: string;
 }
 
 /**
