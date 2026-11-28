@@ -29,7 +29,9 @@ export const profiles: ProfileDef[] = [
   { name: "keeper", rights: [
     { sign: "+", art: ["create"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
-    { sign: "+", art: ["read", "place"], types: ["mail:Mailbox"], room: "mail" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "mail" },
+    // moving an object is checked as remove/place for any type; only within the module room
+    { sign: "+", art: ["remove", "place"], types: ["*"], room: "mail" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
