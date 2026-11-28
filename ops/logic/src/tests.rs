@@ -1,290 +1,697 @@
-use super::*;
 use std::cell::RefCell;
 
-/// A kernel stand-in: answers queries from a fixed list and records orders.
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use chrono::{TimeZone, Utc};
+use serde_json::{Value, json};
+
+use crate::hash::{KeyInput, PartKey, mail_key};
+use crate::parse::{MAX_EMBEDDED, MAX_OBJECTS, parse};
+use crate::*;
+
+/// A document known to the fake kernel's `query` on `dms:Document`.
+#[derive(Clone)]
+struct Doc {
+    id: String,
+    room: String,
+    key: String,
+    created: String,
+    duplicate_of: Option<String>,
+}
+
+/// A host that records orders and answers reads from fixed data.
 struct Fake {
-    existing: Vec<Value>,
-    view: Value,
+    docs: Vec<Doc>,
+    /// ids that `get` refuses (not readable)
+    hidden: Vec<String>,
+    mailboxes: Vec<Value>,
+    views: RefCell<Vec<(String, Value)>>,
     orders: RefCell<Vec<Value>>,
+    system_orders: RefCell<Vec<Value>>,
+    queries: RefCell<Vec<(String, Value)>>,
 }
 
 impl Fake {
     fn new() -> Self {
-        Fake { existing: vec![], view: Value::Null, orders: RefCell::new(vec![]) }
+        let mailbox = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "Accounting inbox", "server": "imap.example.org", "account": "acc" } } ] });
+        Fake {
+            docs: vec![],
+            hidden: vec![],
+            mailboxes: vec![],
+            views: RefCell::new(vec![("mb1".into(), mailbox)]),
+            orders: RefCell::new(vec![]),
+            system_orders: RefCell::new(vec![]),
+            queries: RefCell::new(vec![]),
+        }
     }
+
+    fn ops(&self) -> Vec<Value> {
+        self.orders.borrow().iter().flat_map(|o| o.as_array().cloned().unwrap_or_default()).collect()
+    }
+}
+
+fn result_for(ops: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for op in ops.as_array().unwrap() {
+        if op["op"] == "create" {
+            let r = op["ref"].as_str().unwrap();
+            out.insert(r.into(), json!(format!("id-{r}")));
+        }
+    }
+    Value::Object(out)
 }
 
 impl Host for Fake {
-    fn get(&self, _id: &str) -> Result<Value, String> {
-        Ok(self.view.clone())
+    fn get(&self, id: &str) -> Result<Value, String> {
+        if self.hidden.iter().any(|h| h == id) {
+            return Err(error("rights.denied", "not readable", json!({})));
+        }
+        if let Some((_, v)) = self.views.borrow().iter().find(|(i, _)| i == id) {
+            return Ok(v.clone());
+        }
+        if let Some(d) = self.docs.iter().find(|d| d.id == id) {
+            let refs = match &d.duplicate_of {
+                Some(o) => json!({ "duplicateOf": [o] }),
+                None => json!({}),
+            };
+            return Ok(json!({ "id": d.id, "room": d.room, "created_at": d.created, "parts": [], "references": refs }));
+        }
+        Err(error("object.not_found", "no such object", json!({ "id": id })))
     }
-    fn query(&self, _t: &str, _f: &Value) -> Result<Value, String> {
-        Ok(Value::Array(self.existing.clone()))
+
+    fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        self.queries.borrow_mut().push((type_.to_string(), filter.clone()));
+        match type_ {
+            DOCUMENT => {
+                let w = filter["where"].as_str().unwrap();
+                let key = w.trim_start_matches("contentHash = '").trim_end_matches('\'');
+                let limit = filter["limit"].as_u64().unwrap() as usize;
+                let after = filter["after"].as_str();
+                let mut hits: Vec<&Doc> = self.docs.iter().filter(|d| d.key == key && !self.hidden.contains(&d.id)).collect();
+                hits.sort_by(|a, b| a.id.cmp(&b.id));
+                let hits: Vec<&Doc> = hits.into_iter().filter(|d| after.is_none_or(|a| d.id.as_str() > a)).collect();
+                let page: Vec<Value> = hits.iter().take(limit).map(|d| json!({ "id": d.id, "room": d.room })).collect();
+                let next = if hits.len() > limit { Some(hits[limit - 1].id.clone()) } else { None };
+                Ok(json!({ "items": page, "next": next }))
+            }
+            MAILBOX => Ok(Value::Array(self.mailboxes.clone())),
+            _ => Ok(json!([])),
+        }
     }
+
     fn order(&self, ops: &Value) -> Result<Value, String> {
         self.orders.borrow_mut().push(ops.clone());
-        let mut out = Map::new();
-        for o in ops.as_array().unwrap() {
-            if o["op"] == "create" {
-                let r = o["ref"].as_str().unwrap();
-                out.insert(r.into(), json!(format!("id-{r}")));
-            }
-        }
-        Ok(Value::Object(out))
+        Ok(result_for(ops))
+    }
+
+    fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
+        self.system_orders.borrow_mut().push(ops.clone());
+        Ok(result_for(ops))
     }
 }
 
-const PLAIN: &str = "Received: from mx.example.org by mail.example.com; Fri, 27 Nov 2026 10:15:00 +0100\r\n\
-From: Alice Example <alice@example.org>\r\n\
-To: bob@example.com, \"Carol\" <carol@example.com>\r\n\
-Cc: bob@example.com, dave@example.com\r\n\
-Date: Fri, 27 Nov 2026 10:00:00 +0100\r\n\
-Subject: Quarterly report\r\n\
-Message-ID: <abc-123@example.org>\r\n\
-\r\n\
-Hello Bob,\r\nthe report is attached.\r\n";
-
-const HTML_ONLY: &str = "From: news@example.org\r\n\
-Date: Thu, 26 Nov 2026 08:00:00 +0000\r\n\
-Subject: News\r\n\
-Content-Type: text/html; charset=utf-8\r\n\
-\r\n\
-<html><body><p>Big <b>news</b> today.</p></body></html>\r\n";
-
-const MIXED: &str = "From: alice@example.org\r\n\
-To: bob@example.com\r\n\
-Date: Fri, 27 Nov 2026 09:30:00 +0000\r\n\
-Subject: =?UTF-8?Q?Rechnung_f=C3=BCr_November?=\r\n\
-Message-ID: <mixed-1@example.org>\r\n\
-MIME-Version: 1.0\r\n\
-Content-Type: multipart/mixed; boundary=\"outer\"\r\n\
-\r\n\
---outer\r\n\
-Content-Type: multipart/alternative; boundary=\"alt\"\r\n\
-\r\n\
---alt\r\n\
-Content-Type: text/plain; charset=utf-8\r\n\
-\r\n\
-Invoice attached.\r\n\
---alt\r\n\
-Content-Type: text/html; charset=utf-8\r\n\
-\r\n\
-<p>Invoice attached.</p>\r\n\
---alt--\r\n\
---outer\r\n\
-Content-Type: application/pdf; name=\"invoice.pdf\"\r\n\
-Content-Disposition: attachment; filename=\"invoice.pdf\"\r\n\
-Content-Transfer-Encoding: base64\r\n\
-\r\n\
-JVBERi0xLjQK\r\n\
---outer\r\n\
-Content-Type: text/csv\r\n\
-Content-Disposition: attachment; filename=\"items.csv\"\r\n\
-\r\n\
-a;b\r\n1;2\r\n\
---outer--\r\n";
-
-const NESTED: &str = "From: alice@example.org\r\n\
-Date: Fri, 27 Nov 2026 09:30:00 +0000\r\n\
-Subject: Fwd: old\r\n\
-MIME-Version: 1.0\r\n\
-Content-Type: multipart/mixed; boundary=\"b\"\r\n\
-\r\n\
---b\r\n\
-Content-Type: text/plain\r\n\
-\r\n\
-See below.\r\n\
---b\r\n\
-Content-Type: message/rfc822\r\n\
-Content-Disposition: attachment\r\n\
-\r\n\
-From: old@example.org\r\n\
-Subject: old\r\n\
-\r\n\
-Old text.\r\n\
---b--\r\n";
-
-fn params(raw: &str) -> Value {
-    json!({ "room": "room-1", "base64": B64.encode(raw.as_bytes()) })
+fn b64(s: &str) -> String {
+    B64.encode(s.as_bytes())
 }
 
-#[test]
-fn plain_mail_header_and_text() {
-    let p = parse(PLAIN.as_bytes(), None).unwrap();
-    assert_eq!(stamp(p.received_at), "2026-11-27T09:15:00Z", "date of the topmost Received field, in UTC");
-    assert_eq!(p.sender, "alice@example.org");
-    assert_eq!(p.subject, "Quarterly report");
-    assert_eq!(p.recipients, ["bob@example.com", "carol@example.com", "dave@example.com"]);
-    assert_eq!(p.message_id.as_deref(), Some("abc-123@example.org"));
-    assert!(p.markdown.as_deref().unwrap().contains("the report is attached"));
-    assert_eq!(p.html, None);
-    assert!(p.attachments.is_empty());
+fn import_eml(host: &Fake, eml: &str) -> Result<Value, String> {
+    import(host, &json!({ "mailbox": "mb1", "base64": b64(eml) }))
 }
 
+fn err_id(e: &str) -> String {
+    serde_json::from_str::<Value>(e).unwrap()["error_id"].as_str().unwrap().to_string()
+}
+
+fn create<'a>(ops: &'a [Value], r: &str) -> &'a Value {
+    ops.iter().find(|o| o["op"] == "create" && o["ref"] == r).unwrap_or_else(|| panic!("no create {r} in {ops:#?}"))
+}
+
+fn text_of(ops: &[Value], r: &str, t: &str) -> Option<String> {
+    ops.iter().find(|o| o["op"] == "text" && o["id"] == r && o["textType"] == t).map(|o| o["content"].as_str().unwrap().to_string())
+}
+
+const PLAIN: &str = "From: Anna Beispiel <anna@example.org>\r\nTo: Bob <bob@example.com>, carol@example.com\r\nCc: dave@example.com\r\nBcc: bob@example.com\r\nReply-To: office@example.org\r\nSubject: =?UTF-8?B?R3LDvMOfZQ==?=\r\nDate: Thu, 26 Nov 2026 10:00:00 +0100\r\nMessage-ID: <m-1@example.org>\r\nIn-Reply-To: <m-0@example.org>\r\nReferences: <m-a@example.org> <m-0@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHallo Bob,\r\nwie geht es?\r\n";
+
+// ---------------------------------------------------------------- header data
+
 #[test]
-fn import_writes_one_order() {
+fn header_data_raw_and_complete() {
     let host = Fake::new();
-    let out = import(&host, &params(PLAIN)).unwrap();
-    assert_eq!(out, json!({ "mail": "id-m", "attachments": [], "duplicate": false }));
-    let orders = host.orders.borrow();
-    assert_eq!(orders.len(), 1);
-    let ops = orders[0].as_array().unwrap();
-    assert_eq!(ops[0]["op"], "create");
-    assert_eq!(ops[0]["room"], "room-1");
-    assert_eq!(ops[0]["types"][MAIL]["receivedAt"], "2026-11-27T09:15:00Z");
-    assert_eq!(ops[1]["op"], "content");
-    assert_eq!(ops[1]["mediaType"], "message/rfc822");
-    assert_eq!(ops[1]["filename"], "mail.eml");
-    assert_eq!(B64.decode(ops[1]["base64"].as_str().unwrap()).unwrap(), PLAIN.as_bytes());
-    assert_eq!(ops[2]["textType"], TEXT_MARKDOWN);
-    assert_eq!(ops.len(), 3);
+    let out = import_eml(&host, PLAIN).unwrap();
+    assert_eq!(out["mail"], "id-m");
+    let ops = host.ops();
+    let m = &create(&ops, "m")["types"][MAIL];
+    assert_eq!(m["title"], "Grüße");
+    assert_eq!(m["subject"], "Grüße");
+    assert_eq!(m["from"], "anna@example.org");
+    assert_eq!(m["sender"], "Anna Beispiel");
+    assert_eq!(m["to"], json!(["bob@example.com", "carol@example.com"]));
+    assert_eq!(m["cc"], json!(["dave@example.com"]));
+    assert_eq!(m["bcc"], json!(["bob@example.com"]));
+    assert_eq!(m["replyTo"], json!(["office@example.org"]));
+    assert_eq!(m["recipients"], json!(["bob@example.com", "carol@example.com", "dave@example.com"]));
+    assert_eq!(m["sentAt"], "2026-11-26T09:00:00Z");
+    assert_eq!(m["receivedAt"], "2026-11-26T09:00:00Z");
+    assert_eq!(m["documentDate"], "2026-11-26");
+    assert_eq!(m["messageId"], "m-1@example.org");
+    assert_eq!(m["inReplyTo"], "m-0@example.org");
+    assert_eq!(m["references"], json!(["m-a@example.org", "m-0@example.org"]));
+    assert_eq!(m["contentType"], "text/plain");
+    assert!(m["contentHash"].as_str().unwrap().starts_with("mailv2:"));
+    assert!(m.get("dateAsWritten").is_none());
+    // mailbox link and content
+    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["from"] == "m" && o["to"] == "mb1"));
+    let content = ops.iter().find(|o| o["op"] == "content" && o["id"] == "m").unwrap();
+    assert_eq!(content["mediaType"], "message/rfc822");
+    assert_eq!(B64.decode(content["base64"].as_str().unwrap()).unwrap(), PLAIN.as_bytes());
+    // the room of the mailbox
+    assert_eq!(create(&ops, "m")["room"], "r1");
 }
 
 #[test]
-fn received_at_parameter_overrides() {
+fn unreadable_date_and_broken_addresses_do_not_fail() {
+    let eml = "From: undisclosed-recipients:;\r\nTo: not an address, x@\r\nDate: sometime next week\r\nReceived: from a by b; Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: x\r\n\r\nbody\r\n";
     let host = Fake::new();
-    let mut p = params(PLAIN);
-    p["receivedAt"] = json!("2026-12-01T12:00:00+01:00");
-    p["filename"] = json!("report.eml");
-    import(&host, &p).unwrap();
-    let ops = host.orders.borrow()[0].clone();
-    assert_eq!(ops[0]["types"][MAIL]["receivedAt"], "2026-12-01T11:00:00Z");
-    assert_eq!(ops[1]["filename"], "report.eml");
+    import_eml(&host, eml).unwrap();
+    let ops = host.ops();
+    let m = &create(&ops, "m")["types"][MAIL];
+    assert_eq!(m["dateAsWritten"], "sometime next week");
+    assert!(m.get("sentAt").is_none());
+    assert_eq!(m["receivedAt"], "2026-11-26T09:00:00Z");
+    assert_eq!(m["documentDate"], "2026-11-26");
+    assert!(m.get("from").is_none(), "{m}");
 }
 
 #[test]
-fn html_only_gets_markdown_from_html() {
-    let p = parse(HTML_ONLY.as_bytes(), None).unwrap();
-    assert_eq!(stamp(p.received_at), "2026-11-26T08:00:00Z", "Date field without Received");
-    assert!(p.html.as_deref().unwrap().contains("<b>news</b>"));
-    let md = p.markdown.unwrap();
-    assert!(md.contains("news") && !md.contains("<b>"), "text made from the HTML part: {md}");
-    assert!(p.recipients.is_empty());
-}
-
-#[test]
-fn mixed_with_two_attachments() {
-    let p = parse(MIXED.as_bytes(), None).unwrap();
-    assert_eq!(p.subject, "Rechnung für November", "RFC 2047 decoded");
-    assert_eq!(p.markdown.as_deref().map(str::trim), Some("Invoice attached."));
-    assert_eq!(p.html.as_deref().map(str::trim), Some("<p>Invoice attached.</p>"));
-    assert_eq!(p.attachments.len(), 2);
-    assert_eq!(p.attachments[0].title, "invoice.pdf");
-    assert_eq!(p.attachments[0].media_type, "application/pdf");
-    assert_eq!(p.attachments[0].data, b"%PDF-1.4\n");
-    assert_eq!(p.attachments[1].filename.as_deref(), Some("items.csv"));
-    assert_eq!(p.attachments[1].media_type, "text/csv");
-
+fn received_at_from_the_importer_and_folder_flags() {
     let host = Fake::new();
-    let out = import(&host, &params(MIXED)).unwrap();
-    assert_eq!(out["attachments"], json!(["id-a1", "id-a2"]));
-    let ops = host.orders.borrow()[0].clone();
-    let ops = ops.as_array().unwrap();
-    let a1 = ops.iter().position(|o| o["ref"] == "a1").unwrap();
-    assert_eq!(ops[a1]["types"][ATTACHMENT], json!({ "title": "invoice.pdf", "documentDate": "2026-11-27" }));
-    assert_eq!(ops[a1 + 1], json!({ "op": "link", "reference": LINK, "from": "a1", "to": "m" }));
-    assert_eq!(ops[a1 + 2]["op"], "content");
-    assert_eq!(ops[a1 + 2]["filename"], "invoice.pdf");
-    assert!(ops.iter().any(|o| o["textType"] == TEXT_HTML));
+    import(&host, &json!({ "mailbox": "mb1", "base64": b64(PLAIN), "receivedAt": "2026-11-27T08:00:00+01:00", "folder": "INBOX/Rechnungen", "flags": ["\\Seen", "x\r\ny"] })).unwrap();
+    let ops = host.ops();
+    let m = &create(&ops, "m")["types"][MAIL];
+    assert_eq!(m["receivedAt"], "2026-11-27T07:00:00Z");
+    assert_eq!(m["folder"], "INBOX/Rechnungen");
+    assert_eq!(m["flags"], json!(["\\Seen", "x y"]));
 }
 
 #[test]
-fn nested_mail_stays_an_attachment() {
-    let p = parse(NESTED.as_bytes(), None).unwrap();
-    assert_eq!(p.attachments.len(), 1);
-    let a = &p.attachments[0];
-    assert_eq!(a.media_type, "message/rfc822");
-    assert!(a.title.ends_with(".eml"));
-    assert!(String::from_utf8_lossy(&a.data).contains("Old text."));
-}
-
-#[test]
-fn duplicate_writes_nothing() {
-    let mut host = Fake::new();
-    host.existing = vec![json!({ "id": "known" })];
-    let out = import(&host, &params(PLAIN)).unwrap();
-    assert_eq!(out, json!({ "mail": "known", "attachments": [], "duplicate": true }));
-    assert!(host.orders.borrow().is_empty());
+fn missing_subject_and_sender() {
+    let host = Fake::new();
+    import_eml(&host, "Date: Thu, 26 Nov 2026 09:00:00 +0000\r\n\r\nno header\r\n").unwrap();
+    let ops = host.ops();
+    let m = &create(&ops, "m")["types"][MAIL];
+    assert_eq!(m["title"], "(no subject)");
+    assert!(m.get("subject").is_none());
+    assert!(m.get("sender").is_none());
 }
 
 #[test]
 fn errors() {
     let host = Fake::new();
-    let id = |r: Result<Value, String>| serde_json::from_str::<Value>(&r.unwrap_err()).unwrap()["error_id"].as_str().unwrap().to_string();
-    assert_eq!(id(import(&host, &json!({ "room": "r", "base64": "%%%" }))), "mail.bad_base64");
-    assert_eq!(id(import(&host, &json!({ "base64": "AAAA" }))), "mail.bad_params");
-    assert_eq!(id(import(&host, &json!({ "room": "r" }))), "mail.bad_params");
-    let no_from = "Date: Fri, 27 Nov 2026 09:30:00 +0000\r\nSubject: x\r\n\r\nbody\r\n";
-    assert_eq!(id(import(&host, &params(no_from))), "mail.no_sender");
-    let no_date = "From: a@example.org\r\nSubject: x\r\n\r\nbody\r\n";
-    assert_eq!(id(import(&host, &params(no_date))), "mail.no_date");
-    let big = "A".repeat((MAX_ORIGINAL / 3 + 2) * 4);
-    assert_eq!(id(import(&host, &json!({ "room": "r", "base64": big }))), "mail.too_large");
+    assert_eq!(err_id(&import(&host, &json!({ "base64": b64(PLAIN) })).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "base64": "%%%" })).unwrap_err()), "mail.bad_base64");
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "nope", "base64": b64(PLAIN) })).unwrap_err()), "mail.not_a_mailbox");
+    assert_eq!(err_id(&import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap_err()), "mail.no_date");
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "base64": b64(PLAIN), "receivedAt": "yesterday" })).unwrap_err()), "mail.bad_params");
+    let big = "A".repeat(crate::import::MAX_ORIGINAL / 3 * 4 + 400);
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "base64": big })).unwrap_err()), "mail.too_large");
+    // every error names the next step
+    let e: Value = serde_json::from_str(&import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap_err()).unwrap();
+    assert!(e["params"]["hint"].is_string());
     assert!(host.orders.borrow().is_empty());
 }
 
 #[test]
-fn missing_subject() {
-    let p = parse(b"From: a@example.org\r\nDate: Fri, 27 Nov 2026 09:30:00 +0000\r\n\r\nbody\r\n", None).unwrap();
-    assert_eq!(p.subject, NO_SUBJECT);
+fn import_into_a_room_without_mailbox() {
+    let host = Fake::new();
+    import(&host, &json!({ "room": "r9", "base64": b64(PLAIN) })).unwrap();
+    let ops = host.ops();
+    assert_eq!(create(&ops, "m")["room"], "r9");
+    assert!(!ops.iter().any(|o| o["reference"] == LINK_MAILBOX));
+}
+
+// ---------------------------------------------------------------- texts
+
+fn alt(html: &str, extra_parts: &str) -> String {
+    format!(
+        "From: a@example.org\r\nTo: b@example.com\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"R\"\r\n\r\n--R\r\nContent-Type: multipart/alternative; boundary=\"A\"\r\n\r\n--A\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nplain text\r\n--A\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n--A--\r\n{extra_parts}--R--\r\n"
+    )
+}
+
+const LOGO: &str = "--R\r\nContent-Type: image/png; name=\"logo.png\"\r\nContent-ID: <Logo-1@Example.org>\r\nContent-Disposition: inline; filename=\"logo.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n";
+
+#[test]
+fn only_plain_text() {
+    let host = Fake::new();
+    import_eml(&host, PLAIN).unwrap();
+    let ops = host.ops();
+    assert_eq!(text_of(&ops, "m", TEXT_TXT).unwrap(), "Hallo Bob,\r\nwie geht es?\r\n");
+    assert_eq!(text_of(&ops, "m", TEXT_MD), text_of(&ops, "m", TEXT_TXT));
+    assert!(text_of(&ops, "m", TEXT_HTML).is_none());
+    assert!(text_of(&ops, "m", TEXT_MDPLAIN).unwrap().contains("wie geht es?"));
 }
 
 #[test]
-fn reply_draft() {
+fn only_html() {
+    let eml = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello <b>World</b></p><ul><li>one</li></ul>\r\n";
+    let host = Fake::new();
+    import_eml(&host, eml).unwrap();
+    let ops = host.ops();
+    assert!(text_of(&ops, "m", TEXT_TXT).is_none());
+    assert!(text_of(&ops, "m", TEXT_HTML).unwrap().contains("<b>World</b>"));
+    let md = text_of(&ops, "m", TEXT_MD).unwrap();
+    assert!(md.contains("**World**") && md.contains("one"), "{md}");
+}
+
+#[test]
+fn html_and_plain_with_cid_image() {
+    let host = Fake::new();
+    let out = import_eml(&host, &alt("<p>Hi <img src=\"cid:logo-1@example.org\" alt=\"Our [logo]\"></p>", LOGO)).unwrap();
+    let ops = host.ops();
+    assert_eq!(text_of(&ops, "m", TEXT_TXT).unwrap().trim(), "plain text");
+    let md = text_of(&ops, "m", TEXT_MD).unwrap();
+    assert!(md.contains("![Our logo](<attachments/logo.png/logo.png>)"), "{md}");
+    let plain = text_of(&ops, "m", TEXT_MDPLAIN).unwrap();
+    assert!(!plain.contains("logo.png"), "{plain}");
+    let a = &create(&ops, "m_a1")["types"][ATTACHMENT];
+    assert_eq!(a["title"], "logo.png");
+    assert_eq!(a["contentId"], "logo-1@example.org");
+    assert_eq!(a["inline"], true);
+    assert!(a["contentHash"].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(a["documentDate"], "2026-11-26");
+    assert_eq!(out["attachments"], json!(["id-m_a1"]));
+    assert_eq!(out["warnings"], json!([]));
+}
+
+#[test]
+fn unresolved_cid_and_data_images() {
+    let host = Fake::new();
+    let out = import_eml(&host, &alt("<p>A<img src=\"cid:missing\" alt=\"gone\"><img src=\"data:image/png;base64,AAAA\" alt=\"inline data\"></p>", "")).unwrap();
+    let ops = host.ops();
+    let md = text_of(&ops, "m", TEXT_MD).unwrap();
+    assert!(!md.contains("data:") && !md.contains("cid:"), "{md}");
+    assert!(md.contains("gone") && md.contains("inline data"), "{md}");
+    assert_eq!(out["warnings"][0]["error_id"], "mail.cid_unresolved");
+}
+
+#[test]
+fn mdplain_has_no_control_characters() {
+    let eml = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nbell\u{7} and escape\u{1b} stay out\r\n";
+    let host = Fake::new();
+    import_eml(&host, eml).unwrap();
+    let plain = text_of(&host.ops(), "m", TEXT_MDPLAIN).unwrap();
+    assert!(!plain.chars().any(|c| c.is_control() && c != '\n' && c != '\t'), "{plain:?}");
+    assert!(plain.contains("stay out"));
+}
+
+// ---------------------------------------------------------------- hash
+
+#[test]
+fn hash_matches_the_reference_formula() {
+    let to = vec!["b@x.org".to_string(), "A@y.org".to_string()];
+    let base = KeyInput {
+        message_id: Some("<Abc@Example.org>"),
+        subject: Some(" Hello   World "),
+        from: Some("Anna@Example.org"),
+        to: &to,
+        date: Some(Utc.with_ymd_and_hms(2026, 11, 26, 9, 0, 0).unwrap()),
+        text: Some("Line one\r\nLine two\n"),
+        html: Some("<p>Hi <b>there</b></p>"),
+        parts: vec![],
+    };
+    // values computed with the reference implementation
+    assert_eq!(mail_key(&base), "5e17187669c13ef1d7c5c3483e02028d2e9f29ab00f28147c1e585d4ff787fd6");
+    let with_part = KeyInput { parts: vec![PartKey { name: "a.pdf", media_type: "application/pdf", size: 3, sha256_hex: "abc".into() }], ..base };
+    assert_eq!(mail_key(&with_part), "d21395e1e1002f0fea58a3bd5deb3811a2ba922258df638fc4921e0a43eaf261");
+    // the message id without brackets gives the same key
+    let bare = KeyInput { message_id: Some("Abc@Example.org"), parts: vec![], ..with_part };
+    assert_eq!(mail_key(&bare), "5e17187669c13ef1d7c5c3483e02028d2e9f29ab00f28147c1e585d4ff787fd6");
+}
+
+fn key_of(eml: &str) -> String {
+    parse(eml.as_bytes(), None).unwrap().mail.key.unwrap()
+}
+
+#[test]
+fn hash_ignores_received_lines_and_to_order() {
+    let a = "Received: from x by y; Thu, 26 Nov 2026 09:00:05 +0000\r\nFrom: a@example.org\r\nTo: b@x.org, c@x.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nMessage-ID: <1@x>\r\nSubject: s\r\n\r\nbody\r\n";
+    let b = "Received: from other by z; Thu, 26 Nov 2026 09:01:00 +0000\r\nReceived: from x by y; Thu, 26 Nov 2026 09:00:05 +0000\r\nFrom: a@example.org\r\nTo: c@x.org, b@x.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nMessage-ID: <1@x>\r\nSubject: s\r\n\r\nbody\r\n";
+    assert_eq!(key_of(a), key_of(b));
+    let c = a.replace("body", "other body");
+    assert_ne!(key_of(a), key_of(&c));
+}
+
+#[test]
+fn inline_parts_and_nested_mails_change_the_hash() {
+    let without = alt("<p>Hi</p>", "");
+    let with_logo = alt("<p>Hi</p>", LOGO);
+    assert_ne!(key_of(&without), key_of(&with_logo));
+    let nested = alt("<p>Hi</p>", &format!("--R\r\nContent-Type: message/rfc822\r\n\r\n{}\r\n", NESTED));
+    assert_ne!(key_of(&without), key_of(&nested));
+}
+
+// ---------------------------------------------------------------- duplicates
+
+fn doc(id: &str, room: &str, key: &str, created: &str, duplicate_of: Option<&str>) -> Doc {
+    Doc { id: id.into(), room: room.into(), key: key.into(), created: created.into(), duplicate_of: duplicate_of.map(String::from) }
+}
+
+#[test]
+fn duplicate_in_the_same_room_is_refused() {
     let mut host = Fake::new();
-    host.view = json!({ "parts": [ { "type": MAIL, "attributes": {
-        "sender": "alice@example.org", "subject": "Quarterly report", "messageId": "abc-123@example.org", "receivedAt": "2026-11-27T09:15:00Z" } } ] });
-    let out = reply(&host, &json!({ "id": "m1" })).unwrap();
-    assert_eq!(out["to"], json!(["alice@example.org"]));
-    assert_eq!(out["subject"], "Re: Quarterly report");
-    assert_eq!(out["inReplyTo"], "abc-123@example.org");
+    let key = key_of(PLAIN);
+    host.docs.push(doc("d1", "r1", &key, "2026-11-01T00:00:00Z", None));
+    let e: Value = serde_json::from_str(&import_eml(&host, PLAIN).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.duplicate");
+    assert_eq!(e["params"]["existing"], "d1");
+    assert!(host.orders.borrow().is_empty(), "nothing written");
+    // searched on the document type, by where
+    let q = host.queries.borrow();
+    assert_eq!(q[0].0, DOCUMENT);
+    assert!(q[0].1["where"].as_str().unwrap().starts_with("contentHash = 'mailv2:"));
+}
+
+#[test]
+fn duplicate_in_another_room_points_to_the_original() {
+    let mut host = Fake::new();
+    let key = key_of(PLAIN);
+    host.docs.push(doc("d2", "r2", &key, "2026-11-02T00:00:00Z", Some("d1")));
+    host.docs.push(doc("d1", "r3", &key, "2026-11-01T00:00:00Z", None));
+    let out = import_eml(&host, PLAIN).unwrap();
+    assert_eq!(out["duplicateOf"], "d1");
+    assert!(host.ops().iter().any(|o| o["op"] == "link" && o["reference"] == LINK_DUPLICATE && o["from"] == "m" && o["to"] == "d1"));
+}
+
+#[test]
+fn star_falls_back_when_the_original_is_unreadable() {
+    let mut host = Fake::new();
+    let key = key_of(PLAIN);
+    host.docs.push(doc("d2", "r2", &key, "2026-11-02T00:00:00Z", Some("d1")));
+    host.docs.push(doc("d3", "r3", &key, "2026-11-03T00:00:00Z", Some("d1")));
+    host.docs.push(doc("d1", "r4", &key, "2026-11-01T00:00:00Z", None));
+    host.hidden.push("d1".into());
+    let out = import_eml(&host, PLAIN).unwrap();
+    assert_eq!(out["duplicateOf"], "d2", "oldest readable hit");
+}
+
+#[test]
+fn duplicate_search_pages_through_many_hits() {
+    let mut host = Fake::new();
+    let key = key_of(PLAIN);
+    for i in 0..150 {
+        host.docs.push(doc(&format!("d{i:03}"), &format!("x{i}"), &key, &format!("2026-11-01T00:{:02}:{:02}Z", i / 60, i % 60), None));
+    }
+    host.docs.push(doc("d999", "r1", &key, "2026-11-05T00:00:00Z", None));
+    let e: Value = serde_json::from_str(&import_eml(&host, PLAIN).unwrap_err()).unwrap();
+    assert_eq!(e["params"]["existing"], "d999", "found on the second page");
+    assert!(host.queries.borrow().len() >= 2);
+}
+
+const NESTED: &str = "From: x@example.org\r\nTo: y@example.org\r\nDate: Wed, 25 Nov 2026 08:00:00 +0000\r\nMessage-ID: <inner@example.org>\r\nSubject: inner\r\nContent-Type: multipart/mixed; boundary=\"N\"\r\n\r\n--N\r\nContent-Type: text/plain\r\n\r\ninner body\r\n--N\r\nContent-Type: application/pdf; name=\"inner.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERg==\r\n--N--\r\n";
+
+#[test]
+fn nested_mail_has_no_key_and_is_no_duplicate() {
+    let mut host = Fake::new();
+    // a direct mail with the key of the nested message exists in the same room: the nested mail must
+    // not be found by it, and a nested mail must not make the later direct import a duplicate
+    let inner_key = key_of(NESTED);
+    let carrier = alt("<p>fwd</p>", &format!("--R\r\nContent-Type: message/rfc822; name=\"fwd.eml\"\r\n\r\n{NESTED}\r\n"));
+    host.docs.push(doc("d1", "r1", &inner_key, "2026-11-01T00:00:00Z", None));
+    let out = import_eml(&host, &carrier).unwrap();
+    let ops = host.ops();
+    let e = &create(&ops, "m_e1")["types"][MAIL];
+    assert!(e.get("contentHash").is_none(), "{e}");
+    assert_eq!(e["subject"], "inner");
+    assert_eq!(e["receivedAt"], create(&ops, "m")["types"][MAIL]["receivedAt"]);
+    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_CARRIER && o["from"] == "m_e1" && o["to"] == "m"));
+    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["from"] == "m_e1" && o["to"] == "mb1"));
+    assert_eq!(text_of(&ops, "m_e1", TEXT_TXT).unwrap().trim(), "inner body");
+    assert_eq!(create(&ops, "m_e1_a1")["types"][ATTACHMENT]["title"], "inner.pdf");
+    assert_eq!(out["embedded"], json!(["id-m_e1"]));
+    // the nested mail's content is the nested message
+    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "m_e1").unwrap();
+    let bytes = B64.decode(c["base64"].as_str().unwrap()).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("Subject: inner"));
+}
+
+#[test]
+fn deeper_than_three_levels_stays_an_attachment() {
+    let mut m = NESTED.to_string();
+    for i in 0..4 {
+        m = format!("From: l{i}@example.org\r\nDate: Wed, 25 Nov 2026 08:00:00 +0000\r\nSubject: level {i}\r\nContent-Type: multipart/mixed; boundary=\"B{i}\"\r\n\r\n--B{i}\r\nContent-Type: text/plain\r\n\r\nt\r\n--B{i}\r\nContent-Type: message/rfc822\r\n\r\n{m}\r\n--B{i}--\r\n");
+    }
+    let host = Fake::new();
+    let out = import_eml(&host, &m).unwrap();
+    let ops = host.ops();
+    assert!(ops.iter().any(|o| o["op"] == "create" && o["ref"] == "m_e1_e1_e1"));
+    assert!(!ops.iter().any(|o| o["op"] == "create" && o["ref"] == "m_e1_e1_e1_e1"));
+    let deep = create(&ops, "m_e1_e1_e1_a1");
+    assert!(deep["types"][ATTACHMENT]["title"].as_str().unwrap().ends_with(".eml"));
+    assert!(out["warnings"].as_array().unwrap().iter().any(|w| w["error_id"] == "mail.depth_exceeded"));
+}
+
+// ---------------------------------------------------------------- attachments
+
+fn with_files(names: &[&str]) -> String {
+    let mut parts = String::new();
+    for n in names {
+        parts.push_str(&format!("--M\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"{n}\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERg==\r\n"));
+    }
+    format!("From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n{parts}--M--\r\n")
+}
+
+fn titles(host: &Fake) -> Vec<String> {
+    host.ops().iter().filter(|o| o["op"] == "create" && o["types"].get(ATTACHMENT).is_some()).map(|o| o["types"][ATTACHMENT]["title"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn duplicate_names_get_a_counter() {
+    let host = Fake::new();
+    import_eml(&host, &with_files(&["Rechnung.pdf", "rechnung.pdf", "Rechnung.pdf"])).unwrap();
+    assert_eq!(titles(&host), vec!["Rechnung.pdf", "rechnung_2.pdf", "Rechnung_3.pdf"]);
+    let ops = host.ops();
+    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "m_a2").unwrap();
+    assert_eq!(c["filename"], "rechnung_2.pdf");
+}
+
+#[test]
+fn file_names_are_cleaned() {
+    let long = format!("{}.pdf", "x".repeat(300));
+    let host = Fake::new();
+    import_eml(&host, &with_files(&["../../etc/passwd", "a/b.png", "a) [evil](https://x) (b.png", "..", "", &long, "C:\\\\temp\\\\r.pdf"])).unwrap();
+    let t = titles(&host);
+    assert_eq!(t[0], "passwd");
+    assert_eq!(t[1], "b.png");
+    assert_eq!(t[2], "x) (b.png", "only the part after the last slash");
+    assert_eq!(t[3], "attachment-4.pdf");
+    assert_eq!(t[4], "attachment-5.pdf");
+    assert!(t[5].len() <= 200 && t[5].ends_with(".pdf"), "{}", t[5]);
+    assert_eq!(t[6], "r.pdf");
+    for name in &t {
+        assert!(!name.contains('/') && !name.contains('\\') && !name.starts_with('.'), "{name}");
+    }
+}
+
+#[test]
+fn a_hostile_file_name_cannot_inject_markdown() {
+    let name = "a) [evil](https://x.org) (b.png";
+    let html = "<p><img src=\"cid:p1\" alt=\"pic\"></p>";
+    let part = format!("--R\r\nContent-Type: image/png\r\nContent-ID: <p1>\r\nContent-Disposition: inline; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n");
+    let host = Fake::new();
+    import_eml(&host, &alt(html, &part)).unwrap();
+    let md = text_of(&host.ops(), "m", TEXT_MD).unwrap();
+    // the file name is percent-encoded inside <...>: no unencoded brackets or spaces in the target
+    let target = md.split("](<").nth(1).unwrap().split(">)").next().unwrap();
+    assert!(!target.contains(' ') && !target.contains('(') && !target.contains('['), "{md}");
+    assert!(target.starts_with("attachments/"), "{md}");
+}
+
+// ---------------------------------------------------------------- hardening
+
+#[test]
+fn nul_bytes_are_removed_everywhere() {
+    let eml = "From: \"A\u{0}nna\" <anna@example.org>\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: a\u{0}b\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nte\u{0}xt\r\n--M\r\nContent-Type: text/html\r\n\r\n<p>h\u{0}tml</p>\r\n--M\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"n\u{0}ame.pdf\"\r\n\r\nx\r\n--M--\r\n";
+    let host = Fake::new();
+    import_eml(&host, eml).unwrap();
+    for op in host.ops() {
+        if op["op"] == "content" {
+            continue; // the original keeps its bytes
+        }
+        assert!(!op.to_string().contains("\\u0000"), "{op}");
+    }
+}
+
+#[test]
+fn line_breaks_in_headers_are_removed_and_cannot_reach_the_reply() {
+    // a header value with an encoded line break and a forged Bcc
+    let eml = "From: a@example.org\r\nReply-To: =?UTF-8?B?b2ZmaWNlQGV4YW1wbGUub3JnDQpCY2M6IGV2aWxAeC5vcmc=?= <office@example.org>\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: =?UTF-8?B?aGkNCkJjYzogZXZpbEB4Lm9yZw==?=\r\n\r\nbody\r\n";
+    let host = Fake::new();
+    import_eml(&host, eml).unwrap();
+    let ops = host.ops();
+    let m = create(&ops, "m")["types"][MAIL].clone();
+    assert!(!m["subject"].as_str().unwrap().contains('\n'));
+    // reply on a view that still carries line breaks (changed through the API)
+    let mut attrs = m.clone();
+    attrs["subject"] = json!("hi\r\nBcc: evil@x.org");
+    attrs["replyTo"] = json!(["office@example.org\r\nBcc: evil@x.org"]);
+    attrs["messageId"] = json!("m1@x\r\nBcc: evil@x.org");
+    let fake = Fake::new();
+    fake.views.borrow_mut().push(("mail1".into(), json!({ "id": "mail1", "parts": [ { "type": MAIL, "attributes": attrs } ] })));
+    let out = reply(&fake, &json!({ "id": "mail1" })).unwrap();
     let eml = String::from_utf8(B64.decode(out["eml"].as_str().unwrap()).unwrap()).unwrap();
-    assert!(eml.contains("In-Reply-To: <abc-123@example.org>\r\n"));
-    assert!(eml.starts_with("To: alice@example.org\r\nSubject: Re: Quarterly report\r\n"));
-    assert!(host.orders.borrow().is_empty(), "reply writes nothing");
-    assert_eq!(reply_subject("RE: x"), "RE: x");
+    let header = eml.split("\r\n\r\n").next().unwrap();
+    assert!(!header.lines().any(|l| l.starts_with("Bcc")), "{header}");
+    assert!(out["warnings"].as_array().unwrap().iter().any(|w| w["error_id"] == "mail.address_dropped"));
 }
 
 #[test]
-fn reply_needs_a_mail() {
-    let mut host = Fake::new();
-    host.view = json!({ "parts": [ { "type": "dms:Document", "attributes": {} } ] });
-    assert!(reply(&host, &json!({ "id": "d1" })).unwrap_err().contains("mail.not_a_mail"));
+fn dangerous_html_is_dropped() {
+    let html = "<html><head><title>T</title><style>p{color:red}</style><script>alert(1)</script></head><body><p>Text</p><iframe src=\"https://x\"></iframe><a href=\"javascript:alert(1)\">click</a> <a href=\"https://ok.example/a b\">ok</a><img src=\"javascript:x\" alt=\"js\"><form><input value=\"pw\"></form></body></html>";
+    let host = Fake::new();
+    import_eml(&host, &alt(html, "")).unwrap();
+    let md = text_of(&host.ops(), "m", TEXT_MD).unwrap();
+    for bad in ["alert", "color:red", "javascript", "iframe", "<script", "pw"] {
+        assert!(!md.contains(bad), "{bad} in {md}");
+    }
+    assert!(md.contains("Text") && md.contains("click") && md.contains("[ok](<https://ok.example/a%20b>)"), "{md}");
 }
 
 #[test]
-fn reply_subject_with_multibyte_characters() {
-    assert_eq!(reply_subject("Grüße"), "Re: Grüße");
-    assert_eq!(reply_subject("Ü"), "Re: Ü");
-    assert_eq!(reply_subject("über"), "Re: über");
-    assert_eq!(reply_subject("Re: Grüße"), "Re: Grüße");
-    assert_eq!(reply_subject(""), "Re: ");
+fn large_or_deep_html_is_not_converted() {
+    let deep = format!("{}x{}", "<div>".repeat(300), "</div>".repeat(300));
+    let host = Fake::new();
+    import_eml(&host, &alt(&deep, "")).unwrap();
+    let ops = host.ops();
+    assert_eq!(text_of(&ops, "m", TEXT_MD).unwrap().trim(), "plain text", "falls back to the plain text");
+
+    // HTML only: no md, a warning
+    let eml = format!("From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: text/html\r\n\r\n{deep}\r\n");
+    let host = Fake::new();
+    let out = import_eml(&host, &eml).unwrap();
+    assert!(text_of(&host.ops(), "m", TEXT_MD).is_none());
+    assert!(out["warnings"].as_array().unwrap().iter().any(|w| w["error_id"] == "mail.html_not_rendered"));
+
+    let big = format!("<p>{}</p>", "y".repeat(crate::html::MAX_HTML + 10));
+    assert_eq!(crate::html::to_markdown(&big, &Default::default()).err(), Some(crate::html::Skip::TooLarge));
+    // just below the depth limit converts without trouble
+    let ok = format!("{}x{}", "<div>".repeat(crate::html::MAX_DEPTH), "</div>".repeat(crate::html::MAX_DEPTH));
+    assert!(crate::html::to_markdown(&ok, &Default::default()).is_ok());
 }
 
-/// The object view as the kernel's `get` returns it (types, parts per type and supertype,
-/// content metadata, text names, references), for a mail with a non-ASCII subject.
 #[test]
-fn reply_against_the_kernel_view() {
-    let mut host = Fake::new();
-    host.view = json!({
-        "id": "0b6f2c1e-0000-4000-8000-000000000001", "room": "0b6f2c1e-0000-4000-8000-000000000002",
-        "deleted": false, "created_by": null, "created_at": "2026-11-27T12:50:00.123456Z",
-        "types": [ { "type": MAIL, "implied": false, "displayName": "a@example.org - Grüße", "displayDescription": "" } ],
-        "parts": [ { "type": MAIL, "attributes": {
-            "receivedAt": "2026-11-26T09:00:00+00:00", "sender": "a@example.org", "subject": "Grüße",
-            "recipients": ["b@example.com"], "messageId": "m-1@example.org" } } ],
-        "content": { "mediaType": "message/rfc822", "filename": "mail.eml", "size": 1234, "sha256": "00" },
-        "texts": [ TEXT_MARKDOWN, TEXT_HTML ],
-        "references": { "attachments": ["0b6f2c1e-0000-4000-8000-000000000003"] }
-    });
-    let out = reply(&host, &json!({ "id": "0b6f2c1e-0000-4000-8000-000000000001" })).unwrap();
+fn depth_estimate_ignores_void_and_optional_end_tags() {
+    assert_eq!(crate::html::depth("<div><p>a<p>b<br><img src=x><li>c</div>"), 1);
+    assert_eq!(crate::html::depth("<div><div><span/></div></div><!-- <div><div><div> -->"), 2);
+}
+
+#[test]
+fn too_many_parts_and_nested_mails() {
+    let names: Vec<String> = (0..=MAX_OBJECTS).map(|i| format!("f{i}.pdf")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let host = Fake::new();
+    assert_eq!(err_id(&import_eml(&host, &with_files(&refs)).unwrap_err()), "mail.too_many_parts");
+    let refs_ok: Vec<&str> = refs[..MAX_OBJECTS].to_vec();
+    import_eml(&host, &with_files(&refs_ok)).unwrap();
+
+    let mut parts = String::new();
+    for _ in 0..=MAX_EMBEDDED {
+        parts.push_str(&format!("--R\r\nContent-Type: message/rfc822\r\n\r\n{PLAIN}\r\n"));
+    }
+    let host = Fake::new();
+    assert_eq!(err_id(&import_eml(&host, &alt("<p>x</p>", &parts)).unwrap_err()), "mail.too_many_parts");
+    assert!(host.orders.borrow().is_empty());
+}
+
+// ---------------------------------------------------------------- reply
+
+#[test]
+fn reply_uses_reply_to_and_the_reference_chain() {
+    let host = Fake::new();
+    host.views.borrow_mut().push((
+        "mail1".into(),
+        json!({ "id": "mail1", "room": "r1", "parts": [ { "type": MAIL, "attributes": {
+            "title": "Grüße", "subject": "Grüße", "from": "anna@example.org", "sender": "Anna Beispiel", "replyTo": ["office@example.org"],
+            "sentAt": "2026-11-26T09:00:00Z", "receivedAt": "2026-11-26T09:00:05Z", "messageId": "m-1@example.org",
+            "references": ["m-a@example.org", "m-0@example.org"] } } ],
+            "texts": [TEXT_TXT, TEXT_MD], "references": {} }),
+    ));
+    let out = reply(&host, &json!({ "id": "mail1" })).unwrap();
+    assert_eq!(out["to"], json!(["office@example.org"]));
     assert_eq!(out["subject"], "Re: Grüße");
+    assert_eq!(out["inReplyTo"], "m-1@example.org");
+    assert_eq!(out["references"], json!(["m-a@example.org", "m-0@example.org", "m-1@example.org"]));
     let eml = String::from_utf8(B64.decode(out["eml"].as_str().unwrap()).unwrap()).unwrap();
-    assert!(eml.contains("Subject: =?UTF-8?B?"), "non-ASCII subject encoded: {eml}");
-    assert!(eml.contains("2026-11-26T09:00:00+00:00"));
-    // a mail without messageId and with missing optional attributes
-    host.view["parts"][0]["attributes"] = json!({ "receivedAt": "2026-11-26T09:00:00+00:00", "sender": "a@example.org", "subject": "x" });
-    let out = reply(&host, &json!({ "id": "m" })).unwrap();
-    assert_eq!(out["inReplyTo"], Value::Null);
+    assert!(eml.contains("Subject: =?UTF-8?B?"), "{eml}");
+    assert!(eml.contains("References: <m-a@example.org> <m-0@example.org> <m-1@example.org>\r\n"), "{eml}");
+    assert!(eml.contains("On 2026-11-26T09:00:00Z, Anna Beispiel wrote:"), "{eml}");
+    assert!(host.orders.borrow().is_empty(), "reply writes nothing");
 }
 
+#[test]
+fn reply_without_reply_to_goes_to_from_and_needs_a_mail() {
+    let host = Fake::new();
+    host.views.borrow_mut().push(("mail2".into(), json!({ "id": "mail2", "parts": [ { "type": MAIL, "attributes": { "from": "a@example.org", "receivedAt": "2026-11-26T09:00:00Z" } } ] })));
+    let out = reply(&host, &json!({ "id": "mail2" })).unwrap();
+    assert_eq!(out["to"], json!(["a@example.org"]));
+    assert_eq!(out["subject"], "Re:");
+    assert_eq!(out["inReplyTo"], Value::Null);
+    assert_eq!(err_id(&reply(&host, &json!({ "id": "mb1" })).unwrap_err()), "mail.not_a_mail");
+    assert_eq!(err_id(&reply(&host, &json!({})).unwrap_err()), "mail.bad_params");
+}
+
+#[test]
+fn reply_subject_with_multibyte_text() {
+    assert_eq!(reply_subject("Grüße"), "Re: Grüße");
+    assert_eq!(reply_subject("ü"), "Re: ü");
+    assert_eq!(reply_subject("RE: x"), "RE: x");
+    assert_eq!(reply_subject("re:x"), "re:x");
+}
+
+// ---------------------------------------------------------------- createMailbox
+
+#[test]
+fn create_mailbox_makes_room_and_mailbox_in_one_call() {
+    let host = Fake::new();
+    let out = create_mailbox(&host, &json!({ "name": "Accounting inbox", "server": "imap.example.org:993", "account": "acc", "credentialRef": "secret-1", "readers": ["g1", "u2"], "parent": "room-mail" })).unwrap();
+    assert_eq!(out, json!({ "mailbox": "id-mb", "room": "id-r" }));
+    let sys = host.system_orders.borrow();
+    let room_ops = sys[0].as_array().unwrap();
+    assert_eq!(room_ops[0]["types"][ROOM]["name"], "Accounting inbox");
+    assert_eq!(room_ops[1]["reference"], LINK_PARENT);
+    assert_eq!(room_ops[1]["to"], "room-mail");
+    let ops = host.ops();
+    let mb = create(&ops, "mb");
+    assert_eq!(mb["room"], "id-r");
+    assert_eq!(mb["types"][MAILBOX]["credentialRef"], "secret-1");
+    assert_eq!(ops.iter().filter(|o| o["reference"] == LINK_READERS).count(), 2);
+}
+
+#[test]
+fn create_mailbox_refuses_an_existing_one_and_needs_parent() {
+    let mut host = Fake::new();
+    host.mailboxes.push(json!({ "id": "mbX", "room": "rX" }));
+    let e: Value = serde_json::from_str(&create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" })).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.mailbox_exists");
+    assert_eq!(e["params"]["existing"], "mbX");
+    assert!(host.system_orders.borrow().is_empty());
+    let host = Fake::new();
+    assert_eq!(err_id(&create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a" })).unwrap_err()), "mail.bad_params");
+}
+
+// ---------------------------------------------------------------- cleaning helpers
+
+#[test]
+fn cleaning_helpers() {
+    assert_eq!(clean::line("  a\r\n\tb\u{0}c  "), "a b c");
+    assert_eq!(clean::line(&"x".repeat(3000)).chars().count(), clean::MAX_LINE);
+    assert_eq!(clean::content_id("<Logo%201@Example.org>"), "logo 1@example.org");
+    assert_eq!(clean::content_id("cid:Logo%201@Example.org"), "logo 1@example.org");
+    assert_eq!(clean::percent("a b(1).pdf"), "a%20b%281%29.pdf");
+    assert_eq!(clean::filename("Ü.pdf").unwrap(), "Ü.pdf");
+    assert_eq!(clean::filename("\u{55}\u{308}.pdf").unwrap(), "Ü.pdf", "NFC");
+    assert_eq!(clean::filename(" .hidden").unwrap(), "hidden");
+    assert!(clean::filename("..").is_none());
+    let long = format!("{}.pdf", "ü".repeat(200));
+    let f = clean::filename(&long).unwrap();
+    assert!(f.len() <= clean::MAX_FILENAME && f.ends_with(".pdf"), "{f}");
+}

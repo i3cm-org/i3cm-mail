@@ -1,20 +1,51 @@
-import type { OperationDef, ProfileDef } from "@i3cm/lib";
+import type { CarrierDef, OperationDef, ProfileDef } from "@i3cm/lib";
 
-/** The mail module. Attachments are documents of `dms`, so it requires that module. Not mandatory. */
+/** The mail module. Mails and attachments are documents of `dms`, so it requires that module. Not mandatory. */
 export const module = { name: "mail", requires: ["base", "dms"] };
 export const rooms: string[] = ["mail"];
+
+// Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
+// inherited document part of a mail.
 export const profiles: ProfileDef[] = [
+  /** Reads all mailboxes and mails below the module room. */
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mail", "mail:MailAttachment"], room: "root" } ] },
-  { name: "clerk", includes: ["mail:reader"], rights: [
-    { sign: "+", art: ["write", "create", "delete"], types: ["mail:Mail", "mail:MailAttachment"], room: "root" },
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mail", "mail:MailAttachment"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
+  /** Reads the mails of the mailboxes that name the account or one of its groups in `readers`. */
+  { name: "mailboxReader", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root", when: "readers = %me" },
+    { sign: "+", art: ["read"], types: ["mail:Mail", "dms:Document"], room: "root", when: "mailbox.readers = %me" },
+    { sign: "+", art: ["read"], types: ["mail:MailAttachment", "dms:Document"], room: "root", when: "mail.mailbox.readers = %me" } ] },
+  /** For importers: reads and creates mails; changes and deletes nothing. */
+  { name: "importer", includes: ["mail:reader"], rights: [
+    { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
+  /** Works with mails: also changes, moves and deletes them. */
+  { name: "clerk", includes: ["mail:importer"], rights: [
+    { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
+  /** Manages mailboxes and names their readers; may call `createMailbox`. */
+  { name: "mailboxAdmin", rights: [
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+  /** Only for the carrier `system`: creates the room of a new mailbox. */
+  { name: "keeper", rights: [
+    { sign: "+", art: ["create"], types: ["base:Room"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["base:Room", "mail:Mailbox"], room: "mail" } ] },
 ];
 
+export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
+
 /**
- * Code in `ops/` (WebAssembly component). Both run in the caller's identity:
- * - `import {room, base64, filename?, receivedAt?}` stores an RFC 822 original as a mail with its
- *   header data, texts and attachments in one order (a known Message-ID is reported, not stored again);
- * - `reply {id}` returns a reply draft (recipient, subject, In-Reply-To, RFC 822 text); it writes nothing.
+ * Code in `ops/` (WebAssembly component), in the caller's identity:
+ * - `import {mailbox | room, base64, filename?, receivedAt?, folder?, flags?}` stores an RFC 822
+ *   original as a mail with header data, texts, attachments and nested mails in one order; a mail
+ *   already in the same room is refused (`mail.duplicate`), one in another room is linked as
+ *   `duplicateOf`;
+ * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent}` creates the
+ *   room (as carrier `system`) and the mailbox in it;
+ * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, RFC 822 text); it
+ *   writes nothing.
  */
-export const operations: OperationDef[] = [ { name: "import" }, { name: "reply" } ];
+export const operations: OperationDef[] = [
+  { name: "import" },
+  { name: "createMailbox", impersonates: ["system"] },
+  { name: "reply" },
+];

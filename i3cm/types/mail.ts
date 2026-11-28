@@ -1,26 +1,62 @@
-import { ns, hasContent, texts, partOf, indexed, Ref, DateTime, Formatted } from "@i3cm/lib";
+import { ns, hasContent, partOf, indexed, Ref, DateTime } from "@i3cm/lib";
+import { Carrier } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
 /**
- * An e-mail. The content is the original message as received (`message/rfc822`, an `.eml` file).
- * Sender, recipients, subject and time of receipt are taken from its header; the body is kept as
- * two texts, `markdown` (searchable) and `html`. Mails enter through the API, the tools or by
- * copying an `.eml` file into a folder of the file system; the module does not fetch mail.
+ * A mailbox (one IMAP account). It lives in a room of its own; the mails of the mailbox live in the
+ * same room and point to it through `mailbox`. `readers` are the accounts and groups allowed to read
+ * its mails. `credentialRef` names the importer's credentials; it never holds a secret.
  */
-@ns("mail") @hasContent("message/rfc822") @texts("markdown:text/markdown", "html:text/html")
-export class Mail {
-  @indexed receivedAt!: DateTime;
-  @indexed sender!: Formatted<"email">;
-  @indexed subject!: string;
-  recipients?: Formatted<"email">[];
-  @indexed messageId?: string;
+@ns("mail")
+export class Mailbox {
+  @indexed name!: string;
+  @indexed server!: string;
+  @indexed account!: string;
+  credentialRef?: string;
+  description?: string;
+  readers?: Ref<Carrier, "readableMailboxes">[];
 }
 
 /**
- * An attachment of a mail. It is a document of `dms`: it has content (with its file name), full text and can
- * be attached to further objects. It is part of its mail and is deleted with it.
+ * An e-mail, a document of `dms`. The content is the original message (`message/rfc822`, an `.eml`
+ * file). Header data are kept raw (encoded words decoded, values on one line): `title` is the
+ * subject (or "(no subject)"), `sender` the display name of the sender (or the address), `from` the
+ * address; `documentDate` is the day it was sent. The texts come from `dms:Document`: `txt` and
+ * `html` are the bodies verbatim, `md` the best Markdown (from HTML, else the plain text; images link
+ * to the files of the attachments), `mdplain` the searchable text cut from `md`. `contentHash` is
+ * the duplicate key (`mailv2:<hex>`); a mail already stored in another mailbox is `duplicateOf` it.
+ * A mail nested in another (`message/rfc822` part) is a mail of its own and part of its `carrier`.
+ */
+@ns("mail") @hasContent("message/rfc822")
+export class Mail extends Document {
+  @indexed subject?: string;
+  @indexed from?: string;
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
+  replyTo?: string[];
+  recipients?: string[];
+  @indexed sentAt?: DateTime;
+  dateAsWritten?: string;
+  @indexed receivedAt!: DateTime;
+  @indexed messageId?: string;
+  inReplyTo?: string;
+  references?: string[];
+  contentType?: string;
+  @indexed folder?: string;
+  flags?: string[];
+  mailbox?: Ref<Mailbox, "mails">;
+  @partOf carrier?: Ref<Mail, "embedded">;
+}
+
+/**
+ * An attachment of a mail, a document of `dms`: content with its file name, texts, and links to
+ * further objects through `concerns`. Inline parts (images in the HTML body) are attachments too,
+ * with their `contentId`. It is part of its mail and is deleted with it.
  */
 @ns("mail")
 export class MailAttachment extends Document {
   @partOf mail!: Ref<Mail, "attachments">;
+  @indexed contentId?: string;
+  inline!: boolean;
 }

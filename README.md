@@ -2,43 +2,71 @@
 
 Mail module for [i3cm](https://github.com/i3cm-org/i3cm-base), namespace `mail:`.
 
-It stores e-mails as objects: the original message as `.eml`, sender, recipients,
-subject, time of receipt and the body as Markdown and HTML. Every attachment is a
-document of the `dms` module, so it is searchable and can be attached to other
-objects. Views file mails by day, by recipient and with their attachments.
+It stores e-mails as documents of the `dms` module: the original message as `.eml`, the header
+data as attributes, and four texts (`txt` and `html` verbatim, `md` as the best Markdown, `mdplain`
+as the searchable text). Every attachment, inline images included, is a document of its own, so it
+is searchable and can be attached to other objects. A mail forwarded as an attachment becomes a mail
+of its own. Each mailbox has a room of its own; views file mails by day, recipient, folder and with
+their attachments.
 
-Mails enter through the API, the tools or the FUSE file system. The operation
-`mail:import` takes an original message and stores it with its header data, texts and
-attachments in one order. The module does not fetch or send mail itself.
+Mails enter through the operation `mail:import`, called by an importer, the tools or the API. The
+module does not fetch or send mail itself.
 
 ## Operations
 
-Both run in the caller's identity (`POST /v1/modules/mail/ops/<op>`):
+All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`):
 
 | Operation | Parameters | Result |
 |---|---|---|
-| `import` | `room` (id), `base64` (RFC 822 original, at most 25 MiB decoded), `filename`?, `receivedAt`? (RFC 3339) | `{"mail": id, "attachments": [id, …], "duplicate": false}`; a mail whose Message-ID is already stored is not stored again (`"duplicate": true`) |
-| `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "markdown", "eml"}`: a reply draft (RFC 822, base64); nothing is written or sent |
+| `import` | `mailbox` (id) or `room` (id), `base64` (RFC 822 original, at most 16 MiB), `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
+| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids), `parent` (room id) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it |
+| `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 
-Header data: `receivedAt` from the topmost `Received` field, else `Date`; `sender` from
-`From`, else `Sender`; `recipients` from `To`, `Cc` and `Bcc`. The text `markdown` is the
-plain-text body (made from the HTML body if there is none), `html` the HTML body.
-Every attachment becomes a `mail:MailAttachment` with its file name, media type and
-`documentDate` set to the day of receipt. Errors: `mail.bad_params`, `mail.bad_base64`,
-`mail.too_large`, `mail.unparsable`, `mail.no_date`, `mail.no_sender`, `mail.not_a_mail`.
+**Header data** are kept raw, on one line each: `title` (the subject, or "(no subject)"), `subject`,
+`sender` (display name, else address), `from`, `to`, `cc`, `bcc`, `replyTo`, `recipients`,
+`sentAt`, `dateAsWritten` (when `Date` cannot be read), `receivedAt` (from the importer, else the
+topmost `Received`, else `Date`), `messageId`, `inReplyTo`, `references`, `contentType`, `folder`,
+`flags`. `documentDate` is the day the mail was sent.
+
+**Texts:** `md` is made from the HTML body (scripts, styles, frames and forms dropped; links and
+images only with `http`, `https`, `mailto` or a resolved `cid:`), else it is the plain text. Images
+of the mail link to `attachments/<file>/<file>`, the file of the attachment in the views. HTML larger
+than 2 MiB or nested deeper than 256 elements is not converted.
+
+**Duplicates:** `contentHash` is `mailv2:` and a SHA-256 over the parsed, normalised content
+(Message-ID, subject, sender, `To`, date, bodies, and name, type, size and hash of every other
+part), so the same mail delivered on different routes gets the same key. A mail already stored in the
+same room is refused with `mail.duplicate` (`params.existing` names it); one stored in another room
+is imported and linked as `duplicateOf` to the original. Callers recognise errors by `error_id`.
+Import one mailbox with one importer at a time: two imports of the same mail running at the same
+moment are not detected.
+
+**Limits:** at most 100 objects (attachments, inline parts and nested mails) and 20 nested mails per
+import, nesting depth 3 (deeper mails stay `.eml` attachments). File names are reduced to their last
+path part, cleaned and at most 200 bytes.
+
+**Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
+`mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
+`mail.not_a_mail`; each with `params.hint`. **Warnings:** `mail.cid_unresolved`,
+`mail.html_not_rendered`, `mail.depth_exceeded`, `mail.address_dropped`.
+
+**Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk`, `mailboxAdmin`,
+`mailboxReader` (reads the mails of mailboxes that name the account or a group of it in `readers`);
+the carrier `system` (profile `keeper`) creates mailbox rooms.
 
 ## Layout
 
 ```
 i3cm/
-  module.ts            module "mail", requires base and dms; profiles reader and clerk
+  module.ts            module "mail", requires base and dms; profiles, carrier, operations
   index.ts             re-exports the types (import from "@i3cm/mail")
-  types/mail.ts        Mail, MailAttachment (a dms Document that is part of its mail)
-  aspects/mail.ts      views: mailbox (by day), recipients, withAttachments
+  types/mail.ts        Mailbox, Mail and MailAttachment (both dms Documents)
+  aspects/mail.ts      views: mailbox (by day), recipients, withAttachments, folders
   i18n/{de,en}.ftl     display texts
   ui/mail.html         templates for the UI frame
 ops/
-  logic/               reading messages and building orders (plain Rust, tested on the host)
+  logic/               reading messages and building orders (plain Rust, tested on the host);
+                       uses the crate i3cm-mdplain (pinned git revision) to cut mdplain from md
   component/           WebAssembly component (world i3cm:module@0.6.1)
   wit/module.wit       the kernel's WIT world
 ```

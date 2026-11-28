@@ -25,6 +25,11 @@ impl mail_logic::Host for Kernel<'_> {
     fn order(&self, ops: &Value) -> Result<Value, String> {
         parse(self.0.order(&ops.to_string())?)
     }
+
+    fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
+        let system = self.0.impersonate("system")?;
+        parse(system.order(&ops.to_string())?)
+    }
 }
 
 impl Guest for Mail {
@@ -33,6 +38,7 @@ impl Guest for Mail {
         let host = Kernel(conn);
         match op.as_str() {
             "import" => mail_logic::import(&host, &params).map(|v| v.to_string()),
+            "createMailbox" => mail_logic::create_mailbox(&host, &params).map(|v| v.to_string()),
             "reply" => mail_logic::reply(&host, &params).map(|v| v.to_string()),
             other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other }))),
         }
