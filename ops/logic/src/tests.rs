@@ -965,3 +965,24 @@ fn media_types_are_lower_case_without_parameters() {
     let types: Vec<&str> = ops.iter().filter(|o| o["op"] == "content" && o["id"] != "m").map(|o| o["mediaType"].as_str().unwrap()).collect();
     assert_eq!(types, vec!["application/pdf", "image/png"]);
 }
+
+#[test]
+fn a_cut_nested_mail_becomes_an_attachment() {
+    // the importer cuts a base64-encoded message/rfc822 part as a whole: in stripped its body is empty
+    let head = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nMessage-ID: <c@x>\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nsee forwarded\r\n--M\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"fwd.eml\"\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+    let nested = B64.encode(NESTED.as_bytes());
+    let full = format!("{head}{nested}\r\n--M--\r\n");
+    let stripped = format!("{head}\r\n--M--\r\n");
+    let sha = crate::hash::sha256_hex(NESTED.as_bytes());
+    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes())]);
+    let part = json!([{ "part": "2", "upload": "big", "size": NESTED.len(), "sha256": sha }]);
+    let out = import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap();
+    let ops = host.ops();
+    assert_eq!(out["attachments"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(ops.iter().find(|o| o["op"] == "content" && o["id"] == "m_a1").unwrap()["upload"], "big");
+    assert_eq!(create(&ops, "m_a1")["types"][ATTACHMENT]["title"], "fwd.eml");
+    // and the full message read directly makes it a nested mail, with the same key
+    let p = parse(full.as_bytes(), None).unwrap();
+    assert_eq!(p.mail.embedded.len(), 1);
+    assert_eq!(create(&ops, "m")["types"][MAIL]["contentHash"].as_str().unwrap(), p.mail.key.unwrap());
+}
