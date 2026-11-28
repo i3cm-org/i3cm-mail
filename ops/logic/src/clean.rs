@@ -92,19 +92,24 @@ pub fn split_ext(name: &str) -> (&str, Option<&str>) {
 }
 
 /// Makes the names of one mail unique: the second `a.pdf` becomes `a_2.pdf`, the third `a_3.pdf`,
-/// in order. Comparison ignores case, as file systems often do.
+/// in order, cut so that the name stays within `MAX_FILENAME`. Comparison ignores case (Unicode),
+/// as file systems often do.
 pub fn unique(names: &[String]) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
     let mut out = Vec::with_capacity(names.len());
     for name in names {
         let mut candidate = name.clone();
         let mut n = 1;
-        while seen.iter().any(|s| s.eq_ignore_ascii_case(&candidate)) {
+        while seen.contains(&candidate.to_lowercase()) {
             n += 1;
             let (stem, ext) = split_ext(name);
+            let suffix = format!("_{n}");
+            let ext_len = ext.map_or(0, |e| e.len() + 1);
+            // keep the result within MAX_FILENAME
+            let stem = cut_bytes(stem, MAX_FILENAME.saturating_sub(ext_len + suffix.len()));
             candidate = match ext {
-                Some(e) => format!("{stem}_{n}.{e}"),
-                None => format!("{stem}_{n}"),
+                Some(e) => format!("{stem}{suffix}.{e}"),
+                None => format!("{stem}{suffix}"),
             };
         }
         seen.push(candidate.to_lowercase());

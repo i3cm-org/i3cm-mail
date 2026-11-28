@@ -19,6 +19,9 @@ pub const MAX_LEVEL: usize = 3;
 /// Nesting depth the parser follows (multiparts and nested messages count); deeper nested mails
 /// than `MAX_LEVEL` are cut by `read`, this only bounds the parser.
 const PARSER_DEPTH: usize = 4 * (MAX_LEVEL + 2);
+/// Parts the parser splits; a message reaching this many is refused (bodies and containers count
+/// too, so it is well above `MAX_OBJECTS`).
+const PARSER_PARTS: usize = MAX_OBJECTS * 4;
 
 /// Subject used as title when the message has none.
 pub const NO_SUBJECT: &str = "(no subject)";
@@ -342,7 +345,9 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
         None
     };
 
-    Ok(Mail { header, received_at, txt, html: html_body, md, mdplain, attachments, embedded, key, raw: m.raw().to_vec() })
+    // the imported mail keeps the original as given; `parse` sets it without a second copy here
+    let raw = if level == 0 { Vec::new() } else { m.raw().to_vec() };
+    Ok(Mail { header, received_at, txt, html: html_body, md, mdplain, attachments, embedded, key, raw })
 }
 
 /// Normalised Content-IDs referenced as `cid:` in an HTML body (`src` or `href`).
@@ -352,7 +357,7 @@ fn referenced_cids(html: &str) -> Vec<String> {
     let mut from = 0;
     while let Some(i) = lower.get(from..).and_then(|r| r.find("cid:")) {
         let start = from + i;
-        let end = lower.get(start..).and_then(|r| r.find(['"', '\'', ' ', '>', ')'])).map_or(lower.len(), |j| start + j);
+        let end = lower.get(start..).and_then(|r| r.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '>' | ')'))).map_or(lower.len(), |j| start + j);
         if let Some(raw) = html.get(start..end) {
             out.push(clean::content_id(raw));
         }
@@ -365,9 +370,13 @@ fn referenced_cids(html: &str) -> Vec<String> {
 pub fn parse(raw: &[u8], received_at: Option<DateTime<Utc>>) -> Result<Parsed, String> {
     let message = MessageParser::default()
         .max_depth(PARSER_DEPTH)
-        .max_parts(MAX_OBJECTS * 4)
+        .max_parts(PARSER_PARTS)
         .parse(raw)
         .ok_or_else(|| error("mail.unparsable", "the original is not an RFC 822 message", json!({ "hint": "check that the upload is a complete message (.eml)" })))?;
+    // the parser stops splitting at its part limit and keeps the rest unsplit: refuse instead
+    if message.parts().len() >= PARSER_PARTS {
+        return Err(too_many("parts", MAX_OBJECTS));
+    }
     let root = message.root();
     let received_at = received_at
         .or_else(|| root.received().and_then(|r| r.date()).and_then(from_parser))

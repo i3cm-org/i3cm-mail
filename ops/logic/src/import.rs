@@ -100,28 +100,37 @@ pub fn duplicates(host: &dyn Host, key: &str, room: &str) -> Result<Duplicates, 
 }
 
 /// The original of a star: the oldest readable hit without `duplicateOf`; else the readable target
-/// of a hit's `duplicateOf`; else the oldest readable hit.
+/// (itself without `duplicateOf`) of a hit's `duplicateOf`, oldest hit first; else the oldest
+/// readable hit. Hits are ordered by `created_at` (as time, then id) from the query, so `get` runs
+/// only until the original is found.
 fn original(host: &dyn Host, hits: &[Value]) -> Result<Option<String>, String> {
-    let mut views: Vec<(String, String, Option<String>)> = Vec::new(); // (created, id, duplicateOf)
-    for h in hits {
-        let Some(id) = id_of(h) else { continue };
-        match host.get(&id) {
-            Ok(view) => views.push((created_at(&view), id, duplicate_of(&view))),
-            Err(_) => continue,
+    let mut ordered: Vec<(DateTime<Utc>, String)> = hits
+        .iter()
+        .filter_map(|h| {
+            let id = id_of(h)?;
+            let t = DateTime::parse_from_rfc3339(&created_at(h)).map(|t| t.with_timezone(&Utc)).unwrap_or(DateTime::<Utc>::MAX_UTC);
+            Some((t, id))
+        })
+        .collect();
+    ordered.sort();
+    let mut readable: Vec<(String, Option<String>)> = Vec::new(); // (id, duplicateOf), oldest first
+    for (_, id) in &ordered {
+        let Ok(view) = host.get(id) else { continue };
+        let dup = duplicate_of(&view);
+        if dup.is_none() {
+            return Ok(Some(id.clone()));
         }
+        readable.push((id.clone(), dup));
     }
-    views.sort();
-    if let Some((_, id, _)) = views.iter().find(|(_, _, d)| d.is_none()) {
-        return Ok(Some(id.clone()));
-    }
-    for (_, _, target) in &views {
+    for (_, target) in &readable {
         if let Some(t) = target
-            && host.get(t).is_ok()
+            && let Ok(view) = host.get(t)
+            && duplicate_of(&view).is_none()
         {
             return Ok(Some(t.clone()));
         }
     }
-    Ok(views.first().map(|(_, id, _)| id.clone()))
+    Ok(readable.first().map(|(id, _)| id.clone()))
 }
 
 fn put(map: &mut Map<String, Value>, key: &str, value: Option<Value>) {
@@ -234,7 +243,8 @@ pub fn import_ops(p: &Parsed, room: &str, mailbox: Option<&str>, folder: Option<
 /// `import {mailbox | room, base64, filename?, receivedAt?, folder?, flags?}`.
 pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (room, mailbox) = match (str_param(params, "mailbox"), str_param(params, "room")) {
-        (Some(mb), _) => {
+        (Some(_), Some(_)) => return Err(bad("room", "give either mailbox or room, not both", "the mail goes to the room of the mailbox; leave out room")),
+        (Some(mb), None) => {
             let view = host.get(mb).map_err(|_| error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "id": mb, "hint": "give the id of a mailbox you can read" })))?;
             if part(&view, MAILBOX).is_none() {
                 return Err(error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "id": mb, "hint": "give the id of a mail:Mailbox" })));

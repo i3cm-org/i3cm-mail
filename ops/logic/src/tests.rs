@@ -90,7 +90,7 @@ impl Host for Fake {
                 let mut hits: Vec<&Doc> = self.docs.iter().filter(|d| d.key == key && !self.hidden.contains(&d.id)).collect();
                 hits.sort_by(|a, b| a.id.cmp(&b.id));
                 let hits: Vec<&Doc> = hits.into_iter().filter(|d| after.is_none_or(|a| d.id.as_str() > a)).collect();
-                let page: Vec<Value> = hits.iter().take(limit).map(|d| json!({ "id": d.id, "room": d.room })).collect();
+                let page: Vec<Value> = hits.iter().take(limit).map(|d| json!({ "id": d.id, "room": d.room, "created_at": d.created })).collect();
                 let next = if hits.len() > limit { Some(hits[limit - 1].id.clone()) } else { None };
                 Ok(json!({ "items": page, "next": next }))
             }
@@ -219,6 +219,12 @@ fn errors() {
     let e: Value = serde_json::from_str(&import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap_err()).unwrap();
     assert!(e["params"]["hint"].is_string());
     assert!(host.orders.borrow().is_empty());
+}
+
+#[test]
+fn mailbox_and_room_together_are_refused() {
+    let host = Fake::new();
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "room": "r9", "base64": b64(PLAIN) })).unwrap_err()), "mail.bad_params");
 }
 
 #[test]
@@ -392,6 +398,17 @@ fn star_falls_back_when_the_original_is_unreadable() {
     host.hidden.push("d1".into());
     let out = import_eml(&host, PLAIN).unwrap();
     assert_eq!(out["duplicateOf"], "d2", "oldest readable hit");
+}
+
+#[test]
+fn original_is_the_oldest_by_time_not_by_text() {
+    let mut host = Fake::new();
+    let key = key_of(PLAIN);
+    // as text "…00Z" sorts after "…00.500Z", as time it is older
+    host.docs.push(doc("d2", "r2", &key, "2026-11-01T10:00:00.500Z", None));
+    host.docs.push(doc("d1", "r3", &key, "2026-11-01T10:00:00Z", None));
+    let out = import_eml(&host, PLAIN).unwrap();
+    assert_eq!(out["duplicateOf"], "d1");
 }
 
 #[test]
@@ -579,9 +596,46 @@ fn large_or_deep_html_is_not_converted() {
 }
 
 #[test]
+fn depth_check_cannot_be_bypassed() {
+    use crate::html::{MAX_DEPTH, depth};
+    // <div/> opens an element in HTML
+    assert!(depth(&"<div/>".repeat(300)) > MAX_DEPTH);
+    // quoted attribute values hide nothing
+    assert!(depth(&"<div title=\"</div></div>\">".repeat(300)) > MAX_DEPTH);
+    assert!(depth(&"<div title='</div>'>".repeat(300)) > MAX_DEPTH);
+    // stray end tags of elements that are not open are ignored
+    assert!(depth(&"<div></span>".repeat(300)) > MAX_DEPTH);
+    // a quote in an attribute name does not start a quoted value
+    assert!(depth(&"<div a\"b>".repeat(300)) > MAX_DEPTH);
+    // raw text of script and style is skipped
+    assert_eq!(depth("<script><div><div><div></script><div></div>"), 1);
+    // the bypasses fall back to the plain text, without converting
+    let host = Fake::new();
+    import_eml(&host, &alt(&"<div/>".repeat(2000), "")).unwrap();
+    assert_eq!(text_of(&host.ops(), "m", TEXT_MD).unwrap().trim(), "plain text");
+}
+
+#[test]
+fn link_text_cannot_inject_a_link() {
+    let html = "<p><a href=\"https://example.org\">click](javascript:alert(1))[x</a> and <a href=\"https://example.org/b\">b\\</a>) <a href=\"https://e.org\"><img src=\"cid:p1\" alt=\"logo\"> home</a></p>";
+    let part = "--R\r\nContent-Type: image/png\r\nContent-ID: <p1>\r\nContent-Disposition: inline; filename=\"logo.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n";
+    let host = Fake::new();
+    import_eml(&host, &alt(html, part)).unwrap();
+    let md = text_of(&host.ops(), "m", TEXT_MD).unwrap();
+    assert!(!md.contains("](javascript"), "{md}");
+    assert!(!md.contains("\u{E000}") && !md.contains("\u{E001}"), "{md:?}");
+    // every link target is one of ours
+    for part in md.split("](").skip(1) {
+        assert!(part.starts_with("<https://") || part.starts_with("<attachments/"), "{part} in {md}");
+    }
+    // a linked image keeps its image
+    assert!(md.contains("![logo](<attachments/logo.png/logo.png>)"), "{md}");
+}
+
+#[test]
 fn depth_estimate_ignores_void_and_optional_end_tags() {
     assert_eq!(crate::html::depth("<div><p>a<p>b<br><img src=x><li>c</div>"), 1);
-    assert_eq!(crate::html::depth("<div><div><span/></div></div><!-- <div><div><div> -->"), 2);
+    assert_eq!(crate::html::depth("<div><div><span/></div></div><!-- <div><div><div> -->"), 3, "<span/> opens a span in HTML");
 }
 
 #[test]
@@ -592,6 +646,11 @@ fn too_many_parts_and_nested_mails() {
     assert_eq!(err_id(&import_eml(&host, &with_files(&refs)).unwrap_err()), "mail.too_many_parts");
     let refs_ok: Vec<&str> = refs[..MAX_OBJECTS].to_vec();
     import_eml(&host, &with_files(&refs_ok)).unwrap();
+    // beyond the parser's part limit: refused, not cut silently
+    let names: Vec<String> = (0..500).map(|i| format!("g{i}.pdf")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let host = Fake::new();
+    assert_eq!(err_id(&import_eml(&host, &with_files(&refs)).unwrap_err()), "mail.too_many_parts");
 
     let mut parts = String::new();
     for _ in 0..=MAX_EMBEDDED {
@@ -652,18 +711,31 @@ fn reply_subject_with_multibyte_text() {
 #[test]
 fn create_mailbox_makes_room_and_mailbox_in_one_call() {
     let host = Fake::new();
-    let out = create_mailbox(&host, &json!({ "name": "Accounting inbox", "server": "imap.example.org:993", "account": "acc", "credentialRef": "secret-1", "readers": ["g1", "u2"], "parent": "room-mail" })).unwrap();
+    let out = create_mailbox(&host, &json!({ "name": "Accounting inbox", "server": "imap.example.org:993", "account": "acc", "credentialRef": "secret-1", "readers": ["g1", "u2", "g1"], "parent": "room-mail" })).unwrap();
     assert_eq!(out, json!({ "mailbox": "id-mb", "room": "id-r" }));
+    // first the mailbox in the caller's identity, in the parent room, with its readers
+    let ops = host.ops();
+    let mb = create(&ops, "mb");
+    assert_eq!(mb["room"], "room-mail");
+    assert_eq!(mb["types"][MAILBOX]["credentialRef"], "secret-1");
+    assert_eq!(ops.iter().filter(|o| o["reference"] == LINK_READERS).count(), 2, "readers without duplicates");
+    // then, as carrier, room, parent and the move, in one order
     let sys = host.system_orders.borrow();
+    assert_eq!(sys.len(), 1);
     let room_ops = sys[0].as_array().unwrap();
     assert_eq!(room_ops[0]["types"][ROOM]["name"], "Accounting inbox");
     assert_eq!(room_ops[1]["reference"], LINK_PARENT);
     assert_eq!(room_ops[1]["to"], "room-mail");
-    let ops = host.ops();
-    let mb = create(&ops, "mb");
-    assert_eq!(mb["room"], "id-r");
-    assert_eq!(mb["types"][MAILBOX]["credentialRef"], "secret-1");
-    assert_eq!(ops.iter().filter(|o| o["reference"] == LINK_READERS).count(), 2);
+    assert_eq!(room_ops[2], json!({ "op": "move", "id": "id-mb", "room": "r" }));
+}
+
+#[test]
+fn create_mailbox_limits_readers() {
+    let host = Fake::new();
+    let many: Vec<String> = (0..=crate::mailbox::MAX_READERS).map(|i| format!("u{i}")).collect();
+    let e = create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a", "parent": "p", "readers": many })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    assert!(host.orders.borrow().is_empty());
 }
 
 #[test]
@@ -694,4 +766,30 @@ fn cleaning_helpers() {
     let long = format!("{}.pdf", "ü".repeat(200));
     let f = clean::filename(&long).unwrap();
     assert!(f.len() <= clean::MAX_FILENAME && f.ends_with(".pdf"), "{f}");
+    // the counter keeps the name within the limit, and case is compared beyond ASCII
+    let u = clean::unique(&[f.clone(), f.clone(), "Ä.pdf".into(), "ä.pdf".into()]);
+    assert!(u[1].len() <= clean::MAX_FILENAME && u[1].ends_with("_2.pdf"), "{}", u[1]);
+    assert_eq!(u[3], "ä_2.pdf");
+}
+
+#[test]
+fn reply_draft_headers_are_safe_and_folded() {
+    let subject = "Ü".repeat(100);
+    let eml = crate::reply::reply_eml(
+        &["ok@example.org".into(), "@x".into(), "a@b@c".into(), "ü@example.org".into(), "x@y\r\nBcc: e@x".into()],
+        &subject,
+        Some("id@x\r\nBcc: e@x"),
+        &["r1@x".into(), "bad id".into()],
+        "line\rbare\nnext",
+    );
+    let (header, body) = eml.split_once("\r\n\r\n").unwrap();
+    assert!(header.starts_with("To: ok@example.org\r\n"), "{header}");
+    assert!(!header.contains("Bcc") && !header.contains("In-Reply-To"), "{header}");
+    assert!(header.contains("References: <r1@x>\r\n"), "{header}");
+    for line in header.split("\r\n") {
+        for word in line.split(' ') {
+            assert!(word.len() <= 75, "encoded word too long: {word}");
+        }
+    }
+    assert_eq!(body, "line\r\nbare\r\nnext");
 }

@@ -25,10 +25,11 @@ export const profiles: ProfileDef[] = [
   { name: "mailboxAdmin", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
-  /** Only for the carrier `system`: creates the room of a new mailbox. */
+  /** Only for the carrier `system`: creates the room of a new mailbox and moves the mailbox into it. */
   { name: "keeper", rights: [
     { sign: "+", art: ["create"], types: ["base:Room"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["base:Room", "mail:Mailbox"], room: "mail" } ] },
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
+    { sign: "+", art: ["read", "place"], types: ["mail:Mailbox"], room: "mail" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];

@@ -1,10 +1,14 @@
-//! `createMailbox`: a room for one mailbox and the mailbox in it, in one order. The room is created
-//! by the module's carrier `system` (callers usually may not create rooms); the mailbox in the
-//! caller's identity, so only callers with `create` on `mail:Mailbox` succeed.
+//! `createMailbox`: a room for one mailbox and the mailbox in it, in one order. The mailbox is
+//! created in the caller's identity, so only callers with `create` on `mail:Mailbox` succeed; the
+//! room by the module's carrier `system` (callers usually may not create rooms), which then moves
+//! the mailbox into it.
 
 use serde_json::{Map, Value, json};
 
 use crate::{Host, LINK_PARENT, LINK_READERS, MAILBOX, ROOM, clean, error};
+
+/// Most readers named when a mailbox is created.
+pub const MAX_READERS: usize = 200;
 
 fn str_param(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())
@@ -29,7 +33,15 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let server = required(params, "server", "give the IMAP server, for example imap.example.org:993")?;
     let account = required(params, "account", "give the account name at the server")?;
     let parent = required(params, "parent", "give the id of the room the mailbox room goes under (the module room until the kernel resolves it by name)")?;
-    let readers: Vec<String> = params.get("readers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+    let mut readers: Vec<String> = Vec::new();
+    for r in params.get("readers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|r| !r.is_empty()) {
+        if !readers.iter().any(|x| x == r) {
+            readers.push(r.to_string());
+        }
+    }
+    if readers.len() > MAX_READERS {
+        return Err(error("mail.bad_params", "too many readers", json!({ "param": "readers", "limit": MAX_READERS, "hint": "name a group instead of many accounts" })));
+    }
 
     if let Some(existing) = first_id(&host.query(MAILBOX, &json!({ "server": server, "account": account }))?) {
         return Err(error(
@@ -39,12 +51,10 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
         ));
     }
 
-    let room_ops = json!([
-        { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
-        { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
-    ]);
-    let room = host.order_as_system(&room_ops)?.get("r").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room", json!({})))?;
-
+    // In the caller's identity first: the mailbox in the parent room (needs `create` on
+    // `mail:Mailbox`) with its readers. Then as carrier `system`, in one order: the room, its parent,
+    // and the move of the mailbox into it. (A room created in one order call is not yet known to a
+    // later order call of the same operation, so the room is not created first.)
     let mut attrs = Map::new();
     attrs.insert("name".into(), json!(name));
     attrs.insert("server".into(), json!(server));
@@ -55,10 +65,17 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     if let Some(d) = params.get("description").and_then(Value::as_str).map(clean::text).filter(|s| !s.trim().is_empty()) {
         attrs.insert("description".into(), json!(d));
     }
-    let mut ops = vec![json!({ "op": "create", "ref": "mb", "room": room, "types": { MAILBOX: attrs } })];
+    let mut ops = vec![json!({ "op": "create", "ref": "mb", "room": parent, "types": { MAILBOX: attrs } })];
     for r in &readers {
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": r }));
     }
     let mailbox = host.order(&Value::Array(ops))?.get("mb").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the mailbox", json!({})))?;
+
+    let room_ops = json!([
+        { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
+        { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
+        { "op": "move", "id": mailbox, "room": "r" },
+    ]);
+    let room = host.order_as_system(&room_ops)?.get("r").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room", json!({})))?;
     Ok(json!({ "mailbox": mailbox, "room": room }))
 }

@@ -19,7 +19,7 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`):
 | Operation | Parameters | Result |
 |---|---|---|
 | `import` | `mailbox` (id) or `room` (id), `base64` (RFC 822 original, at most 16 MiB), `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
-| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids), `parent` (room id) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it |
+| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent` (room id) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 
 **Header data** are kept raw, on one line each: `title` (the subject, or "(no subject)"), `subject`,

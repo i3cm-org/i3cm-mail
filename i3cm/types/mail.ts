@@ -14,7 +14,7 @@ export class Mailbox {
   @indexed account!: string;
   credentialRef?: string;
   description?: string;
-  readers?: Ref<Carrier, "readableMailboxes">[];
+  readers!: Ref<Carrier, "readableMailboxes">[];
 }
 
 /**

@@ -16,34 +16,62 @@ pub fn reply_subject(subject: &str) -> String {
     if s.as_bytes().get(..3).is_some_and(|p| p.eq_ignore_ascii_case(b"re:")) { s } else { format!("Re: {s}").trim_end().to_string() }
 }
 
-/// Whether an address can go into a header unchanged: one line, printable ASCII or UTF-8 letters,
-/// no characters that end or split an address.
+/// Whether an address can go into a header unchanged: printable ASCII, exactly one `@` with a
+/// non-empty local part and domain, no characters that end or split an address.
 fn address_ok(a: &str) -> bool {
-    !a.is_empty() && a.contains('@') && !a.chars().any(|c| c.is_control() || c.is_whitespace() || "<>,;:\"()[]\\".contains(c))
+    let mut halves = a.split('@');
+    let (Some(local), Some(domain), None) = (halves.next(), halves.next(), halves.next()) else { return false };
+    !local.is_empty()
+        && !domain.is_empty()
+        && a.chars().all(|c| c.is_ascii_graphic() && !"<>,;:\"()[]\\".contains(c))
 }
 
 fn id_ok(id: &str) -> bool {
-    !id.is_empty() && !id.chars().any(|c| c.is_control() || c.is_whitespace() || c == '<' || c == '>')
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_graphic() && c != '<' && c != '>')
 }
 
-/// A reply draft as RFC 822 text (a non-ASCII subject encoded per RFC 2047).
+/// A header value as RFC 2047 encoded words of at most 75 characters each, folded onto
+/// continuation lines; ASCII values stay as they are.
+fn encoded_words(value: &str) -> String {
+    if value.is_ascii() {
+        return value.to_string();
+    }
+    // "=?UTF-8?B?" + "?=" is 12 characters; 63 characters of base64 carry 45 bytes, cut at characters
+    let mut words = Vec::new();
+    let mut chunk = String::new();
+    for c in value.chars() {
+        if chunk.len() + c.len_utf8() > 45 {
+            words.push(format!("=?UTF-8?B?{}?=", B64.encode(chunk.as_bytes())));
+            chunk.clear();
+        }
+        chunk.push(c);
+    }
+    if !chunk.is_empty() {
+        words.push(format!("=?UTF-8?B?{}?=", B64.encode(chunk.as_bytes())));
+    }
+    words.join("\r\n ")
+}
+
+/// A reply draft as RFC 822 text. Every value is checked again here (the function is public):
+/// addresses and ids that do not fit a header are left out, the subject is one line, a non-ASCII
+/// subject is encoded per RFC 2047.
 pub fn reply_eml(to: &[String], subject: &str, in_reply_to: Option<&str>, references: &[String], body: &str) -> String {
-    let subject = clean::line(subject);
-    let subj = if subject.is_ascii() { subject } else { format!("=?UTF-8?B?{}?=", B64.encode(subject.as_bytes())) };
+    let to: Vec<&String> = to.iter().filter(|a| address_ok(a)).collect();
+    let subj = encoded_words(&clean::line(subject));
     let mut s = String::new();
     if !to.is_empty() {
-        s.push_str(&format!("To: {}\r\n", to.join(", ")));
+        s.push_str(&format!("To: {}\r\n", to.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")));
     }
     s.push_str(&format!("Subject: {subj}\r\n"));
-    if let Some(id) = in_reply_to {
+    if let Some(id) = in_reply_to.filter(|i| id_ok(i)) {
         s.push_str(&format!("In-Reply-To: <{id}>\r\n"));
     }
-    if !references.is_empty() {
-        let refs: Vec<String> = references.iter().map(|r| format!("<{r}>")).collect();
+    let refs: Vec<String> = references.iter().filter(|r| id_ok(r)).map(|r| format!("<{r}>")).collect();
+    if !refs.is_empty() {
         s.push_str(&format!("References: {}\r\n", refs.join(" ")));
     }
     s.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
-    s.push_str(&body.replace("\r\n", "\n").replace('\n', "\r\n"));
+    s.push_str(&clean::text(body).replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n"));
     s
 }
 
