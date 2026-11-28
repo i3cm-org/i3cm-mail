@@ -19,7 +19,7 @@ pub const PREFIX: &str = "mailv2:";
 pub struct PartKey<'a> {
     pub name: &'a str,
     pub media_type: &'a str,
-    pub size: usize,
+    pub size: u64,
     pub sha256_hex: String,
 }
 
@@ -33,6 +33,11 @@ pub struct KeyInput<'a> {
     pub text: Option<&'a str>,
     pub html: Option<&'a str>,
     pub parts: Vec<PartKey<'a>>,
+}
+
+/// Length of bytes as u64 (the same on 32- and 64-bit targets).
+pub fn len(data: &[u8]) -> u64 {
+    u64::try_from(data.len()).unwrap_or(u64::MAX)
 }
 
 /// Lower-case hex of SHA-256.

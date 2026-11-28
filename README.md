@@ -47,7 +47,11 @@ becomes the mail's content as it is; attachments are stored through new handles 
 A mail larger than 16 MiB comes as three uploads: `upload` (the complete original, not read),
 `stripped` (a copy with the bodies of the large parts left empty, which is parsed) and `parts`
 (`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by their MIME path as in
-IMAP `BODYSTRUCTURE`); size and hash of these parts enter the duplicate key.
+IMAP `BODYSTRUCTURE`); size and hash of these parts enter the duplicate key and are checked against
+the stored content. A large part inside a forwarded mail is not named alone: the whole
+`message/rfc822` part that contains it is cut and named (it is then stored as an `.eml` attachment,
+not as a mail of its own). The stripped copy is only read, not used up: delete it after the import
+(`DELETE /v1/uploads/{id}`), as it counts against the open uploads of the account.
 
 **Limits:** at most 100 objects (attachments, inline parts and nested mails) and 20 nested mails per
 import, nesting depth 3 (deeper mails stay `.eml` attachments). File names are reduced to their last

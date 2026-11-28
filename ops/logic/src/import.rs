@@ -185,6 +185,8 @@ fn texts(ops: &mut Vec<Value>, r: &str, m: &Mail) {
 struct Refs {
     attachments: Vec<String>,
     embedded: Vec<String>,
+    /// attachments with a part uploaded by the importer, to check after the order
+    external: Vec<(String, External)>,
 }
 
 /// The operations for one mail (`r` is its local name) and, recursively, its nested mails.
@@ -238,6 +240,9 @@ fn mail_ops(ops: &mut Vec<Value>, refs: &mut Refs, m: &Mail, one: &One<'_>, to: 
         ops.push(json!({ "op": "create", "ref": ar, "room": room, "types": { ATTACHMENT: attrs } }));
         ops.push(json!({ "op": "link", "reference": LINK_ATTACHMENT, "from": ar, "to": r }));
         ops.push(content_op(to, &ar, &a.media_type, &a.name, &a.data, a.external.as_ref().map(|e| e.upload.as_str()))?);
+        if let Some(e) = &a.external {
+            refs.external.push((ar.clone(), e.clone()));
+        }
         refs.attachments.push(ar);
     }
     for (i, e) in m.embedded.iter().enumerate() {
@@ -265,9 +270,19 @@ pub struct Placement<'a> {
     pub duplicate_of: Option<&'a str>,
 }
 
-/// The operations of one order that store a parsed message; returns them with the local names of
-/// the top attachments and of all nested mails.
-pub fn import_ops(host: &dyn Host, p: &Parsed, at: &Placement<'_>) -> Result<(Value, Vec<String>, Vec<String>), String> {
+/// The operations of one order that store a parsed message.
+pub struct Ops {
+    pub ops: Value,
+    /// local names of the attachments of the imported mail
+    pub top: Vec<String>,
+    /// local names of all nested mails
+    pub embedded: Vec<String>,
+    /// local names of attachments with a part uploaded by the importer, with what it declared
+    pub external: Vec<(String, External)>,
+}
+
+/// The operations of one order that store a parsed message.
+pub fn import_ops(host: &dyn Host, p: &Parsed, at: &Placement<'_>) -> Result<Ops, String> {
     let mut extra = Map::new();
     put(&mut extra, "folder", at.folder.map(Value::from));
     put(&mut extra, "flags", list(at.flags));
@@ -279,7 +294,28 @@ pub fn import_ops(host: &dyn Host, p: &Parsed, at: &Placement<'_>) -> Result<(Va
         ops.push(json!({ "op": "link", "reference": LINK_DUPLICATE, "from": "m", "to": o }));
     }
     let top: Vec<String> = refs.attachments.into_iter().filter(|r| r.starts_with("m_a")).collect();
-    Ok((Value::Array(ops), top, refs.embedded))
+    Ok(Ops { ops: Value::Array(ops), top, embedded: refs.embedded, external: refs.external })
+}
+
+/// After the order: the size and SHA-256 the importer declared for each separately uploaded part
+/// must match the content the kernel stored; otherwise the whole order is refused (an error aborts
+/// it). A part the caller cannot read back is not checked.
+fn check_external(host: &dyn Host, created: &Value, external: &[(String, External)]) -> Result<(), String> {
+    for (r, e) in external {
+        let Some(id) = created.get(r).and_then(Value::as_str) else { continue };
+        let Ok(view) = host.get(id) else { continue };
+        let Some(content) = view.get("content") else { continue };
+        let sha = content.get("sha256").and_then(Value::as_str).map(str::to_ascii_lowercase);
+        let size = content.get("size").and_then(Value::as_u64);
+        if sha.as_deref().is_some_and(|s| s != e.sha256) || size.is_some_and(|s| s != e.size) {
+            return Err(error(
+                "mail.bad_params",
+                "size or sha256 of a part does not match its upload",
+                json!({ "param": "parts", "upload": e.upload, "declared": { "size": e.size, "sha256": e.sha256 }, "stored": { "size": size, "sha256": sha }, "hint": "give size and sha256 of the decoded bytes of each part" }),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The large parts of `parts`: `[{part, upload, size, sha256}]`, by MIME path.
@@ -293,7 +329,7 @@ fn externals(params: &Value) -> Result<HashMap<String, External>, String> {
     for p in list {
         let path = p.get("part").and_then(Value::as_str).filter(|s| !s.is_empty() && s.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())));
         let upload = p.get("upload").and_then(Value::as_str).filter(|s| !s.is_empty());
-        let size = p.get("size").and_then(Value::as_u64).and_then(|s| usize::try_from(s).ok());
+        let size = p.get("size").and_then(Value::as_u64);
         let sha = p.get("sha256").and_then(Value::as_str).filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         let (Some(path), Some(upload), Some(size), Some(sha)) = (path, upload, size, sha) else {
             return Err(bad("parts", "every entry of parts needs part (MIME path), upload, size and sha256 (hex)", "for example {\"part\": \"2\", \"upload\": \"…\", \"size\": 1234, \"sha256\": \"…\"}"));
@@ -305,7 +341,7 @@ fn externals(params: &Value) -> Result<HashMap<String, External>, String> {
     Ok(out)
 }
 
-/// `import {mailbox | room, base64, filename?, receivedAt?, folder?, flags?}`.
+/// `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`.
 pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (room, mailbox) = match (str_param(params, "mailbox"), str_param(params, "room")) {
         (Some(_), Some(_)) => return Err(bad("room", "give either mailbox or room, not both", "the mail goes to the room of the mailbox; leave out room")),
@@ -314,7 +350,7 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
             if part(&view, MAILBOX).is_none() {
                 return Err(error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "id": mb, "hint": "give the id of a mail:Mailbox" })));
             }
-            let room = room_of(&view).ok_or_else(|| error("mail.not_a_mailbox", "the mailbox has no room", json!({ "id": mb })))?;
+            let room = room_of(&view).ok_or_else(|| error("mail.not_a_mailbox", "the mailbox has no room", json!({ "id": mb, "hint": "give the id of a mailbox whose room you can read" })))?;
             (room, Some(mb.to_string()))
         }
         (None, Some(r)) => (r.to_string(), None),
@@ -323,6 +359,22 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let upload = str_param(params, "upload");
     let stripped = str_param(params, "stripped");
     let parts = externals(params)?;
+    if upload.is_some() && str_param(params, "base64").is_some() {
+        return Err(bad("base64", "give either upload or base64, not both", "send the original once, preferably as upload"));
+    }
+    if stripped.is_some() && parts.is_empty() {
+        return Err(bad("parts", "stripped needs parts (the large parts uploaded separately)", "name the cut parts in parts, or send the complete original as upload without stripped"));
+    }
+    {
+        let mut handles: Vec<&str> = upload.into_iter().chain(stripped).collect();
+        handles.extend(parts.values().map(|e| e.upload.as_str()));
+        let mut sorted = handles.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != handles.len() {
+            return Err(bad("parts", "the same upload handle is given twice", "every upload (original, stripped copy, each part) needs its own handle"));
+        }
+    }
     if !parts.is_empty() && stripped.is_none() {
         return Err(bad("stripped", "parts need stripped (the original without the bodies of the large parts)", "upload the stripped copy and give its handle"));
     }
@@ -380,9 +432,10 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         original_upload: upload,
         duplicate_of: original_id.as_deref(),
     };
-    let (ops, top, embedded) = import_ops(host, &parsed, &placement)?;
+    let Ops { ops, top, embedded, external } = import_ops(host, &parsed, &placement)?;
     let created = host.order(&ops)?;
-    let id = |r: &str| created.get(r).and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": r })));
+    check_external(host, &created, &external)?;
+    let id = |r: &str| created.get(r).and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": r, "hint": "report this to the operator of the instance" })));
     let warnings: Vec<Value> = parsed.warnings.iter().map(|w| json!({ "error_id": w.id, "params": { "detail": w.detail } })).collect();
     Ok(json!({
         "mail": id("m")?,

@@ -46,16 +46,16 @@ pub struct Attachment {
 #[derive(Debug, Clone, PartialEq)]
 pub struct External {
     pub upload: String,
-    pub size: usize,
+    pub size: u64,
     pub sha256: String,
 }
 
 impl Attachment {
     /// Size and SHA-256 (hex) of the part as it enters the duplicate key and `contentHash`.
-    pub fn size_and_hash(&self) -> (usize, String) {
+    pub fn size_and_hash(&self) -> (u64, String) {
         match &self.external {
             Some(e) => (e.size, e.sha256.clone()),
-            None => (self.data.len(), hash::sha256_hex(&self.data)),
+            None => (hash::len(&self.data), hash::sha256_hex(&self.data)),
         }
     }
 }
@@ -298,7 +298,10 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
             continue;
         }
         let role = part.role();
+        // a part the importer cut is an attachment, whatever the parser makes of its empty body
+        let cut = ctx.paths.get(&part.id()).is_some_and(|p| ctx.externals.contains_key(p));
         match (kind, role) {
+            _ if cut => {}
             (PartKind::Text, PartRole::TextBody | PartRole::CopiedBody) if part.in_text_body() => {
                 texts.push(part.text().map(|t| t.into_owned()).unwrap_or_default());
                 continue;
@@ -315,7 +318,7 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
             return Err(too_many("parts", MAX_OBJECTS));
         }
         let name = part.attachment_name().map(String::from);
-        if let PartKind::Message(inner) = kind {
+        if let (PartKind::Message(inner), false) = (kind, cut) {
             if level < MAX_LEVEL {
                 counter.embedded += 1;
                 if counter.embedded > MAX_EMBEDDED {
@@ -383,6 +386,14 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
     for ((_, mt, data, cid, inline, path), name) in raw_attachments.into_iter().zip(&names) {
         let used = cid.as_ref().is_some_and(|c| referenced.contains(c));
         let external = ctx.externals.get(&path).cloned();
+        if external.is_some() && level > 0 {
+            // the bytes of the nested mail would be incomplete and its key would differ
+            return Err(error(
+                "mail.bad_params",
+                "a part inside a forwarded mail is named in parts",
+                json!({ "param": "parts", "part": path, "hint": "cut the whole message/rfc822 part that contains it and name that part instead" }),
+            ));
+        }
         if external.is_some() {
             // the stripped copy must have left the body of this part empty
             if !data.iter().all(u8::is_ascii_whitespace) {
@@ -405,7 +416,7 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
                 let (size, sha256_hex) = a.size_and_hash();
                 hash::PartKey { name: &a.name, media_type: &a.media_type, size, sha256_hex }
             }).collect();
-        parts.extend(embedded.iter().map(|e| hash::PartKey { name: &e.name, media_type: "message/rfc822", size: e.mail.raw.len(), sha256_hex: hash::sha256_hex(&e.mail.raw) }));
+        parts.extend(embedded.iter().map(|e| hash::PartKey { name: &e.name, media_type: "message/rfc822", size: hash::len(&e.mail.raw), sha256_hex: hash::sha256_hex(&e.mail.raw) }));
         let input = hash::KeyInput {
             message_id: header.message_id.as_deref(),
             subject: header.subject.as_deref(),

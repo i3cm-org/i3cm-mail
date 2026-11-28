@@ -38,12 +38,13 @@ export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }
 
 /**
  * Code in `ops/` (WebAssembly component), in the caller's identity:
- * - `import {mailbox | room, base64, filename?, receivedAt?, folder?, flags?}` stores an RFC 822
+ * - `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`
+ *   stores an RFC 822
  *   original as a mail with header data, texts, attachments and nested mails in one order; a mail
  *   already in the same room is refused (`mail.duplicate`), one in another room is linked as
  *   `duplicateOf`;
- * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent}` creates the
- *   room (as carrier `system`) and the mailbox in it;
+ * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?}` creates
+ *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`;
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, RFC 822 text); it
  *   writes nothing.
  */

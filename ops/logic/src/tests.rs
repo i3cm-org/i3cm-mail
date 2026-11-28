@@ -69,6 +69,16 @@ fn result_for(ops: &Value) -> Value {
 
 impl Host for Fake {
     fn get(&self, id: &str) -> Result<Value, String> {
+        // an object created in this order: its content as the kernel stored it
+        if let (Some(r), Some(store)) = (id.strip_prefix("id-"), &self.uploads) {
+            let ops = self.ops();
+            if let Some(c) = ops.iter().find(|o| o["op"] == "content" && o["id"] == r)
+                && let Some(h) = c["upload"].as_str()
+                && let Some((_, d)) = store.borrow().iter().find(|(k, _)| k == h)
+            {
+                return Ok(json!({ "id": id, "content": { "size": d.len(), "sha256": crate::hash::sha256_hex(d) } }));
+            }
+        }
         if self.hidden.iter().any(|h| h == id) {
             return Err(error("rights.denied", "not readable", json!({})));
         }
@@ -985,4 +995,55 @@ fn a_cut_nested_mail_becomes_an_attachment() {
     let p = parse(full.as_bytes(), None).unwrap();
     assert_eq!(p.mail.embedded.len(), 1);
     assert_eq!(create(&ops, "m")["types"][MAIL]["contentHash"].as_str().unwrap(), p.mail.key.unwrap());
+}
+
+#[test]
+fn declared_size_and_hash_of_parts_are_checked() {
+    let (full, stripped, pdf) = large_and_stripped();
+    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes()), ("big", &pdf)]);
+    let part = json!([{ "part": "2", "upload": "big", "size": pdf.len(), "sha256": "0".repeat(64) }]);
+    let e: Value = serde_json::from_str(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.bad_params");
+    assert_eq!(e["params"]["stored"]["sha256"], crate::hash::sha256_hex(&pdf));
+}
+
+#[test]
+fn upload_parameters_are_consistent() {
+    let (full, stripped, pdf) = large_and_stripped();
+    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes()), ("big", &pdf)]);
+    let sha = crate::hash::sha256_hex(&pdf);
+    // upload and base64 together
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "base64": b64(PLAIN) })).unwrap_err()), "mail.bad_params");
+    // stripped without parts
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip" })).unwrap_err()), "mail.bad_params");
+    // the same handle twice
+    let part = json!([{ "part": "2", "upload": "orig", "size": pdf.len(), "sha256": sha }]);
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap_err()), "mail.bad_params");
+    assert!(host.orders.borrow().is_empty());
+}
+
+#[test]
+fn parts_inside_a_forwarded_mail_are_refused() {
+    // a large part inside a nested message: the importer must cut the whole message/rfc822 part
+    let head = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nx\r\n--M\r\nContent-Type: message/rfc822\r\n\r\nFrom: n@example.org\r\nSubject: n\r\nContent-Type: multipart/mixed; boundary=\"N\"\r\n\r\n--N\r\nContent-Type: text/plain\r\n\r\nnested\r\n--N\r\nContent-Type: application/pdf; name=\"four.pdf\"\r\n\r\n\r\n--N--\r\n\r\n--M--\r\n";
+    let host = Fake::with_uploads(&[("orig", head.as_bytes()), ("strip", head.as_bytes())]);
+    let part = json!([{ "part": "2.2", "upload": "big", "size": 3, "sha256": "a".repeat(64) }]);
+    let e: Value = serde_json::from_str(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.bad_params");
+    assert!(e["hint"].as_str().unwrap().contains("message/rfc822"));
+}
+
+#[test]
+fn a_cut_unencoded_nested_mail_becomes_an_attachment() {
+    // the same as for base64, for a message/rfc822 part without transfer encoding
+    let head = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nMessage-ID: <d@x>\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nsee forwarded\r\n--M\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"fwd.eml\"\r\n\r\n";
+    let full = format!("{head}{NESTED}\r\n--M--\r\n");
+    let stripped = format!("{head}\r\n--M--\r\n");
+    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes()), ("big", NESTED.as_bytes())]);
+    let part = json!([{ "part": "2", "upload": "big", "size": NESTED.len(), "sha256": crate::hash::sha256_hex(NESTED.as_bytes()) }]);
+    let out = import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap();
+    assert_eq!(out["attachments"].as_array().unwrap().len(), 1, "{out}");
+    let ops = host.ops();
+    assert_eq!(create(&ops, "m_a1")["types"][ATTACHMENT]["title"], "fwd.eml");
+    assert_eq!(create(&ops, "m")["types"][MAIL]["contentHash"].as_str().unwrap(), key_of(&full));
 }

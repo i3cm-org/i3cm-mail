@@ -78,13 +78,13 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     for r in &readers {
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": r }));
     }
-    let mailbox = host.order(&Value::Array(ops))?.get("mb").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the mailbox", json!({})))?;
+    let mailbox = host.order(&Value::Array(ops))?.get("mb").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the mailbox", json!({ "hint": "report this to the operator of the instance" })))?;
 
     let room_ops = json!([
         { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
         { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
         { "op": "move", "id": mailbox, "room": "r" },
     ]);
-    let room = host.order_as_system(&room_ops)?.get("r").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room", json!({})))?;
+    let room = host.order_as_system(&room_ops)?.get("r").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room", json!({ "hint": "report this to the operator of the instance" })))?;
     Ok(json!({ "mailbox": mailbox, "room": room }))
 }

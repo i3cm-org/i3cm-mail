@@ -57,7 +57,7 @@ impl Guest for Mail {
             "import" => mail_logic::import(&host, &params).map(|v| v.to_string()),
             "createMailbox" => mail_logic::create_mailbox(&host, &params).map(|v| v.to_string()),
             "reply" => mail_logic::reply(&host, &params).map(|v| v.to_string()),
-            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other }))),
+            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox and reply" }))),
         }
     }
 }
