@@ -931,3 +931,13 @@ fn mime_paths_follow_imap() {
     let single: Vec<(&str, &str)> = p.mail.embedded[1].mail.attachments.iter().map(|a| (a.name.as_str(), a.path.as_str())).collect();
     assert_eq!(single, vec![("five.pdf", "5.1")]);
 }
+
+#[test]
+fn media_types_are_lower_case_without_parameters() {
+    let eml = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nx\r\n--M\r\nContent-Type: Application/PDF; name=\"a.pdf\"; charset=binary\r\n\r\ny\r\n--M\r\nContent-Type: IMAGE/Png\r\nContent-Disposition: attachment; filename=\"b.png\"\r\n\r\nz\r\n--M--\r\n";
+    let host = Fake::new();
+    import_eml(&host, eml).unwrap();
+    let ops = host.ops();
+    let types: Vec<&str> = ops.iter().filter(|o| o["op"] == "content" && o["id"] != "m").map(|o| o["mediaType"].as_str().unwrap()).collect();
+    assert_eq!(types, vec!["application/pdf", "image/png"]);
+}
