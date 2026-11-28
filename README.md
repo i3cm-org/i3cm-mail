@@ -55,7 +55,8 @@ path part, cleaned and at most 200 bytes.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_a_mail`; each with `params.hint`. **Warnings:** `mail.cid_unresolved`,
+`mail.not_a_mail`, `mail.upload` (the kernel offers no upload handles); each with `hint`. Errors of the
+kernel about upload handles (`upload.not_found`, `upload.consumed`, …) come back unchanged. **Warnings:** `mail.cid_unresolved`,
 `mail.html_not_rendered`, `mail.depth_exceeded`, `mail.address_dropped`.
 
 **Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk`, `mailboxAdmin`,

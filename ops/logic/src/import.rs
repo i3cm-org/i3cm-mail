@@ -393,14 +393,16 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }))
 }
 
-/// The bytes behind an upload handle; the kernel's error comes back as `mail.upload`.
+/// The bytes behind an upload handle. Errors of the kernel about the handle (`upload.not_found`,
+/// `upload.consumed`, …) come back unchanged, so they keep their status and hint; a handle larger
+/// than module code may read becomes `mail.too_large` with the way out for large mails.
 fn read_upload(host: &dyn Host, handle: &str) -> Result<Vec<u8>, String> {
     host.upload(handle).map_err(|e| {
-        let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::String(e));
-        if kernel.get("error_id").and_then(Value::as_str) == Some("mail.upload") {
-            return kernel.to_string();
+        let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+        if kernel.get("error_id").and_then(Value::as_str) == Some("module.content_too_large") {
+            return too_large(None);
         }
-        error("mail.upload", "the upload cannot be read", json!({ "upload": handle, "kernel": kernel, "hint": "check that the upload is complete, yours and not used yet; larger mails need stripped and parts" }))
+        e
     })
 }
 

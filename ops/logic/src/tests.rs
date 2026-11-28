@@ -126,6 +126,9 @@ impl Host for Fake {
 
     fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
         let store = self.uploads.as_ref().ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
+        if handle == "huge" {
+            return Err(error("module.content_too_large", "larger than 16 MiB", json!({})));
+        }
         store.borrow().iter().find(|(h, _)| h == handle).map(|(_, d)| d.clone()).ok_or_else(|| error("upload.not_found", "no such upload", json!({ "id": handle })))
     }
 
@@ -874,13 +877,15 @@ fn upload_errors() {
     // the kernel does not offer uploads yet
     let host = Fake::new();
     assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "up-1" })).unwrap_err()), "mail.upload");
-    // unknown handle
+    // an unknown handle: the kernel's error comes back unchanged (it keeps its status)
     let host = Fake::with_uploads(&[]);
-    let e: Value = serde_json::from_str(&import(&host, &json!({ "mailbox": "mb1", "upload": "nope" })).unwrap_err()).unwrap();
-    assert_eq!(e["error_id"], "mail.upload");
-    assert_eq!(e["params"]["kernel"]["error_id"], "upload.not_found");
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "nope" })).unwrap_err()), "upload.not_found");
+    // larger than module code may read: mail.too_large with the way out
+    let e: Value = serde_json::from_str(&import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.too_large");
+    assert!(e["hint"].as_str().unwrap().contains("stripped"));
     // stripped and parts need each other and upload
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "u", "parts": [] , "stripped": null, "x": 1 })).unwrap_err()), "mail.upload");
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "u", "parts": [] , "stripped": null, "x": 1 })).unwrap_err()), "upload.not_found");
     let part = json!([{ "part": "2", "upload": "big", "size": 3, "sha256": "a".repeat(64) }]);
     assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "u", "parts": part })).unwrap_err()), "mail.bad_params");
     assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "stripped": "s" })).unwrap_err()), "mail.bad_params");
