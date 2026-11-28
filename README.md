@@ -18,7 +18,7 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`):
 
 | Operation | Parameters | Result |
 |---|---|---|
-| `import` | `mailbox` (id) or `room` (id), `base64` (RFC 822 original, at most 16 MiB), `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
+| `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle) or `base64` (at most 16 MiB read); for larger mails `stripped` and `parts` (below); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent` (room id) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 
@@ -41,6 +41,13 @@ same room is refused with `mail.duplicate` (`params.existing` names it); one sto
 is imported and linked as `duplicateOf` to the original. Callers recognise errors by `error_id`.
 Import one mailbox with one importer at a time: two imports of the same mail running at the same
 moment are not detected.
+
+**Upload handles** (with kernels that offer them to module code): the original given as `upload`
+becomes the mail's content as it is; attachments are stored through new handles instead of base64.
+A mail larger than 16 MiB comes as three uploads: `upload` (the complete original, not read),
+`stripped` (a copy with the bodies of the large parts left empty, which is parsed) and `parts`
+(`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by their MIME path as in
+IMAP `BODYSTRUCTURE`); size and hash of these parts enter the duplicate key.
 
 **Limits:** at most 100 objects (attachments, inline parts and nested mails) and 20 nested mails per
 import, nesting depth 3 (deeper mails stay `.eml` attachments). File names are reduced to their last

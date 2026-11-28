@@ -9,6 +9,9 @@ use crate::hash::{KeyInput, PartKey, mail_key};
 use crate::parse::{MAX_EMBEDDED, MAX_OBJECTS, parse};
 use crate::*;
 
+/// Upload handles and their bytes.
+type Store = RefCell<Vec<(String, Vec<u8>)>>;
+
 /// A document known to the fake kernel's `query` on `dms:Document`.
 #[derive(Clone)]
 struct Doc {
@@ -29,6 +32,8 @@ struct Fake {
     orders: RefCell<Vec<Value>>,
     system_orders: RefCell<Vec<Value>>,
     queries: RefCell<Vec<(String, Value)>>,
+    /// upload handles the fake kernel knows; `None` = no upload support
+    uploads: Option<Store>,
 }
 
 impl Fake {
@@ -42,6 +47,7 @@ impl Fake {
             orders: RefCell::new(vec![]),
             system_orders: RefCell::new(vec![]),
             queries: RefCell::new(vec![]),
+            uploads: None,
         }
     }
 
@@ -107,6 +113,30 @@ impl Host for Fake {
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         self.system_orders.borrow_mut().push(ops.clone());
         Ok(result_for(ops))
+    }
+
+    fn uploads(&self) -> bool {
+        self.uploads.is_some()
+    }
+
+    fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
+        let store = self.uploads.as_ref().ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
+        store.borrow().iter().find(|(h, _)| h == handle).map(|(_, d)| d.clone()).ok_or_else(|| error("upload.not_found", "no such upload", json!({ "id": handle })))
+    }
+
+    fn put_upload(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
+        let store = self.uploads.as_ref().ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
+        let h = format!("put-{}", store.borrow().len() + 1);
+        store.borrow_mut().push((h.clone(), data.to_vec()));
+        Ok(h)
+    }
+}
+
+impl Fake {
+    fn with_uploads(files: &[(&str, &[u8])]) -> Self {
+        let mut f = Fake::new();
+        f.uploads = Some(RefCell::new(files.iter().map(|(h, d)| (h.to_string(), d.to_vec())).collect()));
+        f
     }
 }
 
@@ -792,4 +822,112 @@ fn reply_draft_headers_are_safe_and_folded() {
         }
     }
     assert_eq!(body, "line\r\nbare\r\nnext");
+}
+
+// ---------------------------------------------------------------- step 3c: upload handles
+
+#[test]
+fn import_by_upload_handle_uses_handles_everywhere() {
+    let eml = with_files(&["a.pdf", "b.pdf"]);
+    let host = Fake::with_uploads(&[("up-1", eml.as_bytes())]);
+    let out = import(&host, &json!({ "mailbox": "mb1", "upload": "up-1" })).unwrap();
+    assert_eq!(out["attachments"].as_array().unwrap().len(), 2);
+    let ops = host.ops();
+    let contents: Vec<&Value> = ops.iter().filter(|o| o["op"] == "content").collect();
+    assert!(contents.iter().all(|c| c.get("base64").is_none()), "no base64 when the kernel offers uploads");
+    let main = contents.iter().find(|c| c["id"] == "m").unwrap();
+    assert_eq!(main["upload"], "up-1", "the original keeps the importer's handle");
+    let a1 = contents.iter().find(|c| c["id"] == "m_a1").unwrap();
+    assert!(a1["upload"].as_str().unwrap().starts_with("put-"));
+    assert_eq!(a1["filename"], "a.pdf");
+}
+
+#[test]
+fn base64_with_upload_support_stores_contents_by_put_upload() {
+    let host = Fake::with_uploads(&[]);
+    import_eml(&host, &with_files(&["a.pdf"])).unwrap();
+    let ops = host.ops();
+    assert!(ops.iter().filter(|o| o["op"] == "content").all(|c| c["upload"].as_str().is_some_and(|h| h.starts_with("put-"))));
+}
+
+#[test]
+fn upload_errors() {
+    // the kernel does not offer uploads yet
+    let host = Fake::new();
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "up-1" })).unwrap_err()), "mail.upload");
+    // unknown handle
+    let host = Fake::with_uploads(&[]);
+    let e: Value = serde_json::from_str(&import(&host, &json!({ "mailbox": "mb1", "upload": "nope" })).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.upload");
+    assert_eq!(e["params"]["kernel"]["error_id"], "upload.not_found");
+    // stripped and parts need each other and upload
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "u", "parts": [] , "stripped": null, "x": 1 })).unwrap_err()), "mail.upload");
+    let part = json!([{ "part": "2", "upload": "big", "size": 3, "sha256": "a".repeat(64) }]);
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "u", "parts": part })).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "stripped": "s" })).unwrap_err()), "mail.bad_params");
+    let bad_part = json!([{ "part": "2.x", "upload": "big", "size": 3, "sha256": "a".repeat(64) }]);
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "u", "stripped": "s", "parts": bad_part })).unwrap_err()), "mail.bad_params");
+}
+
+/// A message with a large PDF as part 2, and the same message with that body left empty.
+fn large_and_stripped() -> (String, String, Vec<u8>) {
+    let pdf: Vec<u8> = (0..3000u32).map(|i| (i % 251) as u8).collect();
+    let body = B64.encode(&pdf);
+    let head = "From: a@example.org\r\nTo: b@example.com\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nMessage-ID: <big@example.org>\r\nSubject: big\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n--M\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"big.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+    let full = format!("{head}{body}\r\n--M--\r\n");
+    let stripped = format!("{head}\r\n--M--\r\n");
+    (full, stripped, pdf)
+}
+
+#[test]
+fn large_mail_by_stripped_and_parts() {
+    let (full, stripped, pdf) = large_and_stripped();
+    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes()), ("big", &pdf)]);
+    let part = json!([{ "part": "2", "upload": "big", "size": pdf.len(), "sha256": crate::hash::sha256_hex(&pdf) }]);
+    import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap();
+    let ops = host.ops();
+    // content of the mail: the complete original; of the attachment: the importer's handle
+    assert_eq!(ops.iter().find(|o| o["op"] == "content" && o["id"] == "m").unwrap()["upload"], "orig");
+    assert_eq!(ops.iter().find(|o| o["op"] == "content" && o["id"] == "m_a1").unwrap()["upload"], "big");
+    let a = &create(&ops, "m_a1")["types"][ATTACHMENT];
+    assert_eq!(a["contentHash"], format!("sha256:{}", crate::hash::sha256_hex(&pdf)));
+    // the duplicate key equals the key of the complete message
+    assert_eq!(create(&ops, "m")["types"][MAIL]["contentHash"].as_str().unwrap(), key_of(&full));
+}
+
+#[test]
+fn parts_must_be_empty_leaves_of_stripped() {
+    let (full, stripped, pdf) = large_and_stripped();
+    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes()), ("full", full.as_bytes())]);
+    let sha = crate::hash::sha256_hex(&pdf);
+    // the body is still there
+    let part = json!([{ "part": "2", "upload": "big", "size": pdf.len(), "sha256": sha }]);
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "full", "parts": part })).unwrap_err()), "mail.bad_params");
+    // no such part
+    let part = json!([{ "part": "7", "upload": "big", "size": pdf.len(), "sha256": sha }]);
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap_err()), "mail.bad_params");
+    // the text body is no attachment
+    let part = json!([{ "part": "1", "upload": "big", "size": pdf.len(), "sha256": sha }]);
+    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap_err()), "mail.bad_params");
+    assert!(host.orders.borrow().is_empty());
+}
+
+#[test]
+fn mime_paths_follow_imap() {
+    // 1 text, 2 alternative (2.1, 2.2), 3 pdf, 4 message/rfc822 with mixed (4.1 text, 4.2 pdf),
+    // 5 message/rfc822 without multipart (5.1 is its body)
+    let eml = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n\
+--M\r\nContent-Type: text/plain\r\n\r\none\r\n\
+--M\r\nContent-Type: multipart/alternative; boundary=\"A\"\r\n\r\n--A\r\nContent-Type: text/plain\r\n\r\nalt\r\n--A\r\nContent-Type: text/html\r\n\r\n<p>alt</p>\r\n--A--\r\n\
+--M\r\nContent-Type: application/pdf; name=\"three.pdf\"\r\n\r\nx\r\n\
+--M\r\nContent-Type: message/rfc822\r\n\r\nFrom: n@example.org\r\nSubject: n\r\nContent-Type: multipart/mixed; boundary=\"N\"\r\n\r\n--N\r\nContent-Type: text/plain\r\n\r\nnested\r\n--N\r\nContent-Type: application/pdf; name=\"four.pdf\"\r\n\r\ny\r\n--N--\r\n\r\n\
+--M\r\nContent-Type: message/rfc822\r\n\r\nFrom: s@example.org\r\nSubject: single\r\nContent-Type: application/pdf; name=\"five.pdf\"\r\n\r\nz\r\n\r\n\
+--M--\r\n";
+    let p = parse(eml.as_bytes(), None).unwrap();
+    let top: Vec<(&str, &str)> = p.mail.attachments.iter().map(|a| (a.name.as_str(), a.path.as_str())).collect();
+    assert_eq!(top, vec![("three.pdf", "3")]);
+    let nested: Vec<(&str, &str)> = p.mail.embedded[0].mail.attachments.iter().map(|a| (a.name.as_str(), a.path.as_str())).collect();
+    assert_eq!(nested, vec![("four.pdf", "4.2")]);
+    let single: Vec<(&str, &str)> = p.mail.embedded[1].mail.attachments.iter().map(|a| (a.name.as_str(), a.path.as_str())).collect();
+    assert_eq!(single, vec![("five.pdf", "5.1")]);
 }

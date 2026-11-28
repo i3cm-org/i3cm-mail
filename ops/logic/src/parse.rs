@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use mail_parser::{Address, AddressList, MessageParser, MessageRef, PartKind, PartRole};
+use mail_parser::{Address, AddressList, MessagePart, MessageParser, MessageRef, PartId, PartKind, PartRole};
 use serde_json::json;
 
 use crate::{clean, error, hash, html};
@@ -35,6 +35,29 @@ pub struct Attachment {
     pub data: Vec<u8>,
     pub content_id: Option<String>,
     pub inline: bool,
+    /// MIME path in IMAP style (`1`, `2.1`), as the importer names large parts.
+    pub path: String,
+    /// A part uploaded by the importer: its upload handle, decoded size and SHA-256 (hex); `data` is
+    /// then the empty body of the stripped copy.
+    pub external: Option<External>,
+}
+
+/// A large part the importer uploaded separately (`parts` of `import`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct External {
+    pub upload: String,
+    pub size: usize,
+    pub sha256: String,
+}
+
+impl Attachment {
+    /// Size and SHA-256 (hex) of the part as it enters the duplicate key and `contentHash`.
+    pub fn size_and_hash(&self) -> (usize, String) {
+        match &self.external {
+            Some(e) => (e.size, e.sha256.clone()),
+            None => (self.data.len(), hash::sha256_hex(&self.data)),
+        }
+    }
 }
 
 /// A warning for the caller; the import still succeeds.
@@ -128,12 +151,52 @@ impl Mail {
     }
 }
 
-/// An attachment as found: name as in the part, media type, data, Content-ID, inline.
-type RawPart = (Option<String>, String, Vec<u8>, Option<String>, bool);
+/// An attachment as found: name as in the part, media type, data, Content-ID, inline, MIME path.
+type RawPart = (Option<String>, String, Vec<u8>, Option<String>, bool, String);
 
 struct Counter {
     objects: usize,
     embedded: usize,
+}
+
+/// What `read` needs besides the message: MIME paths of all leaf parts and the large parts the
+/// importer uploaded separately, by path.
+struct Context<'a> {
+    paths: HashMap<PartId, String>,
+    externals: &'a HashMap<String, External>,
+    used: Vec<String>,
+}
+
+/// MIME paths in IMAP style for every leaf part: the children of a multipart are numbered from 1
+/// below the multipart's own number (the top multipart has none); a message without multipart has
+/// `1`; the message nested in a `message/rfc822` part numbered N is numbered below N (`N.1`, …).
+fn imap_paths(root: MessageRef<'_>) -> HashMap<PartId, String> {
+    let mut out = HashMap::new();
+    number(root.root_part(), String::new(), &mut out, 0);
+    out
+}
+
+fn number(part: MessagePart<'_>, n: String, out: &mut HashMap<PartId, String>, depth: usize) {
+    if depth > PARSER_DEPTH * 2 {
+        return;
+    }
+    if part.is_multipart() {
+        for (i, child) in part.children().enumerate() {
+            let c = if n.is_empty() { format!("{}", i + 1) } else { format!("{n}.{}", i + 1) };
+            number(child, c, out, depth + 1);
+        }
+        return;
+    }
+    let own = if n.is_empty() { "1".to_string() } else { n };
+    out.insert(part.id(), own.clone());
+    if let Some(nested) = part.nested() {
+        let r = nested.root_part();
+        if r.is_multipart() {
+            number(r, own, out, depth + 1);
+        } else {
+            number(r, format!("{own}.1"), out, depth + 1);
+        }
+    }
 }
 
 fn too_many(what: &str, limit: usize) -> String {
@@ -220,7 +283,7 @@ fn join(parts: Vec<String>) -> Option<String> {
 }
 
 /// Reads one mail (the imported message or a nested one) at nesting `level` (0 = imported).
-fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &mut Counter, warnings: &mut Vec<Warning>) -> Result<Mail, String> {
+fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &mut Counter, ctx: &mut Context<'_>, warnings: &mut Vec<Warning>) -> Result<Mail, String> {
     let header = header(&m);
 
     let mut texts = Vec::new();
@@ -262,13 +325,15 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
                 continue;
             }
             warnings.push(Warning { id: "mail.depth_exceeded", detail: format!("a nested mail deeper than {MAX_LEVEL} levels is kept as an attachment") });
-            raw_attachments.push((name, "message/rfc822".to_string(), inner.raw().to_vec(), None, false));
+            let path = ctx.paths.get(&part.id()).cloned().unwrap_or_default();
+            raw_attachments.push((name, "message/rfc822".to_string(), inner.raw().to_vec(), None, false, path));
             continue;
         }
         let fallback = if part.is_message() { "message/rfc822" } else { "application/octet-stream" };
         let mt = media_type(part.content_type(), fallback);
         let cid = part.content_id().map(clean::content_id).filter(|c| !c.is_empty());
-        raw_attachments.push((name, mt, part.decoded().into_owned(), cid, part.is_inline()));
+        let path = ctx.paths.get(&part.id()).cloned().unwrap_or_default();
+        raw_attachments.push((name, mt, part.decoded().into_owned(), cid, part.is_inline(), path));
     }
 
     // names: cleaned, fallback by position, unique over attachments and nested mails together
@@ -287,7 +352,7 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
 
     // Content-ID → path of the attachment's file in the view; used inline when referenced
     let mut files: HashMap<String, String> = HashMap::new();
-    for ((_, _, _, cid, _), name) in raw_attachments.iter().zip(&names) {
+    for ((_, _, _, cid, _, _), name) in raw_attachments.iter().zip(&names) {
         if let Some(c) = cid {
             let enc = clean::percent(name);
             files.entry(c.clone()).or_insert_with(|| format!("attachments/{enc}/{enc}"));
@@ -315,20 +380,31 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
 
     let referenced: Vec<String> = html_body.as_deref().map(referenced_cids).unwrap_or_default();
     let mut attachments = Vec::with_capacity(raw_attachments.len());
-    for ((_, mt, data, cid, inline), name) in raw_attachments.into_iter().zip(&names) {
+    for ((_, mt, data, cid, inline, path), name) in raw_attachments.into_iter().zip(&names) {
         let used = cid.as_ref().is_some_and(|c| referenced.contains(c));
-        attachments.push(Attachment { name: name.clone(), media_type: mt, data, content_id: cid, inline: inline || used });
+        let external = ctx.externals.get(&path).cloned();
+        if external.is_some() {
+            // the stripped copy must have left the body of this part empty
+            if !data.iter().all(u8::is_ascii_whitespace) {
+                return Err(error("mail.bad_params", "a part named in parts still has its body in stripped", json!({ "param": "parts", "part": path, "hint": "leave the body of every part named in parts empty in stripped" })));
+            }
+            ctx.used.push(path.clone());
+        }
+        attachments.push(Attachment { name: name.clone(), media_type: mt, data, content_id: cid, inline: inline || used, path, external });
     }
 
     let mut embedded = Vec::with_capacity(nested.len());
     for ((_, inner), name) in nested.into_iter().zip(names.iter().skip(attachments.len())) {
-        let mail = read(inner, level + 1, received_at, counter, warnings)?;
+        let mail = read(inner, level + 1, received_at, counter, ctx, warnings)?;
         embedded.push(Embedded { name: name.clone(), mail });
     }
 
     let key = if level == 0 {
         let mut parts: Vec<hash::PartKey<'_>> =
-            attachments.iter().map(|a| hash::PartKey { name: &a.name, media_type: &a.media_type, size: a.data.len(), sha256_hex: hash::sha256_hex(&a.data) }).collect();
+            attachments.iter().map(|a| {
+                let (size, sha256_hex) = a.size_and_hash();
+                hash::PartKey { name: &a.name, media_type: &a.media_type, size, sha256_hex }
+            }).collect();
         parts.extend(embedded.iter().map(|e| hash::PartKey { name: &e.name, media_type: "message/rfc822", size: e.mail.raw.len(), sha256_hex: hash::sha256_hex(&e.mail.raw) }));
         let input = hash::KeyInput {
             message_id: header.message_id.as_deref(),
@@ -368,6 +444,12 @@ fn referenced_cids(html: &str) -> Vec<String> {
 
 /// Reads a message. `received_at` (from the importer) overrides the time taken from the message.
 pub fn parse(raw: &[u8], received_at: Option<DateTime<Utc>>) -> Result<Parsed, String> {
+    parse_with(raw, received_at, &HashMap::new())
+}
+
+/// Reads a message whose large parts were uploaded separately: `raw` is the stripped copy,
+/// `externals` names the uploaded parts by MIME path. Every named part must be a leaf of `raw`.
+pub fn parse_with(raw: &[u8], received_at: Option<DateTime<Utc>>, externals: &HashMap<String, External>) -> Result<Parsed, String> {
     let message = MessageParser::default()
         .max_depth(PARSER_DEPTH)
         .max_parts(PARSER_PARTS)
@@ -384,7 +466,11 @@ pub fn parse(raw: &[u8], received_at: Option<DateTime<Utc>>) -> Result<Parsed, S
         .ok_or_else(|| error("mail.no_date", "the message has neither a Received nor a Date field", json!({ "hint": "give receivedAt (for example the time the server received it)" })))?;
     let mut counter = Counter { objects: 0, embedded: 0 };
     let mut warnings = Vec::new();
-    let mut mail = read(root, 0, received_at, &mut counter, &mut warnings)?;
+    let mut ctx = Context { paths: imap_paths(root), externals, used: Vec::new() };
+    let mut mail = read(root, 0, received_at, &mut counter, &mut ctx, &mut warnings)?;
+    if let Some(unknown) = externals.keys().find(|p| !ctx.used.contains(p)) {
+        return Err(error("mail.bad_params", "a part named in parts is not an attachment of the message", json!({ "param": "parts", "part": unknown, "hint": "name parts by their MIME path as in IMAP BODYSTRUCTURE" })));
+    }
     mail.raw = raw.to_vec();
     Ok(Parsed { mail, warnings })
 }
