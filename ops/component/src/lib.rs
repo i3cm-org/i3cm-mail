@@ -27,7 +27,8 @@ impl mail_logic::Host for Kernel<'_> {
     }
 
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
-        let system = self.0.impersonate("system")?;
+        // the catalog names carriers qualified with the module
+        let system = self.0.impersonate("mail:system")?;
         parse(system.order(&ops.to_string())?)
     }
 }
