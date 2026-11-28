@@ -17,7 +17,8 @@ const mailNode = {
     attachments: { path: "attachments", folder: true, dropType: "mail:MailAttachment" }, // files copied in become attachments
     embedded: { path: "embedded", folder: true },
   },
-  files: { "mail.eml": "_content", "mail.md": "_texts.md", "body.html": "_texts.html", "body.txt": "_texts.txt" },
+  // mail.md shows md, else the plain text; writing it always writes md, never the plain text
+  files: { "mail.eml": "_content", "mail.md": ["_texts.md", "_texts.txt"], "body.html": "_texts.html", "body.txt": "_texts.txt" },
   tabs: { attachments: { path: "attachments", columns: { file: "_content.filename", added: "_createdAt" } } },
 };
 

@@ -31,7 +31,8 @@ topmost `Received`, else `Date`), `messageId`, `inReplyTo`, `references`, `conte
 **Texts:** `md` is made from the HTML body (scripts, styles, frames and forms dropped; links and
 images only with `http`, `https`, `mailto` or a resolved `cid:`), else it is the plain text. Images
 of the mail link to `attachments/<file>/<file>`, the file of the attachment in the views. HTML larger
-than 2 MiB or nested deeper than 256 elements is not converted.
+than 2 MiB or nested deeper than 256 elements is not converted. In the views, `mail.md` shows `md`, else the plain text; writing
+`mail.md` always writes `md`.
 
 **Duplicates:** `contentHash` is `mailv2:` and a SHA-256 over the parsed, normalised content
 (Message-ID, subject, sender, `To`, date, bodies, and name, type, size and hash of every other
