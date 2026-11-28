@@ -27,12 +27,21 @@ fn first_id(found: &Value) -> Option<String> {
     first.and_then(|v| v.get("id")).and_then(Value::as_str).map(String::from)
 }
 
-/// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent}`.
+/// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?}`; without
+/// `parent` the room goes below the module room `mail`.
 pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let name = required(params, "name", "give a display name for the mailbox")?;
     let server = required(params, "server", "give the IMAP server, for example imap.example.org:993")?;
     let account = required(params, "account", "give the account name at the server")?;
-    let parent = required(params, "parent", "give the id of the room the mailbox room goes under (the module room until the kernel resolves it by name)")?;
+    let parent = match str_param(params, "parent") {
+        Some(p) => p,
+        None => host
+            .rooms()?
+            .get("mail")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "param": "parent", "hint": "give parent (the id of the room)" })))?,
+    };
     let mut readers: Vec<String> = Vec::new();
     for r in params.get("readers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|r| !r.is_empty()) {
         if !readers.iter().any(|x| x == r) {

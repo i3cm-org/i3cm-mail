@@ -59,9 +59,14 @@ pub trait Host {
     fn upload(&self, _handle: &str) -> Result<Vec<u8>, String> {
         Err(no_uploads())
     }
-    /// Stores bytes as a new upload handle of the caller, to be used in this order.
+    /// Stores bytes as a new upload handle of the caller, to be used in this order (media type and
+    /// file name go with the `content` operation that assigns it).
     fn put_upload(&self, _data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
         Err(no_uploads())
+    }
+    /// The rooms of this module as `{name: id}`.
+    fn rooms(&self) -> Result<Value, String> {
+        Err(error("mail.bad_params", "this kernel does not name the module rooms", json!({ "hint": "give parent (the id of the room)" })))
     }
 }
 
@@ -69,10 +74,14 @@ fn no_uploads() -> String {
     error("mail.upload", "this kernel does not offer upload handles to module code", json!({ "hint": "send the original as base64" }))
 }
 
-/// A module error as the kernel expects it: JSON with `error_id`, `description`, `params`.
-/// `params.hint` names the next step.
+/// A module error as the kernel expects it: JSON with `error_id`, `description`, `params` and
+/// `hint` (the next step; also kept in `params.hint` for older kernels).
 pub fn error(id: &str, description: &str, params: Value) -> String {
-    json!({ "error_id": id, "description": description, "params": params }).to_string()
+    let mut e = json!({ "error_id": id, "description": description, "params": params });
+    if let Some(h) = e["params"].get("hint").cloned() {
+        e["hint"] = h;
+    }
+    e.to_string()
 }
 
 #[cfg(test)]

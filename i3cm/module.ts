@@ -19,10 +19,12 @@ export const profiles: ProfileDef[] = [
   { name: "importer", includes: ["mail:reader"], rights: [
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
   /** Works with mails: also changes, moves and deletes them. */
-  { name: "clerk", includes: ["mail:importer"], rights: [
+  { name: "clerk", includes: ["mail:importer"],
+    selfService: "clerks read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
     { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
   /** Manages mailboxes and names their readers; may call `createMailbox`. */
-  { name: "mailboxAdmin", rights: [
+  { name: "mailboxAdmin",
+    selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /** Only for the carrier `system`: creates the room of a new mailbox and moves the mailbox into it. */

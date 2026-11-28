@@ -26,6 +26,22 @@ impl mail_logic::Host for Kernel<'_> {
         parse(self.0.order(&ops.to_string())?)
     }
 
+    fn uploads(&self) -> bool {
+        true
+    }
+
+    fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
+        self.0.upload(handle)
+    }
+
+    fn put_upload(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
+        self.0.put_upload(data)
+    }
+
+    fn rooms(&self) -> Result<Value, String> {
+        parse(self.0.rooms()?)
+    }
+
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         // the catalog names carriers qualified with the module
         let system = self.0.impersonate("mail:system")?;

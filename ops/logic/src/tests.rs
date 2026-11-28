@@ -119,6 +119,11 @@ impl Host for Fake {
         self.uploads.is_some()
     }
 
+    fn rooms(&self) -> Result<Value, String> {
+        // a kernel with uploads (WIT 0.6.2) also names the module rooms
+        if self.uploads.is_some() { Ok(json!({ "mail": "room-mail" })) } else { Err(error("mail.bad_params", "no rooms", json!({ "hint": "give parent" }))) }
+    }
+
     fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
         let store = self.uploads.as_ref().ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
         store.borrow().iter().find(|(h, _)| h == handle).map(|(_, d)| d.clone()).ok_or_else(|| error("upload.not_found", "no such upload", json!({ "id": handle })))
@@ -778,6 +783,20 @@ fn create_mailbox_refuses_an_existing_one_and_needs_parent() {
     assert!(host.system_orders.borrow().is_empty());
     let host = Fake::new();
     assert_eq!(err_id(&create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a" })).unwrap_err()), "mail.bad_params");
+}
+
+#[test]
+fn create_mailbox_defaults_to_the_module_room() {
+    let host = Fake::with_uploads(&[]);
+    create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a" })).unwrap();
+    assert_eq!(create(&host.ops(), "mb")["room"], "room-mail");
+    assert_eq!(host.system_orders.borrow()[0][1]["to"], "room-mail");
+}
+
+#[test]
+fn errors_carry_hint_on_top() {
+    let e: Value = serde_json::from_str(&import(&Fake::new(), &json!({ "base64": "x" })).unwrap_err()).unwrap();
+    assert!(e["hint"].is_string() && e["hint"] == e["params"]["hint"]);
 }
 
 // ---------------------------------------------------------------- cleaning helpers
