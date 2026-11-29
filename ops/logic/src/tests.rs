@@ -1387,3 +1387,10 @@ fn addresses_once_per_list_and_smtp_at_create_mailbox() {
     let g = Fake::new();
     assert_eq!(err_id(&create_mailbox(&g, &json!({ "name": "O", "server": "s", "account": "a", "parent": "p", "smtpSecurity": "ssl" })).unwrap_err()), "mail.bad_params");
 }
+
+#[test]
+fn sent_takes_done_for_sent() {
+    let h = queued_host(true);
+    assert_eq!(sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap()["sendStatus"], "sent");
+    assert_eq!(h.system_orders.borrow()[0][0]["types"][MAIL]["sendStatus"], "sent");
+}

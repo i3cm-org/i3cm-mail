@@ -425,8 +425,10 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of the queued mail")?;
     let status = str_param(params, "status");
     let status = match status.as_deref() {
-        Some(s @ ("sent" | "failed" | "retry")) => s.to_string(),
-        _ => return Err(bad("status", "status must be sent, failed or retry", "report sent, failed (giving up) or retry (trying again later)")),
+        // `done` is the common word of drones for success and means `sent` here
+        Some("sent" | "done") => "sent".to_string(),
+        Some(s @ ("failed" | "retry")) => s.to_string(),
+        _ => return Err(bad("status", "status must be sent (or done), failed or retry", "report sent, failed (giving up) or retry (trying again later)")),
     };
     let at = match str_param(params, "at") {
         None => host.now(),

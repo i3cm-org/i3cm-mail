@@ -36,7 +36,7 @@ write one step as the module's carrier `system`:
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus"}` (`sendStatus` is `queued`): the final message stored and queued |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "copy"?}`: the stored message (base64), the envelope recipients (`to`, `cc`, `bcc`), the mailbox to send from; `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
-| `sent` | `id`, `status` (`sent`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
+| `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
 
 **Sending:** the module writes and queues mails; a sending drone sends them over SMTP and reports
 back, the module itself never connects to a server.
@@ -76,7 +76,7 @@ back, the module itself never connects to a server.
   attributes directly), sends the message unchanged (envelope from the sender address, recipients
   from `to`, `cc` and `bcc`) and calls `sent`. `sendJob` gives `rcpt` without repeated addresses
   and without addresses that do not fit a header; `messageId` is `null` when the mail has none.
-- `sent` takes a mail that is `queued` (else `mail.not_queued`): status `sent` makes it `sent` and
+- `sent` takes a mail that is `queued` (else `mail.not_queued`): status `sent` (or `done`) makes it `sent` and
   sets `sentAt` (`at`, default now), `failed` ends the sending (a new `send` builds a new message
   with a new `Message-ID` and queues it again), `retry` keeps it queued. Every report adds one to
   `sendAttempts` and may set `sendError` and `smtpResponse` (one line, at most 2000 bytes); values

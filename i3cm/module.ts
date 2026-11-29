@@ -86,7 +86,7 @@ export const filters: Record<string, FilterDef> = {
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, copy?}`
  *   (the stored message as base64, the envelope recipients, `copy` when the mailbox has `appendSent`);
  *   it reads only;
- * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent`, `failed`, or
+ * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent` or `done`, `failed`, or
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the caller may write
  *   the queued mail (profile `dispatcher`; `clerk` may as well).
  *
