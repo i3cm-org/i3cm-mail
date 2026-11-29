@@ -1,7 +1,8 @@
 //! Sending: `draft` stores a draft in the room of a mailbox, `send` turns it into the final RFC 822
-//! message and queues it, `sent` records what the sending drone reports. The module never talks
-//! SMTP itself: a drone takes queued mails (filter `needsSend`), sends `_content` unchanged and
-//! reports back with `sent`.
+//! message and queues it, `sendJob` hands a queued mail to the sending drone, `sent` records what
+//! the drone reports. `compose` builds the same message without storing anything. The module never
+//! talks SMTP itself: a drone takes queued mails (filter `needsSend`), sends `_content` unchanged
+//! and reports back with `sent`.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -15,7 +16,7 @@ use crate::{ATTACHMENT, Host, LINK_ATTACHMENT, LINK_MAILBOX, MAIL, MAILBOX, TEXT
 
 /// Most addresses in `to`, `cc` and `bcc` together.
 pub const MAX_RECIPIENTS: usize = 100;
-/// Most attachments of a draft given at once.
+/// Most attachments given to `draft` or `compose` in one call.
 pub const MAX_ATTACHMENTS: usize = 50;
 
 const FOLDER_DRAFTS: &str = "Drafts";
@@ -49,7 +50,8 @@ fn refs(view: &Value, end: &str) -> Vec<String> {
     view.get("references").and_then(|r| r.get(end)).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
 }
 
-/// Addresses of one parameter: each must fit a header (`mail.bad_params` names the first that does not).
+/// Addresses of one parameter, each once: each must fit a header (`mail.bad_params` names the first
+/// that does not).
 fn addresses(params: &Value, key: &str) -> Result<Vec<String>, String> {
     let Some(v) = params.get(key) else { return Ok(Vec::new()) };
     let list = v.as_array().ok_or_else(|| bad(key, &format!("{key} must be a list of addresses"), "for example [\"anna@example.org\"]"))?;
@@ -71,7 +73,7 @@ fn sender_of(mailbox: &Map<String, Value>) -> Option<String> {
     attr_str(mailbox, "smtpAccount").or_else(|| attr_str(mailbox, "account")).filter(|a| address_ok(a))
 }
 
-/// A mailbox the caller can read: its view, attributes and room.
+/// A mailbox the caller can read: its attributes and its room.
 fn mailbox(host: &dyn Host, id: &str) -> Result<(Map<String, Value>, String), String> {
     let view = host.get(id).map_err(|_| error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "id": id, "hint": "give the id of a mailbox you can read" })))?;
     let attrs = part(&view, MAILBOX).cloned().ok_or_else(|| error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "id": id, "hint": "give the id of a mail:Mailbox" })))?;
@@ -84,7 +86,9 @@ fn no_sender(mailbox: &str) -> String {
 }
 
 /// `draft {mailbox, to?, cc?, bcc?, subject?, markdown?, replyTo?, attachments?}`: a draft in the room
-/// of the mailbox, in the caller's identity. Attachments are upload handles of the caller.
+/// of the mailbox, in the caller's identity. Attachments are upload handles of the caller
+/// (`[{upload, filename?, mediaType}]`); `replyTo` is the id of the mail answered. Returns
+/// `{mail, attachments}`.
 pub fn draft(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = str_param(params, "mailbox").ok_or_else(|| bad("mailbox", "mailbox is required", "give the id of the mailbox to send from"))?;
     let (mb_attrs, room) = mailbox(host, &mb)?;
@@ -225,8 +229,9 @@ fn filename_param(name: &str) -> String {
     }
 }
 
-/// The final message as RFC 822 bytes. Bcc never goes into the message; the drone takes the
-/// envelope recipients from the mail's attributes.
+/// The final message as RFC 822 bytes: the body as `text/plain`, with files as `multipart/mixed`.
+/// Addresses and ids that do not fit a header are left out. Bcc never goes into the message; the
+/// drone takes the envelope recipients from the mail's attributes.
 pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
     let mut s = String::new();
     s.push_str(&format!("From: {}\r\n", m.from));
@@ -268,7 +273,8 @@ pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
     s.into_bytes()
 }
 
-/// A new Message-ID: a hash of the mail's id and the time, at the domain of the sender.
+/// A new Message-ID (without angle brackets): a hash of `id` (the mail's id; for `compose` the
+/// mailbox, recipients and subject) and the time, at the domain of the sender.
 pub fn message_id(id: &str, now: DateTime<Utc>, from: &str) -> String {
     let h = crate::hash::sha256_hex(format!("{id}|{}", now.to_rfc3339_opts(SecondsFormat::Nanos, true)).as_bytes());
     let domain = from.rsplit('@').next().filter(|d| !d.is_empty()).unwrap_or("i3cm.invalid");
@@ -277,6 +283,8 @@ pub fn message_id(id: &str, now: DateTime<Utc>, from: &str) -> String {
 
 /// `send {id}`: builds the final message of a draft (or of a mail whose sending failed), stores it
 /// as the mail's content and queues it, in the caller's identity (it needs `write` at the mail).
+/// Any other `sendStatus` gives `mail.not_a_draft`. The body is the `md` text (empty without one),
+/// the files are the attachments of the mail. Returns `{mail, messageId, contentHash, sendStatus}`.
 pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of a draft")?;
     let view = host.get(&id)?;
@@ -355,7 +363,9 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
 
 /// `sent {id, status, error?, smtpResponse?, at?}`: what the sending drone reports. `sent` and
 /// `failed` end the sending, `retry` keeps the mail queued. Written as carrier `system` after the
-/// caller is found to have `write` at the queued mail (profile `dispatcher`).
+/// caller is found to have `write` at the queued mail (profile `dispatcher`). `at` is the time of
+/// sending for `sent` (default now). Every report adds one to `sendAttempts`. Returns
+/// `{mail, sendStatus, sendAttempts}`.
 pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of the queued mail")?;
     let status = str_param(params, "status");
@@ -402,9 +412,9 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
 }
 
 /// `sendJob {id}`: what the sending drone needs for one queued mail: the message as stored
-/// (`eml`, base64), the envelope recipients (`to`, `cc`, `bcc` that fit a header), the mailbox to
-/// send from, and `copy` when the mailbox wants sent mails stored in its IMAP sent folder. It reads
-/// only, in the caller's identity.
+/// (`eml`, base64), the envelope recipients (`rcpt`: `to`, `cc`, `bcc` that fit a header, each
+/// once), the mailbox to send from, `messageId`, and `copy` when the mailbox wants sent mails
+/// stored in its IMAP sent folder. It reads only, in the caller's identity.
 pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of the queued mail")?;
     let view = host.get(&id)?;
@@ -432,13 +442,14 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
-/// Most bytes of attachments `compose` reads.
+/// Largest message `compose` builds, estimated while it reads the attachments.
 const MAX_COMPOSE: usize = MAX_ORIGINAL;
 
 /// `compose {mailbox, to?, cc?, bcc?, subject?, markdown?, inReplyTo?, references?, attachments?}`:
 /// a finished message from the mailbox's sender address, built like `send` does, without storing
 /// anything. Attachments are `{document}` (an object with content the caller may read) or
-/// `{upload, filename?, mediaType}` (an upload handle of the caller).
+/// `{upload, filename?, mediaType}` (an upload handle of the caller). Returns
+/// `{eml, rcpt, from, messageId, contentHash}`.
 pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = str_param(params, "mailbox").ok_or_else(|| bad("mailbox", "mailbox is required", "give the id of the mailbox to send from"))?;
     let (mb_attrs, _) = mailbox(host, &mb)?;

@@ -48,7 +48,7 @@ pub const TEXT_HTML: &str = "dms:html";
 pub const TEXT_MD: &str = "dms:md";
 pub const TEXT_MDPLAIN: &str = "dms:mdplain";
 
-/// What the operations need from the kernel. `get`, `query` and `order` act in the caller's
+/// What the operations need from the kernel. Everything but `order_as_system` acts in the caller's
 /// identity, so the kernel checks every read and write against the caller's rights;
 /// `order_as_system` acts as the module's carrier `system`.
 pub trait Host {
@@ -74,11 +74,11 @@ pub trait Host {
     fn put_upload(&self, _data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
         Err(no_uploads())
     }
-    /// The content of an object (its bytes).
+    /// The content of an object the caller can read (its bytes).
     fn content(&self, id: &str) -> Result<Vec<u8>, String> {
         Err(error("mail.bad_params", "this host cannot read contents", json!({ "id": id, "hint": "run the operation in the kernel" })))
     }
-    /// One text of an object.
+    /// One text of an object the caller can read, by text type (for example `dms:md`).
     fn text(&self, id: &str, _text_type: &str) -> Result<String, String> {
         Err(error("mail.bad_params", "this host cannot read texts", json!({ "id": id, "hint": "run the operation in the kernel" })))
     }

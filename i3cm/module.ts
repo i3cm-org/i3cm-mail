@@ -5,7 +5,8 @@ export const module = { name: "mail", requires: ["base", "dms"] };
 export const rooms: string[] = ["mail"];
 
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
-// inherited document part of a mail.
+// inherited document part of a mail. The write rights of `dispatcher` and `keeper` are the
+// exception: `sent` changes only attributes of `mail:Mail` itself.
 export const profiles: ProfileDef[] = [
   /** Reads all mailboxes, mails and attachments below the module room. */
   { name: "reader", rights: [
@@ -28,7 +29,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
-   * For the sending drone: reads mailboxes and mails, and may write only mails queued for sending
+   * For the sending drone: reads mailboxes, mails and attachments, and may write only mails queued for sending
    * (filter `needsSend`), which is what `sent` asks before it records the drone's report.
    */
   { name: "dispatcher",
@@ -48,13 +49,17 @@ export const profiles: ProfileDef[] = [
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
 
-/** The work list of the sending drone: mails queued by `send`. The drone takes them by lock. */
+/**
+ * The work list of the sending drone: mails queued by `send`. The drone takes them by lock. The
+ * profile `dispatcher` uses it as the condition of its write right.
+ */
 export const filters: Record<string, FilterDef> = {
   needsSend: { type: "mail:Mail", where: "sendStatus = 'queued'" },
 };
 
 /**
- * Code in `ops/` (WebAssembly component), in the caller's identity:
+ * Code in `ops/` (WebAssembly component), in the caller's identity (`createMailbox` and `sent` write
+ * one step as carrier `system`):
  * - `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`
  *   stores an RFC 822
  *   original as a mail with header data, texts, attachments and nested mails in one order; a mail
@@ -79,7 +84,7 @@ export const filters: Record<string, FilterDef> = {
  *   it reads only;
  * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent`, `failed`, or
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the caller may write
- *   the queued mail (profile `dispatcher`).
+ *   the queued mail (profile `dispatcher`; `clerk` may as well).
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422).
  */

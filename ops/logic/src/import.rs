@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use crate::parse::{self, External, Mail, Parsed};
 use crate::{ATTACHMENT, Host, LINK_ATTACHMENT, LINK_CARRIER, LINK_DUPLICATE, LINK_MAILBOX, MAIL, MAILBOX, TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error};
 
-/// Largest original read by module code, in bytes.
+/// Largest original read by module code, in bytes; also the largest message `send` and `compose`
+/// build.
 pub const MAX_ORIGINAL: usize = 16 * 1024 * 1024;
 /// Page size of the duplicate search.
 const PAGE: usize = 100;

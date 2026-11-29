@@ -1,6 +1,6 @@
 //! The mail module's code as a WebAssembly component (world `i3cm:module`): dispatches operations
-//! by name to `mail-logic`, with the kernel's connection as host. Contents always go through upload
-//! handles. An unknown operation name gives `mail.unknown_operation`; parameters that are not JSON
+//! by name to `mail-logic`, with the kernel's connection as host. Contents are always written
+//! through upload handles. An unknown operation name gives `mail.unknown_operation`; parameters that are not JSON
 //! count as none.
 
 wit_bindgen::generate!({ path: "../wit", world: "module" });

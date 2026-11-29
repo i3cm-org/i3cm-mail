@@ -9,20 +9,22 @@ is searchable and can be attached to other objects. A mail forwarded as an attac
 of its own. Each mailbox has a room of its own; views file mails by day, recipient, folder and with
 their attachments, and show the mails of a day, a folder or a recipient as a table or list.
 
-Mails enter through the operation `mail:import`, called by an importer, the tools or the API. The
-module does not fetch or send mail itself.
+Received mails enter through the operation `mail:import`, called by an importer, the tools or the
+API. Mails to send are written as drafts and queued (`mail:draft`, `mail:send`); a sending drone
+takes them from the queue and reports back. The module does not fetch or send mail itself.
 
 ## Types
 
 | Type | What it is |
 |---|---|
-| `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for sending `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (default `account` and `credentialRef`; `smtpAccount` or `account` is the sender address), `appendSent`? (the drone also stores sent mails in the IMAP sent folder). It lives in a room of its own, together with its mails. |
-| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`), `queuedAt`, `sendAttempts`, `sendError` and `smtpResponse`; received mails have none of them. |
+| `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (default `account` and `credentialRef`; `smtpAccount`, else `account`, is the sender address and must be an address), `appendSent`? (the drone also stores sent mails in the IMAP sent folder). It lives in a room of its own, together with its mails. |
+| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `sendError` and `smtpResponse`; received mails have none of them. |
 | `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
 
 ## Operations
 
-All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`):
+All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMailbox` and `sent`
+write one step as the module's carrier `system`:
 
 | Operation | Parameters | Result |
 |---|---|---|
@@ -31,38 +33,54 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`):
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `subject`?, `markdown`?, `replyTo`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
-| `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus"}`: the final message stored and queued |
+| `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus"}` (`sendStatus` is `queued`): the final message stored and queued |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "copy"?}`: the stored message (base64), the envelope recipients (`to`, `cc`, `bcc`), the mailbox to send from; `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
-| `sent` | `id`, `status` (`sent`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` |
+| `sent` | `id`, `status` (`sent`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
 
 **Sending:** the module writes and queues mails; a sending drone sends them over SMTP and reports
 back, the module itself never connects to a server.
-- `draft` stores a mail with `sendStatus` `draft` and folder `Drafts`, `from` the mailbox's sender
-  address, `receivedAt` the time of the draft (so it shows under that day in the views), its text
-  as `md` and its attachments from upload handles. With `replyTo`, `inReplyTo` and `references`
-  follow the mail answered. The draft can then be changed like any mail (`mail.md`, the
-  `attachments` folder, attributes). It needs the rights of `importer`.
-- `send` builds the final RFC 822 message from the draft: `From`, `To`, `Cc`, the subject
-  (encoded words when needed), `Date`, a new `Message-ID` at the sender's domain, `In-Reply-To`,
-  `References`; the `md` text as `text/plain` (7bit, or base64 when it is not short-lined ASCII);
-  attachments as `multipart/mixed`, base64, with their file names. Bcc never goes into the
-  message; it stays at the mail for the envelope. The message is read like an import and stored as
-  the content with its header data, `contentHash`, `txt` and `mdplain`, so a later import of the
-  sent copy into the same mailbox is a duplicate. The mail becomes `queued` with `queuedAt` and
-  folder `Sent`. It needs the rights of `clerk`.
+- `draft` stores a mail with `sendStatus` `draft` and folder `Drafts`, `from` and `sender` the
+  mailbox's sender address, `title` the subject (or "(no subject)"), `receivedAt` the time of the
+  draft (so it shows under that day in the views), its text as `md` and its attachments from upload
+  handles. Addresses are plain (`anna@example.org`, no names); one that cannot be used gives
+  `mail.bad_params` with `params.address`. `replyTo` is the id of the mail answered (not the
+  attribute `replyTo`): `inReplyTo` and `references` follow that mail. A draft has no content
+  (`mail.eml`) and no `contentHash` yet. It can be changed like any mail (`mail.md`, the
+  `attachments` folder, attributes). The caller must read the mailbox and needs the rights of
+  `importer`.
+- `send` builds the final RFC 822 message from the draft as it is then: `From`, `To`, `Cc`, the
+  subject (encoded words when needed), `Date`, a new `Message-ID` at the sender's domain,
+  `In-Reply-To`, `References`; the `md` text as `text/plain` (7bit, or base64 when it is not ASCII
+  or has a line longer than 998 characters; empty without `md`); every attachment of the mail as a
+  part of `multipart/mixed`, base64, with its file name. Bcc never goes into the message; it stays
+  at the mail for the envelope. The message is read like an import and stored as the content with
+  its header data, `contentHash`, `txt` and `mdplain`, so a later import of the sent copy into the
+  same mailbox is a duplicate. The mail becomes `queued` with `queuedAt` and folder `Sent`;
+  `sentAt` is the `Date` of the message until the drone reports. It needs `write` at the mail
+  (profile `clerk`). A mail that is neither `draft` nor `failed` gives `mail.not_a_draft`.
 - `compose` builds the same message without a draft and stores nothing, for modules that keep
   their own letters and send them through the drone. An attachment given as `document` must be
   an object with content that the caller may read (asked with the caller's rights, not the
-  module's); `filename` overrides its file name. Repeated file names get `_2`, `_3`. `rcpt` are
-  the envelope recipients (`to`, `cc`, `bcc`); `contentHash` is the key an import of the message
+  module's; else `mail.not_readable` or `mail.no_content`); `filename` overrides its file name.
+  The two forms of attachments can be mixed. Repeated file names get `_2`, `_3`. `inReplyTo` and
+  `references` are taken with or without angle brackets. `rcpt` are the envelope recipients (`to`,
+  `cc`, `bcc`), `from` is the sender address; `contentHash` is the key an import of the message
   would get.
-- The drone finds queued mails through the filter `needsSend`, takes them by lock, reads each with
-  `sendJob` (or `_content` and the attributes directly), sends the message unchanged (envelope from
-  the sender address, recipients from `to`, `cc` and `bcc`) and calls
-  `sent`: `sent` sets `sentAt` (`at`, default now), `failed` ends the sending (a new `send` queues it
-  again), `retry` keeps it queued. Every report counts `sendAttempts` and may set `sendError` and
-  `smtpResponse` (cut at 2000 characters). `sent` is written by the carrier `system` after checking
-  that the caller may write the queued mail, which the profile `dispatcher` gives.
+- The drone finds queued mails through the filter `needsSend` (`sendStatus = 'queued'`), takes them
+  by lock (`POST /v1/locks` with the filter), reads each with `sendJob` (or `_content` and the
+  attributes directly), sends the message unchanged (envelope from the sender address, recipients
+  from `to`, `cc` and `bcc`) and calls `sent`. `sendJob` gives `rcpt` without repeated addresses
+  and without addresses that do not fit a header; `messageId` is `null` when the mail has none.
+- `sent` takes a mail that is `queued` (else `mail.not_queued`): status `sent` makes it `sent` and
+  sets `sentAt` (`at`, default now), `failed` ends the sending (a new `send` builds a new message
+  with a new `Message-ID` and queues it again), `retry` keeps it queued. Every report adds one to
+  `sendAttempts` and may set `sendError` and `smtpResponse` (one line, at most 2000 bytes); values
+  of earlier reports stay until a report gives new ones. The report is written by the carrier
+  `system` after checking that the caller may write the queued mail (`mail.not_dispatcher` if not),
+  which the profile `dispatcher` gives, and `clerk` as well.
+- Limits: at most 100 addresses in `to`, `cc` and `bcc` together, at most 50 attachments given to
+  `draft` or `compose` (`mail.too_many_parts`), and a message of at most 16 MiB
+  (`mail.too_large`).
 
 **Import:** give either `mailbox` or `room`, and either `upload` or `base64`, not both. With
 `mailbox` the mail goes to the room of the mailbox and points to it; with `room` it has no mailbox.
@@ -98,7 +116,7 @@ display names are dropped, the members of a group are listed one by one), `recip
 and `bcc` without duplicates), `sentAt`,
 `dateAsWritten` (when `Date` cannot be read), `receivedAt` (from the importer, else the topmost
 `Received`, else `Date`), `messageId`, `inReplyTo` (only the first id of `In-Reply-To`) and
-`references` (all ids; ids are kept without angle brackets), `contentType`, `folder`, `flags`. `documentDate` is the day the mail was sent, else the day it was
+`references` (all ids; ids are kept without angle brackets), `contentType`, `folder`, `flags` (a mail written here has the folder `Drafts`, then `Sent`). `documentDate` is the day the mail was sent, else the day it was
 received (UTC). A line is cut at 2000 characters, a list at 500 entries. A nested mail gets the
 `receivedAt` and the mailbox of the imported mail, and no `folder` or `flags`.
 
@@ -147,13 +165,18 @@ the extension.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_a_mail`, `mail.no_recipient`, `mail.no_sender` (the mailbox has no sender address), `mail.not_a_draft`, `mail.not_queued`, `mail.not_dispatcher`, `mail.not_readable` and `mail.no_content` (an attachment of `compose`), `mail.upload` (only from a host without upload handles; the shipped component always has them),
-`mail.unknown_operation`,
-`mail.order_result` (the kernel did not report a created object); each with `hint` and an HTTP
-`status`: 409 for `mail.duplicate`, `mail.mailbox_exists`, `mail.not_a_draft` and `mail.not_queued`,
-404 for `mail.not_a_mailbox`, `mail.not_a_mail`, `mail.not_dispatcher` and `mail.not_readable`, 422 for `mail.too_large`, `mail.too_many_parts` and `mail.no_content`, 400 otherwise. Errors of the
-kernel (about rights, upload handles such as `upload.not_found` or `upload.consumed`, or
-`integrity.not_unique`) come back unchanged.
+`mail.not_a_mail`, `mail.no_recipient` (no usable address in `to`, `cc` and `bcc`),
+`mail.no_sender` (the mail has no mailbox, or the mailbox has no address in `smtpAccount` or
+`account`), `mail.not_a_draft`, `mail.not_queued`, `mail.not_dispatcher` (the caller of `sent`
+cannot read or may not write the queued mail), `mail.not_readable` and `mail.no_content` (an
+attachment of `compose`), `mail.upload` (only from a host without upload handles; the shipped
+component always has them), `mail.unknown_operation`, `mail.order_result` (the kernel did not
+report a created object); each with `hint` and an HTTP `status`: 409 for `mail.duplicate`,
+`mail.mailbox_exists`, `mail.not_a_draft` and `mail.not_queued`, 404 for `mail.not_a_mailbox`,
+`mail.not_a_mail`, `mail.not_dispatcher` and `mail.not_readable`, 422 for `mail.too_large`,
+`mail.too_many_parts` and `mail.no_content`, 400 otherwise. Errors of the kernel (about rights,
+upload handles such as `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come
+back unchanged.
 
 **Warnings** of `import`: `mail.cid_unresolved` (an image names a `cid:` that no part has),
 `mail.html_not_rendered` (the HTML was not converted and there is no plain text),
@@ -162,7 +185,8 @@ kernel (about rights, upload handles such as `upload.not_found` or `upload.consu
 **Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk`, `mailboxAdmin`,
 `mailboxReader` (reads the mails of mailboxes that name the account or a group of it in `readers`;
 attachments are read with the rights on their mail);
-`dispatcher` (for the sending drone: reads mailboxes and mails, writes only mails in `needsSend`);
+`dispatcher` (for the sending drone: reads mailboxes, mails and attachments, writes only mails in
+`needsSend`);
 the carrier `system` (profile `keeper`) creates mailbox rooms and records the drone's reports. The rights on mails and mailboxes,
 except those of `mailboxReader`, are given for the module room `mail`: create mailbox rooms below it.
 
@@ -181,14 +205,16 @@ All four list the mails that are not nested in another mail. A group also shows 
 A mail shows the attributes `sender`, `from`, `subject`, `received`, `folder` and
 `attachmentCount`, the files `mail.eml` (the original), `mail.md`, `body.html` and `body.txt`, and
 the folders `attachments` and `embedded` (nested mails); its tab `attachments` lists file name and
-date added. A file copied into `attachments` becomes an attachment of the mail. An attachment shows
+date added. A file copied into `attachments` becomes an attachment of the mail. Drafts and sent
+mails appear like received ones, under the day they were written and in the folders `Drafts` and
+`Sent`; a draft has no `mail.eml` until `send`. An attachment shows
 its file under its own name, `text.md` (its Markdown) and a tab `concerns`.
 
 ## Layout
 
 ```
 i3cm/
-  module.ts            module "mail", requires base and dms; profiles, carrier, operations
+  module.ts            module "mail", requires base and dms; profiles, carrier, filter, operations
   index.ts             re-exports the types (import from "@i3cm/mail")
   types/mail.ts        Mailbox, Mail and MailAttachment (the last two are dms Documents)
   aspects/mail.ts      views: mailbox (by day), recipients, withAttachments, folders

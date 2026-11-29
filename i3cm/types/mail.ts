@@ -42,6 +42,12 @@ export class Mailbox {
  * it has no `contentHash`. Within one room (mailbox) the key is unique among mails: a second mail
  * with the same key is refused by the kernel (`409 integrity.not_unique`). The `contentHash` of an
  * attachment is the hash of its file (`sha256:<hex>`) and does not count.
+ *
+ * A mail written here starts as a draft (`draft`): folder `Drafts`, `from` and `sender` the sender
+ * address of its mailbox, the text in `md`, no content and no `contentHash`. `send` builds the
+ * message, stores it as the content with its header data and key, and queues the mail (folder
+ * `Sent`); `sentAt` is then the `Date` of the message, and the time of sending once the drone has
+ * reported it as sent.
  */
 @ns("mail") @hasContent("message/rfc822") @uniqueIn("room", "contentHash")
 export class Mail extends Document {
@@ -64,10 +70,11 @@ export class Mail extends Document {
   mailbox?: Ref<Mailbox, "mails">;
   /** Missing at received mails. A draft is `draft`; `send` makes it `queued`; the drone reports `sent` or `failed`. */
   @indexed sendStatus?: Enum<"draft" | "queued" | "sent" | "failed">;
+  /** When `send` queued the mail. */
   queuedAt?: DateTime;
-  /** How often the sending drone reported on the mail. */
+  /** How often the sending drone reported on the mail (`sent`, `failed` or `retry`). */
   sendAttempts?: Int;
-  /** The last error the drone reported. */
+  /** The last error the drone reported; it stays until a report names another. */
   sendError?: string;
   /** The server's answer when it took the mail (for example its queue id). */
   smtpResponse?: string;
