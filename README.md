@@ -22,7 +22,7 @@ mail, which the module stores with the mail. The module does not fetch, send or 
 | `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (default `account` and `credentialRef`; `smtpAccount`, else `account`, is the sender address and must be an address), `appendSent`? (the drone also stores sent mails in the IMAP sent folder). It lives in a room of its own, together with its mails. |
 | `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. For the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter`. |
 | `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
-| `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `mail` (other end: `archivePdf`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Not a `dms:Document`, so document renderers leave it alone. It lives in the room of its mail, is part of it, is deleted with it, and is read with the rights on the mail; a mail has at most one after `storeArchivePdf`. |
+| `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `mail` (other end: `archivePdf`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Not a `dms:Document`, so document renderers leave it alone. It lives in the room of its mail, is part of it, is deleted with it, and is read with the rights on the mail; `storeArchivePdf` keeps at most one per mail. |
 
 ## Operations
 
@@ -85,7 +85,7 @@ back, the module itself never connects to a server.
   and without addresses that do not fit a header; `messageId` is `null` when the mail has none.
 - `sent` takes a mail that is `queued` (else `mail.not_queued`): status `sent` (or `done`) makes it `sent` and
   sets `sentAt` (`at`, default now), `failed` ends the sending (a new `send` builds a new message
-  with a new `Message-ID` and queues it again), `retry` keeps it queued and sets `retryAfter` (1, 5, 15, then 60 minutes after the report, by the
+  with a new `Message-ID` and queues it again), `retry` keeps it queued and sets `retryAfter` (1, 5, 15, then 60 minutes after `at`, default the time of the report, by the
   number of reports), so it leaves `readyToSend` until then. Every report adds one to
   `sendAttempts` and may set `sendError` and `smtpResponse` (one line, at most 2000 bytes); values
   of earlier reports stay until a report gives new ones. The report is written by the carrier
@@ -202,9 +202,10 @@ and stores the result, it renders nothing itself.
   first try and 5 minutes after the second; the third try ends the tries, and so does `failed`,
   which sets `archiveTries` to three. In the result, `waiting` says whether the mail waits for
   another try. A mail that has `archivePdfAt` or three tries already gives `mail.not_waiting`.
-- Both reports check, after their parameters, that the caller may write the mail (else
-  `mail.not_archiver`). The profile `archiver` gives that only while the mail is in
-  `needsArchivePdf`; `clerk` may write every mail.
+- Both reports check, after their parameters and that the mail is readable and a mail, that the
+  caller may write the mail (else `mail.not_archiver`); `failArchivePdf` first checks that the mail
+  still waits (else `mail.not_waiting`), `storeArchivePdf` does not. The profile `archiver` gives
+  the write right only while the mail is in `needsArchivePdf`; `clerk` may write every mail.
 - `storeArchivePdf` leaves `archiveTries`, `archiveError` and `archiveRetryAfter` as they are. A
   mail is archived again when it comes back into `needsArchivePdf`, that is when `archivePdfAt` is
   removed (and `archiveTries` is below three); the new PDF then replaces the old one.
@@ -251,7 +252,7 @@ All four list the mails that are not nested in another mail. A group also shows 
 
 | View | Groups | Tab `mails` of a group |
 |---|---|---|
-| `mailbox` | day of receipt | table: sender address, subject, received, attachments (count); the columns are attributes of the mail itself, so they are filled for every mail and sort in the database, except the count |
+| `mailbox` | day of receipt | table: sender address, subject, received, attachments (count); the columns are attributes of the mail itself and sort in the database, except the count; the subject or sender address is empty for a mail that has none (the mail node still shows `title`, for example "(no subject)") |
 | `recipients` | recipient; a mail appears under each of its recipients | table: sender address, subject, received (only columns that sort in the database, since a recipient may have very many mails) |
 | `withAttachments` | day of receipt; only mails with attachments | table as in `mailbox` |
 | `folders` | folder, then day of receipt | folder: list of its mails; day: table as in `mailbox` |
