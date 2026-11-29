@@ -1279,6 +1279,8 @@ fn sent_records_the_report_of_the_drone() {
     assert_eq!(out["sendStatus"], "queued");
     let so = r.system_orders.borrow();
     assert!(so[0][0]["types"][MAIL].get("sendStatus").is_none(), "retry keeps the status");
+    // sendAttempts was 1, this report makes 2: the next try after 5 minutes
+    assert_eq!(so[0][0]["types"][MAIL]["retryAfter"], "2026-11-29T18:05:00Z");
     assert_eq!(so[0][0]["types"][MAIL]["sendError"], "421 try later");
 }
 
@@ -1393,4 +1395,11 @@ fn sent_takes_done_for_sent() {
     let h = queued_host(true);
     assert_eq!(sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap()["sendStatus"], "sent");
     assert_eq!(h.system_orders.borrow()[0][0]["types"][MAIL]["sendStatus"], "sent");
+}
+
+#[test]
+fn retry_waits_grow() {
+    use crate::send::retry_wait;
+    let m: Vec<i64> = (1..=6).map(|n| retry_wait(n).num_minutes()).collect();
+    assert_eq!(m, vec![1, 5, 15, 60, 60, 60]);
 }

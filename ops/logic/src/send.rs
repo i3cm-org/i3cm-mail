@@ -19,6 +19,16 @@ pub const MAX_RECIPIENTS: usize = 100;
 /// Most attachments given to `draft` or `compose` in one call.
 pub const MAX_ATTACHMENTS: usize = 50;
 
+/// Waits before the next try after a `retry` report: by the number of reports so far.
+pub fn retry_wait(attempts: u64) -> chrono::Duration {
+    match attempts {
+        0 | 1 => chrono::Duration::minutes(1),
+        2 => chrono::Duration::minutes(5),
+        3 => chrono::Duration::minutes(15),
+        _ => chrono::Duration::minutes(60),
+    }
+}
+
 const FOLDER_DRAFTS: &str = "Drafts";
 const FOLDER_SENT: &str = "Sent";
 
@@ -455,7 +465,10 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "failed" => {
             a.insert("sendStatus".into(), json!("failed"));
         }
-        _ => {}
+        // retry: the mail stays queued and leaves `readyToSend` until the wait is over
+        _ => {
+            a.insert("retryAfter".into(), json!(stamp(at + retry_wait(attempts))));
+        }
     }
     if let Some(e) = params.get("error").and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty()) {
         a.insert("sendError".into(), json!(clean::cut_bytes(&e, 2000)));

@@ -53,11 +53,14 @@ export const profiles: ProfileDef[] = [
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
 
 /**
- * The work list of the sending drone: mails queued by `send`. The drone takes them by lock. The
- * profile `dispatcher` uses it as the condition of its write right.
+ * The work list of the sending drone. `needsSend`: mails queued by `send`; it serves events and is
+ * the condition of the `dispatcher` write right. `readyToSend`: those of them whose wait after a
+ * `retry` is over; the drone takes mails by lock from it (it uses `now()`, so it serves no events
+ * and is polled).
  */
 export const filters: Record<string, FilterDef> = {
   needsSend: { type: "mail:Mail", where: "sendStatus = 'queued'" },
+  readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now())" },
 };
 
 /**

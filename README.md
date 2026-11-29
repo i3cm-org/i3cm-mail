@@ -19,7 +19,7 @@ queue and reports back. The module does not fetch or send mail itself.
 | Type | What it is |
 |---|---|
 | `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (default `account` and `credentialRef`; `smtpAccount`, else `account`, is the sender address and must be an address), `appendSent`? (the drone also stores sent mails in the IMAP sent folder). It lives in a room of its own, together with its mails. |
-| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `sendError` and `smtpResponse`; received mails have none of them. |
+| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. |
 | `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
 
 ## Operations
@@ -71,14 +71,17 @@ back, the module itself never connects to a server.
   `references` are taken with or without angle brackets. `rcpt` are the envelope recipients (`to`,
   `cc`, `bcc`, each address once), `from` is the sender address; `contentHash` is the key an import of the message
   would get.
-- The drone finds queued mails through the filter `needsSend` (`sendStatus = 'queued'`), takes them
+- The drone learns of queued mails through events of the filter `needsSend` (`sendStatus =
+  'queued'`) and takes them from the filter `readyToSend` (queued and not waiting after a `retry`;
+  it uses `now()`, so it serves no events and is polled), taking them
   by lock (`POST /v1/locks` with the filter), reads each with `sendJob` (or `_content` and the
   attributes directly), sends the message unchanged (envelope from the sender address, recipients
   from `to`, `cc` and `bcc`) and calls `sent`. `sendJob` gives `rcpt` without repeated addresses
   and without addresses that do not fit a header; `messageId` is `null` when the mail has none.
 - `sent` takes a mail that is `queued` (else `mail.not_queued`): status `sent` (or `done`) makes it `sent` and
   sets `sentAt` (`at`, default now), `failed` ends the sending (a new `send` builds a new message
-  with a new `Message-ID` and queues it again), `retry` keeps it queued. Every report adds one to
+  with a new `Message-ID` and queues it again), `retry` keeps it queued and sets `retryAfter` (1, 5, 15, then 60 minutes after the report, by the
+  number of reports), so it leaves `readyToSend` until then. Every report adds one to
   `sendAttempts` and may set `sendError` and `smtpResponse` (one line, at most 2000 bytes); values
   of earlier reports stay until a report gives new ones. The report is written by the carrier
   `system` after checking, in this order, that the mail is readable (else `mail.not_dispatcher`), is a mail, is `queued` (else `mail.not_queued`) and that the caller may write it (else `mail.not_dispatcher`),

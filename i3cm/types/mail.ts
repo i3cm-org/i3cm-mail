@@ -71,6 +71,8 @@ export class Mail extends Document {
   @indexed sendStatus?: Enum<"draft" | "queued" | "sent" | "failed">;
   /** When `send` queued the mail. */
   queuedAt?: DateTime;
+  /** After a `retry` report: the earliest time of the next try (filter `readyToSend`). */
+  retryAfter?: DateTime;
   /** How often the sending drone reported on the mail (`sent`, `failed` or `retry`). */
   sendAttempts?: Int;
   /** The last error the drone reported; it stays until a report names another. */
