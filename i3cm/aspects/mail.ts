@@ -28,7 +28,7 @@ const nodes = { "mail:Mail": mailNode, "mail:MailAttachment": attachmentNode };
 export const mailbox = aspect("mailbox", {
   entry: {
     type: "mail:Mail", where: "carrier.empty()", groupBy: ["receivedAt.toString().substring(0, 10)"],
-    groupTabs: [{ mails: { columns: { sender: "sender", subject: "title", received: "receivedAt", attachments: "attachments.count()" } } }],
+    groupTabs: [{ mails: { columns: { from: "from", subject: "subject", received: "receivedAt", attachments: "attachments.count()" } } }],
   },
   nodes,
 });
@@ -50,7 +50,7 @@ export const recipients = aspect("recipients", {
 export const withAttachments = aspect("withAttachments", {
   entry: {
     type: "mail:Mail", where: "carrier.empty() and attachments.exists()", groupBy: ["receivedAt.toString().substring(0, 10)"],
-    groupTabs: [{ mails: { columns: { sender: "sender", subject: "title", received: "receivedAt", attachments: "attachments.count()" } } }],
+    groupTabs: [{ mails: { columns: { from: "from", subject: "subject", received: "receivedAt", attachments: "attachments.count()" } } }],
   },
   nodes,
 });
@@ -59,7 +59,7 @@ export const withAttachments = aspect("withAttachments", {
 export const folders = aspect("folders", {
   entry: {
     type: "mail:Mail", where: "carrier.empty()", groupBy: ["folder", "receivedAt.toString().substring(0, 10)"],
-    groupTabs: [{ mails: {} }, { mails: { columns: { sender: "sender", subject: "title", received: "receivedAt", attachments: "attachments.count()" } } }],
+    groupTabs: [{ mails: {} }, { mails: { columns: { from: "from", subject: "subject", received: "receivedAt", attachments: "attachments.count()" } } }],
   },
   nodes,
 });
