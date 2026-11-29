@@ -74,7 +74,8 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     }
     let upload = str_param(params, "upload").ok_or_else(|| bad("upload", "upload (the handle of the PDF) is required", "upload the PDF and give its handle"))?;
     let media = str_param(params, "mediaType").unwrap_or_else(|| "application/pdf".into());
-    if !media.eq_ignore_ascii_case("application/pdf") {
+    // compared without parameters, as the kernel stores media types
+    if !media.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/pdf") {
         return Err(bad("mediaType", "the archive must be a PDF", "give application/pdf"));
     }
     let (view, _) = mail(host, &id)?;
@@ -141,6 +142,10 @@ pub fn fail_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String
         _ => return Err(bad("status", "status must be failed or retry", "report failed (giving up) or retry (trying again later)")),
     };
     let (_, attrs) = mail(host, &id)?;
+    let tries_so_far = attrs.get("archiveTries").and_then(Value::as_u64).unwrap_or(0);
+    if attrs.get("archivePdfAt").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) || tries_so_far >= MAX_TRIES {
+        return Err(error("mail.not_waiting", "the mail does not wait for an archive PDF", json!({ "id": id, "archiveTries": tries_so_far, "hint": "nothing to report: it is archived or its tries are over" })));
+    }
     check_archiver(host, &id)?;
     let tries = attrs.get("archiveTries").and_then(Value::as_u64).unwrap_or(0) + 1;
     let tries = if status == "failed" { tries.max(MAX_TRIES) } else { tries };

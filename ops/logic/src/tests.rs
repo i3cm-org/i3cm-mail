@@ -1473,3 +1473,18 @@ fn fail_archive_pdf_counts_and_waits() {
     let f = archive_host(false);
     assert_eq!(err_id(&fail_archive_pdf(&f, &json!({ "id": "m1", "status": "retry" })).unwrap_err()), "mail.not_archiver");
 }
+
+#[test]
+fn fail_archive_pdf_only_while_waiting() {
+    let h = archive_host(true);
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["parts"][0]["attributes"]["archivePdfAt"] = json!("2026-11-29T17:00:00Z");
+    let e = fail_archive_pdf(&h, &json!({ "id": "m1", "status": "retry" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_waiting");
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
+    let g = archive_host(true);
+    g.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["parts"][0]["attributes"]["archiveTries"] = json!(3);
+    assert_eq!(err_id(&fail_archive_pdf(&g, &json!({ "id": "m1", "status": "retry" })).unwrap_err()), "mail.not_waiting");
+    // a media type with parameters is a PDF too
+    let f = archive_host(true);
+    assert!(store_archive_pdf(&f, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "mediaType": "application/pdf; version=1.7" })).is_ok());
+}

@@ -114,7 +114,7 @@ fn no_uploads() -> String {
 /// well-formed but cannot be processed 422, everything else 400.
 pub fn status(id: &str) -> u16 {
     match id {
-        "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" => 409,
+        "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" => 409,
         "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" => 404,
         "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" => 422,
         _ => 400,

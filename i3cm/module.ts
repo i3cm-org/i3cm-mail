@@ -23,7 +23,7 @@ export const profiles: ProfileDef[] = [
   /** Works with mails: also changes, moves and deletes them. */
   { name: "clerk", includes: ["mail:importer"],
     selfService: "clerks read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
-    { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
+    { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document"], room: "mail" } ] },
   /** Manages mailboxes and names their readers; may call `createMailbox`. */
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [

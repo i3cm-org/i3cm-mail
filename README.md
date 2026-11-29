@@ -40,7 +40,7 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMail
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "copy"?}`: the stored message (base64), the envelope recipients (`to`, `cc`, `bcc`), the mailbox to send from; `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
 | `archiveJob` | `id` (a mail) | `{"worker": "archive-pdf", "task": {}, "inputs": [{"name": "eml", "object", "sha256"}]}`: the job of the archiving worker; reads only |
-| `storeArchivePdf` | `id`, `status` (`done`), `upload` (handle of the PDF, at most 16 MiB), `mediaType`? (`application/pdf`), `filename`? (default `archive.pdf`), `tool`?, `toolVersion`?, `pdfA`?, `pages`? (number), `warnings`? (list of strings), `metrics`? (ignored) | `{"mail", "archivePdf", "replaced"}`: the PDF stored as the mail's archive PDF |
+| `storeArchivePdf` | `id`, `status` (`done`), `upload` (handle of the PDF, at most 16 MiB), `mediaType`? (`application/pdf`, parameters ignored), `filename`? (default `archive.pdf`), `tool`?, `toolVersion`?, `pdfA`?, `pages`? (number), `warnings`? (list of strings), `metrics`? (ignored) | `{"mail", "archivePdf", "replaced"}`: the PDF stored as the mail's archive PDF |
 | `failArchivePdf` | `id`, `status` (`failed` or `retry`), `errorId`?, `description`?, `error`?, `hint`? (ignored) | `{"mail", "archiveTries", "waiting"}`: a failed try of the worker recorded |
 
 **Sending:** the module writes and queues mails; a sending drone sends them over SMTP and reports
@@ -201,7 +201,7 @@ and stores the result, it renders nothing itself.
   what is given, at most 2000 bytes). `retry` sets `archiveRetryAfter`, 1 minute ahead after the
   first try and 5 minutes after the second; the third try ends the tries, and so does `failed`,
   which sets `archiveTries` to three. In the result, `waiting` says whether the mail waits for
-  another try.
+  another try. A mail that has `archivePdfAt` or three tries already gives `mail.not_waiting`.
 - Both reports check, after their parameters, that the caller may write the mail (else
   `mail.not_archiver`). The profile `archiver` gives that only while the mail is in
   `needsArchivePdf`; `clerk` may write every mail.
@@ -217,11 +217,12 @@ and stores the result, it renders nothing itself.
 `account`), `mail.not_a_draft`, `mail.not_queued`, `mail.not_dispatcher` (the caller of `sent`
 cannot read or may not write the queued mail), `mail.not_readable` and `mail.no_content` (an
 attachment of `compose`, or a mail without original for `archiveJob`), `mail.not_archiver` (the
-caller of `storeArchivePdf` or `failArchivePdf` may not write the mail), `mail.not_a_pdf`,
+caller of `storeArchivePdf` or `failArchivePdf` may not write the mail), `mail.not_waiting`
+(`failArchivePdf` at a mail that no longer waits), `mail.not_a_pdf`,
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
-`mail.not_a_draft` and `mail.not_queued`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
+`mail.not_a_draft`, `mail.not_queued` and `mail.not_waiting`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
 `mail.not_dispatcher`, `mail.not_readable` and `mail.not_archiver`, 422 for `mail.too_large`,
 `mail.too_many_parts`, `mail.no_content` and `mail.not_a_pdf`, 400 otherwise. Errors of the kernel
 (about rights, upload handles such as `upload.not_found` or `upload.consumed`, or
@@ -231,7 +232,7 @@ with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists
 `mail.html_not_rendered` (the HTML was not converted and there is no plain text),
 `mail.depth_exceeded`. Of `reply`: `mail.address_dropped`.
 
-**Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk`, `mailboxAdmin`,
+**Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk` (also changes, moves and deletes mails, attachments and archive PDFs), `mailboxAdmin`,
 `mailboxReader` (reads the mails of mailboxes that name the account or a group of it in `readers`;
 attachments are read with the rights on their mail);
 `mailboxUser` (reads mailboxes only, for modules that send with `compose`);
