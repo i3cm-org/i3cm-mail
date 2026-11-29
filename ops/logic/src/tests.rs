@@ -1292,7 +1292,7 @@ fn sent_checks_status_and_caller() {
     d.may = true;
     add_view(&d, "d1", draft_view("draft"));
     assert_eq!(err_id(&sent(&d, &json!({ "id": "d1", "status": "sent" })).unwrap_err()), "mail.not_queued");
-    assert_eq!(err_id(&sent(&d, &json!({ "id": "d1", "status": "done" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&sent(&d, &json!({ "id": "d1", "status": "finished" })).unwrap_err()), "mail.bad_params");
 }
 
 #[test]
