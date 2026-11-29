@@ -24,26 +24,42 @@ const mailNode = {
 
 const nodes = { "mail:Mail": mailNode, "mail:MailAttachment": attachmentNode };
 
-/** Mail filing: one folder per day of receipt, then one entry per mail. */
+/** Mail filing: one folder per day of receipt, then one entry per mail; a day shows its mails as a table. */
 export const mailbox = aspect("mailbox", {
-  entry: { type: "mail:Mail", where: "carrier.empty()", groupBy: ["receivedAt.toString().substring(0, 10)"] },
+  entry: {
+    type: "mail:Mail", where: "carrier.empty()", groupBy: ["receivedAt.toString().substring(0, 10)"],
+    groupTabs: [{ mails: { columns: { sender: "sender", subject: "title", received: "receivedAt", attachments: "attachments.count()" } } }],
+  },
   nodes,
 });
 
-/** Mails by recipient: a mail with several recipients appears under each of them (the mail exists once). */
+/**
+ * Mails by recipient: a mail with several recipients appears under each of them (the mail exists once).
+ * A recipient may have very many mails, so its table has only columns of the mail itself, which sort
+ * in the database.
+ */
 export const recipients = aspect("recipients", {
-  entry: { type: "mail:Mail", where: "carrier.empty()", groupBy: ["recipients"] },
+  entry: {
+    type: "mail:Mail", where: "carrier.empty()", groupBy: ["recipients"],
+    groupTabs: [{ mails: { columns: { from: "from", subject: "subject", received: "receivedAt" } } }],
+  },
   nodes,
 });
 
-/** Mails with attachments, one folder per day of receipt. */
+/** Mails with attachments, one folder per day of receipt; a day shows its mails as a table. */
 export const withAttachments = aspect("withAttachments", {
-  entry: { type: "mail:Mail", where: "carrier.empty() and attachments.exists()", groupBy: ["receivedAt.toString().substring(0, 10)"] },
+  entry: {
+    type: "mail:Mail", where: "carrier.empty() and attachments.exists()", groupBy: ["receivedAt.toString().substring(0, 10)"],
+    groupTabs: [{ mails: { columns: { sender: "sender", subject: "title", received: "receivedAt", attachments: "attachments.count()" } } }],
+  },
   nodes,
 });
 
-/** Mails by IMAP folder, then by day, as in a mail program. */
+/** Mails by IMAP folder, then by day, as in a mail program; a folder lists its mails, a day shows them as a table. */
 export const folders = aspect("folders", {
-  entry: { type: "mail:Mail", where: "carrier.empty()", groupBy: ["folder", "receivedAt.toString().substring(0, 10)"] },
+  entry: {
+    type: "mail:Mail", where: "carrier.empty()", groupBy: ["folder", "receivedAt.toString().substring(0, 10)"],
+    groupTabs: [{ mails: {} }, { mails: { columns: { sender: "sender", subject: "title", received: "receivedAt", attachments: "attachments.count()" } } }],
+  },
   nodes,
 });

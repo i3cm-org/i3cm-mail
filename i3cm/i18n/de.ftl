@@ -23,6 +23,7 @@ mail-mailbox--label-file = Datei
 mail-mailbox--label-title = Titel
 mail-mailbox--label-added = Hinzugefügt
 mail-mailbox--label-concerns = Betrifft
+mail-mailbox--label-mails = Mails
 
 ## Sicht recipients
 mail-recipients--label-_name = Mails nach Empfänger
@@ -41,6 +42,7 @@ mail-recipients--label-file = Datei
 mail-recipients--label-title = Titel
 mail-recipients--label-added = Hinzugefügt
 mail-recipients--label-concerns = Betrifft
+mail-recipients--label-mails = Mails
 
 ## Sicht withAttachments
 mail-withAttachments--label-_name = Mails mit Anhängen
@@ -58,6 +60,7 @@ mail-withAttachments--label-file = Datei
 mail-withAttachments--label-title = Titel
 mail-withAttachments--label-added = Hinzugefügt
 mail-withAttachments--label-concerns = Betrifft
+mail-withAttachments--label-mails = Mails
 
 ## Sicht folders
 mail-folders--label-_name = Mails nach Ordner
@@ -76,3 +79,4 @@ mail-folders--label-file = Datei
 mail-folders--label-title = Titel
 mail-folders--label-added = Hinzugefügt
 mail-folders--label-concerns = Betrifft
+mail-folders--label-mails = Mails

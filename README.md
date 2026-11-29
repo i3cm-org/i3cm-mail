@@ -7,7 +7,9 @@ data as attributes, and four texts (`txt` and `html` verbatim, `md` as the best 
 as the searchable text). Every attachment, inline images included, is a document of its own, so it
 is searchable and can be attached to other objects. A mail forwarded as an attachment becomes a mail
 of its own. Each mailbox has a room of its own; views file mails by day, recipient, folder and with
-their attachments.
+their attachments. A day, a folder or a recipient also shows its mails as a table (sender, subject,
+received, attachments); the table of a recipient has only columns that sort in the database (address,
+subject, received), since a recipient may have very many mails.
 
 Mails enter through the operation `mail:import`, called by an importer, the tools or the API. The
 module does not fetch or send mail itself.

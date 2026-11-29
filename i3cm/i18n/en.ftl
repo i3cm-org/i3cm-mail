@@ -23,6 +23,7 @@ mail-mailbox--label-file = File
 mail-mailbox--label-title = Title
 mail-mailbox--label-added = Added
 mail-mailbox--label-concerns = Concerns
+mail-mailbox--label-mails = Mails
 
 ## Aspect recipients
 mail-recipients--label-_name = Mails by recipient
@@ -41,6 +42,7 @@ mail-recipients--label-file = File
 mail-recipients--label-title = Title
 mail-recipients--label-added = Added
 mail-recipients--label-concerns = Concerns
+mail-recipients--label-mails = Mails
 
 ## Aspect withAttachments
 mail-withAttachments--label-_name = Mails with attachments
@@ -58,6 +60,7 @@ mail-withAttachments--label-file = File
 mail-withAttachments--label-title = Title
 mail-withAttachments--label-added = Added
 mail-withAttachments--label-concerns = Concerns
+mail-withAttachments--label-mails = Mails
 
 ## Aspect folders
 mail-folders--label-_name = Mails by folder
@@ -76,3 +79,4 @@ mail-folders--label-file = File
 mail-folders--label-title = Title
 mail-folders--label-added = Added
 mail-folders--label-concerns = Concerns
+mail-folders--label-mails = Mails
