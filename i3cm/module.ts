@@ -40,11 +40,21 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
     { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@needsSend" } ] },
   /**
+   * For the archiving worker: reads mails with their attachments and archive PDFs, and may write
+   * only mails waiting for their archive (filter `needsArchivePdf`), which is what `storeArchivePdf`
+   * and `failArchivePdf` ask before they write as carrier `system`.
+   */
+  { name: "archiver",
+    selfService: "the archiving worker ends the waiting of a mail it archived; that it then may no longer write the mail is intended", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document"], room: "mail" },
+    { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@needsArchivePdf" } ] },
+  /**
    * Only for the carrier `system`: creates the room of a new mailbox and moves the mailbox into it;
    * records the sending drone's report on a mail (`sent`).
    */
   { name: "keeper", rights: [
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail" },
+    { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail" },
     { sign: "+", art: ["create"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["read", "remove", "place"], types: ["mail:Mailbox"], room: "mail" } ] },
@@ -61,6 +71,14 @@ export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }
 export const filters: Record<string, FilterDef> = {
   needsSend: { type: "mail:Mail", where: "sendStatus = 'queued'" },
   readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now())" },
+  /**
+   * The work list of the archiving worker: received or sent mails with their original (the key
+   * `contentHash` marks a mail of its own, not one nested in another) that have no archive PDF yet
+   * and fewer than three failed tries. It serves events; `readyToArchive` is the same without
+   * mails still waiting after a `retry`, polled for locks.
+   */
+  needsArchivePdf: { type: "mail:Mail", where: "contentHash.exists() and _content.exists() and archivePdfAt.empty() and (sendStatus.empty() or sendStatus = 'sent') and (archiveTries.empty() or archiveTries < 3)" },
+  readyToArchive: { type: "mail:Mail", where: "@needsArchivePdf and (archiveRetryAfter.empty() or archiveRetryAfter <= now())" },
 };
 
 /**
@@ -93,6 +111,16 @@ export const filters: Record<string, FilterDef> = {
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the caller may write
  *   the queued mail (profile `dispatcher`; `clerk` may as well).
  *
+ * - `archiveJob {id}` gives the archiving worker its job: `{worker: "archive-pdf", task, inputs:
+ *   [{name: "eml", object, sha256}]}`; it reads only;
+ * - `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, tool?, toolVersion?, pdfA?,
+ *   pages?, warnings?, metrics?}` stores the worker's PDF as the mail's `mail:ArchivePdf` (an earlier
+ *   one is replaced) and sets `archivePdfAt`, as carrier `system` after checking that the caller may
+ *   write the waiting mail (profile `archiver`);
+ * - `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
+ *   failed try of the worker; `retry` lets the mail wait 1, 5, then 15 minutes, `failed` and the
+ *   third try end it.
+ *
  * Errors carry an HTTP `status` (400, 404, 409 or 422).
  */
 export const operations: OperationDef[] = [
@@ -104,4 +132,7 @@ export const operations: OperationDef[] = [
   { name: "send" },
   { name: "sendJob" },
   { name: "sent", impersonates: ["system"] },
+  { name: "archiveJob" },
+  { name: "storeArchivePdf", impersonates: ["system"] },
+  { name: "failArchivePdf", impersonates: ["system"] },
 ];

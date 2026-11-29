@@ -6,6 +6,8 @@ mail-MailAttachment-name = { $title }
 mail-MailAttachment-description = Mail attachment
 mail-Mailbox-name = { $name }
 mail-Mailbox-description = Mailbox { $account } at { $server }
+mail-ArchivePdf-name = Archive PDF
+mail-ArchivePdf-description = Archive copy of a mail
 mail-Mail-sendStatus-draft = Draft
 mail-Mail-sendStatus-queued = Queued
 mail-Mail-sendStatus-sent = Sent
@@ -30,6 +32,10 @@ mail-mailbox--label-title = Title
 mail-mailbox--label-added = Added
 mail-mailbox--label-concerns = Concerns
 mail-mailbox--label-mails = Mails
+mail-mailbox--label-archive = Archive PDF
+mail-mailbox--label-tool = Made with
+mail-mailbox--label-pages = Pages
+mail-mailbox--label-pdfA = PDF/A level
 
 ## Aspect recipients
 mail-recipients--label-_name = Mails by recipient
@@ -49,6 +55,10 @@ mail-recipients--label-title = Title
 mail-recipients--label-added = Added
 mail-recipients--label-concerns = Concerns
 mail-recipients--label-mails = Mails
+mail-recipients--label-archive = Archive PDF
+mail-recipients--label-tool = Made with
+mail-recipients--label-pages = Pages
+mail-recipients--label-pdfA = PDF/A level
 
 ## Aspect withAttachments
 mail-withAttachments--label-_name = Mails with attachments
@@ -67,6 +77,10 @@ mail-withAttachments--label-title = Title
 mail-withAttachments--label-added = Added
 mail-withAttachments--label-concerns = Concerns
 mail-withAttachments--label-mails = Mails
+mail-withAttachments--label-archive = Archive PDF
+mail-withAttachments--label-tool = Made with
+mail-withAttachments--label-pages = Pages
+mail-withAttachments--label-pdfA = PDF/A level
 
 ## Aspect folders
 mail-folders--label-_name = Mails by folder
@@ -86,3 +100,7 @@ mail-folders--label-title = Title
 mail-folders--label-added = Added
 mail-folders--label-concerns = Concerns
 mail-folders--label-mails = Mails
+mail-folders--label-archive = Archive PDF
+mail-folders--label-tool = Made with
+mail-folders--label-pages = Pages
+mail-folders--label-pdfA = PDF/A level

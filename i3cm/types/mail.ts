@@ -73,6 +73,14 @@ export class Mail extends Document {
   queuedAt?: DateTime;
   /** After a `retry` report: the earliest time of the next try (filter `readyToSend`). */
   retryAfter?: DateTime;
+  /** When the archive PDF was stored (`storeArchivePdf`); the mail then leaves `needsArchivePdf`. */
+  archivePdfAt?: DateTime;
+  /** Failed tries of the archiving worker; at 3 the mail leaves `needsArchivePdf`. */
+  archiveTries?: Int;
+  /** The last error the archiving worker reported. */
+  archiveError?: string;
+  /** After a `retry` report of the archiving worker: the earliest time of the next try. */
+  archiveRetryAfter?: DateTime;
   /** How often the sending drone reported on the mail (`sent`, `failed` or `retry`). */
   sendAttempts?: Int;
   /** The last error the drone reported; it stays until a report names another. */
@@ -94,4 +102,23 @@ export class MailAttachment extends Document {
   @partOf @inheritsRights mail!: Ref<Mail, "attachments">;
   @indexed contentId?: string;
   inline!: boolean;
+}
+
+/**
+ * The archive copy of a mail: one PDF/A file with the header, the body (inline images resolved) and
+ * the list of attachments, made by an archiving worker from the mail's original. It is not a
+ * document of `dms`, so document renderers leave it alone. It is part of its mail, is deleted with
+ * it, and is read with the rights the caller has on the mail. `fromSha256` is the hash of the
+ * original it was made from; `warnings` name what could not be shown (for example an inline image
+ * that no part holds).
+ */
+@ns("mail") @hasContent("application/pdf")
+export class ArchivePdf {
+  @partOf @inheritsRights mail!: Ref<Mail, "archivePdf">;
+  tool?: string;
+  toolVersion?: string;
+  pdfA?: string;
+  pages?: Int;
+  fromSha256?: string;
+  warnings?: string[];
 }

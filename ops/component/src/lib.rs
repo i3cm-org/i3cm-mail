@@ -56,6 +56,10 @@ impl mail_logic::Host for Kernel<'_> {
         parse(self.0.rooms()?)
     }
 
+    fn put_upload_as_system(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
+        self.0.impersonate("mail:system")?.put_upload(data)
+    }
+
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         // the catalog names carriers qualified with the module
         let system = self.0.impersonate("mail:system")?;
@@ -76,7 +80,10 @@ impl Guest for Mail {
             "send" => mail_logic::send(&host, &params).map(|v| v.to_string()),
             "sendJob" => mail_logic::send_job(&host, &params).map(|v| v.to_string()),
             "sent" => mail_logic::sent(&host, &params).map(|v| v.to_string()),
-            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob and sent" }))),
+            "archiveJob" => mail_logic::archive_job(&host, &params).map(|v| v.to_string()),
+            "storeArchivePdf" => mail_logic::store_archive_pdf(&host, &params).map(|v| v.to_string()),
+            "failArchivePdf" => mail_logic::fail_archive_pdf(&host, &params).map(|v| v.to_string()),
+            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob, sent, archiveJob, storeArchivePdf and failArchivePdf" }))),
         }
     }
 }

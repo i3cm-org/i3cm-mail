@@ -167,6 +167,10 @@ impl Host for Fake {
         Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap()
     }
 
+    fn put_upload_as_system(&self, data: &[u8], media_type: &str, filename: &str) -> Result<String, String> {
+        self.put_upload(data, media_type, filename).map(|h| format!("sys-{h}"))
+    }
+
     fn put_upload(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
         let store = self.uploads.as_ref().ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
         let h = format!("put-{}", store.borrow().len() + 1);
@@ -1402,4 +1406,70 @@ fn retry_waits_grow() {
     use crate::send::retry_wait;
     let m: Vec<i64> = (1..=6).map(|n| retry_wait(n).num_minutes()).collect();
     assert_eq!(m, vec![1, 5, 15, 60, 60, 60]);
+}
+
+// ---------------------------------------------------------------- archive PDF
+
+fn archive_host(may: bool) -> Fake {
+    let mut h = Fake::with_uploads(&[("pdf1", b"%PDF-1.7 archive"), ("txt1", b"hello")]);
+    h.may = may;
+    add_view(&h, "m1", json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Hi", "archiveTries": 1 } } ],
+        "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "archivePdf": ["old1"] } }));
+    h
+}
+
+#[test]
+fn archive_job_names_the_original() {
+    let h = archive_host(false);
+    let job = archive_job(&h, &json!({ "id": "m1" })).unwrap();
+    assert_eq!(job, json!({ "worker": "archive-pdf", "task": {}, "inputs": [ { "name": "eml", "object": "m1", "sha256": "ab".repeat(32) } ] }));
+    add_view(&h, "m2", json!({ "id": "m2", "parts": [ { "type": MAIL, "attributes": {} } ] }));
+    assert_eq!(err_id(&archive_job(&h, &json!({ "id": "m2" })).unwrap_err()), "mail.no_content");
+}
+
+#[test]
+fn store_archive_pdf_replaces_and_marks_the_mail() {
+    let h = archive_host(true);
+    let out = store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "tool": "soffice", "toolVersion": "24.8", "pdfA": "2b", "pages": 2, "warnings": ["cid image.png not found"] })).unwrap();
+    assert_eq!(out["archivePdf"], "id-p");
+    assert_eq!(out["replaced"], 1);
+    assert!(h.orders.borrow().is_empty(), "written as the carrier only");
+    let so = h.system_orders.borrow();
+    let ops = so[0].as_array().unwrap();
+    assert_eq!(ops[0], json!({ "op": "delete", "id": "old1" }));
+    let p = &create(ops, "p")["types"][ARCHIVE];
+    assert_eq!(p["pdfA"], "2b");
+    assert_eq!(p["pages"], 2);
+    assert_eq!(p["fromSha256"], "ab".repeat(32));
+    assert!(ops.iter().any(|o| o["op"] == "content" && o["id"] == "p" && o["upload"].as_str().unwrap().starts_with("sys-")));
+    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_ARCHIVE && o["to"] == "m1"));
+    assert_eq!(ops.iter().find(|o| o["op"] == "update").unwrap()["types"][MAIL]["archivePdfAt"], "2026-11-29T18:00:00Z");
+}
+
+#[test]
+fn store_archive_pdf_checks_caller_and_file() {
+    let h = archive_host(false);
+    assert_eq!(err_id(&store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1" })).unwrap_err()), "mail.not_archiver");
+    let g = archive_host(true);
+    assert_eq!(err_id(&store_archive_pdf(&g, &json!({ "id": "m1", "status": "done", "upload": "txt1" })).unwrap_err()), "mail.not_a_pdf");
+    assert_eq!(err_id(&store_archive_pdf(&g, &json!({ "id": "m1", "status": "failed", "upload": "pdf1" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&store_archive_pdf(&g, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "mediaType": "image/png" })).unwrap_err()), "mail.bad_params");
+    assert!(g.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn fail_archive_pdf_counts_and_waits() {
+    let h = archive_host(true);
+    let out = fail_archive_pdf(&h, &json!({ "id": "m1", "status": "retry", "errorId": "archive.soffice", "description": "timeout" })).unwrap();
+    assert_eq!(out["archiveTries"], 2);
+    assert_eq!(out["waiting"], true);
+    let m = &h.system_orders.borrow()[0][0]["types"][MAIL];
+    assert_eq!(m["archiveError"], "archive.soffice: timeout");
+    assert_eq!(m["archiveRetryAfter"], "2026-11-29T18:05:00Z");
+    let g = archive_host(true);
+    let out = fail_archive_pdf(&g, &json!({ "id": "m1", "status": "failed", "error": "broken" })).unwrap();
+    assert_eq!(out["archiveTries"], 3, "failed ends the tries");
+    assert!(g.system_orders.borrow()[0][0]["types"][MAIL].get("archiveRetryAfter").is_none());
+    let f = archive_host(false);
+    assert_eq!(err_id(&fail_archive_pdf(&f, &json!({ "id": "m1", "status": "retry" })).unwrap_err()), "mail.not_archiver");
 }
