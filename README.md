@@ -42,7 +42,7 @@ is imported and linked as `duplicateOf` to the original. Callers recognise error
 Import one mailbox with one importer at a time: two imports of the same mail running at the same
 moment are not detected.
 
-**Upload handles** (kernel world `i3cm:module@0.6.2`): the original given as `upload`
+**Upload handles** (kernel world `i3cm:module@0.6.2` or later): the original given as `upload`
 becomes the mail's content as it is; attachments are stored through new handles instead of base64.
 A mail larger than 16 MiB comes as three uploads: `upload` (the complete original, not read),
 `stripped` (a copy with the bodies of the large parts left empty, which is parsed) and `parts`
@@ -59,12 +59,15 @@ path part, cleaned and at most 200 bytes.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_a_mail`, `mail.upload` (the kernel offers no upload handles); each with `hint`. Errors of the
+`mail.not_a_mail`, `mail.upload` (the kernel offers no upload handles); each with `hint` and an HTTP
+`status`: 409 for `mail.duplicate` and `mail.mailbox_exists`, 404 for `mail.not_a_mailbox` and
+`mail.not_a_mail`, 422 for `mail.too_large` and `mail.too_many_parts`, 400 otherwise. Errors of the
 kernel about upload handles (`upload.not_found`, `upload.consumed`, …) come back unchanged. **Warnings:** `mail.cid_unresolved`,
 `mail.html_not_rendered`, `mail.depth_exceeded`, `mail.address_dropped`.
 
 **Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk`, `mailboxAdmin`,
-`mailboxReader` (reads the mails of mailboxes that name the account or a group of it in `readers`);
+`mailboxReader` (reads the mails of mailboxes that name the account or a group of it in `readers`;
+attachments are read with the rights on their mail);
 the carrier `system` (profile `keeper`) creates mailbox rooms.
 
 ## Layout
@@ -80,7 +83,7 @@ i3cm/
 ops/
   logic/               reading messages and building orders (plain Rust, tested on the host);
                        uses the crate i3cm-mdplain (pinned git revision) to cut mdplain from md
-  component/           WebAssembly component (world i3cm:module@0.6.2)
+  component/           WebAssembly component (world i3cm:module@0.6.6)
   wit/module.wit       the kernel's WIT world
 ```
 

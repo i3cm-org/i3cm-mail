@@ -74,10 +74,21 @@ fn no_uploads() -> String {
     error("mail.upload", "this kernel does not offer upload handles to module code", json!({ "hint": "send the original as base64" }))
 }
 
-/// A module error as the kernel expects it: JSON with `error_id`, `description`, `params` and
-/// `hint` (the next step; also kept in `params.hint` for older kernels).
+/// The HTTP status of an error of this module: conflicts 409, missing objects 404, input that is
+/// well-formed but cannot be processed 422, everything else 400.
+pub fn status(id: &str) -> u16 {
+    match id {
+        "mail.duplicate" | "mail.mailbox_exists" => 409,
+        "mail.not_a_mailbox" | "mail.not_a_mail" => 404,
+        "mail.too_large" | "mail.too_many_parts" => 422,
+        _ => 400,
+    }
+}
+
+/// A module error as the kernel expects it: JSON with `error_id`, `description`, `params`, `hint`
+/// (the next step; also kept in `params.hint` for older kernels) and `status`.
 pub fn error(id: &str, description: &str, params: Value) -> String {
-    let mut e = json!({ "error_id": id, "description": description, "params": params });
+    let mut e = json!({ "error_id": id, "description": description, "params": params, "status": status(id) });
     if let Some(h) = e["params"].get("hint").cloned() {
         e["hint"] = h;
     }

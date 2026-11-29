@@ -13,8 +13,8 @@ export const profiles: ProfileDef[] = [
   /** Reads the mails of the mailboxes that name the account or one of its groups in `readers`. */
   { name: "mailboxReader", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root", when: "readers = %me" },
-    { sign: "+", art: ["read"], types: ["mail:Mail", "dms:Document"], room: "root", when: "mailbox.readers = %me" },
-    { sign: "+", art: ["read"], types: ["mail:MailAttachment", "dms:Document"], room: "root", when: "mail.mailbox.readers = %me" } ] },
+    // attachments follow their mail (@inheritsRights), so they need no rule of their own
+    { sign: "+", art: ["read"], types: ["mail:Mail", "dms:Document"], room: "root", when: "mailbox.readers = %me" } ] },
   /** For importers: reads and creates mails; changes and deletes nothing. */
   { name: "importer", includes: ["mail:reader"], rights: [
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },

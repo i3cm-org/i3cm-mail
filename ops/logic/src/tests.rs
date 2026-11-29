@@ -1047,3 +1047,22 @@ fn a_cut_unencoded_nested_mail_becomes_an_attachment() {
     assert_eq!(create(&ops, "m_a1")["types"][ATTACHMENT]["title"], "fwd.eml");
     assert_eq!(create(&ops, "m")["types"][MAIL]["contentHash"].as_str().unwrap(), key_of(&full));
 }
+
+#[test]
+fn errors_carry_their_http_status() {
+    let host = Fake::new();
+    let mut h = Fake::new();
+    h.docs.push(doc("d1", "r1", &key_of(PLAIN), "2026-11-01T00:00:00Z", None));
+    let status = |e: String| serde_json::from_str::<Value>(&e).unwrap()["status"].as_u64().unwrap();
+    assert_eq!(status(import_eml(&h, PLAIN).unwrap_err()), 409, "duplicate");
+    assert_eq!(status(import(&host, &json!({ "mailbox": "nope", "base64": b64(PLAIN) })).unwrap_err()), 404, "not a mailbox");
+    assert_eq!(status(reply(&host, &json!({ "id": "mb1" })).unwrap_err()), 404, "not a mail");
+    assert_eq!(status(import(&host, &json!({ "mailbox": "mb1", "base64": "A".repeat(crate::import::MAX_ORIGINAL / 3 * 4 + 400) })).unwrap_err()), 422, "too large");
+    assert_eq!(status(import(&host, &json!({ "base64": b64(PLAIN) })).unwrap_err()), 400, "bad params");
+    let mut m = Fake::new();
+    m.mailboxes.push(json!({ "id": "mbX" }));
+    assert_eq!(status(create_mailbox(&m, &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" })).unwrap_err()), 409, "mailbox exists");
+    // the status is not repeated in params
+    let e: Value = serde_json::from_str(&import_eml(&h, PLAIN).unwrap_err()).unwrap();
+    assert!(e["params"].get("status").is_none());
+}

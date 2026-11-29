@@ -1,4 +1,4 @@
-import { ns, hasContent, partOf, indexed, Ref, DateTime } from "@i3cm/lib";
+import { ns, hasContent, partOf, inheritsRights, indexed, Ref, DateTime } from "@i3cm/lib";
 import { Carrier } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
@@ -52,11 +52,12 @@ export class Mail extends Document {
 /**
  * An attachment of a mail, a document of `dms`: content with its file name, texts, and links to
  * further objects through `concerns`. Inline parts (images in the HTML body) are attachments too,
- * with their `contentId`. It is part of its mail and is deleted with it.
+ * with their `contentId`. It is part of its mail and is deleted with it, and it is read and written
+ * with the rights the caller has on its mail.
  */
 @ns("mail")
 export class MailAttachment extends Document {
-  @partOf mail!: Ref<Mail, "attachments">;
+  @partOf @inheritsRights mail!: Ref<Mail, "attachments">;
   @indexed contentId?: string;
   inline!: boolean;
 }
