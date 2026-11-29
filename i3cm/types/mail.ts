@@ -1,4 +1,4 @@
-import { ns, hasContent, partOf, inheritsRights, indexed, Ref, DateTime } from "@i3cm/lib";
+import { ns, hasContent, partOf, inheritsRights, indexed, uniqueIn, Ref, DateTime } from "@i3cm/lib";
 import { Carrier } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
@@ -25,9 +25,11 @@ export class Mailbox {
  * `html` are the bodies verbatim, `md` the best Markdown (from HTML, else the plain text; images link
  * to the files of the attachments), `mdplain` the searchable text cut from `md`. `contentHash` is
  * the duplicate key (`mailv2:<hex>`); a mail already stored in another mailbox is `duplicateOf` it.
- * A mail nested in another (`message/rfc822` part) is a mail of its own and part of its `carrier`.
+ * A mail nested in another (`message/rfc822` part) is a mail of its own and part of its `carrier`;
+ * it has no `contentHash`. Within one room (mailbox) the key is unique among mails; attachments with
+ * the same file hash do not count.
  */
-@ns("mail") @hasContent("message/rfc822")
+@ns("mail") @hasContent("message/rfc822") @uniqueIn("room", "contentHash")
 export class Mail extends Document {
   @indexed subject?: string;
   @indexed from?: string;

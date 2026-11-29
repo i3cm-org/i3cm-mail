@@ -1066,3 +1066,23 @@ fn errors_carry_their_http_status() {
     let e: Value = serde_json::from_str(&import_eml(&h, PLAIN).unwrap_err()).unwrap();
     assert!(e["params"].get("status").is_none());
 }
+
+#[test]
+fn a_duplicate_found_by_the_kernel_is_mail_duplicate() {
+    // a second import running at the same time: the pre-check saw nothing, the kernel refuses
+    struct Racing(Fake);
+    impl Host for Racing {
+        fn get(&self, id: &str) -> Result<Value, String> { self.0.get(id) }
+        fn query(&self, t: &str, f: &Value) -> Result<Value, String> { self.0.query(t, f) }
+        fn order(&self, _: &Value) -> Result<Value, String> {
+            Err(json!({ "error_id": "integrity.not_unique", "description": "another object in this room has the value", "status": 409,
+                "params": { "type": MAIL, "attribute": "contentHash", "id": "new", "existing": "d7" }, "hint": "choose another value" }).to_string())
+        }
+        fn order_as_system(&self, o: &Value) -> Result<Value, String> { self.0.order_as_system(o) }
+    }
+    let host = Racing(Fake::new());
+    let e: Value = serde_json::from_str(&import_eml(&host.0, PLAIN).map(|_| ()).and_then(|_| import(&host, &json!({ "mailbox": "mb1", "base64": b64(PLAIN) })).map(|_| ())).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.duplicate");
+    assert_eq!(e["status"], 409);
+    assert_eq!(e["params"]["existing"], "d7");
+}

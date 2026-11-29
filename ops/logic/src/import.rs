@@ -433,7 +433,9 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         duplicate_of: original_id.as_deref(),
     };
     let Ops { ops, top, embedded, external } = import_ops(host, &parsed, &placement)?;
-    let created = host.order(&ops)?;
+    // the kernel keeps contentHash unique per room among mails: an import running at the same time
+    // that stored the same mail first is reported as the duplicate it is
+    let created = host.order(&ops).map_err(|e| as_duplicate(&e).unwrap_or(e))?;
     check_external(host, &created, &external)?;
     let id = |r: &str| created.get(r).and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": r, "hint": "report this to the operator of the instance" })));
     let warnings: Vec<Value> = parsed.warnings.iter().map(|w| json!({ "error_id": w.id, "params": { "detail": w.detail } })).collect();
@@ -444,6 +446,23 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "duplicateOf": original_id,
         "warnings": warnings,
     }))
+}
+
+/// `integrity.not_unique` of the kernel for the key of a mail, as `mail.duplicate`.
+fn as_duplicate(e: &str) -> Option<String> {
+    let k: Value = serde_json::from_str(e).ok()?;
+    let p = k.get("params")?;
+    let ours = k.get("error_id").and_then(Value::as_str) == Some("integrity.not_unique")
+        && p.get("type").and_then(Value::as_str) == Some(MAIL)
+        && p.get("attribute").and_then(Value::as_str) == Some("contentHash");
+    if !ours {
+        return None;
+    }
+    Some(error(
+        "mail.duplicate",
+        "this mail is already stored in this mailbox",
+        json!({ "existing": p.get("existing").cloned().unwrap_or(Value::Null), "hint": "nothing to do: the mail is there already" }),
+    ))
 }
 
 /// The bytes behind an upload handle. Errors of the kernel about the handle (`upload.not_found`,

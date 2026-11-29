@@ -38,9 +38,9 @@ than 2 MiB or nested deeper than 256 elements is not converted. In the views, `m
 (Message-ID, subject, sender, `To`, date, bodies, and name, type, size and hash of every other
 part), so the same mail delivered on different routes gets the same key. A mail already stored in the
 same room is refused with `mail.duplicate` (`params.existing` names it); one stored in another room
-is imported and linked as `duplicateOf` to the original. Callers recognise errors by `error_id`.
-Import one mailbox with one importer at a time: two imports of the same mail running at the same
-moment are not detected.
+is imported and linked as `duplicateOf` to the original. The key is unique per room among mails
+(the kernel checks it in the order), so two imports of the same mail running at the same moment
+store it once; the second gets `mail.duplicate` too.
 
 **Upload handles** (kernel world `i3cm:module@0.6.2` or later): the original given as `upload`
 becomes the mail's content as it is; attachments are stored through new handles instead of base64.
