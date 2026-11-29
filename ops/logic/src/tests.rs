@@ -98,7 +98,7 @@ impl Host for Fake {
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
         self.queries.borrow_mut().push((type_.to_string(), filter.clone()));
         match type_ {
-            DOCUMENT => {
+            MAIL => {
                 let w = filter["where"].as_str().unwrap();
                 let key = w.trim_start_matches("contentHash = '").trim_end_matches('\'');
                 let limit = filter["limit"].as_u64().unwrap() as usize;
@@ -419,9 +419,9 @@ fn duplicate_in_the_same_room_is_refused() {
     assert_eq!(e["error_id"], "mail.duplicate");
     assert_eq!(e["params"]["existing"], "d1");
     assert!(host.orders.borrow().is_empty(), "nothing written");
-    // searched on the document type, by where
+    // searched on the mail type, the one the key is unique for, by where
     let q = host.queries.borrow();
-    assert_eq!(q[0].0, DOCUMENT);
+    assert_eq!(q[0].0, MAIL);
     assert!(q[0].1["where"].as_str().unwrap().starts_with("contentHash = 'mailv2:"));
 }
 

@@ -73,7 +73,8 @@ pub enum Duplicates {
     None,
 }
 
-/// Looks for mails with `key` (`contentHash`); `room` is the target room.
+/// Looks for mails with `key` (`contentHash`); `room` is the target room. It searches `mail:Mail`,
+/// the type the kernel keeps the key unique for, so no other document with the same value counts.
 pub fn duplicates(host: &dyn Host, key: &str, room: &str) -> Result<Duplicates, String> {
     if key.contains('\'') {
         return Ok(Duplicates::None);
@@ -85,7 +86,7 @@ pub fn duplicates(host: &dyn Host, key: &str, room: &str) -> Result<Duplicates, 
         if let Some(a) = &after {
             filter["after"] = json!(a);
         }
-        let (page, next) = items(&host.query(crate::DOCUMENT, &filter)?);
+        let (page, next) = items(&host.query(MAIL, &filter)?);
         if let Some(same) = page.iter().find(|v| room_of(v).as_deref() == Some(room)) {
             return Ok(Duplicates::SameRoom(id_of(same).unwrap_or_default()));
         }
