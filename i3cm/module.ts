@@ -117,7 +117,7 @@ export const filters: Record<string, FilterDef> = {
  * - `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, tool?, toolVersion?, pdfA?,
  *   pages?, warnings?, metrics?}` stores the worker's PDF as the mail's `mail:ArchivePdf` (an earlier
  *   one is replaced) and sets `archivePdfAt`, as carrier `system` after checking that the caller may
- *   write the waiting mail (profile `archiver`; `clerk` may as well); `metrics` is ignored;
+ *   write the waiting mail (profile `archiver`; `clerk` may as well); of `metrics` only `pages` is used, when `pages` is missing;
  * - `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
  *   failed try of the worker and keeps its error, as carrier `system` after the same check; `retry`
  *   lets the mail wait 1 minute after the first try and 5 minutes after the second, `failed` and

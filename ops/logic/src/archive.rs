@@ -65,7 +65,7 @@ pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// earlier one, and marks the mail as archived (`archivePdfAt`). The upload is read in the caller's
 /// identity and must be a PDF (`mail.not_a_pdf`) of at most `MAX_PDF` bytes (`mail.too_large`);
 /// everything is written as carrier `system`, in one order, after the caller is found to be the
-/// worker. `metrics` is ignored. Returns `{mail, archivePdf, replaced}` (`replaced`: the number of
+/// worker. Of `metrics` only `pages` is used, when `pages` is missing. Returns `{mail, archivePdf, replaced}` (`replaced`: the number of
 /// earlier archive PDFs deleted).
 pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the mail) is required", "give the id of the mail"))?;
@@ -100,7 +100,8 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
             a.insert(key.into(), json!(v));
         }
     }
-    if let Some(p) = params.get("pages").and_then(Value::as_u64) {
+    // a worker that reports only its metrics gives the page count there
+    if let Some(p) = params.get("pages").and_then(Value::as_u64).or_else(|| params.get("metrics").and_then(|m| m.get("pages")).and_then(Value::as_u64)) {
         a.insert("pages".into(), json!(p));
     }
     let warnings: Vec<String> = params.get("warnings").and_then(Value::as_array).map(|w| w.iter().filter_map(Value::as_str).map(clean::line).filter(|s| !s.is_empty()).map(|s| clean::cut_bytes(&s, 2000).to_string()).take(100).collect()).unwrap_or_default();

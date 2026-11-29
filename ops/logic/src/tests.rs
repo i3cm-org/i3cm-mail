@@ -1488,3 +1488,11 @@ fn fail_archive_pdf_only_while_waiting() {
     let f = archive_host(true);
     assert!(store_archive_pdf(&f, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "mediaType": "application/pdf; version=1.7" })).is_ok());
 }
+
+#[test]
+fn store_archive_pdf_takes_pages_from_metrics() {
+    let h = archive_host(true);
+    store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "toolVersion": "archive-pdf 0.1.0 (pdfA 2b)", "metrics": { "pages": 4, "bytes": 1200 } })).unwrap();
+    let so = h.system_orders.borrow();
+    assert_eq!(create(so[0].as_array().unwrap(), "p")["types"][ARCHIVE]["pages"], 4);
+}
