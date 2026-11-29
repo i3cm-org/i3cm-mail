@@ -5,8 +5,9 @@ export const module = { name: "mail", requires: ["base", "dms"] };
 export const rooms: string[] = ["mail"];
 
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
-// inherited document part of a mail. The write rights of `dispatcher` and `keeper` are the
-// exception: `sent` changes only attributes of `mail:Mail` itself.
+// inherited document part of a mail. The write rights of `dispatcher`, `archiver` and `keeper` are
+// the exception: `sent`, `storeArchivePdf` and `failArchivePdf` change only attributes of
+// `mail:Mail` itself.
 export const profiles: ProfileDef[] = [
   /** Reads all mailboxes, mails and attachments below the module room. */
   { name: "reader", rights: [
@@ -40,7 +41,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
     { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@needsSend" } ] },
   /**
-   * For the archiving worker: reads mails with their attachments and archive PDFs, and may write
+   * For the archiving worker: reads mailboxes and mails with their attachments and archive PDFs, and may write
    * only mails waiting for their archive (filter `needsArchivePdf`), which is what `storeArchivePdf`
    * and `failArchivePdf` ask before they write as carrier `system`.
    */
@@ -50,7 +51,8 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@needsArchivePdf" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox and moves the mailbox into it;
-   * records the sending drone's report on a mail (`sent`).
+   * records the sending drone's report on a mail (`sent`); stores and replaces archive PDFs and
+   * records the archiving worker's reports on a mail (`storeArchivePdf`, `failArchivePdf`).
    */
   { name: "keeper", rights: [
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail" },
@@ -82,8 +84,8 @@ export const filters: Record<string, FilterDef> = {
 };
 
 /**
- * Code in `ops/` (WebAssembly component), in the caller's identity (`createMailbox` and `sent` write
- * one step as carrier `system`):
+ * Code in `ops/` (WebAssembly component), in the caller's identity (`createMailbox`, `sent`,
+ * `storeArchivePdf` and `failArchivePdf` write one step as carrier `system`):
  * - `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`
  *   stores an RFC 822
  *   original as a mail with header data, texts, attachments and nested mails in one order; a mail
@@ -109,17 +111,17 @@ export const filters: Record<string, FilterDef> = {
  *   it reads only;
  * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent` or `done`, `failed`, or
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the caller may write
- *   the queued mail (profile `dispatcher`; `clerk` may as well).
- *
+ *   the queued mail (profile `dispatcher`; `clerk` may as well);
  * - `archiveJob {id}` gives the archiving worker its job: `{worker: "archive-pdf", task, inputs:
  *   [{name: "eml", object, sha256}]}`; it reads only;
  * - `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, tool?, toolVersion?, pdfA?,
  *   pages?, warnings?, metrics?}` stores the worker's PDF as the mail's `mail:ArchivePdf` (an earlier
  *   one is replaced) and sets `archivePdfAt`, as carrier `system` after checking that the caller may
- *   write the waiting mail (profile `archiver`);
+ *   write the waiting mail (profile `archiver`; `clerk` may as well); `metrics` is ignored;
  * - `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
- *   failed try of the worker; `retry` lets the mail wait 1, 5, then 15 minutes, `failed` and the
- *   third try end it.
+ *   failed try of the worker and keeps its error, as carrier `system` after the same check; `retry`
+ *   lets the mail wait 1 minute after the first try and 5 minutes after the second, `failed` and
+ *   the third try end the tries; `hint` is ignored.
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422).
  */

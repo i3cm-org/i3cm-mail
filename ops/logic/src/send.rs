@@ -19,7 +19,8 @@ pub const MAX_RECIPIENTS: usize = 100;
 /// Most attachments given to `draft` or `compose` in one call.
 pub const MAX_ATTACHMENTS: usize = 50;
 
-/// Waits before the next try after a `retry` report: by the number of reports so far.
+/// Waits before the next try after a `retry` report: by the number of reports so far (1, 5, 15,
+/// then 60 minutes). Also used for the tries of the archiving worker.
 pub fn retry_wait(attempts: u64) -> chrono::Duration {
     match attempts {
         0 | 1 => chrono::Duration::minutes(1),

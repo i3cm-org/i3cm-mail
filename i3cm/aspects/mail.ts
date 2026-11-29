@@ -10,7 +10,8 @@ const attachmentNode = {
 /**
  * A mail with its files, attachments and nested mails, the same in every view. `mail.md` links images
  * to `attachments/<file>/<file>`, so the attachments are a folder of sub nodes next to it. The tab
- * `attachments` lists them with file name and date added.
+ * `attachments` lists them with file name and date added. The archive PDF, once stored, is the
+ * direct sub node `archive`.
  */
 const mailNode = {
   attributes: { sender: "sender", from: "from", subject: "title", received: "receivedAt", folder: "folder", attachmentCount: "attachments.count()" },
@@ -24,7 +25,7 @@ const mailNode = {
   tabs: { attachments: { path: "attachments", columns: { file: "_content.filename", added: "_createdAt" } } },
 };
 
-/** The archive PDF of a mail: the file, and what made it. */
+/** The archive PDF of a mail: the file under its own name, and what made it (tool, pages, PDF/A level). */
 const archiveNode = {
   attributes: { tool: "tool", pages: "pages", pdfA: "pdfA" },
   files: { "{_content.filename}": "_content" },

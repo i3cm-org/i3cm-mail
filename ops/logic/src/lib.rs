@@ -54,9 +54,9 @@ pub const TEXT_HTML: &str = "dms:html";
 pub const TEXT_MD: &str = "dms:md";
 pub const TEXT_MDPLAIN: &str = "dms:mdplain";
 
-/// What the operations need from the kernel. Everything but `order_as_system` acts in the caller's
-/// identity, so the kernel checks every read and write against the caller's rights;
-/// `order_as_system` acts as the module's carrier `system`.
+/// What the operations need from the kernel. Everything but `order_as_system` and
+/// `put_upload_as_system` acts in the caller's identity, so the kernel checks every read and write
+/// against the caller's rights; those two act as the module's carrier `system`.
 pub trait Host {
     /// One object as the kernel's object view (`parts` with attributes per type, `references`).
     fn get(&self, id: &str) -> Result<Value, String>;

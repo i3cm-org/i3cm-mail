@@ -38,8 +38,9 @@ fn mail(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), String
     Ok((view, attrs))
 }
 
-/// The caller must be the archiving worker: it may write the mail while the mail waits for its
-/// archive (profile `archiver`).
+/// The caller must be allowed to write the mail. The profile `archiver` of the archiving worker
+/// gives that only while the mail waits for its archive (filter `needsArchivePdf`); else
+/// `mail.not_archiver`.
 fn check_archiver(host: &dyn Host, id: &str) -> Result<(), String> {
     if host.may(id, "write@mail:Mail")? {
         Ok(())
@@ -49,7 +50,8 @@ fn check_archiver(host: &dyn Host, id: &str) -> Result<(), String> {
 }
 
 /// `archiveJob {id}`: what the worker needs: `{worker, task, inputs: [{name: "eml", object, sha256}]}`.
-/// It reads only.
+/// `object` is the mail, `sha256` the hash of its original; a mail without original gives
+/// `mail.no_content`. It reads only.
 pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the mail) is required", "give the id of a mail"))?;
     let (view, _) = mail(host, &id)?;
@@ -61,7 +63,10 @@ pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, tool?, toolVersion?, pdfA?,
 /// pages?, warnings?, metrics?}`: stores the PDF as the mail's `mail:ArchivePdf`, replacing an
 /// earlier one, and marks the mail as archived (`archivePdfAt`). The upload is read in the caller's
-/// identity; everything is written as carrier `system` after the caller is found to be the worker.
+/// identity and must be a PDF (`mail.not_a_pdf`) of at most `MAX_PDF` bytes (`mail.too_large`);
+/// everything is written as carrier `system`, in one order, after the caller is found to be the
+/// worker. `metrics` is ignored. Returns `{mail, archivePdf, replaced}` (`replaced`: the number of
+/// earlier archive PDFs deleted).
 pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the mail) is required", "give the id of the mail"))?;
     if str_param(params, "status").as_deref() != Some("done") {
@@ -122,9 +127,12 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
 }
 
 /// `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}`: counts
-/// the try (`archiveTries`) and keeps the error (`archiveError`). `failed` ends the tries, `retry`
-/// lets the mail wait (`archiveRetryAfter`: 1, 5, 15, then 60 minutes) until the next try, up to
-/// three tries in all. Written as carrier `system` after the caller is found to be the worker.
+/// the try (`archiveTries`) and keeps the error (`archiveError`: `errorId: description`, or what is
+/// given). `failed` ends the tries (it sets them to `MAX_TRIES` at least), `retry` lets the mail
+/// wait (`archiveRetryAfter`, by `retry_wait`: 1 minute after the first try, 5 after the second)
+/// until the next try; with the third try the mail leaves `needsArchivePdf`. `hint` is ignored.
+/// Written as carrier `system` after the caller is found to be the worker. Returns
+/// `{mail, archiveTries, waiting}`.
 pub fn fail_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the mail) is required", "give the id of the mail"))?;
     let status = str_param(params, "status");
