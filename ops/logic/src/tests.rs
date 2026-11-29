@@ -1370,3 +1370,20 @@ fn draft_recipients_once_and_send_without_text() {
     add_view(&f, "d1", w);
     assert!(send(&f, &json!({ "id": "d1" })).is_err());
 }
+
+#[test]
+fn addresses_once_per_list_and_smtp_at_create_mailbox() {
+    let h = sending_host();
+    draft(&h, &json!({ "mailbox": "mb1", "to": ["Bob@example.com", "bob@example.com"] })).unwrap();
+    assert_eq!(create(&h.ops(), "m")["types"][MAIL]["to"], json!(["Bob@example.com"]));
+    let f = Fake::new();
+    create_mailbox(&f, &json!({ "name": "Office", "server": "imap.example.org:993", "account": "office@example.org", "parent": "p",
+        "smtpServer": "smtp.example.org:465", "smtpSecurity": "tls", "appendSent": true })).unwrap();
+    let fops = f.ops();
+    let mb = &create(&fops, "mb")["types"][MAILBOX];
+    assert_eq!(mb["smtpServer"], "smtp.example.org:465");
+    assert_eq!(mb["smtpSecurity"], "tls");
+    assert_eq!(mb["appendSent"], true);
+    let g = Fake::new();
+    assert_eq!(err_id(&create_mailbox(&g, &json!({ "name": "O", "server": "s", "account": "a", "parent": "p", "smtpSecurity": "ssl" })).unwrap_err()), "mail.bad_params");
+}

@@ -61,7 +61,7 @@ fn addresses(params: &Value, key: &str) -> Result<Vec<String>, String> {
         if !address_ok(&a) {
             return Err(error("mail.bad_params", "an address cannot be used", json!({ "param": key, "address": a, "hint": "give plain addresses such as anna@example.org, without names" })));
         }
-        if !out.contains(&a) {
+        if !out.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
             out.push(a);
         }
     }

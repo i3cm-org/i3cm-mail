@@ -68,7 +68,8 @@ export const filters: Record<string, FilterDef> = {
  *   original as a mail with header data, texts, attachments and nested mails in one order; a mail
  *   already in the same room is refused (`mail.duplicate`, or `integrity.not_unique` from the kernel
  *   when two imports of it run at the same time), one in another room is linked as `duplicateOf`;
- * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?}` creates
+ * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
+ *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, appendSent?}` creates
  *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`;
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text, warnings); it writes nothing;

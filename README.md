@@ -10,8 +10,9 @@ of its own. Each mailbox has a room of its own; views file mails by day, recipie
 their attachments, and show the mails of a day, a folder or a recipient as a table or list.
 
 Received mails enter through the operation `mail:import`, called by an importer, the tools or the
-API. Mails to send are written as drafts and queued (`mail:draft`, `mail:send`); a sending drone
-takes them from the queue and reports back. The module does not fetch or send mail itself.
+API. Mails to send are written as drafts and queued (`mail:draft`, `mail:send`); a sending drone (a
+separate program that holds the SMTP credentials and talks to the mail server) takes them from the
+queue and reports back. The module does not fetch or send mail itself.
 
 ## Types
 
@@ -29,7 +30,7 @@ write one step as the module's carrier `system`:
 | Operation | Parameters | Result |
 |---|---|---|
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle) or `base64` (at most 16 MiB read); for larger mails `stripped` and `parts` (below); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
-| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, default the module room `mail`) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it |
+| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, default the module room `mail`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `appendSent`? (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`?, `replyTo`?, `fromName`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
@@ -41,7 +42,7 @@ write one step as the module's carrier `system`:
 back, the module itself never connects to a server.
 - `draft` stores a mail with `sendStatus` `draft` and folder `Drafts`, `from` the mailbox's sender
   address, `sender` the `fromName` (else the address), `replyTo` the given addresses, `recipients`
-  `to`, `cc` and `bcc` with each address once (compared without case), `title` the subject (or "(no subject)"), `receivedAt` the time of the
+  `to`, `cc` and `bcc` together with each address once; every address is kept once per list (compared without case), `title` the subject (or "(no subject)"), `receivedAt` the time of the
   draft (so it shows under that day in the views), its text as `md` and its attachments from upload
   handles. Addresses are plain (`anna@example.org`, no names); one that cannot be used gives
   `mail.bad_params` with `params.address`. `answering` is the id of the mail answered:
@@ -80,7 +81,7 @@ back, the module itself never connects to a server.
   with a new `Message-ID` and queues it again), `retry` keeps it queued. Every report adds one to
   `sendAttempts` and may set `sendError` and `smtpResponse` (one line, at most 2000 bytes); values
   of earlier reports stay until a report gives new ones. The report is written by the carrier
-  `system` after checking that the caller may write the queued mail (`mail.not_dispatcher` if not),
+  `system` after checking, in this order, that the mail is readable (else `mail.not_dispatcher`), is a mail, is `queued` (else `mail.not_queued`) and that the caller may write it (else `mail.not_dispatcher`),
   which the profile `dispatcher` gives, and `clerk` as well.
 - A module that only sends from a mailbox (for example with `compose`) needs to read it: the
   profile `mailboxUser` gives exactly that.
@@ -213,7 +214,7 @@ A mail shows the attributes `sender`, `from`, `subject`, `received`, `folder` an
 `attachmentCount`, the files `mail.eml` (the original), `mail.md`, `body.html` and `body.txt`, and
 the folders `attachments` and `embedded` (nested mails); its tab `attachments` lists file name and
 date added. A file copied into `attachments` becomes an attachment of the mail. Drafts and sent
-mails appear like received ones, under the day they were written and in the folders `Drafts` and
+mails appear like received ones, a draft under the day it was written, a sent mail under the day it was queued, and in the folders `Drafts` and
 `Sent`; a draft has no `mail.eml` until `send`. An attachment shows
 its file under its own name, `text.md` (its Markdown) and a tab `concerns`.
 

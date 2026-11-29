@@ -33,7 +33,7 @@ export class Mailbox {
  * address; `to`, `cc`, `bcc` and `replyTo` hold bare addresses (no display names, groups listed
  * member by member); `recipients` are `to`, `cc` and `bcc` without duplicates; `inReplyTo` is the
  * first id of `In-Reply-To`, `references` holds all ids; `documentDate` is the day it was
- * sent, else the day it was received. `folder` and `flags` are given by the importer. The texts come
+ * sent, else the day it was received. `folder` and `flags` are given by the importer; mails written here get `Drafts`, then `Sent`. The texts come
  * from `dms:Document`: `txt` and
  * `html` are the bodies verbatim, `md` the best Markdown (from HTML, else the plain text; images link
  * to the files of the attachments), `mdplain` the searchable text cut from `md`. `contentHash` is

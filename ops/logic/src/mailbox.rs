@@ -28,7 +28,8 @@ fn first_id(found: &Value) -> Option<String> {
     first.and_then(|v| v.get("id")).and_then(Value::as_str).map(String::from)
 }
 
-/// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?}`; without
+/// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
+/// smtpSecurity?, smtpAccount?, smtpCredentialRef?, appendSent?}`; without
 /// `parent` the room goes below the module room `mail`. The room gets the name of the mailbox;
 /// readers named twice count once. Returns `{mailbox, room}`.
 pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -70,8 +71,20 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     attrs.insert("name".into(), json!(name));
     attrs.insert("server".into(), json!(server));
     attrs.insert("account".into(), json!(account));
-    if let Some(c) = str_param(params, "credentialRef") {
-        attrs.insert("credentialRef".into(), json!(c));
+    for key in ["credentialRef", "smtpServer", "smtpAccount", "smtpCredentialRef"] {
+        if let Some(c) = str_param(params, key) {
+            attrs.insert(key.into(), json!(c));
+        }
+    }
+    if let Some(sec) = str_param(params, "smtpSecurity") {
+        if !matches!(sec.as_str(), "tls" | "starttls") {
+            return Err(error("mail.bad_params", "smtpSecurity must be tls or starttls", json!({ "param": "smtpSecurity", "hint": "give tls (implicit TLS) or starttls" })));
+        }
+        attrs.insert("smtpSecurity".into(), json!(sec));
+    }
+    if let Some(b) = params.get("appendSent") {
+        let b = b.as_bool().ok_or_else(|| error("mail.bad_params", "appendSent must be true or false", json!({ "param": "appendSent", "hint": "give a boolean" })))?;
+        attrs.insert("appendSent".into(), json!(b));
     }
     if let Some(d) = params.get("description").and_then(Value::as_str).map(clean::text).filter(|s| !s.trim().is_empty()) {
         attrs.insert("description".into(), json!(d));
