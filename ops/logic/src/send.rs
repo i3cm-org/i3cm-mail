@@ -68,6 +68,35 @@ fn addresses(params: &Value, key: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The envelope recipients: `to`, `cc`, `bcc` that fit a header, each address once (compared
+/// without case, as `recipients` of an import).
+fn envelope(to: &[String], cc: &[String], bcc: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in to.iter().chain(cc).chain(bcc) {
+        if address_ok(a) && !out.iter().any(|x| x.eq_ignore_ascii_case(a)) {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
+/// A display name for `From`: as it is when it is plain ASCII words, quoted when it holds other
+/// ASCII characters, as encoded words otherwise.
+fn display_name(name: &str) -> Option<String> {
+    let n = clean::line(name);
+    let n = n.trim();
+    if n.is_empty() {
+        return None;
+    }
+    if !n.is_ascii() {
+        return Some(encoded_words(n));
+    }
+    if n.chars().all(|c| c.is_ascii_alphanumeric() || " !#$%&'*+-/=?^_`{|}~".contains(c)) {
+        return Some(n.to_string());
+    }
+    Some(format!("\"{}\"", n.replace('\\', "\\\\").replace('"', "\\\"")))
+}
+
 /// The address a mailbox sends from: `smtpAccount`, else `account`, if it is an address.
 fn sender_of(mailbox: &Map<String, Value>) -> Option<String> {
     attr_str(mailbox, "smtpAccount").or_else(|| attr_str(mailbox, "account")).filter(|a| address_ok(a))
@@ -85,9 +114,9 @@ fn no_sender(mailbox: &str) -> String {
     error("mail.no_sender", "the mailbox has no address to send from", json!({ "id": mailbox, "hint": "set smtpAccount (or account) of the mailbox to an address" }))
 }
 
-/// `draft {mailbox, to?, cc?, bcc?, subject?, markdown?, replyTo?, attachments?}`: a draft in the room
+/// `draft {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, answering?, attachments?}`: a draft in the room
 /// of the mailbox, in the caller's identity. Attachments are upload handles of the caller
-/// (`[{upload, filename?, mediaType}]`); `replyTo` is the id of the mail answered. Returns
+/// (`[{upload, filename?, mediaType}]`); `answering` is the id of the mail answered, `replyTo` the addresses for `Reply-To`, `fromName` the sender's display name. Returns
 /// `{mail, attachments}`.
 pub fn draft(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = str_param(params, "mailbox").ok_or_else(|| bad("mailbox", "mailbox is required", "give the id of the mailbox to send from"))?;
@@ -100,6 +129,8 @@ pub fn draft(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if to.len() + cc.len() + bcc.len() > MAX_RECIPIENTS {
         return Err(error("mail.bad_params", "too many recipients", json!({ "param": "to", "limit": MAX_RECIPIENTS, "hint": "send to a list address instead" })));
     }
+    let reply_to = addresses(params, "replyTo")?;
+    let from_name = params.get("fromName").and_then(Value::as_str).map(clean::line).filter(|s| !s.trim().is_empty());
     let subject = params.get("subject").and_then(Value::as_str).map(clean::line).unwrap_or_default();
     let markdown = params.get("markdown").and_then(Value::as_str).map(clean::text).unwrap_or_default();
     let now = host.now();
@@ -111,20 +142,19 @@ pub fn draft(host: &dyn Host, params: &Value) -> Result<Value, String> {
         a.insert("subject".into(), json!(subject));
     }
     a.insert("from".into(), json!(from));
-    a.insert("sender".into(), json!(from));
-    for (k, v) in [("to", &to), ("cc", &cc), ("bcc", &bcc)] {
+    a.insert("sender".into(), json!(from_name.clone().unwrap_or_else(|| from.clone())));
+    for (k, v) in [("to", &to), ("cc", &cc), ("bcc", &bcc), ("replyTo", &reply_to)] {
         if !v.is_empty() {
             a.insert(k.into(), json!(v));
         }
     }
-    let recipients: Vec<&String> = to.iter().chain(&cc).chain(&bcc).collect();
-    a.insert("recipients".into(), json!(recipients));
+    a.insert("recipients".into(), json!(envelope(&to, &cc, &bcc)));
     a.insert("receivedAt".into(), json!(stamp(now)));
     a.insert("folder".into(), json!(FOLDER_DRAFTS));
     a.insert("sendStatus".into(), json!("draft"));
-    if let Some(orig) = str_param(params, "replyTo") {
+    if let Some(orig) = str_param(params, "answering") {
         let view = host.get(&orig)?;
-        let o = part(&view, MAIL).ok_or_else(|| error("mail.not_a_mail", "replyTo is not a mail", json!({ "id": orig, "hint": "give the id of the mail:Mail answered" })))?;
+        let o = part(&view, MAIL).ok_or_else(|| error("mail.not_a_mail", "answering is not a mail", json!({ "id": orig, "hint": "give the id of the mail:Mail answered" })))?;
         let mid = attr_str(o, "messageId").filter(|m| id_ok(m));
         let mut references: Vec<String> = attr_list(o, "references").into_iter().filter(|r| id_ok(r)).collect();
         if let Some(m) = &mid {
@@ -186,6 +216,10 @@ pub struct File {
 /// What goes into the message.
 pub struct Outgoing<'a> {
     pub from: &'a str,
+    /// display name of the sender, if any
+    pub from_name: Option<&'a str>,
+    /// addresses for `Reply-To`
+    pub reply_to: &'a [String],
     pub to: &'a [String],
     pub cc: &'a [String],
     pub subject: &'a str,
@@ -234,7 +268,14 @@ fn filename_param(name: &str) -> String {
 /// drone takes the envelope recipients from the mail's attributes.
 pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
     let mut s = String::new();
-    s.push_str(&format!("From: {}\r\n", m.from));
+    match m.from_name.and_then(display_name) {
+        Some(n) => s.push_str(&format!("From: {n} <{}>\r\n", m.from)),
+        None => s.push_str(&format!("From: {}\r\n", m.from)),
+    }
+    let reply_to: Vec<&str> = m.reply_to.iter().filter(|a| address_ok(a)).map(String::as_str).collect();
+    if !reply_to.is_empty() {
+        s.push_str(&format!("Reply-To: {}\r\n", reply_to.join(", ")));
+    }
     let to: Vec<&str> = m.to.iter().filter(|a| address_ok(a)).map(String::as_str).collect();
     if !to.is_empty() {
         s.push_str(&format!("To: {}\r\n", to.join(", ")));
@@ -304,7 +345,11 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let subject = get("subject").unwrap_or_default();
     // a draft without a text is sent with an empty body
-    let body = host.text(&id, TEXT_MD).unwrap_or_default();
+    let has_md = view.get("texts").and_then(Value::as_array).is_some_and(|t| t.iter().any(|x| x.as_str() == Some(TEXT_MD)));
+    let body = if has_md { host.text(&id, TEXT_MD)? } else { String::new() };
+    if view.get("referencesTruncated").and_then(Value::as_array).is_some_and(|t| t.iter().any(|x| x.as_str() == Some("attachments"))) {
+        return Err(error("mail.too_many_parts", "the draft has more attachments than one message takes", json!({ "id": id, "limit": MAX_ATTACHMENTS, "hint": "send fewer files, or links" })));
+    }
     let mut files = Vec::new();
     let mut size = body.len();
     for a in refs(&view, "attachments") {
@@ -322,11 +367,20 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         files.push(File { name, media_type, data });
     }
+    if files.len() > MAX_ATTACHMENTS {
+        return Err(error("mail.too_many_parts", "the draft has more attachments than one message takes", json!({ "id": id, "limit": MAX_ATTACHMENTS, "hint": "send fewer files, or links" })));
+    }
+    let names = clean::unique(&files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
+    for (f, n) in files.iter_mut().zip(names) {
+        f.name = n;
+    }
+    let reply_to = attr_list(attrs, "replyTo");
+    let from_name = get("sender").filter(|n| !n.eq_ignore_ascii_case(&from));
     let now = host.now();
     let mid = message_id(&id, now, &from);
     let references = attr_list(attrs, "references");
     let in_reply_to = attr_str(attrs, "inReplyTo");
-    let eml = build_eml(&Outgoing { from: &from, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &body, files: &files });
+    let eml = build_eml(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &body, files: &files });
     if eml.len() > MAX_ORIGINAL {
         return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
     }
@@ -339,10 +393,11 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     extra.insert("queuedAt".into(), json!(stamp(now)));
     if !bcc.is_empty() {
         extra.insert("bcc".into(), json!(bcc));
-        let all: Vec<&String> = to.iter().chain(&cc).chain(&bcc).collect();
-        extra.insert("recipients".into(), json!(all));
     }
-    let new_attrs = mail_attributes(&parsed.mail, &extra);
+    extra.insert("recipients".into(), json!(envelope(&to, &cc, &bcc)));
+    let mut new_attrs = mail_attributes(&parsed.mail, &extra);
+    // `sentAt` is set when the drone reports the mail as sent, not when it is queued
+    new_attrs.remove("sentAt");
     let key = parsed.mail.key.clone();
     let mut ops = vec![json!({ "op": "update", "id": id, "types": { MAIL: new_attrs } })];
     let mut content = json!({ "op": "content", "id": id, "mediaType": "message/rfc822", "filename": "mail.eml" });
@@ -425,12 +480,7 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let mb = refs(&view, "mailbox").into_iter().next().ok_or_else(|| error("mail.no_sender", "the mail belongs to no mailbox", json!({ "id": id, "hint": "link the mail to the mailbox to send from" })))?;
     let (mb_attrs, _) = mailbox(host, &mb)?;
-    let mut rcpt: Vec<String> = Vec::new();
-    for a in attr_list(attrs, "to").into_iter().chain(attr_list(attrs, "cc")).chain(attr_list(attrs, "bcc")) {
-        if address_ok(&a) && !rcpt.contains(&a) {
-            rcpt.push(a);
-        }
-    }
+    let rcpt = envelope(&attr_list(attrs, "to"), &attr_list(attrs, "cc"), &attr_list(attrs, "bcc"));
     if rcpt.is_empty() {
         return Err(error("mail.no_recipient", "the mail has no recipient", json!({ "id": id, "hint": "report it as failed" })));
     }
@@ -463,6 +513,8 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let subject = params.get("subject").and_then(Value::as_str).map(clean::line).unwrap_or_default();
     let markdown = params.get("markdown").and_then(Value::as_str).map(clean::text).unwrap_or_default();
+    let reply_to = addresses(params, "replyTo")?;
+    let from_name = params.get("fromName").and_then(Value::as_str).map(clean::line).filter(|s| !s.trim().is_empty());
     let in_reply_to = str_param(params, "inReplyTo").map(|s| s.trim_matches(['<', '>']).to_string()).filter(|i| id_ok(i));
     let references: Vec<String> = match params.get("references") {
         None => Vec::new(),
@@ -518,11 +570,11 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let now = host.now();
     let seed = format!("{mb}|{}|{}", to.iter().chain(&cc).chain(&bcc).cloned().collect::<Vec<_>>().join(","), subject);
     let mid = message_id(&seed, now, &from);
-    let eml = build_eml(&Outgoing { from: &from, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files });
+    let eml = build_eml(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files });
     if eml.len() > MAX_ORIGINAL {
         return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
     }
     let key = parse::parse(&eml, Some(now))?.mail.key;
-    let rcpt: Vec<&String> = to.iter().chain(&cc).chain(&bcc).collect();
+    let rcpt = envelope(&to, &cc, &bcc);
     Ok(json!({ "eml": B64.encode(&eml), "rcpt": rcpt, "from": from, "messageId": mid, "contentHash": key }))
 }

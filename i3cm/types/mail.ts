@@ -43,11 +43,10 @@ export class Mailbox {
  * with the same key is refused by the kernel (`409 integrity.not_unique`). The `contentHash` of an
  * attachment is the hash of its file (`sha256:<hex>`) and does not count.
  *
- * A mail written here starts as a draft (`draft`): folder `Drafts`, `from` and `sender` the sender
- * address of its mailbox, the text in `md`, no content and no `contentHash`. `send` builds the
+ * A mail written here starts as a draft (`draft`): folder `Drafts`, `from` the sender address of
+ * its mailbox, `sender` its display name (else the address), the text in `md`, no content and no `contentHash`. `send` builds the
  * message, stores it as the content with its header data and key, and queues the mail (folder
- * `Sent`); `sentAt` is then the `Date` of the message, and the time of sending once the drone has
- * reported it as sent.
+ * `Sent`); `sentAt` is set once the drone has reported it as sent.
  */
 @ns("mail") @hasContent("message/rfc822") @uniqueIn("room", "contentHash")
 export class Mail extends Document {

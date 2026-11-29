@@ -28,6 +28,9 @@ export const profiles: ProfileDef[] = [
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+  /** For modules that only send from a mailbox (`compose`): reads mailboxes, nothing else. */
+  { name: "mailboxUser", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "mail" } ] },
   /**
    * For the sending drone: reads mailboxes, mails and attachments, and may write only mails queued for sending
    * (filter `needsSend`), which is what `sent` asks before it records the drone's report.
@@ -69,11 +72,11 @@ export const filters: Record<string, FilterDef> = {
  *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`;
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text, warnings); it writes nothing;
- * - `compose {mailbox, to?, cc?, bcc?, subject?, markdown?, inReplyTo?, references?, attachments?}`
+ * - `compose {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, inReplyTo?, references?, attachments?}`
  *   builds a finished message as `send` does and stores nothing: `{eml, rcpt, from, messageId,
  *   contentHash}`; attachments are `{document}` (an object with content the caller may read) or
  *   upload handles; for modules that send their own letters through the drone;
- * - `draft {mailbox, to?, cc?, bcc?, subject?, markdown?, replyTo?, attachments?}` stores a draft
+ * - `draft {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, answering?, attachments?}` stores a draft
  *   (`sendStatus` `draft`, folder `Drafts`) in the room of the mailbox, its text as `md`, attachments
  *   from upload handles `[{upload, filename?, mediaType}]`; it needs the rights of `importer`;
  * - `send {id}` builds the final RFC 822 message of a draft (or of a mail whose sending failed),

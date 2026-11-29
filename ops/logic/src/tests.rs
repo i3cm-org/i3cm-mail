@@ -1129,6 +1129,7 @@ fn sending_host() -> Fake {
 fn draft_view(status: &str) -> Value {
     json!({ "id": "d1", "room": "r1",
         "parts": [ { "type": MAIL, "attributes": { "subject": "Offer", "to": ["bob@example.com"], "cc": ["carol@example.com"], "bcc": ["dave@example.com"], "inReplyTo": "m-1@example.org", "references": ["m-0@example.org", "m-1@example.org"], "sendStatus": status, "sendAttempts": 1 } } ],
+        "texts": [TEXT_MD],
         "references": { "mailbox": ["mb1"], "attachments": ["att1"] } })
 }
 
@@ -1140,7 +1141,7 @@ fn add_view(h: &Fake, id: &str, v: Value) {
 fn draft_is_stored_in_the_room_of_the_mailbox() {
     let h = sending_host();
     add_view(&h, "m9", json!({ "id": "m9", "parts": [ { "type": MAIL, "attributes": { "messageId": "m-9@example.com", "references": ["m-8@example.com"] } } ] }));
-    let out = draft(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com", "bob@example.com"], "bcc": ["dave@example.com"], "subject": "Re: Offer", "markdown": "Hello", "replyTo": "m9",
+    let out = draft(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com", "bob@example.com"], "bcc": ["dave@example.com"], "subject": "Re: Offer", "markdown": "Hello", "answering": "m9", "replyTo": ["office@example.org"], "fromName": "Office",
         "attachments": [ { "upload": "u1", "filename": "offer.pdf", "mediaType": "application/pdf" } ] })).unwrap();
     assert_eq!(out["mail"], "id-m");
     assert_eq!(out["attachments"], json!(["id-a1"]));
@@ -1153,6 +1154,8 @@ fn draft_is_stored_in_the_room_of_the_mailbox() {
     assert_eq!(m["from"], "office@example.org");
     assert_eq!(m["to"], json!(["bob@example.com"]), "addresses once");
     assert_eq!(m["recipients"], json!(["bob@example.com", "dave@example.com"]));
+    assert_eq!(m["replyTo"], json!(["office@example.org"]));
+    assert_eq!(m["sender"], "Office");
     assert_eq!(m["inReplyTo"], "m-9@example.com");
     assert_eq!(m["references"], json!(["m-8@example.com", "m-9@example.com"]));
     assert_eq!(m["receivedAt"], "2026-11-29T18:00:00Z");
@@ -1191,6 +1194,7 @@ fn send_builds_the_message_and_queues_it() {
     assert_eq!(m["sendStatus"], "queued");
     assert_eq!(m["folder"], "Sent");
     assert_eq!(m["queuedAt"], "2026-11-29T18:00:00Z");
+    assert!(m.get("sentAt").is_none(), "sentAt only when the drone reports");
     assert_eq!(m["messageId"], mid);
     assert_eq!(m["bcc"], json!(["dave@example.com"]), "bcc kept at the mail");
     assert_eq!(m["recipients"], json!(["bob@example.com", "carol@example.com", "dave@example.com"]));
@@ -1232,17 +1236,22 @@ fn send_only_drafts_and_failed() {
 fn message_text_and_names_are_encoded() {
     let files = [File { name: "Angebot Müller.pdf".into(), media_type: "application/pdf".into(), data: vec![0, 1, 2] }];
     let eml = crate::send::build_eml(&crate::send::Outgoing {
-        from: "office@example.org", to: &["bob@example.com".into()], cc: &[], subject: "Grüße", date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        from: "office@example.org", from_name: Some("Agathe e.V., Kasse"), reply_to: &["kasse@example.org".into()], to: &["bob@example.com".into()], cc: &[], subject: "Grüße", date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
         message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "Grüße aus Köln", files: &files,
     });
     let text = String::from_utf8(eml.clone()).unwrap();
     assert!(text.contains("Subject: =?UTF-8?B?"));
     assert!(text.contains("filename*=UTF-8''Angebot%20M%C3%BCller.pdf"));
     assert!(text.is_ascii(), "the message is 7-bit");
+    assert!(text.contains("From: \"Agathe e.V., Kasse\" <office@example.org>\r\n"), "{text}");
+    assert!(text.contains("Reply-To: kasse@example.org\r\n"));
     let parsed = crate::parse::parse(&eml, None).unwrap();
     assert_eq!(parsed.mail.header.subject.as_deref(), Some("Grüße"));
     assert_eq!(parsed.mail.txt.as_deref().map(str::trim), Some("Grüße aus Köln"));
     assert_eq!(parsed.mail.attachments[0].name, "Angebot Müller.pdf");
+    assert_eq!(parsed.mail.header.from.as_deref(), Some("office@example.org"));
+    assert_eq!(parsed.mail.header.sender().as_deref(), Some("Agathe e.V., Kasse"));
+    assert_eq!(parsed.mail.header.reply_to, vec!["kasse@example.org".to_string()]);
 }
 
 fn queued_host(may: bool) -> Fake {
@@ -1339,4 +1348,25 @@ fn compose_checks_the_callers_right_on_attachments() {
     assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc2" } ] })).unwrap_err()), "mail.no_content");
     assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc2", "upload": "u1" } ] })).unwrap_err()), "mail.bad_params");
     assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1" })).unwrap_err()), "mail.no_recipient");
+}
+
+#[test]
+fn draft_recipients_once_and_send_without_text() {
+    let h = sending_host();
+    draft(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "cc": ["BOB@example.com", "carol@example.com"] })).unwrap();
+    let ops = h.ops();
+    assert_eq!(create(&ops, "m")["types"][MAIL]["recipients"], json!(["bob@example.com", "carol@example.com"]));
+    // a draft without md is sent with an empty body; a failing text read is an error
+    let g = sending_host();
+    let mut v = draft_view("draft");
+    v.as_object_mut().unwrap().remove("texts");
+    v["references"]["attachments"] = json!([]);
+    add_view(&g, "d1", v);
+    assert_eq!(send(&g, &json!({ "id": "d1" })).unwrap()["sendStatus"], "queued");
+    let mut f = sending_host();
+    f.texts.clear();
+    let mut w = draft_view("draft");
+    w["references"]["attachments"] = json!([]);
+    add_view(&f, "d1", w);
+    assert!(send(&f, &json!({ "id": "d1" })).is_err());
 }
