@@ -1059,6 +1059,10 @@ fn errors_carry_their_http_status() {
     assert_eq!(status(reply(&host, &json!({ "id": "mb1" })).unwrap_err()), 404, "not a mail");
     assert_eq!(status(import(&host, &json!({ "mailbox": "mb1", "base64": "A".repeat(crate::import::MAX_ORIGINAL / 3 * 4 + 400) })).unwrap_err()), 422, "too large");
     assert_eq!(status(import(&host, &json!({ "base64": b64(PLAIN) })).unwrap_err()), 400, "bad params");
+    let names: Vec<String> = (0..=MAX_OBJECTS).map(|i| format!("f{i}.pdf")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(status(import_eml(&host, &with_files(&refs)).unwrap_err()), 422, "too many parts");
+    assert_eq!(crate::status("mail.unknown_operation"), 400);
     let mut m = Fake::new();
     m.mailboxes.push(json!({ "id": "mbX" }));
     assert_eq!(status(create_mailbox(&m, &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" })).unwrap_err()), 409, "mailbox exists");
@@ -1068,10 +1072,12 @@ fn errors_carry_their_http_status() {
 }
 
 #[test]
-fn a_duplicate_found_by_the_kernel_is_mail_duplicate() {
-    // a second import running at the same time: the pre-check saw nothing, the kernel refuses
-    struct Racing(Fake);
-    impl Host for Racing {
+fn a_concurrent_duplicate_comes_back_as_the_kernel_reports_it() {
+    // like the kernel: @uniqueIn is checked when the order commits, after the operation returned, so
+    // the operation itself sees no error; the caller gets 409 integrity.not_unique from the kernel.
+    // Here the fake order fails as the commit would, and the error passes through unchanged.
+    struct Committing(Fake);
+    impl Host for Committing {
         fn get(&self, id: &str) -> Result<Value, String> { self.0.get(id) }
         fn query(&self, t: &str, f: &Value) -> Result<Value, String> { self.0.query(t, f) }
         fn order(&self, _: &Value) -> Result<Value, String> {
@@ -1080,9 +1086,7 @@ fn a_duplicate_found_by_the_kernel_is_mail_duplicate() {
         }
         fn order_as_system(&self, o: &Value) -> Result<Value, String> { self.0.order_as_system(o) }
     }
-    let host = Racing(Fake::new());
-    let e: Value = serde_json::from_str(&import_eml(&host.0, PLAIN).map(|_| ()).and_then(|_| import(&host, &json!({ "mailbox": "mb1", "base64": b64(PLAIN) })).map(|_| ())).unwrap_err()).unwrap();
-    assert_eq!(e["error_id"], "mail.duplicate");
+    let e: Value = serde_json::from_str(&import(&Committing(Fake::new()), &json!({ "mailbox": "mb1", "base64": b64(PLAIN) })).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "integrity.not_unique");
     assert_eq!(e["status"], 409);
-    assert_eq!(e["params"]["existing"], "d7");
 }
