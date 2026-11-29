@@ -6,6 +6,9 @@
 //!   one stored in another room becomes the original the new mail points to.
 //! * `createMailbox` creates a room for a mailbox and the mailbox in it.
 //! * `reply` returns a reply draft for a mail; it reads only.
+//!
+//! Errors are JSON strings made by `error`, with an HTTP `status`; errors of the kernel are passed
+//! on unchanged.
 
 pub mod clean;
 pub mod hash;
@@ -45,7 +48,8 @@ pub const TEXT_MDPLAIN: &str = "dms:mdplain";
 pub trait Host {
     /// One object as the kernel's object view (`parts` with attributes per type, `references`).
     fn get(&self, id: &str) -> Result<Value, String>;
-    /// Objects of a type; `filter` as in the kernel's `query`.
+    /// Objects of a type the caller can read; `filter` as in the kernel's `query` (attribute values,
+    /// or `where` with `after` and `limit`, answered as `{items, next}`).
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String>;
     /// Apply operations in the open order; returns `{local name: id}`.
     fn order(&self, ops: &Value) -> Result<Value, String>;

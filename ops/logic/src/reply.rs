@@ -1,4 +1,6 @@
-//! `reply {id}`: a reply draft for a mail; nothing is written or sent. Every value that goes into a
+//! `reply {id}`: a reply draft for a mail; nothing is written or sent. It goes to `replyTo`, else to
+//! `from`; the body starts with the line that names date and sender, the text of the mail is not
+//! quoted; the draft has no `From` and no `Date`. Every value that goes into a
 //! header line is cleaned again here, because it may have been changed through the API after the
 //! import.
 
@@ -9,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::import::part;
 use crate::{Host, MAIL, clean, error};
 
-/// Subject of a reply: `Re: ` once.
+/// Subject of a reply: `Re: ` once (a subject that starts with `re:` in any case stays as it is).
 pub fn reply_subject(subject: &str) -> String {
     let s = clean::line(subject);
     // compare bytes, not a str slice: a slice through a multi-byte character would panic
@@ -83,7 +85,8 @@ fn texts(attrs: &Map<String, Value>, key: &str) -> Vec<String> {
     attrs.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(clean::line).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
 }
 
-/// `reply {id}`.
+/// `reply {id}`: returns `{to, subject, inReplyTo, references, markdown, eml, warnings}`; `eml` is
+/// base64, `warnings` names addresses left out (`mail.address_dropped`).
 pub fn reply(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let id = id.ok_or_else(|| error("mail.bad_params", "id (the mail) is required", json!({ "param": "id", "hint": "give the id of a mail" })))?;

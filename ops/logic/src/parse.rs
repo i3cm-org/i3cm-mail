@@ -121,7 +121,8 @@ pub struct Mail {
     pub embedded: Vec<Embedded>,
     /// `contentHash` (with prefix); `None` for nested mails.
     pub key: Option<String>,
-    /// Bytes of this mail (the original for the imported mail).
+    /// Bytes of this mail (for the imported mail the bytes that were parsed: the original, or its
+    /// stripped copy).
     pub raw: Vec<u8>,
 }
 
@@ -453,13 +454,15 @@ fn referenced_cids(html: &str) -> Vec<String> {
     out
 }
 
-/// Reads a message. `received_at` (from the importer) overrides the time taken from the message.
+/// Reads a message. `received_at` (from the importer) overrides the time taken from the message
+/// (the topmost `Received` field, else `Date`); nested mails get the same time.
 pub fn parse(raw: &[u8], received_at: Option<DateTime<Utc>>) -> Result<Parsed, String> {
     parse_with(raw, received_at, &HashMap::new())
 }
 
 /// Reads a message whose large parts were uploaded separately: `raw` is the stripped copy,
-/// `externals` names the uploaded parts by MIME path. Every named part must be a leaf of `raw`.
+/// `externals` names the uploaded parts by MIME path. Every named part must be a leaf of `raw`
+/// outside nested mails, with an empty body in `raw`.
 pub fn parse_with(raw: &[u8], received_at: Option<DateTime<Utc>>, externals: &HashMap<String, External>) -> Result<Parsed, String> {
     let message = MessageParser::default()
         .max_depth(PARSER_DEPTH)

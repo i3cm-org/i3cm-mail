@@ -7,7 +7,7 @@ export const rooms: string[] = ["mail"];
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
 // inherited document part of a mail.
 export const profiles: ProfileDef[] = [
-  /** Reads all mailboxes and mails below the module room. */
+  /** Reads all mailboxes, mails and attachments below the module room. */
   { name: "reader", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
   /** Reads the mails of the mailboxes that name the account or one of its groups in `readers`. */
@@ -41,12 +41,14 @@ export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }
  * - `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`
  *   stores an RFC 822
  *   original as a mail with header data, texts, attachments and nested mails in one order; a mail
- *   already in the same room is refused (`mail.duplicate`), one in another room is linked as
- *   `duplicateOf`;
+ *   already in the same room is refused (`mail.duplicate`, or `integrity.not_unique` from the kernel
+ *   when two imports of it run at the same time), one in another room is linked as `duplicateOf`;
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?}` creates
  *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`;
- * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, RFC 822 text); it
- *   writes nothing.
+ * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
+ *   body, RFC 822 text, warnings); it writes nothing.
+ *
+ * Errors carry an HTTP `status` (400, 404, 409 or 422).
  */
 export const operations: OperationDef[] = [
   { name: "import" },

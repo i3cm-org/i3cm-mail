@@ -9,7 +9,8 @@ const attachmentNode = {
 
 /**
  * A mail with its files, attachments and nested mails, the same in every view. `mail.md` links images
- * to `attachments/<file>/<file>`, so the attachments are a folder of sub nodes next to it.
+ * to `attachments/<file>/<file>`, so the attachments are a folder of sub nodes next to it. The tab
+ * `attachments` lists them with file name and date added.
  */
 const mailNode = {
   attributes: { sender: "sender", from: "from", subject: "title", received: "receivedAt", folder: "folder", attachmentCount: "attachments.count()" },
@@ -24,7 +25,10 @@ const mailNode = {
 
 const nodes = { "mail:Mail": mailNode, "mail:MailAttachment": attachmentNode };
 
-/** Mail filing: one folder per day of receipt, then one entry per mail; a day shows its mails as a table. */
+/**
+ * Mail filing: one folder per day of receipt, then one entry per mail; a day shows its mails as a table.
+ * Like every view of the module it lists only mails that are not nested in another mail.
+ */
 export const mailbox = aspect("mailbox", {
   entry: {
     type: "mail:Mail", where: "carrier.empty()", groupBy: ["receivedAt.toString().substring(0, 10)"],
@@ -55,7 +59,10 @@ export const withAttachments = aspect("withAttachments", {
   nodes,
 });
 
-/** Mails by IMAP folder, then by day, as in a mail program; a folder lists its mails, a day shows them as a table. */
+/**
+ * Mails by IMAP folder, then by day of receipt, as in a mail program; a folder shows all its mails as a
+ * list (no columns), a day shows its mails as a table.
+ */
 export const folders = aspect("folders", {
   entry: {
     type: "mail:Mail", where: "carrier.empty()", groupBy: ["folder", "receivedAt.toString().substring(0, 10)"],

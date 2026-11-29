@@ -1,7 +1,8 @@
 //! `createMailbox`: a room for one mailbox and the mailbox in it, in one order. The mailbox is
 //! created in the caller's identity, so only callers with `create` on `mail:Mailbox` succeed; the
 //! room by the module's carrier `system` (callers usually may not create rooms), which then moves
-//! the mailbox into it.
+//! the mailbox into it. A mailbox with the same server and account that the caller can read is
+//! refused with `mail.mailbox_exists`.
 
 use serde_json::{Map, Value, json};
 
@@ -28,7 +29,8 @@ fn first_id(found: &Value) -> Option<String> {
 }
 
 /// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?}`; without
-/// `parent` the room goes below the module room `mail`.
+/// `parent` the room goes below the module room `mail`. The room gets the name of the mailbox;
+/// readers named twice count once. Returns `{mailbox, room}`.
 pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let name = required(params, "name", "give a display name for the mailbox")?;
     let server = required(params, "server", "give the IMAP server, for example imap.example.org:993")?;

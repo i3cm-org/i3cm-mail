@@ -3,11 +3,11 @@
 //! transfer encoding) gets the same key.
 //!
 //! Inputs, joined with `|`: Message-ID (with brackets), subject, sender address, sorted `To`
-//! addresses, date in UTC, plain-text body, HTML body without tags, and a SHA-256 over the sorted
-//! descriptors (`name|media type|size|sha256`) of all parts that are not bodies. Each value is
-//! trimmed, whitespace collapsed and lower-cased. The formula follows an earlier filing tool of the
-//! project, with one difference: the attachment name is the cleaned file name, not a file-system
-//! slug, so keys are not comparable with that tool's keys.
+//! addresses (joined with `,`), date in UTC, plain-text body, HTML body without tags, and a SHA-256
+//! over the sorted descriptors (`name|media type|size|sha256`, one per line) of all parts that are
+//! not bodies; a nested mail is such a part, with its bytes. The header values and bodies are
+//! trimmed and lower-cased; in Message-ID, subject and bodies whitespace is collapsed. The
+//! descriptors are taken as they are: the name is the cleaned file name of the part.
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};

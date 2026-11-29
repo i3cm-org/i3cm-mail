@@ -7,12 +7,18 @@ data as attributes, and four texts (`txt` and `html` verbatim, `md` as the best 
 as the searchable text). Every attachment, inline images included, is a document of its own, so it
 is searchable and can be attached to other objects. A mail forwarded as an attachment becomes a mail
 of its own. Each mailbox has a room of its own; views file mails by day, recipient, folder and with
-their attachments. A day, a folder or a recipient also shows its mails as a table (sender, subject,
-received, attachments); the table of a recipient has only columns that sort in the database (address,
-subject, received), since a recipient may have very many mails.
+their attachments, and show the mails of a day, a folder or a recipient as a table or list.
 
 Mails enter through the operation `mail:import`, called by an importer, the tools or the API. The
 module does not fetch or send mail itself.
+
+## Types
+
+| Type | What it is |
+|---|---|
+| `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups). It lives in a room of its own, together with its mails. |
+| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. |
+| `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
 
 ## Operations
 
@@ -22,58 +28,117 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`):
 |---|---|---|
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle) or `base64` (at most 16 MiB read); for larger mails `stripped` and `parts` (below); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, default the module room `mail`) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it |
-| `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml"}`: a reply draft (RFC 822, base64); nothing is written or sent |
+| `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (RFC 822, base64); nothing is written or sent |
+
+**Import:** give either `mailbox` or `room`, and either `upload` or `base64`, not both. With
+`mailbox` the mail goes to the room of the mailbox and points to it; with `room` it has no mailbox.
+`filename` names the original (default `mail.eml`); `folder` and `flags` (a list of strings) are
+stored as given by the importer. The mail, its attachments and nested mails are written in one
+order: all or nothing. In the result, `mail` is the id of the imported mail, `attachments` the ids
+of its own attachments, `embedded` the ids of all nested mails over all levels, `duplicateOf` the id
+of the original in another room or `null`, and `warnings` a list of
+`{"error_id", "params": {"detail"}}`.
+
+**Mailboxes:** `createMailbox` creates the mailbox in the caller's identity (the caller needs
+`create` on `mail:Mailbox`, profile `mailboxAdmin`) and, as the carrier `system`, a room with the
+name of the mailbox below `parent`; the mailbox is moved into that room. A mailbox the caller can
+read with the same `server` and `account` is refused with `mail.mailbox_exists` (`params.existing`
+names it). `readers` are ids of accounts or groups; an id named twice counts once.
+
+**Reply:** `to` is `replyTo` of the mail, else `from`; addresses that do not fit a header line are
+left out and reported in `warnings` as `{"error_id": "mail.address_dropped", "params":
+{"address"}}`. `subject` gets `Re: ` in front unless it starts with `Re:` already. `inReplyTo` is the
+`messageId` of the mail, `references` its `references` followed by its `messageId`. `markdown` is
+the start of the body: two empty lines and the line `On <date>, <sender> wrote:`; the text of the
+mail is not quoted. `eml` is the draft as a message with `To`, `Subject`, `In-Reply-To`,
+`References` and this body; it has no `From` and no `Date`.
 
 **Header data** are kept raw, on one line each: `title` (the subject, or "(no subject)"), `subject`,
-`sender` (display name, else address), `from`, `to`, `cc`, `bcc`, `replyTo`, `recipients`,
-`sentAt`, `dateAsWritten` (when `Date` cannot be read), `receivedAt` (from the importer, else the
-topmost `Received`, else `Date`), `messageId`, `inReplyTo`, `references`, `contentType`, `folder`,
-`flags`. `documentDate` is the day the mail was sent.
+`sender` (display name, else address), `from` (the address in `From`, else in `Sender`), `to`,
+`cc`, `bcc`, `replyTo`, `recipients` (`to`, `cc` and `bcc` without duplicates), `sentAt`,
+`dateAsWritten` (when `Date` cannot be read), `receivedAt` (from the importer, else the topmost
+`Received`, else `Date`), `messageId`, `inReplyTo` and `references` (without angle brackets),
+`contentType`, `folder`, `flags`. `documentDate` is the day the mail was sent, else the day it was
+received (UTC). A line is cut at 2000 characters, a list at 500 entries. A nested mail gets the
+`receivedAt` and the mailbox of the imported mail, and no `folder` or `flags`.
 
-**Texts:** `md` is made from the HTML body (scripts, styles, frames and forms dropped; links and
-images only with `http`, `https`, `mailto` or a resolved `cid:`), else it is the plain text. Images
-of the mail link to `attachments/<file>/<file>`, the file of the attachment in the views. HTML larger
-than 2 MiB or nested deeper than 256 elements is not converted. In the views, `mail.md` shows `md`, else the plain text; writing
-`mail.md` always writes `md`.
+**Texts:** `md` is made from the HTML body (scripts, styles, frames, forms and embedded objects
+dropped; links only with `http`, `https`, `mailto` or a resolved `cid:`, images only with `http`,
+`https` or a resolved `cid:`), else it is the plain text. Images of the mail link to
+`attachments/<file>/<file>`, the file of the attachment in the views. HTML larger than 2 MiB or
+nested deeper than 256 elements is not converted; `md` is then the plain text. `mdplain` is cut
+from `md`. In the views, `mail.md` shows `md`, else the plain text; writing `mail.md` always writes
+`md`.
 
 **Duplicates:** `contentHash` is `mailv2:` and a SHA-256 over the parsed, normalised content
 (Message-ID, subject, sender, `To`, date, bodies, and name, type, size and hash of every other
 part), so the same mail delivered on different routes gets the same key. A mail already stored in the
 same room is refused with `mail.duplicate` (`params.existing` names it); one stored in another room
-is imported and linked as `duplicateOf` to the original. The key is also unique per room among
-mails, checked by the kernel when the order commits: of two imports of the same mail into the same
-mailbox running at the same moment, one stores it and the other fails with `409
-integrity.not_unique` (`params.type` `mail:Mail`, `params.attribute` `contentHash`); treat that as
-a duplicate too. Two such imports into different mailboxes both succeed, but may both miss the
-`duplicateOf` link.
+is imported and linked as `duplicateOf` to the original, the oldest mail with this key that is not
+a duplicate itself. This check searches the mails (`mail:Mail`) the caller can read. The key is also
+unique per room among mails, checked by the kernel when the order commits: of two imports of the
+same mail into the same mailbox running at the same moment, one stores it and the other fails with
+`409 integrity.not_unique` (`params.type` `mail:Mail`, `params.attribute` `contentHash`); treat that
+as a duplicate too. Two such imports into different mailboxes both succeed, but may both miss the
+`duplicateOf` link. Nested mails have no `contentHash`; that of an attachment is `sha256:` and the
+hash of its file, and does not count as a duplicate of a mail.
 
 **Upload handles** (kernel world `i3cm:module@0.6.2` or later): the original given as `upload`
 becomes the mail's content as it is; attachments are stored through new handles instead of base64.
 A mail larger than 16 MiB comes as three uploads: `upload` (the complete original, not read),
-`stripped` (a copy with the bodies of the large parts left empty, which is parsed) and `parts`
-(`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by their MIME path as in
-IMAP `BODYSTRUCTURE`); size and hash of these parts enter the duplicate key and are checked against
-the stored content. A large part inside a forwarded mail is not named alone: the whole
-`message/rfc822` part that contains it is cut and named (it is then stored as an `.eml` attachment,
-not as a mail of its own). The stripped copy is only read, not used up: delete it after the import
-(`DELETE /v1/uploads/{id}`), as it counts against the open uploads of the account.
+`stripped` (a copy with the bodies of the large parts left empty, which is parsed; at most 16 MiB)
+and `parts` (`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by their MIME
+path as in IMAP `BODYSTRUCTURE`; `sha256` as hex); size and hash of these parts enter the duplicate
+key and are checked against the stored content. `stripped` and `parts` only come together and with
+`upload`; every upload needs a handle of its own; a part is named once, at most 100 parts. A large
+part inside a forwarded mail is not named alone: the whole `message/rfc822` part that contains it
+is cut and named (it is then stored as an `.eml` attachment, not as a mail of its own). The
+stripped copy is only read, not used up: delete it after the import (`DELETE /v1/uploads/{id}`), as
+it counts against the open uploads of the account.
 
 **Limits:** at most 100 objects (attachments, inline parts and nested mails) and 20 nested mails per
-import, nesting depth 3 (deeper mails stay `.eml` attachments). File names are reduced to their last
-path part, cleaned and at most 200 bytes.
+import, nesting depth 3 (deeper mails stay `.eml` attachments, with the warning
+`mail.depth_exceeded`); a message with 400 or more MIME parts is refused. File names are reduced to
+their last path part, cleaned and at most 200 bytes; a part without a usable name is called
+`attachment-<n>.<extension>`, and a name that occurs twice in one mail gets `_2`, `_3`, … before
+the extension.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_a_mail`, `mail.upload` (the kernel offers no upload handles); each with `hint` and an HTTP
+`mail.not_a_mail`, `mail.upload` (the kernel offers no upload handles), `mail.unknown_operation`,
+`mail.order_result` (the kernel did not report a created object); each with `hint` and an HTTP
 `status`: 409 for `mail.duplicate` and `mail.mailbox_exists`, 404 for `mail.not_a_mailbox` and
 `mail.not_a_mail`, 422 for `mail.too_large` and `mail.too_many_parts`, 400 otherwise. Errors of the
-kernel about upload handles (`upload.not_found`, `upload.consumed`, …) come back unchanged. **Warnings:** `mail.cid_unresolved`,
-`mail.html_not_rendered`, `mail.depth_exceeded`, `mail.address_dropped`.
+kernel (about rights, upload handles such as `upload.not_found` or `upload.consumed`, or
+`integrity.not_unique`) come back unchanged.
+
+**Warnings** of `import`: `mail.cid_unresolved` (an image names a `cid:` that no part has),
+`mail.html_not_rendered` (the HTML was not converted and there is no plain text),
+`mail.depth_exceeded`. Of `reply`: `mail.address_dropped`.
 
 **Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk`, `mailboxAdmin`,
 `mailboxReader` (reads the mails of mailboxes that name the account or a group of it in `readers`;
 attachments are read with the rights on their mail);
-the carrier `system` (profile `keeper`) creates mailbox rooms.
+the carrier `system` (profile `keeper`) creates mailbox rooms. The rights on mails and mailboxes,
+except those of `mailboxReader`, are given for the module room `mail`: create mailbox rooms below it.
+
+## Views
+
+All four list the mails that are not nested in another mail. A group also shows its mails in a tab
+`mails`.
+
+| View | Groups | Tab `mails` of a group |
+|---|---|---|
+| `mailbox` | day of receipt | table: sender, subject, received, attachments (count) |
+| `recipients` | recipient; a mail appears under each of its recipients | table: address, subject, received (only columns that sort in the database, since a recipient may have very many mails) |
+| `withAttachments` | day of receipt; only mails with attachments | table as in `mailbox` |
+| `folders` | folder, then day of receipt | folder: list of its mails; day: table as in `mailbox` |
+
+A mail shows the attributes `sender`, `from`, `subject`, `received`, `folder` and
+`attachmentCount`, the files `mail.eml` (the original), `mail.md`, `body.html` and `body.txt`, and
+the folders `attachments` and `embedded` (nested mails); its tab `attachments` lists file name and
+date added. A file copied into `attachments` becomes an attachment of the mail. An attachment shows
+its file under its own name, `text.md` (its Markdown) and a tab `concerns`.
 
 ## Layout
 
@@ -81,7 +146,7 @@ the carrier `system` (profile `keeper`) creates mailbox rooms.
 i3cm/
   module.ts            module "mail", requires base and dms; profiles, carrier, operations
   index.ts             re-exports the types (import from "@i3cm/mail")
-  types/mail.ts        Mailbox, Mail and MailAttachment (both dms Documents)
+  types/mail.ts        Mailbox, Mail and MailAttachment (the last two are dms Documents)
   aspects/mail.ts      views: mailbox (by day), recipients, withAttachments, folders
   i18n/{de,en}.ftl     display texts
   ui/mail.html         templates for the UI frame

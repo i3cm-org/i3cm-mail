@@ -16,7 +16,7 @@ use crate::{ATTACHMENT, Host, LINK_ATTACHMENT, LINK_CARRIER, LINK_DUPLICATE, LIN
 pub const MAX_ORIGINAL: usize = 16 * 1024 * 1024;
 /// Page size of the duplicate search.
 const PAGE: usize = 100;
-/// Most pages of the duplicate search (a mail in more rooms than this is not followed further).
+/// Most pages of the duplicate search (hits beyond `PAGE` × `MAX_PAGES` are not looked at).
 const MAX_PAGES: usize = 50;
 
 fn str_param<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
@@ -75,6 +75,7 @@ pub enum Duplicates {
 
 /// Looks for mails with `key` (`contentHash`); `room` is the target room. It searches `mail:Mail`,
 /// the type the kernel keeps the key unique for, so no other document with the same value counts.
+/// Only mails the caller can read are found.
 pub fn duplicates(host: &dyn Host, key: &str, room: &str) -> Result<Duplicates, String> {
     if key.contains('\'') {
         return Ok(Duplicates::None);
@@ -102,10 +103,11 @@ pub fn duplicates(host: &dyn Host, key: &str, room: &str) -> Result<Duplicates, 
     Ok(Duplicates::Elsewhere(original(host, &hits)?))
 }
 
-/// The original of a star: the oldest readable hit without `duplicateOf`; else the readable target
-/// (itself without `duplicateOf`) of a hit's `duplicateOf`, oldest hit first; else the oldest
-/// readable hit. Hits are ordered by `created_at` (as time, then id) from the query, so `get` runs
-/// only until the original is found.
+/// The original among mails with the same key (duplicates all point to one original): the oldest
+/// readable hit without `duplicateOf`; else the readable target (itself without `duplicateOf`) of a
+/// hit's `duplicateOf`, oldest hit first; else the oldest readable hit. Hits are sorted here by the
+/// creation time the query reports (as time, then id), so `get` runs only until the original is
+/// found.
 fn original(host: &dyn Host, hits: &[Value]) -> Result<Option<String>, String> {
     let mut ordered: Vec<(DateTime<Utc>, String)> = hits
         .iter()
@@ -190,7 +192,6 @@ struct Refs {
     external: Vec<(String, External)>,
 }
 
-/// The operations for one mail (`r` is its local name) and, recursively, its nested mails.
 /// Where a mail goes: room and mailbox; how contents are written.
 struct Target<'a> {
     room: &'a str,
@@ -219,6 +220,8 @@ struct One<'a> {
     original: Option<&'a str>,
 }
 
+/// The operations for one mail (`r` is its local name) and, recursively, its nested mails. Nested
+/// mails go to the same room and mailbox; they get no folder, flags or `duplicateOf`.
 fn mail_ops(ops: &mut Vec<Value>, refs: &mut Refs, m: &Mail, one: &One<'_>, to: &Target<'_>) -> Result<(), String> {
     let (room, mailbox) = (to.room, to.mailbox);
     let (r, extra, filename, original) = (one.r, one.extra, one.filename, one.original);
@@ -258,7 +261,7 @@ fn mail_ops(ops: &mut Vec<Value>, refs: &mut Refs, m: &Mail, one: &One<'_>, to: 
     Ok(())
 }
 
-/// Where the original comes from and what is stored about it.
+/// Where the imported mail goes and what is stored with it.
 pub struct Placement<'a> {
     pub room: &'a str,
     pub mailbox: Option<&'a str>,
@@ -282,7 +285,8 @@ pub struct Ops {
     pub external: Vec<(String, External)>,
 }
 
-/// The operations of one order that store a parsed message.
+/// Builds the operations of one order that store a parsed message; contents not given as a handle
+/// are uploaded on the way when the kernel offers upload handles.
 pub fn import_ops(host: &dyn Host, p: &Parsed, at: &Placement<'_>) -> Result<Ops, String> {
     let mut extra = Map::new();
     put(&mut extra, "folder", at.folder.map(Value::from));
@@ -342,7 +346,10 @@ fn externals(params: &Value) -> Result<HashMap<String, External>, String> {
     Ok(out)
 }
 
-/// `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`.
+/// `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`:
+/// returns `{mail, attachments, embedded, duplicateOf, warnings}`. `attachments` are those of the
+/// imported mail, `embedded` all nested mails; `stripped` and `parts` only come together and with
+/// `upload`.
 pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (room, mailbox) = match (str_param(params, "mailbox"), str_param(params, "room")) {
         (Some(_), Some(_)) => return Err(bad("room", "give either mailbox or room, not both", "the mail goes to the room of the mailbox; leave out room")),
