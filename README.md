@@ -29,6 +29,7 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`):
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle) or `base64` (at most 16 MiB read); for larger mails `stripped` and `parts` (below); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, default the module room `mail`) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (RFC 822, base64); nothing is written or sent |
+| `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `subject`?, `markdown`?, `replyTo`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus"}`: the final message stored and queued |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "copy"?}`: the stored message (base64), the envelope recipients (`to`, `cc`, `bcc`), the mailbox to send from; `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
@@ -49,6 +50,12 @@ back, the module itself never connects to a server.
   the content with its header data, `contentHash`, `txt` and `mdplain`, so a later import of the
   sent copy into the same mailbox is a duplicate. The mail becomes `queued` with `queuedAt` and
   folder `Sent`. It needs the rights of `clerk`.
+- `compose` builds the same message without a draft and stores nothing, for modules that keep
+  their own letters and send them through the drone. An attachment given as `document` must be
+  an object with content that the caller may read (asked with the caller's rights, not the
+  module's); `filename` overrides its file name. Repeated file names get `_2`, `_3`. `rcpt` are
+  the envelope recipients (`to`, `cc`, `bcc`); `contentHash` is the key an import of the message
+  would get.
 - The drone finds queued mails through the filter `needsSend`, takes them by lock, reads each with
   `sendJob` (or `_content` and the attributes directly), sends the message unchanged (envelope from
   the sender address, recipients from `to`, `cc` and `bcc`) and calls
@@ -140,11 +147,11 @@ the extension.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_a_mail`, `mail.no_recipient`, `mail.no_sender` (the mailbox has no sender address), `mail.not_a_draft`, `mail.not_queued`, `mail.not_dispatcher`, `mail.upload` (only from a host without upload handles; the shipped component always has them),
+`mail.not_a_mail`, `mail.no_recipient`, `mail.no_sender` (the mailbox has no sender address), `mail.not_a_draft`, `mail.not_queued`, `mail.not_dispatcher`, `mail.not_readable` and `mail.no_content` (an attachment of `compose`), `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`,
 `mail.order_result` (the kernel did not report a created object); each with `hint` and an HTTP
 `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`, `mail.not_a_draft` and `mail.not_queued`,
-404 for `mail.not_a_mailbox`, `mail.not_a_mail` and `mail.not_dispatcher`, 422 for `mail.too_large` and `mail.too_many_parts`, 400 otherwise. Errors of the
+404 for `mail.not_a_mailbox`, `mail.not_a_mail`, `mail.not_dispatcher` and `mail.not_readable`, 422 for `mail.too_large`, `mail.too_many_parts` and `mail.no_content`, 400 otherwise. Errors of the
 kernel (about rights, upload handles such as `upload.not_found` or `upload.consumed`, or
 `integrity.not_unique`) come back unchanged.
 

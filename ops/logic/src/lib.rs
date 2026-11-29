@@ -6,6 +6,7 @@
 //!   one stored in another room becomes the original the new mail points to.
 //! * `createMailbox` creates a room for a mailbox and the mailbox in it.
 //! * `reply` returns a reply draft for a mail; it reads only.
+//! * `compose` builds a finished message without storing it.
 //! * `draft`, `send`, `sendJob` and `sent` prepare a mail for sending, queue it as a finished
 //!   message, hand it to the sending drone and record what the drone reports; the module itself
 //!   never sends.
@@ -27,7 +28,7 @@ use serde_json::{Value, json};
 pub use import::import;
 pub use mailbox::create_mailbox;
 pub use reply::{reply, reply_subject};
-pub use send::{draft, send, send_job, sent};
+pub use send::{compose, draft, send, send_job, sent};
 
 pub const MAIL: &str = "mail:Mail";
 pub const ATTACHMENT: &str = "mail:MailAttachment";
@@ -104,8 +105,8 @@ fn no_uploads() -> String {
 pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" => 409,
-        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" => 404,
-        "mail.too_large" | "mail.too_many_parts" => 422,
+        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" => 404,
+        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" => 422,
         _ => 400,
     }
 }

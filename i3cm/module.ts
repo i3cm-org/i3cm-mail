@@ -64,6 +64,10 @@ export const filters: Record<string, FilterDef> = {
  *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`;
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text, warnings); it writes nothing;
+ * - `compose {mailbox, to?, cc?, bcc?, subject?, markdown?, inReplyTo?, references?, attachments?}`
+ *   builds a finished message as `send` does and stores nothing: `{eml, rcpt, from, messageId,
+ *   contentHash}`; attachments are `{document}` (an object with content the caller may read) or
+ *   upload handles; for modules that send their own letters through the drone;
  * - `draft {mailbox, to?, cc?, bcc?, subject?, markdown?, replyTo?, attachments?}` stores a draft
  *   (`sendStatus` `draft`, folder `Drafts`) in the room of the mailbox, its text as `md`, attachments
  *   from upload handles `[{upload, filename?, mediaType}]`; it needs the rights of `importer`;
@@ -83,6 +87,7 @@ export const operations: OperationDef[] = [
   { name: "import" },
   { name: "createMailbox", impersonates: ["system"] },
   { name: "reply" },
+  { name: "compose" },
   { name: "draft" },
   { name: "send" },
   { name: "sendJob" },

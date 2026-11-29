@@ -431,3 +431,87 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     Ok(out)
 }
+
+/// Most bytes of attachments `compose` reads.
+const MAX_COMPOSE: usize = MAX_ORIGINAL;
+
+/// `compose {mailbox, to?, cc?, bcc?, subject?, markdown?, inReplyTo?, references?, attachments?}`:
+/// a finished message from the mailbox's sender address, built like `send` does, without storing
+/// anything. Attachments are `{document}` (an object with content the caller may read) or
+/// `{upload, filename?, mediaType}` (an upload handle of the caller).
+pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let mb = str_param(params, "mailbox").ok_or_else(|| bad("mailbox", "mailbox is required", "give the id of the mailbox to send from"))?;
+    let (mb_attrs, _) = mailbox(host, &mb)?;
+    let from = sender_of(&mb_attrs).ok_or_else(|| no_sender(&mb))?;
+    let (to, cc, bcc) = (addresses(params, "to")?, addresses(params, "cc")?, addresses(params, "bcc")?);
+    if to.is_empty() && cc.is_empty() && bcc.is_empty() {
+        return Err(error("mail.no_recipient", "a message needs at least one recipient", json!({ "param": "to", "hint": "give to, cc or bcc" })));
+    }
+    if to.len() + cc.len() + bcc.len() > MAX_RECIPIENTS {
+        return Err(error("mail.bad_params", "too many recipients", json!({ "param": "to", "limit": MAX_RECIPIENTS, "hint": "send one message per recipient" })));
+    }
+    let subject = params.get("subject").and_then(Value::as_str).map(clean::line).unwrap_or_default();
+    let markdown = params.get("markdown").and_then(Value::as_str).map(clean::text).unwrap_or_default();
+    let in_reply_to = str_param(params, "inReplyTo").map(|s| s.trim_matches(['<', '>']).to_string()).filter(|i| id_ok(i));
+    let references: Vec<String> = match params.get("references") {
+        None => Vec::new(),
+        Some(v) => v.as_array().ok_or_else(|| bad("references", "references must be a list of message ids", "for example [\"m-1@example.org\"]"))?
+            .iter().filter_map(Value::as_str).map(|r| clean::line(r).trim_matches(['<', '>']).to_string()).filter(|r| id_ok(r)).collect(),
+    };
+    let list = match params.get("attachments") {
+        None => Vec::new(),
+        Some(v) => v.as_array().cloned().ok_or_else(|| bad("attachments", "attachments must be a list", "give [{document}] or [{upload, filename, mediaType}]"))?,
+    };
+    if list.len() > MAX_ATTACHMENTS {
+        return Err(error("mail.too_many_parts", "more attachments than one message takes", json!({ "limit": MAX_ATTACHMENTS, "hint": "send fewer files, or links" })));
+    }
+    let mut files = Vec::new();
+    let mut size = markdown.len();
+    for (i, a) in list.iter().enumerate() {
+        let doc = a.get("document").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let upload = a.get("upload").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let file = match (doc, upload) {
+            (Some(d), None) => {
+                // the caller must be able to read the attachment itself, not only the module
+                if !host.may(d, "read")? {
+                    return Err(error("mail.not_readable", "an attachment cannot be read", json!({ "document": d, "hint": "attach only objects you may read" })));
+                }
+                let view = host.get(d)?;
+                let c = view.get("content").filter(|c| c.is_object()).ok_or_else(|| error("mail.no_content", "an attachment has no content", json!({ "document": d, "hint": "attach objects with a file" })))?;
+                let name = a.get("filename").and_then(Value::as_str).or_else(|| c.get("filename").and_then(Value::as_str)).and_then(clean::filename).unwrap_or_else(|| format!("attachment-{}", i + 1));
+                let media_type = c.get("mediaType").and_then(Value::as_str).unwrap_or("application/octet-stream").to_string();
+                File { name, media_type, data: host.content(d)? }
+            }
+            (None, Some(u)) => {
+                let media = a.get("mediaType").and_then(Value::as_str).map(clean::line).filter(|s| s.contains('/'))
+                    .ok_or_else(|| bad("attachments", "an uploaded attachment needs mediaType", "for example {\"upload\": \"…\", \"filename\": \"offer.pdf\", \"mediaType\": \"application/pdf\"}"))?;
+                let name = a.get("filename").and_then(Value::as_str).and_then(clean::filename).unwrap_or_else(|| format!("attachment-{}.{}", i + 1, clean::extension(&media)));
+                let data = host.upload(u).map_err(|e| {
+                    let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+                    if kernel.get("error_id").and_then(Value::as_str) == Some("module.content_too_large") { error("mail.too_large", "an attachment is larger than module code can read", json!({ "limit": MAX_COMPOSE, "hint": "send large files as links" })) } else { e }
+                })?;
+                File { name, media_type: media, data }
+            }
+            _ => return Err(bad("attachments", "every attachment needs either document or upload", "give {\"document\": \"<id>\"} or {\"upload\": \"…\", \"mediaType\": \"…\"}")),
+        };
+        size += file.data.len() / 3 * 4 + 200;
+        if size > MAX_COMPOSE {
+            return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_COMPOSE, "hint": "send large files as links" })));
+        }
+        files.push(file);
+    }
+    let names = clean::unique(&files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
+    for (f, n) in files.iter_mut().zip(names) {
+        f.name = n;
+    }
+    let now = host.now();
+    let seed = format!("{mb}|{}|{}", to.iter().chain(&cc).chain(&bcc).cloned().collect::<Vec<_>>().join(","), subject);
+    let mid = message_id(&seed, now, &from);
+    let eml = build_eml(&Outgoing { from: &from, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files });
+    if eml.len() > MAX_ORIGINAL {
+        return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
+    }
+    let key = parse::parse(&eml, Some(now))?.mail.key;
+    let rcpt: Vec<&String> = to.iter().chain(&cc).chain(&bcc).collect();
+    Ok(json!({ "eml": B64.encode(&eml), "rcpt": rcpt, "from": from, "messageId": mid, "contentHash": key }))
+}

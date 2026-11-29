@@ -1302,3 +1302,41 @@ fn send_job_hands_the_message_to_the_drone() {
     add_view(&d, "d1", draft_view("draft"));
     assert_eq!(err_id(&send_job(&d, &json!({ "id": "d1" })).unwrap_err()), "mail.not_queued");
 }
+
+#[test]
+fn compose_builds_a_message_and_stores_nothing() {
+    let mut h = sending_host();
+    h.may = true;
+    add_view(&h, "doc1", json!({ "id": "doc1", "parts": [], "content": { "filename": "letter.pdf", "mediaType": "application/pdf" } }));
+    h.contents.push(("doc1".into(), b"%PDF letter".to_vec()));
+    let out = compose(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "bcc": ["dave@example.com"], "subject": "Reminder", "markdown": "Please pay.",
+        "inReplyTo": "<m-1@example.org>", "references": ["m-0@example.org"],
+        "attachments": [ { "document": "doc1" }, { "upload": "u1", "filename": "letter.pdf", "mediaType": "application/pdf" } ] })).unwrap();
+    assert!(h.orders.borrow().is_empty() && h.system_orders.borrow().is_empty(), "nothing stored");
+    assert_eq!(out["rcpt"], json!(["bob@example.com", "dave@example.com"]));
+    assert_eq!(out["from"], "office@example.org");
+    let eml = B64.decode(out["eml"].as_str().unwrap()).unwrap();
+    let text = String::from_utf8(eml.clone()).unwrap();
+    assert!(!text.contains("dave@example.com"), "no Bcc in the message");
+    assert!(text.contains(&format!("Message-ID: <{}>", out["messageId"].as_str().unwrap())));
+    assert!(text.contains("In-Reply-To: <m-1@example.org>"));
+    let parsed = crate::parse::parse(&eml, None).unwrap();
+    assert_eq!(parsed.mail.key.as_deref(), out["contentHash"].as_str());
+    let names: Vec<&str> = parsed.mail.attachments.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names.len(), 2);
+    assert_ne!(names[0], names[1], "names made unique");
+}
+
+#[test]
+fn compose_checks_the_callers_right_on_attachments() {
+    let h = sending_host();
+    add_view(&h, "doc1", json!({ "id": "doc1", "parts": [], "content": { "filename": "a.pdf", "mediaType": "application/pdf" } }));
+    let e = compose(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc1" } ] })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_readable");
+    let mut g = sending_host();
+    g.may = true;
+    add_view(&g, "doc2", json!({ "id": "doc2", "parts": [] }));
+    assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc2" } ] })).unwrap_err()), "mail.no_content");
+    assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc2", "upload": "u1" } ] })).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1" })).unwrap_err()), "mail.no_recipient");
+}
