@@ -22,12 +22,14 @@ export class Mailbox {
  * An e-mail, a document of `dms`. The content is the original message (`message/rfc822`, an `.eml`
  * file). Header data are kept raw (encoded words decoded, values on one line): `title` is the
  * subject (or "(no subject)"), `sender` the display name of the sender (or the address), `from` the
- * address; `recipients` are `to`, `cc` and `bcc` without duplicates; `documentDate` is the day it was
+ * address; `to`, `cc`, `bcc` and `replyTo` hold bare addresses (no display names, groups listed
+ * member by member); `recipients` are `to`, `cc` and `bcc` without duplicates; `inReplyTo` is the
+ * first id of `In-Reply-To`, `references` holds all ids; `documentDate` is the day it was
  * sent, else the day it was received. `folder` and `flags` are given by the importer. The texts come
  * from `dms:Document`: `txt` and
  * `html` are the bodies verbatim, `md` the best Markdown (from HTML, else the plain text; images link
  * to the files of the attachments), `mdplain` the searchable text cut from `md`. `contentHash` is
- * the duplicate key (`mailv2:<hex>`); a mail already stored in another mailbox is `duplicateOf` it.
+ * the duplicate key (`mailv2:<hex>`); a mail already stored in another room is `duplicateOf` it.
  * A mail nested in another (`message/rfc822` part) is a mail of its own and part of its `carrier`;
  * it has no `contentHash`. Within one room (mailbox) the key is unique among mails: a second mail
  * with the same key is refused by the kernel (`409 integrity.not_unique`). The `contentHash` of an

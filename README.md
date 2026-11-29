@@ -32,8 +32,10 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`):
 
 **Import:** give either `mailbox` or `room`, and either `upload` or `base64`, not both. With
 `mailbox` the mail goes to the room of the mailbox and points to it; with `room` it has no mailbox.
-`filename` names the original (default `mail.eml`); `folder` and `flags` (a list of strings) are
-stored as given by the importer. The mail, its attachments and nested mails are written in one
+`filename` names the original (default `mail.eml`); `folder` and `flags` (a list of strings) come
+from the importer and are cleaned: each value on one line and at most 2000 characters, empty
+entries dropped, at most 500 flags. A message with neither a `Received` nor a `Date` field needs
+`receivedAt`; without it the import fails with `mail.no_date`. The mail, its attachments and nested mails are written in one
 order: all or nothing. In the result, `mail` is the id of the imported mail, `attachments` the ids
 of its own attachments, `embedded` the ids of all nested mails over all levels, `duplicateOf` the id
 of the original in another room or `null`, and `warnings` a list of
@@ -48,17 +50,21 @@ names it). `readers` are ids of accounts or groups; an id named twice counts onc
 **Reply:** `to` is `replyTo` of the mail, else `from`; addresses that do not fit a header line are
 left out and reported in `warnings` as `{"error_id": "mail.address_dropped", "params":
 {"address"}}`. `subject` gets `Re: ` in front unless it starts with `Re:` already. `inReplyTo` is the
-`messageId` of the mail, `references` its `references` followed by its `messageId`. `markdown` is
+`messageId` of the mail, or `null` when it has none; `references` are its `references`, followed by
+its `messageId` unless that is already among them. Ids that do not fit a header line are left out.
+`markdown` is
 the start of the body: two empty lines and the line `On <date>, <sender> wrote:`; the text of the
 mail is not quoted. `eml` is the draft as a message with `To`, `Subject`, `In-Reply-To`,
 `References` and this body; it has no `From` and no `Date`.
 
-**Header data** are kept raw, on one line each: `title` (the subject, or "(no subject)"), `subject`,
-`sender` (display name, else address), `from` (the address in `From`, else in `Sender`), `to`,
-`cc`, `bcc`, `replyTo`, `recipients` (`to`, `cc` and `bcc` without duplicates), `sentAt`,
+**Header data** are kept as written in the message (encoded words decoded), on one line each:
+`title` (the subject, or "(no subject)"), `subject`, `sender` (display name, else address), `from`
+(the address in `From`, else in `Sender`), `to`, `cc`, `bcc`, `replyTo` (bare addresses only:
+display names are dropped, the members of a group are listed one by one), `recipients` (`to`, `cc`
+and `bcc` without duplicates), `sentAt`,
 `dateAsWritten` (when `Date` cannot be read), `receivedAt` (from the importer, else the topmost
-`Received`, else `Date`), `messageId`, `inReplyTo` and `references` (without angle brackets),
-`contentType`, `folder`, `flags`. `documentDate` is the day the mail was sent, else the day it was
+`Received`, else `Date`), `messageId`, `inReplyTo` (only the first id of `In-Reply-To`) and
+`references` (all ids; ids are kept without angle brackets), `contentType`, `folder`, `flags`. `documentDate` is the day the mail was sent, else the day it was
 received (UTC). A line is cut at 2000 characters, a list at 500 entries. A nested mail gets the
 `receivedAt` and the mailbox of the imported mail, and no `folder` or `flags`.
 
@@ -71,8 +77,9 @@ from `md`. In the views, `mail.md` shows `md`, else the plain text; writing `mai
 `md`.
 
 **Duplicates:** `contentHash` is `mailv2:` and a SHA-256 over the parsed, normalised content
-(Message-ID, subject, sender, `To`, date, bodies, and name, type, size and hash of every other
-part), so the same mail delivered on different routes gets the same key. A mail already stored in the
+(Message-ID, subject, the address in `from`, the sorted `To` addresses, the date in UTC, the plain
+text, the HTML without tags, and name, type, size and hash of every other part; header values and
+bodies in lower case, whitespace collapsed in Message-ID, subject and bodies), so the same mail delivered on different routes gets the same key. A mail already stored in the
 same room is refused with `mail.duplicate` (`params.existing` names it); one stored in another room
 is imported and linked as `duplicateOf` to the original, the oldest mail with this key that is not
 a duplicate itself. This check searches the mails (`mail:Mail`) the caller can read. The key is also
@@ -89,7 +96,8 @@ A mail larger than 16 MiB comes as three uploads: `upload` (the complete origina
 `stripped` (a copy with the bodies of the large parts left empty, which is parsed; at most 16 MiB)
 and `parts` (`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by their MIME
 path as in IMAP `BODYSTRUCTURE`; `sha256` as hex); size and hash of these parts enter the duplicate
-key and are checked against the stored content. `stripped` and `parts` only come together and with
+key and are checked against the stored content (a part the caller cannot read back after the
+import is not checked). `stripped` and `parts` only come together and with
 `upload`; every upload needs a handle of its own; a part is named once, at most 100 parts. A large
 part inside a forwarded mail is not named alone: the whole `message/rfc822` part that contains it
 is cut and named (it is then stored as an `.eml` attachment, not as a mail of its own). The
@@ -105,7 +113,8 @@ the extension.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_a_mail`, `mail.upload` (the kernel offers no upload handles), `mail.unknown_operation`,
+`mail.not_a_mail`, `mail.upload` (only from a host without upload handles; the shipped component always has them),
+`mail.unknown_operation`,
 `mail.order_result` (the kernel did not report a created object); each with `hint` and an HTTP
 `status`: 409 for `mail.duplicate` and `mail.mailbox_exists`, 404 for `mail.not_a_mailbox` and
 `mail.not_a_mail`, 422 for `mail.too_large` and `mail.too_many_parts`, 400 otherwise. Errors of the
@@ -130,7 +139,7 @@ All four list the mails that are not nested in another mail. A group also shows 
 | View | Groups | Tab `mails` of a group |
 |---|---|---|
 | `mailbox` | day of receipt | table: sender, subject, received, attachments (count) |
-| `recipients` | recipient; a mail appears under each of its recipients | table: address, subject, received (only columns that sort in the database, since a recipient may have very many mails) |
+| `recipients` | recipient; a mail appears under each of its recipients | table: sender address, subject, received (only columns that sort in the database, since a recipient may have very many mails) |
 | `withAttachments` | day of receipt; only mails with attachments | table as in `mailbox` |
 | `folders` | folder, then day of receipt | folder: list of its mails; day: table as in `mailbox` |
 
@@ -157,10 +166,10 @@ ops/
   wit/module.wit       the kernel's WIT world
 ```
 
-Check against the kernel with its type compiler:
+Check against the kernel with its type compiler (`$KERNEL` is the checkout of the kernel):
 
 ```sh
-node tools/typecat/typecat.mjs check types --module <path>/i3cm-dms --module <path>/i3cm-mail
+node $KERNEL/tools/typecat/typecat.mjs check $KERNEL/types --module <path>/i3cm-dms --module .
 ```
 
 Build and test the code, then pack (without signature for development instances):
