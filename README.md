@@ -205,7 +205,7 @@ All four list the mails that are not nested in another mail. A group also shows 
 
 | View | Groups | Tab `mails` of a group |
 |---|---|---|
-| `mailbox` | day of receipt | table: sender, subject, received, attachments (count) |
+| `mailbox` | day of receipt | table: sender address, subject, received, attachments (count); the columns are attributes of the mail itself, so they are filled for every mail and sort in the database, except the count |
 | `recipients` | recipient; a mail appears under each of its recipients | table: sender address, subject, received (only columns that sort in the database, since a recipient may have very many mails) |
 | `withAttachments` | day of receipt; only mails with attachments | table as in `mailbox` |
 | `folders` | folder, then day of receipt | folder: list of its mails; day: table as in `mailbox` |
