@@ -6,6 +6,12 @@ mail-MailAttachment-name = { $title }
 mail-MailAttachment-description = Mail-Anhang
 mail-Mailbox-name = { $name }
 mail-Mailbox-description = Postfach { $account } auf { $server }
+mail-Mail-sendStatus-draft = Entwurf
+mail-Mail-sendStatus-queued = In der Warteschlange
+mail-Mail-sendStatus-sent = Gesendet
+mail-Mail-sendStatus-failed = Fehlgeschlagen
+mail-Mailbox-smtpSecurity-tls = TLS
+mail-Mailbox-smtpSecurity-starttls = STARTTLS
 
 ## Sicht mailbox
 mail-mailbox--label-_name = Mail-Ablage

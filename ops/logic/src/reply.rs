@@ -20,7 +20,7 @@ pub fn reply_subject(subject: &str) -> String {
 
 /// Whether an address can go into a header unchanged: printable ASCII, exactly one `@` with a
 /// non-empty local part and domain, no characters that end or split an address.
-fn address_ok(a: &str) -> bool {
+pub(crate) fn address_ok(a: &str) -> bool {
     let mut halves = a.split('@');
     let (Some(local), Some(domain), None) = (halves.next(), halves.next(), halves.next()) else { return false };
     !local.is_empty()
@@ -28,13 +28,13 @@ fn address_ok(a: &str) -> bool {
         && a.chars().all(|c| c.is_ascii_graphic() && !"<>,;:\"()[]\\".contains(c))
 }
 
-fn id_ok(id: &str) -> bool {
+pub(crate) fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_graphic() && c != '<' && c != '>')
 }
 
 /// A header value as RFC 2047 encoded words of at most 75 characters each, folded onto
 /// continuation lines; ASCII values stay as they are.
-fn encoded_words(value: &str) -> String {
+pub(crate) fn encoded_words(value: &str) -> String {
     if value.is_ascii() {
         return value.to_string();
     }

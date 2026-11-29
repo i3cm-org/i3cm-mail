@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::hash::{KeyInput, PartKey, mail_key};
 use crate::parse::{MAX_EMBEDDED, MAX_OBJECTS, parse};
 use crate::*;
+use crate::send::File;
 
 /// Upload handles and their bytes.
 type Store = RefCell<Vec<(String, Vec<u8>)>>;
@@ -34,6 +35,11 @@ struct Fake {
     queries: RefCell<Vec<(String, Value)>>,
     /// upload handles the fake kernel knows; `None` = no upload support
     uploads: Option<Store>,
+    /// texts `(id, text type, text)` and contents `(id, bytes)` the fake kernel returns
+    texts: Vec<(String, String, String)>,
+    contents: Vec<(String, Vec<u8>)>,
+    /// what `may` answers
+    may: bool,
 }
 
 impl Fake {
@@ -48,6 +54,9 @@ impl Fake {
             system_orders: RefCell::new(vec![]),
             queries: RefCell::new(vec![]),
             uploads: None,
+            texts: vec![],
+            contents: vec![],
+            may: false,
         }
     }
 
@@ -140,6 +149,22 @@ impl Host for Fake {
             return Err(error("module.content_too_large", "larger than 16 MiB", json!({})));
         }
         store.borrow().iter().find(|(h, _)| h == handle).map(|(_, d)| d.clone()).ok_or_else(|| error("upload.not_found", "no such upload", json!({ "id": handle })))
+    }
+
+    fn content(&self, id: &str) -> Result<Vec<u8>, String> {
+        self.contents.iter().find(|(i, _)| i == id).map(|(_, d)| d.clone()).ok_or_else(|| error("object.not_found", "no content", json!({ "id": id })))
+    }
+
+    fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        self.texts.iter().find(|(i, t, _)| i == id && t == text_type).map(|(_, _, x)| x.clone()).ok_or_else(|| error("object.not_found", "no text", json!({ "id": id })))
+    }
+
+    fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
+        Ok(self.may)
+    }
+
+    fn now(&self) -> chrono::DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap()
     }
 
     fn put_upload(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
@@ -1089,4 +1114,174 @@ fn a_concurrent_duplicate_comes_back_as_the_kernel_reports_it() {
     let e: Value = serde_json::from_str(&import(&Committing(Fake::new()), &json!({ "mailbox": "mb1", "base64": b64(PLAIN) })).unwrap_err()).unwrap();
     assert_eq!(e["error_id"], "integrity.not_unique");
     assert_eq!(e["status"], 409);
+}
+
+// ---------------------------------------------------------------- sending
+
+fn sending_host() -> Fake {
+    let mut h = Fake::with_uploads(&[("u1", b"%PDF-1.4 offer")]);
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org" } } ] });
+    h.contents.push(("att1".into(), b"%PDF-1.4 offer".to_vec()));
+    h.texts.push(("d1".into(), TEXT_MD.into(), "Hello Bob,\n\nthe offer is attached.".into()));
+    h
+}
+
+fn draft_view(status: &str) -> Value {
+    json!({ "id": "d1", "room": "r1",
+        "parts": [ { "type": MAIL, "attributes": { "subject": "Offer", "to": ["bob@example.com"], "cc": ["carol@example.com"], "bcc": ["dave@example.com"], "inReplyTo": "m-1@example.org", "references": ["m-0@example.org", "m-1@example.org"], "sendStatus": status, "sendAttempts": 1 } } ],
+        "references": { "mailbox": ["mb1"], "attachments": ["att1"] } })
+}
+
+fn add_view(h: &Fake, id: &str, v: Value) {
+    h.views.borrow_mut().push((id.into(), v));
+}
+
+#[test]
+fn draft_is_stored_in_the_room_of_the_mailbox() {
+    let h = sending_host();
+    add_view(&h, "m9", json!({ "id": "m9", "parts": [ { "type": MAIL, "attributes": { "messageId": "m-9@example.com", "references": ["m-8@example.com"] } } ] }));
+    let out = draft(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com", "bob@example.com"], "bcc": ["dave@example.com"], "subject": "Re: Offer", "markdown": "Hello", "replyTo": "m9",
+        "attachments": [ { "upload": "u1", "filename": "offer.pdf", "mediaType": "application/pdf" } ] })).unwrap();
+    assert_eq!(out["mail"], "id-m");
+    assert_eq!(out["attachments"], json!(["id-a1"]));
+    let ops = h.ops();
+    let c = create(&ops, "m");
+    assert_eq!(c["room"], "r1");
+    let m = &c["types"][MAIL];
+    assert_eq!(m["sendStatus"], "draft");
+    assert_eq!(m["folder"], "Drafts");
+    assert_eq!(m["from"], "office@example.org");
+    assert_eq!(m["to"], json!(["bob@example.com"]), "addresses once");
+    assert_eq!(m["recipients"], json!(["bob@example.com", "dave@example.com"]));
+    assert_eq!(m["inReplyTo"], "m-9@example.com");
+    assert_eq!(m["references"], json!(["m-8@example.com", "m-9@example.com"]));
+    assert_eq!(m["receivedAt"], "2026-11-29T18:00:00Z");
+    assert_eq!(text_of(&ops, "m", TEXT_MD).as_deref(), Some("Hello"));
+    let a = create(&ops, "a1");
+    assert_eq!(a["types"][ATTACHMENT]["inline"], false);
+    assert!(ops.iter().any(|o| o["op"] == "content" && o["id"] == "a1" && o["upload"] == "u1"));
+    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["from"] == "m"));
+}
+
+#[test]
+fn draft_refuses_bad_input() {
+    let h = sending_host();
+    assert_eq!(err_id(&draft(&h, &json!({ "mailbox": "mb1" })).unwrap_err()), "mail.no_recipient");
+    assert_eq!(err_id(&draft(&h, &json!({ "mailbox": "mb1", "to": ["Bob <bob@example.com>"] })).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&draft(&h, &json!({ "to": ["bob@example.com"] })).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&draft(&h, &json!({ "mailbox": "nope", "to": ["bob@example.com"] })).unwrap_err()), "mail.not_a_mailbox");
+    // a mailbox whose account is no address cannot send
+    let f = Fake::new();
+    assert_eq!(err_id(&draft(&f, &json!({ "mailbox": "mb1", "to": ["bob@example.com"] })).unwrap_err()), "mail.no_sender");
+    assert!(h.orders.borrow().is_empty());
+}
+
+#[test]
+fn send_builds_the_message_and_queues_it() {
+    let h = sending_host();
+    add_view(&h, "d1", draft_view("draft"));
+    add_view(&h, "att1", json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }));
+    let out = send(&h, &json!({ "id": "d1" })).unwrap();
+    assert_eq!(out["sendStatus"], "queued");
+    let mid = out["messageId"].as_str().unwrap();
+    assert!(mid.starts_with("i3cm.") && mid.ends_with("@example.org"), "{mid}");
+    let ops = h.ops();
+    let up = ops.iter().find(|o| o["op"] == "update").unwrap();
+    let m = &up["types"][MAIL];
+    assert_eq!(m["sendStatus"], "queued");
+    assert_eq!(m["folder"], "Sent");
+    assert_eq!(m["queuedAt"], "2026-11-29T18:00:00Z");
+    assert_eq!(m["messageId"], mid);
+    assert_eq!(m["bcc"], json!(["dave@example.com"]), "bcc kept at the mail");
+    assert_eq!(m["recipients"], json!(["bob@example.com", "carol@example.com", "dave@example.com"]));
+    assert!(m["contentHash"].as_str().unwrap().starts_with("mailv2:"));
+    assert_eq!(m["contentHash"], out["contentHash"]);
+    // the stored message: no Bcc, the attachment, threading headers
+    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d1").unwrap();
+    let handle = c["upload"].as_str().unwrap();
+    let eml = h.upload(handle).unwrap();
+    let text = String::from_utf8(eml.clone()).unwrap();
+    assert!(text.contains("From: office@example.org\r\n"));
+    assert!(text.contains("To: bob@example.com\r\n") && text.contains("Cc: carol@example.com\r\n"));
+    assert!(!text.to_lowercase().contains("bcc") && !text.contains("dave@example.com"), "{text}");
+    assert!(text.contains("In-Reply-To: <m-1@example.org>\r\n"));
+    assert!(text.contains("filename=\"offer.pdf\""));
+    // importing the stored message gives the same key, so a fetched sent copy is a duplicate
+    let parsed = crate::parse::parse(&eml, None).unwrap();
+    assert_eq!(parsed.mail.key.as_deref(), m["contentHash"].as_str());
+    assert_eq!(parsed.mail.attachments.len(), 1);
+    assert_eq!(parsed.mail.attachments[0].data, b"%PDF-1.4 offer");
+    assert!(parsed.mail.txt.as_deref().unwrap().contains("the offer is attached."));
+    assert!(text_of(&ops, "d1", TEXT_MDPLAIN).is_some());
+}
+
+#[test]
+fn send_only_drafts_and_failed() {
+    let h = sending_host();
+    add_view(&h, "d1", draft_view("sent"));
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_a_draft");
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
+    let g = sending_host();
+    add_view(&g, "d1", draft_view("failed"));
+    add_view(&g, "att1", json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }));
+    assert_eq!(send(&g, &json!({ "id": "d1" })).unwrap()["sendStatus"], "queued");
+}
+
+#[test]
+fn message_text_and_names_are_encoded() {
+    let files = [File { name: "Angebot Müller.pdf".into(), media_type: "application/pdf".into(), data: vec![0, 1, 2] }];
+    let eml = crate::send::build_eml(&crate::send::Outgoing {
+        from: "office@example.org", to: &["bob@example.com".into()], cc: &[], subject: "Grüße", date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "Grüße aus Köln", files: &files,
+    });
+    let text = String::from_utf8(eml.clone()).unwrap();
+    assert!(text.contains("Subject: =?UTF-8?B?"));
+    assert!(text.contains("filename*=UTF-8''Angebot%20M%C3%BCller.pdf"));
+    assert!(text.is_ascii(), "the message is 7-bit");
+    let parsed = crate::parse::parse(&eml, None).unwrap();
+    assert_eq!(parsed.mail.header.subject.as_deref(), Some("Grüße"));
+    assert_eq!(parsed.mail.txt.as_deref().map(str::trim), Some("Grüße aus Köln"));
+    assert_eq!(parsed.mail.attachments[0].name, "Angebot Müller.pdf");
+}
+
+fn queued_host(may: bool) -> Fake {
+    let mut h = sending_host();
+    h.may = may;
+    add_view(&h, "d1", draft_view("queued"));
+    h
+}
+
+#[test]
+fn sent_records_the_report_of_the_drone() {
+    let h = queued_host(true);
+    let out = sent(&h, &json!({ "id": "d1", "status": "sent", "smtpResponse": "250 2.0.0 Ok: queued as ABC", "at": "2026-11-29T18:05:00Z" })).unwrap();
+    assert_eq!(out["sendStatus"], "sent");
+    assert_eq!(out["sendAttempts"], 2);
+    let so = h.system_orders.borrow();
+    let m = &so[0][0]["types"][MAIL];
+    assert_eq!(m["sendStatus"], "sent");
+    assert_eq!(m["sentAt"], "2026-11-29T18:05:00Z");
+    assert_eq!(m["smtpResponse"], "250 2.0.0 Ok: queued as ABC");
+    assert!(h.orders.borrow().is_empty(), "written as the carrier only");
+    drop(so);
+    let r = queued_host(true);
+    let out = sent(&r, &json!({ "id": "d1", "status": "retry", "error": "421 try later" })).unwrap();
+    assert_eq!(out["sendStatus"], "queued");
+    let so = r.system_orders.borrow();
+    assert!(so[0][0]["types"][MAIL].get("sendStatus").is_none(), "retry keeps the status");
+    assert_eq!(so[0][0]["types"][MAIL]["sendError"], "421 try later");
+}
+
+#[test]
+fn sent_checks_status_and_caller() {
+    let h = queued_host(false);
+    let e = sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_dispatcher");
+    assert!(h.system_orders.borrow().is_empty());
+    let mut d = sending_host();
+    d.may = true;
+    add_view(&d, "d1", draft_view("draft"));
+    assert_eq!(err_id(&sent(&d, &json!({ "id": "d1", "status": "sent" })).unwrap_err()), "mail.not_queued");
+    assert_eq!(err_id(&sent(&d, &json!({ "id": "d1", "status": "done" })).unwrap_err()), "mail.bad_params");
 }

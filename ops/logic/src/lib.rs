@@ -6,6 +6,8 @@
 //!   one stored in another room becomes the original the new mail points to.
 //! * `createMailbox` creates a room for a mailbox and the mailbox in it.
 //! * `reply` returns a reply draft for a mail; it reads only.
+//! * `draft`, `send` and `sent` prepare a mail for sending, queue it as a finished message and
+//!   record what the sending drone reports; the module itself never sends.
 //!
 //! Errors are JSON strings made by `error`, with an HTTP `status`; errors of the kernel are passed
 //! on unchanged.
@@ -17,12 +19,14 @@ pub mod import;
 pub mod mailbox;
 pub mod parse;
 pub mod reply;
+pub mod send;
 
 use serde_json::{Value, json};
 
 pub use import::import;
 pub use mailbox::create_mailbox;
 pub use reply::{reply, reply_subject};
+pub use send::{draft, send, sent};
 
 pub const MAIL: &str = "mail:Mail";
 pub const ATTACHMENT: &str = "mail:MailAttachment";
@@ -68,6 +72,22 @@ pub trait Host {
     fn put_upload(&self, _data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
         Err(no_uploads())
     }
+    /// The content of an object (its bytes).
+    fn content(&self, id: &str) -> Result<Vec<u8>, String> {
+        Err(error("mail.bad_params", "this host cannot read contents", json!({ "id": id, "hint": "run the operation in the kernel" })))
+    }
+    /// One text of an object.
+    fn text(&self, id: &str, _text_type: &str) -> Result<String, String> {
+        Err(error("mail.bad_params", "this host cannot read texts", json!({ "id": id, "hint": "run the operation in the kernel" })))
+    }
+    /// Whether the caller may now do `art` (for example `write@mail:Mail`) at the object.
+    fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// The current time.
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+    }
     /// The rooms of this module as `{name: id}`.
     fn rooms(&self) -> Result<Value, String> {
         Err(error("mail.bad_params", "this kernel does not name the module rooms", json!({ "hint": "give parent (the id of the room)" })))
@@ -82,8 +102,8 @@ fn no_uploads() -> String {
 /// well-formed but cannot be processed 422, everything else 400.
 pub fn status(id: &str) -> u16 {
     match id {
-        "mail.duplicate" | "mail.mailbox_exists" => 409,
-        "mail.not_a_mailbox" | "mail.not_a_mail" => 404,
+        "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" => 409,
+        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" => 404,
         "mail.too_large" | "mail.too_many_parts" => 422,
         _ => 400,
     }

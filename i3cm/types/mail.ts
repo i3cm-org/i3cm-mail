@@ -1,4 +1,4 @@
-import { ns, hasContent, partOf, inheritsRights, indexed, uniqueIn, Ref, DateTime } from "@i3cm/lib";
+import { ns, hasContent, partOf, inheritsRights, indexed, uniqueIn, Ref, DateTime, Enum, Int } from "@i3cm/lib";
 import { Carrier } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
@@ -6,7 +6,10 @@ import { Document } from "@i3cm/dms";
  * A mailbox (one IMAP account). It lives in a room of its own; the mails of the mailbox live in the
  * same room and point to it through `mailbox`. `readers` are the accounts and groups that read its
  * mails through the profile `mailboxReader`. `credentialRef` names the importer's credentials; it
- * never holds a secret.
+ * never holds a secret. For sending, `smtpServer` (`host:port`) and `smtpSecurity` name the outgoing
+ * server; `smtpAccount` and `smtpCredentialRef` default to `account` and `credentialRef`, and
+ * `smtpAccount` (or `account`) is the address mails are sent from. With `appendSent` the sending
+ * drone also stores each sent message in the IMAP folder of sent mails.
  */
 @ns("mail")
 export class Mailbox {
@@ -15,6 +18,11 @@ export class Mailbox {
   @indexed account!: string;
   credentialRef?: string;
   description?: string;
+  smtpServer?: string;
+  smtpSecurity?: Enum<"tls" | "starttls">;
+  smtpAccount?: string;
+  smtpCredentialRef?: string;
+  appendSent?: boolean;
   readers!: Ref<Carrier, "readableMailboxes">[];
 }
 
@@ -54,6 +62,15 @@ export class Mail extends Document {
   @indexed folder?: string;
   flags?: string[];
   mailbox?: Ref<Mailbox, "mails">;
+  /** Missing at received mails. A draft is `draft`; `send` makes it `queued`; the drone reports `sent` or `failed`. */
+  @indexed sendStatus?: Enum<"draft" | "queued" | "sent" | "failed">;
+  queuedAt?: DateTime;
+  /** How often the sending drone reported on the mail. */
+  sendAttempts?: Int;
+  /** The last error the drone reported. */
+  sendError?: string;
+  /** The server's answer when it took the mail (for example its queue id). */
+  smtpResponse?: string;
   @partOf carrier?: Ref<Mail, "embedded">;
 }
 

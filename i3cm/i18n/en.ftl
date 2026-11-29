@@ -6,6 +6,12 @@ mail-MailAttachment-name = { $title }
 mail-MailAttachment-description = Mail attachment
 mail-Mailbox-name = { $name }
 mail-Mailbox-description = Mailbox { $account } at { $server }
+mail-Mail-sendStatus-draft = Draft
+mail-Mail-sendStatus-queued = Queued
+mail-Mail-sendStatus-sent = Sent
+mail-Mail-sendStatus-failed = Failed
+mail-Mailbox-smtpSecurity-tls = TLS
+mail-Mailbox-smtpSecurity-starttls = STARTTLS
 
 ## Aspect mailbox
 mail-mailbox--label-_name = Mailbox

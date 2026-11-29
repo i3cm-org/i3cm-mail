@@ -148,7 +148,7 @@ fn list(v: &[String]) -> Option<Value> {
     if v.is_empty() { None } else { Some(json!(v)) }
 }
 
-fn mail_attributes(m: &Mail, extra: &Map<String, Value>) -> Map<String, Value> {
+pub(crate) fn mail_attributes(m: &Mail, extra: &Map<String, Value>) -> Map<String, Value> {
     let h = &m.header;
     let mut a = Map::new();
     a.insert("title".into(), json!(h.title()));

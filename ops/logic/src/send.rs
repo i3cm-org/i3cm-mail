@@ -1,0 +1,402 @@
+//! Sending: `draft` stores a draft in the room of a mailbox, `send` turns it into the final RFC 822
+//! message and queues it, `sent` records what the sending drone reports. The module never talks
+//! SMTP itself: a drone takes queued mails (filter `needsSend`), sends `_content` unchanged and
+//! reports back with `sent`.
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{Map, Value, json};
+
+use crate::import::{MAX_ORIGINAL, mail_attributes, part};
+use crate::parse;
+use crate::reply::{address_ok, encoded_words, id_ok};
+use crate::{ATTACHMENT, Host, LINK_ATTACHMENT, LINK_MAILBOX, MAIL, MAILBOX, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error};
+
+/// Most addresses in `to`, `cc` and `bcc` together.
+pub const MAX_RECIPIENTS: usize = 100;
+/// Most attachments of a draft given at once.
+pub const MAX_ATTACHMENTS: usize = 50;
+
+const FOLDER_DRAFTS: &str = "Drafts";
+const FOLDER_SENT: &str = "Sent";
+
+fn stamp(t: DateTime<Utc>) -> String {
+    t.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn bad(param: &str, description: &str, hint: &str) -> String {
+    error("mail.bad_params", description, json!({ "param": param, "hint": hint }))
+}
+
+fn str_param(params: &Value, key: &str) -> Option<String> {
+    params.get(key).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())
+}
+
+fn id_param(params: &Value, hint: &str) -> Result<String, String> {
+    str_param(params, "id").ok_or_else(|| bad("id", "id (the mail) is required", hint))
+}
+
+fn attr_str(attrs: &Map<String, Value>, key: &str) -> Option<String> {
+    attrs.get(key).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())
+}
+
+fn attr_list(attrs: &Map<String, Value>, key: &str) -> Vec<String> {
+    attrs.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(clean::line).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
+}
+
+fn refs(view: &Value, end: &str) -> Vec<String> {
+    view.get("references").and_then(|r| r.get(end)).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
+}
+
+/// Addresses of one parameter: each must fit a header (`mail.bad_params` names the first that does not).
+fn addresses(params: &Value, key: &str) -> Result<Vec<String>, String> {
+    let Some(v) = params.get(key) else { return Ok(Vec::new()) };
+    let list = v.as_array().ok_or_else(|| bad(key, &format!("{key} must be a list of addresses"), "for example [\"anna@example.org\"]"))?;
+    let mut out: Vec<String> = Vec::new();
+    for a in list {
+        let a = a.as_str().map(clean::line).unwrap_or_default();
+        if !address_ok(&a) {
+            return Err(error("mail.bad_params", "an address cannot be used", json!({ "param": key, "address": a, "hint": "give plain addresses such as anna@example.org, without names" })));
+        }
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    Ok(out)
+}
+
+/// The address a mailbox sends from: `smtpAccount`, else `account`, if it is an address.
+fn sender_of(mailbox: &Map<String, Value>) -> Option<String> {
+    attr_str(mailbox, "smtpAccount").or_else(|| attr_str(mailbox, "account")).filter(|a| address_ok(a))
+}
+
+/// A mailbox the caller can read: its view, attributes and room.
+fn mailbox(host: &dyn Host, id: &str) -> Result<(Map<String, Value>, String), String> {
+    let view = host.get(id).map_err(|_| error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "id": id, "hint": "give the id of a mailbox you can read" })))?;
+    let attrs = part(&view, MAILBOX).cloned().ok_or_else(|| error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "id": id, "hint": "give the id of a mail:Mailbox" })))?;
+    let room = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.not_a_mailbox", "the mailbox has no room", json!({ "id": id, "hint": "give the id of a mailbox whose room you can read" })))?;
+    Ok((attrs, room))
+}
+
+fn no_sender(mailbox: &str) -> String {
+    error("mail.no_sender", "the mailbox has no address to send from", json!({ "id": mailbox, "hint": "set smtpAccount (or account) of the mailbox to an address" }))
+}
+
+/// `draft {mailbox, to?, cc?, bcc?, subject?, markdown?, replyTo?, attachments?}`: a draft in the room
+/// of the mailbox, in the caller's identity. Attachments are upload handles of the caller.
+pub fn draft(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let mb = str_param(params, "mailbox").ok_or_else(|| bad("mailbox", "mailbox is required", "give the id of the mailbox to send from"))?;
+    let (mb_attrs, room) = mailbox(host, &mb)?;
+    let from = sender_of(&mb_attrs).ok_or_else(|| no_sender(&mb))?;
+    let (to, cc, bcc) = (addresses(params, "to")?, addresses(params, "cc")?, addresses(params, "bcc")?);
+    if to.is_empty() && cc.is_empty() && bcc.is_empty() {
+        return Err(error("mail.no_recipient", "a draft needs at least one recipient", json!({ "param": "to", "hint": "give to, cc or bcc" })));
+    }
+    if to.len() + cc.len() + bcc.len() > MAX_RECIPIENTS {
+        return Err(error("mail.bad_params", "too many recipients", json!({ "param": "to", "limit": MAX_RECIPIENTS, "hint": "send to a list address instead" })));
+    }
+    let subject = params.get("subject").and_then(Value::as_str).map(clean::line).unwrap_or_default();
+    let markdown = params.get("markdown").and_then(Value::as_str).map(clean::text).unwrap_or_default();
+    let now = host.now();
+
+    let mut a = Map::new();
+    a.insert("title".into(), json!(if subject.is_empty() { parse::NO_SUBJECT.to_string() } else { subject.clone() }));
+    a.insert("documentDate".into(), json!(parse::day(now)));
+    if !subject.is_empty() {
+        a.insert("subject".into(), json!(subject));
+    }
+    a.insert("from".into(), json!(from));
+    a.insert("sender".into(), json!(from));
+    for (k, v) in [("to", &to), ("cc", &cc), ("bcc", &bcc)] {
+        if !v.is_empty() {
+            a.insert(k.into(), json!(v));
+        }
+    }
+    let recipients: Vec<&String> = to.iter().chain(&cc).chain(&bcc).collect();
+    a.insert("recipients".into(), json!(recipients));
+    a.insert("receivedAt".into(), json!(stamp(now)));
+    a.insert("folder".into(), json!(FOLDER_DRAFTS));
+    a.insert("sendStatus".into(), json!("draft"));
+    if let Some(orig) = str_param(params, "replyTo") {
+        let view = host.get(&orig)?;
+        let o = part(&view, MAIL).ok_or_else(|| error("mail.not_a_mail", "replyTo is not a mail", json!({ "id": orig, "hint": "give the id of the mail:Mail answered" })))?;
+        let mid = attr_str(o, "messageId").filter(|m| id_ok(m));
+        let mut references: Vec<String> = attr_list(o, "references").into_iter().filter(|r| id_ok(r)).collect();
+        if let Some(m) = &mid {
+            if !references.contains(m) {
+                references.push(m.clone());
+            }
+            a.insert("inReplyTo".into(), json!(m));
+        }
+        if !references.is_empty() {
+            a.insert("references".into(), json!(references));
+        }
+    }
+
+    let mut ops = vec![
+        json!({ "op": "create", "ref": "m", "room": room, "types": { MAIL: a } }),
+        json!({ "op": "link", "reference": LINK_MAILBOX, "from": "m", "to": mb }),
+    ];
+    if !markdown.is_empty() {
+        ops.push(json!({ "op": "text", "id": "m", "textType": TEXT_MD, "content": markdown }));
+    }
+    let files = match params.get("attachments") {
+        None => Vec::new(),
+        Some(v) => v.as_array().cloned().ok_or_else(|| bad("attachments", "attachments must be a list", "give [{upload, filename, mediaType}]"))?,
+    };
+    if files.len() > MAX_ATTACHMENTS {
+        return Err(error("mail.too_many_parts", "more attachments than one draft takes at once", json!({ "limit": MAX_ATTACHMENTS, "hint": "add further files to the attachments folder of the draft" })));
+    }
+    let mut names = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        let upload = f.get("upload").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let media = f.get("mediaType").and_then(Value::as_str).map(clean::line).filter(|s| s.contains('/'));
+        let (Some(upload), Some(media)) = (upload, media) else {
+            return Err(bad("attachments", "every attachment needs upload and mediaType", "for example {\"upload\": \"…\", \"filename\": \"offer.pdf\", \"mediaType\": \"application/pdf\"}"));
+        };
+        let name = f.get("filename").and_then(Value::as_str).and_then(clean::filename).unwrap_or_else(|| format!("attachment-{}.{}", i + 1, clean::extension(&media)));
+        names.push((upload.to_string(), media, name));
+    }
+    let unique = clean::unique(&names.iter().map(|(_, _, n)| n.clone()).collect::<Vec<_>>());
+    let mut refs_out = Vec::new();
+    for (i, ((upload, media, _), name)) in names.iter().zip(unique).enumerate() {
+        let r = format!("a{}", i + 1);
+        ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { ATTACHMENT: { "title": name, "documentDate": parse::day(now), "inline": false } } }));
+        ops.push(json!({ "op": "link", "reference": LINK_ATTACHMENT, "from": r, "to": "m" }));
+        ops.push(json!({ "op": "content", "id": r, "mediaType": media, "filename": name, "upload": upload }));
+        refs_out.push(r);
+    }
+    let created = host.order(&Value::Array(ops))?;
+    let id = |r: &str| created.get(r).and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": r, "hint": "report this to the operator of the instance" })));
+    Ok(json!({ "mail": id("m")?, "attachments": refs_out.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()? }))
+}
+
+/// A file of an attachment for the message.
+pub struct File {
+    pub name: String,
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+/// What goes into the message.
+pub struct Outgoing<'a> {
+    pub from: &'a str,
+    pub to: &'a [String],
+    pub cc: &'a [String],
+    pub subject: &'a str,
+    pub date: DateTime<Utc>,
+    pub message_id: &'a str,
+    pub in_reply_to: Option<&'a str>,
+    pub references: &'a [String],
+    pub body: &'a str,
+    pub files: &'a [File],
+}
+
+/// Lines of at most 76 characters of base64, CRLF-terminated.
+fn base64_lines(data: &[u8]) -> String {
+    let enc = B64.encode(data);
+    let mut s = String::with_capacity(enc.len() + enc.len() / 38);
+    for chunk in enc.as_bytes().chunks(76) {
+        s.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+        s.push_str("\r\n");
+    }
+    s
+}
+
+/// The text part: 7bit when it is short-lined ASCII, base64 otherwise.
+fn text_part(body: &str) -> String {
+    let crlf = clean::text(body).replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n");
+    let plain = crlf.is_ascii() && crlf.split("\r\n").all(|l| l.len() <= 998);
+    if plain {
+        format!("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{crlf}\r\n")
+    } else {
+        format!("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}", base64_lines(crlf.as_bytes()))
+    }
+}
+
+/// `filename` parameter: quoted ASCII, else RFC 2231 (`filename*=UTF-8''…`).
+fn filename_param(name: &str) -> String {
+    if name.is_ascii() && name.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+        format!("filename=\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
+        format!("filename*=UTF-8''{enc}")
+    }
+}
+
+/// The final message as RFC 822 bytes. Bcc never goes into the message; the drone takes the
+/// envelope recipients from the mail's attributes.
+pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
+    let mut s = String::new();
+    s.push_str(&format!("From: {}\r\n", m.from));
+    let to: Vec<&str> = m.to.iter().filter(|a| address_ok(a)).map(String::as_str).collect();
+    if !to.is_empty() {
+        s.push_str(&format!("To: {}\r\n", to.join(", ")));
+    }
+    let cc: Vec<&str> = m.cc.iter().filter(|a| address_ok(a)).map(String::as_str).collect();
+    if !cc.is_empty() {
+        s.push_str(&format!("Cc: {}\r\n", cc.join(", ")));
+    }
+    s.push_str(&format!("Subject: {}\r\n", encoded_words(&clean::line(m.subject))));
+    s.push_str(&format!("Date: {}\r\n", m.date.to_rfc2822()));
+    s.push_str(&format!("Message-ID: <{}>\r\n", m.message_id));
+    if let Some(id) = m.in_reply_to.filter(|i| id_ok(i)) {
+        s.push_str(&format!("In-Reply-To: <{id}>\r\n"));
+    }
+    let refs: Vec<String> = m.references.iter().filter(|r| id_ok(r)).map(|r| format!("<{r}>")).collect();
+    if !refs.is_empty() {
+        s.push_str(&format!("References: {}\r\n", refs.join(" ")));
+    }
+    s.push_str("MIME-Version: 1.0\r\n");
+    if m.files.is_empty() {
+        s.push_str(&text_part(m.body));
+        return s.into_bytes();
+    }
+    let boundary = format!("=_i3cm_{}", &crate::hash::sha256_hex(m.message_id.as_bytes())[..32]);
+    s.push_str(&format!("Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n"));
+    s.push_str(&format!("--{boundary}\r\n"));
+    s.push_str(&text_part(m.body));
+    for f in m.files {
+        let media = clean::line(&f.media_type);
+        let media = if media.contains('/') && media.bytes().all(|b| b.is_ascii_graphic()) { media } else { "application/octet-stream".into() };
+        s.push_str(&format!("--{boundary}\r\n"));
+        s.push_str(&format!("Content-Type: {media}\r\nContent-Disposition: attachment; {}\r\nContent-Transfer-Encoding: base64\r\n\r\n", filename_param(&f.name)));
+        s.push_str(&base64_lines(&f.data));
+    }
+    s.push_str(&format!("--{boundary}--\r\n"));
+    s.into_bytes()
+}
+
+/// A new Message-ID: a hash of the mail's id and the time, at the domain of the sender.
+pub fn message_id(id: &str, now: DateTime<Utc>, from: &str) -> String {
+    let h = crate::hash::sha256_hex(format!("{id}|{}", now.to_rfc3339_opts(SecondsFormat::Nanos, true)).as_bytes());
+    let domain = from.rsplit('@').next().filter(|d| !d.is_empty()).unwrap_or("i3cm.invalid");
+    format!("i3cm.{}@{domain}", &h[..24])
+}
+
+/// `send {id}`: builds the final message of a draft (or of a mail whose sending failed), stores it
+/// as the mail's content and queues it, in the caller's identity (it needs `write` at the mail).
+pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = id_param(params, "give the id of a draft")?;
+    let view = host.get(&id)?;
+    let attrs = part(&view, MAIL).ok_or_else(|| error("mail.not_a_mail", "the object is not a mail", json!({ "id": id, "hint": "give the id of a mail:Mail" })))?;
+    let status = attr_str(attrs, "sendStatus");
+    if !matches!(status.as_deref(), Some("draft" | "failed")) {
+        return Err(error("mail.not_a_draft", "only a draft or a mail whose sending failed can be sent", json!({ "id": id, "sendStatus": status, "hint": "make a new draft" })));
+    }
+    let mb = refs(&view, "mailbox").into_iter().next().ok_or_else(|| error("mail.no_sender", "the draft belongs to no mailbox", json!({ "id": id, "hint": "link the draft to the mailbox to send from" })))?;
+    let (mb_attrs, _) = mailbox(host, &mb)?;
+    let from = sender_of(&mb_attrs).ok_or_else(|| no_sender(&mb))?;
+    let doc = part(&view, crate::DOCUMENT);
+    let get = |k: &str| attr_str(attrs, k).or_else(|| doc.and_then(|d| attr_str(d, k)));
+    let (to, cc, bcc) = (attr_list(attrs, "to"), attr_list(attrs, "cc"), attr_list(attrs, "bcc"));
+    if !to.iter().chain(&cc).chain(&bcc).any(|a| address_ok(a)) {
+        return Err(error("mail.no_recipient", "the draft has no recipient", json!({ "id": id, "hint": "set to, cc or bcc of the draft" })));
+    }
+    let subject = get("subject").unwrap_or_default();
+    // a draft without a text is sent with an empty body
+    let body = host.text(&id, TEXT_MD).unwrap_or_default();
+    let mut files = Vec::new();
+    let mut size = body.len();
+    for a in refs(&view, "attachments") {
+        let av = host.get(&a)?;
+        if part(&av, ATTACHMENT).is_none() {
+            continue;
+        }
+        let c = av.get("content");
+        let name = c.and_then(|c| c.get("filename")).and_then(Value::as_str).and_then(clean::filename).unwrap_or_else(|| format!("attachment-{}", files.len() + 1));
+        let media_type = c.and_then(|c| c.get("mediaType")).and_then(Value::as_str).unwrap_or("application/octet-stream").to_string();
+        let data = host.content(&a)?;
+        size += data.len() / 3 * 4 + 200;
+        if size > MAX_ORIGINAL {
+            return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "hint": "send large files as links" })));
+        }
+        files.push(File { name, media_type, data });
+    }
+    let now = host.now();
+    let mid = message_id(&id, now, &from);
+    let references = attr_list(attrs, "references");
+    let in_reply_to = attr_str(attrs, "inReplyTo");
+    let eml = build_eml(&Outgoing { from: &from, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &body, files: &files });
+    if eml.len() > MAX_ORIGINAL {
+        return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
+    }
+
+    // Read the message as an import would, so a later import of the sent copy finds the same key.
+    let parsed = parse::parse(&eml, Some(now))?;
+    let mut extra = Map::new();
+    extra.insert("folder".into(), json!(FOLDER_SENT));
+    extra.insert("sendStatus".into(), json!("queued"));
+    extra.insert("queuedAt".into(), json!(stamp(now)));
+    if !bcc.is_empty() {
+        extra.insert("bcc".into(), json!(bcc));
+        let all: Vec<&String> = to.iter().chain(&cc).chain(&bcc).collect();
+        extra.insert("recipients".into(), json!(all));
+    }
+    let new_attrs = mail_attributes(&parsed.mail, &extra);
+    let key = parsed.mail.key.clone();
+    let mut ops = vec![json!({ "op": "update", "id": id, "types": { MAIL: new_attrs } })];
+    let mut content = json!({ "op": "content", "id": id, "mediaType": "message/rfc822", "filename": "mail.eml" });
+    if host.uploads() {
+        content["upload"] = json!(host.put_upload(&eml, "message/rfc822", "mail.eml")?);
+    } else {
+        content["base64"] = json!(B64.encode(&eml));
+    }
+    ops.push(content);
+    for (t, v) in [(TEXT_TXT, &parsed.mail.txt), (TEXT_MDPLAIN, &parsed.mail.mdplain)] {
+        if let Some(c) = v {
+            ops.push(json!({ "op": "text", "id": id, "textType": t, "content": c }));
+        }
+    }
+    host.order(&Value::Array(ops))?;
+    Ok(json!({ "mail": id, "messageId": mid, "contentHash": key, "sendStatus": "queued" }))
+}
+
+/// `sent {id, status, error?, smtpResponse?, at?}`: what the sending drone reports. `sent` and
+/// `failed` end the sending, `retry` keeps the mail queued. Written as carrier `system` after the
+/// caller is found to have `write` at the queued mail (profile `dispatcher`).
+pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = id_param(params, "give the id of the queued mail")?;
+    let status = str_param(params, "status");
+    let status = match status.as_deref() {
+        Some(s @ ("sent" | "failed" | "retry")) => s.to_string(),
+        _ => return Err(bad("status", "status must be sent, failed or retry", "report sent, failed (giving up) or retry (trying again later)")),
+    };
+    let at = match str_param(params, "at") {
+        None => host.now(),
+        Some(s) => DateTime::parse_from_rfc3339(&s).map_err(|_| bad("at", "at is not an RFC 3339 time", "for example 2026-11-29T19:00:00Z"))?.with_timezone(&Utc),
+    };
+    let not_dispatcher = || error("mail.not_dispatcher", "the mail is not queued for you", json!({ "id": id, "hint": "report only mails taken from the filter needsSend, as the sending drone" }));
+    let view = host.get(&id).map_err(|_| not_dispatcher())?;
+    let attrs = part(&view, MAIL).ok_or_else(|| error("mail.not_a_mail", "the object is not a mail", json!({ "id": id, "hint": "give the id of a mail:Mail" })))?;
+    let current = attr_str(attrs, "sendStatus");
+    if current.as_deref() != Some("queued") {
+        return Err(error("mail.not_queued", "the mail is not queued for sending", json!({ "id": id, "sendStatus": current, "hint": "nothing to report: it was reported already or never queued" })));
+    }
+    if !host.may(&id, "write@mail:Mail")? {
+        return Err(not_dispatcher());
+    }
+    let attempts = attrs.get("sendAttempts").and_then(Value::as_u64).unwrap_or(0) + 1;
+    let mut a = Map::new();
+    a.insert("sendAttempts".into(), json!(attempts));
+    match status.as_str() {
+        "sent" => {
+            a.insert("sendStatus".into(), json!("sent"));
+            a.insert("sentAt".into(), json!(stamp(at)));
+        }
+        "failed" => {
+            a.insert("sendStatus".into(), json!("failed"));
+        }
+        _ => {}
+    }
+    if let Some(e) = params.get("error").and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty()) {
+        a.insert("sendError".into(), json!(clean::cut_bytes(&e, 2000)));
+    }
+    if let Some(r) = params.get("smtpResponse").and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty()) {
+        a.insert("smtpResponse".into(), json!(clean::cut_bytes(&r, 2000)));
+    }
+    host.order_as_system(&json!([{ "op": "update", "id": id, "types": { MAIL: a } }]))?;
+    let new_status = if status == "retry" { "queued" } else { status.as_str() };
+    Ok(json!({ "mail": id, "sendStatus": new_status, "sendAttempts": attempts }))
+}

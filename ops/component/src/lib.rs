@@ -40,6 +40,18 @@ impl mail_logic::Host for Kernel<'_> {
         self.0.put_upload(data)
     }
 
+    fn content(&self, id: &str) -> Result<Vec<u8>, String> {
+        self.0.content(id)
+    }
+
+    fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        self.0.text(id, text_type)
+    }
+
+    fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.0.may(id, art)
+    }
+
     fn rooms(&self) -> Result<Value, String> {
         parse(self.0.rooms()?)
     }
@@ -59,7 +71,10 @@ impl Guest for Mail {
             "import" => mail_logic::import(&host, &params).map(|v| v.to_string()),
             "createMailbox" => mail_logic::create_mailbox(&host, &params).map(|v| v.to_string()),
             "reply" => mail_logic::reply(&host, &params).map(|v| v.to_string()),
-            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox and reply" }))),
+            "draft" => mail_logic::draft(&host, &params).map(|v| v.to_string()),
+            "send" => mail_logic::send(&host, &params).map(|v| v.to_string()),
+            "sent" => mail_logic::sent(&host, &params).map(|v| v.to_string()),
+            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, draft, send and sent" }))),
         }
     }
 }

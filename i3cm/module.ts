@@ -1,4 +1,4 @@
-import type { CarrierDef, OperationDef, ProfileDef } from "@i3cm/lib";
+import type { CarrierDef, FilterDef, OperationDef, ProfileDef } from "@i3cm/lib";
 
 /** The mail module. Mails and attachments are documents of `dms`, so it requires that module. Not mandatory. */
 export const module = { name: "mail", requires: ["base", "dms"] };
@@ -27,14 +27,31 @@ export const profiles: ProfileDef[] = [
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
-  /** Only for the carrier `system`: creates the room of a new mailbox and moves the mailbox into it. */
+  /**
+   * For the sending drone: reads mailboxes and mails, and may write only mails queued for sending
+   * (filter `needsSend`), which is what `sent` asks before it records the drone's report.
+   */
+  { name: "dispatcher",
+    selfService: "the sending drone ends the queue entry of a mail it sent; that it then may no longer write the mail is intended", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
+    { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@needsSend" } ] },
+  /**
+   * Only for the carrier `system`: creates the room of a new mailbox and moves the mailbox into it;
+   * records the sending drone's report on a mail (`sent`).
+   */
   { name: "keeper", rights: [
+    { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["create"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["read", "remove", "place"], types: ["mail:Mailbox"], room: "mail" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
+
+/** The work list of the sending drone: mails queued by `send`. The drone takes them by lock. */
+export const filters: Record<string, FilterDef> = {
+  needsSend: { type: "mail:Mail", where: "sendStatus = 'queued'" },
+};
 
 /**
  * Code in `ops/` (WebAssembly component), in the caller's identity:
@@ -46,7 +63,16 @@ export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?}` creates
  *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`;
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
- *   body, RFC 822 text, warnings); it writes nothing.
+ *   body, RFC 822 text, warnings); it writes nothing;
+ * - `draft {mailbox, to?, cc?, bcc?, subject?, markdown?, replyTo?, attachments?}` stores a draft
+ *   (`sendStatus` `draft`, folder `Drafts`) in the room of the mailbox, its text as `md`, attachments
+ *   from upload handles `[{upload, filename?, mediaType}]`; it needs the rights of `importer`;
+ * - `send {id}` builds the final RFC 822 message of a draft (or of a mail whose sending failed),
+ *   stores it as the content with its key, texts and a new Message-ID and queues it (`queued`,
+ *   folder `Sent`); Bcc stays out of the message; it needs the rights of `clerk`;
+ * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent`, `failed`, or
+ *   `retry` to keep the mail queued) as carrier `system`, after checking that the caller may write
+ *   the queued mail (profile `dispatcher`).
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422).
  */
@@ -54,4 +80,7 @@ export const operations: OperationDef[] = [
   { name: "import" },
   { name: "createMailbox", impersonates: ["system"] },
   { name: "reply" },
+  { name: "draft" },
+  { name: "send" },
+  { name: "sent", impersonates: ["system"] },
 ];
