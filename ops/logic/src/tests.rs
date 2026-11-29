@@ -1285,3 +1285,20 @@ fn sent_checks_status_and_caller() {
     assert_eq!(err_id(&sent(&d, &json!({ "id": "d1", "status": "sent" })).unwrap_err()), "mail.not_queued");
     assert_eq!(err_id(&sent(&d, &json!({ "id": "d1", "status": "done" })).unwrap_err()), "mail.bad_params");
 }
+
+#[test]
+fn send_job_hands_the_message_to_the_drone() {
+    let mut h = queued_host(true);
+    h.contents.push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
+    let job = send_job(&h, &json!({ "id": "d1" })).unwrap();
+    assert_eq!(B64.decode(job["eml"].as_str().unwrap()).unwrap(), b"From: office@example.org\r\n\r\nHi");
+    assert_eq!(job["rcpt"], json!(["bob@example.com", "carol@example.com", "dave@example.com"]));
+    assert_eq!(job["mailbox"], "mb1");
+    assert!(job.get("copy").is_none());
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["appendSent"] = json!(true);
+    assert_eq!(send_job(&h, &json!({ "id": "d1" })).unwrap()["copy"], json!({ "mailbox": "mb1", "append": true }));
+    assert!(h.orders.borrow().is_empty() && h.system_orders.borrow().is_empty(), "reads only");
+    let d = sending_host();
+    add_view(&d, "d1", draft_view("draft"));
+    assert_eq!(err_id(&send_job(&d, &json!({ "id": "d1" })).unwrap_err()), "mail.not_queued");
+}

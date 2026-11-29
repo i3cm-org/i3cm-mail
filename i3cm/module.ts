@@ -70,6 +70,9 @@ export const filters: Record<string, FilterDef> = {
  * - `send {id}` builds the final RFC 822 message of a draft (or of a mail whose sending failed),
  *   stores it as the content with its key, texts and a new Message-ID and queues it (`queued`,
  *   folder `Sent`); Bcc stays out of the message; it needs the rights of `clerk`;
+ * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, copy?}`
+ *   (the stored message as base64, the envelope recipients, `copy` when the mailbox has `appendSent`);
+ *   it reads only;
  * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent`, `failed`, or
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the caller may write
  *   the queued mail (profile `dispatcher`).
@@ -82,5 +85,6 @@ export const operations: OperationDef[] = [
   { name: "reply" },
   { name: "draft" },
   { name: "send" },
+  { name: "sendJob" },
   { name: "sent", impersonates: ["system"] },
 ];

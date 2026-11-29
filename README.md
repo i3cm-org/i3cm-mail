@@ -31,6 +31,7 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`):
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `subject`?, `markdown`?, `replyTo`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus"}`: the final message stored and queued |
+| `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "copy"?}`: the stored message (base64), the envelope recipients (`to`, `cc`, `bcc`), the mailbox to send from; `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` |
 
 **Sending:** the module writes and queues mails; a sending drone sends them over SMTP and reports
@@ -48,8 +49,9 @@ back, the module itself never connects to a server.
   the content with its header data, `contentHash`, `txt` and `mdplain`, so a later import of the
   sent copy into the same mailbox is a duplicate. The mail becomes `queued` with `queuedAt` and
   folder `Sent`. It needs the rights of `clerk`.
-- The drone finds queued mails through the filter `needsSend`, takes them by lock, sends `_content`
-  unchanged (envelope from the sender address, recipients from `to`, `cc` and `bcc`) and calls
+- The drone finds queued mails through the filter `needsSend`, takes them by lock, reads each with
+  `sendJob` (or `_content` and the attributes directly), sends the message unchanged (envelope from
+  the sender address, recipients from `to`, `cc` and `bcc`) and calls
   `sent`: `sent` sets `sentAt` (`at`, default now), `failed` ends the sending (a new `send` queues it
   again), `retry` keeps it queued. Every report counts `sendAttempts` and may set `sendError` and
   `smtpResponse` (cut at 2000 characters). `sent` is written by the carrier `system` after checking

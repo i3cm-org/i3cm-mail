@@ -6,8 +6,9 @@
 //!   one stored in another room becomes the original the new mail points to.
 //! * `createMailbox` creates a room for a mailbox and the mailbox in it.
 //! * `reply` returns a reply draft for a mail; it reads only.
-//! * `draft`, `send` and `sent` prepare a mail for sending, queue it as a finished message and
-//!   record what the sending drone reports; the module itself never sends.
+//! * `draft`, `send`, `sendJob` and `sent` prepare a mail for sending, queue it as a finished
+//!   message, hand it to the sending drone and record what the drone reports; the module itself
+//!   never sends.
 //!
 //! Errors are JSON strings made by `error`, with an HTTP `status`; errors of the kernel are passed
 //! on unchanged.
@@ -26,7 +27,7 @@ use serde_json::{Value, json};
 pub use import::import;
 pub use mailbox::create_mailbox;
 pub use reply::{reply, reply_subject};
-pub use send::{draft, send, sent};
+pub use send::{draft, send, send_job, sent};
 
 pub const MAIL: &str = "mail:Mail";
 pub const ATTACHMENT: &str = "mail:MailAttachment";

@@ -400,3 +400,34 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let new_status = if status == "retry" { "queued" } else { status.as_str() };
     Ok(json!({ "mail": id, "sendStatus": new_status, "sendAttempts": attempts }))
 }
+
+/// `sendJob {id}`: what the sending drone needs for one queued mail: the message as stored
+/// (`eml`, base64), the envelope recipients (`to`, `cc`, `bcc` that fit a header), the mailbox to
+/// send from, and `copy` when the mailbox wants sent mails stored in its IMAP sent folder. It reads
+/// only, in the caller's identity.
+pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = id_param(params, "give the id of the queued mail")?;
+    let view = host.get(&id)?;
+    let attrs = part(&view, MAIL).ok_or_else(|| error("mail.not_a_mail", "the object is not a mail", json!({ "id": id, "hint": "give the id of a mail:Mail" })))?;
+    let current = attr_str(attrs, "sendStatus");
+    if current.as_deref() != Some("queued") {
+        return Err(error("mail.not_queued", "the mail is not queued for sending", json!({ "id": id, "sendStatus": current, "hint": "take mails from the filter needsSend" })));
+    }
+    let mb = refs(&view, "mailbox").into_iter().next().ok_or_else(|| error("mail.no_sender", "the mail belongs to no mailbox", json!({ "id": id, "hint": "link the mail to the mailbox to send from" })))?;
+    let (mb_attrs, _) = mailbox(host, &mb)?;
+    let mut rcpt: Vec<String> = Vec::new();
+    for a in attr_list(attrs, "to").into_iter().chain(attr_list(attrs, "cc")).chain(attr_list(attrs, "bcc")) {
+        if address_ok(&a) && !rcpt.contains(&a) {
+            rcpt.push(a);
+        }
+    }
+    if rcpt.is_empty() {
+        return Err(error("mail.no_recipient", "the mail has no recipient", json!({ "id": id, "hint": "report it as failed" })));
+    }
+    let eml = host.content(&id)?;
+    let mut out = json!({ "eml": B64.encode(&eml), "rcpt": rcpt, "mailbox": mb, "messageId": attr_str(attrs, "messageId") });
+    if mb_attrs.get("appendSent").and_then(Value::as_bool) == Some(true) {
+        out["copy"] = json!({ "mailbox": mb, "append": true });
+    }
+    Ok(out)
+}
