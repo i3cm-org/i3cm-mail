@@ -913,13 +913,24 @@ fn link_mailbox_room_uses_the_kernels_id_and_keeps_a_link() {
 
 #[test]
 fn link_mailbox_room_refuses_a_room_not_made_with_the_mailbox() {
-    for (created, linked) in [("2026-10-01T00:00:00Z", vec![]), ("2026-11-01T10:05:00Z", vec![]), ("2026-11-01T10:00:02Z", vec!["mbX"])] {
+    for (created, linked) in [("2026-10-01T00:00:00Z", vec![]), ("2026-11-01T10:00:11Z", vec![]), ("2026-11-01T09:59:59.999Z", vec![]), ("2026-11-01T10:00:02Z", vec!["mbX"])] {
         let h = admin_host();
         h.views.borrow_mut()[1].1 = room_view("r1", created, &linked);
         let e: Value = serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
         assert_eq!(e["error_id"], "mail.no_room_of_its_own", "{created} {linked:?}");
         assert!(h.system_orders.borrow().is_empty());
     }
+}
+
+#[test]
+fn link_mailbox_room_takes_a_room_of_the_same_transaction() {
+    // createMailbox makes mailbox and room in one transaction: the same time, with fractions
+    let mut h = admin_host();
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+    h.views.borrow_mut()[0].1["created_at"] = json!("2026-11-01T10:00:00.123456Z");
+    h.views.borrow_mut()[1].1 = room_view("r1", "2026-11-01T10:00:00.123456Z", &[]);
+    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(h.system_orders.borrow().len(), 1);
 }
 
 #[test]

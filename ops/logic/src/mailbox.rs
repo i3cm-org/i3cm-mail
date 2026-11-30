@@ -108,8 +108,12 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     Ok(json!({ "mailbox": mailbox, "room": room }))
 }
 
-/// Longest time between a mailbox and its room when `createMailbox` made both.
-pub const ROOM_WINDOW_SECS: i64 = 60;
+/// Longest time between a mailbox and its room when `createMailbox` made both. Both come from one
+/// operation, one transaction, so their times are equal; the margin only allows for clocks. The
+/// check is safe because `mailboxAdmin` cannot move mailboxes (no `place`/`remove`): a mailbox
+/// created later in an existing room is always younger than the room. A profile that may move
+/// mailboxes below `mail` would undo this.
+pub const ROOM_WINDOW_SECS: i64 = 10;
 
 fn created_at(view: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
     view.get("created_at").and_then(Value::as_str).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Utc))
@@ -162,7 +166,8 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
     let mut after: Option<String> = None;
     let mut done = false;
     for _ in 0..MAX_PAGES {
-        let mut filter = json!({ "where": "server.exists()", "limit": PAGE });
+        // no `where`: every mailbox the carrier reads (all below the module room)
+        let mut filter = json!({ "limit": PAGE });
         if let Some(a) = &after {
             filter["after"] = json!(a);
         }

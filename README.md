@@ -140,10 +140,11 @@ names it). `readers` are ids of accounts or groups; an id named twice counts onc
 A mailbox created before 0.7 does not point to its room yet; until `linkMailboxRoom` (caller with
 write on the mailbox, profile `mailboxAdmin`) its readers read its mails through the mail's
 `mailbox` reference, as before. `linkMailboxRoom` links only the room `createMailbox` made with
-the mailbox: it refuses a mailbox in the module room `mail`, a room made more than 60 seconds
-after the mailbox or before it, and a room that points to another mailbox
-(`mail.no_room_of_its_own`), and a room where another mailbox lies (`mail.room_shared`). These
-checks read as the carrier `system`, so a mailbox the caller cannot read counts as well. Once linked, the readers read
+the mailbox. It refuses with `mail.no_room_of_its_own` when the mailbox lies in the module room
+`mail`, when the room was made before the mailbox or more than 10 seconds after it, or when the
+room points to another mailbox; and with `mail.room_shared` when another mailbox lies in the room.
+These checks read as the carrier `system`, which reads every mailbox below the module room, also
+those the caller cannot read. Once linked, the readers read
 what lies in the room and nothing else: mails of the mailbox kept in other rooms (imported with
 `room`, or moved) are no longer read through the mailbox, and a mailbox moved out of its room
 loses its readers until it is linked again. A link to a room outside the module room `mail` may
