@@ -91,7 +91,7 @@ pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// (`mail.content_changed`). The upload is read in the caller's
 /// identity and must be a PDF (`mail.not_a_pdf`) of at most `MAX_PDF` bytes (`mail.too_large`);
 /// everything is written as carrier `system`, in one order, after the caller is found to be the
-/// worker. Of `metrics` only `pages` is used, when `pages` is missing. Returns `{mail, archivePdf, replaced}` (`replaced`: the number of
+/// worker; that order assigns the caller's upload itself, which uses it up. Of `metrics` only `pages` is used, when `pages` is missing. Returns `{mail, archivePdf, replaced}` (`replaced`: the number of
 /// earlier archive PDFs deleted).
 pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the mail) is required", "give the id of the mail"))?;
@@ -152,8 +152,9 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     }
     ops.push(json!({ "op": "create", "ref": "p", "room": room, "types": { ARCHIVE: a } }));
     ops.push(json!({ "op": "link", "reference": LINK_ARCHIVE, "from": "p", "to": id }));
-    let handle = host.put_upload_as_system(&data, "application/pdf", &filename)?;
-    ops.push(json!({ "op": "content", "id": "p", "mediaType": "application/pdf", "filename": filename, "upload": handle }));
+    // the caller's own upload, handed to this operation: the kernel lets the carrier assign it, which
+    // uses it up (a copy would leave it open and count against the caller's open uploads)
+    ops.push(json!({ "op": "content", "id": "p", "mediaType": "application/pdf", "filename": filename, "upload": upload }));
     let now = host.now();
     // a stored archive ends the tries: archiving the mail again starts with a full budget
     ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "archivePdfAt": stamp(now), "archiveTries": null, "archiveError": null, "archiveRetryAfter": null } } }));

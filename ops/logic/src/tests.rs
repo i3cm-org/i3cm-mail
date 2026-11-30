@@ -169,10 +169,6 @@ impl Host for Fake {
         Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap()
     }
 
-    fn put_upload_as_system(&self, data: &[u8], media_type: &str, filename: &str) -> Result<String, String> {
-        self.put_upload(data, media_type, filename).map(|h| format!("sys-{h}"))
-    }
-
     fn put_upload(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
         let store = self.uploads.as_ref().ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
         let h = format!("put-{}", store.borrow().len() + 1);
@@ -1453,7 +1449,9 @@ fn store_archive_pdf_replaces_and_marks_the_mail() {
     assert_eq!(p["pdfA"], "2b");
     assert_eq!(p["pages"], 2);
     assert_eq!(p["fromSha256"], "ab".repeat(32));
-    assert!(ops.iter().any(|o| o["op"] == "content" && o["id"] == "p" && o["upload"].as_str().unwrap().starts_with("sys-")));
+    // the worker's own upload is assigned (and so used up), not a copy
+    assert!(ops.iter().any(|o| o["op"] == "content" && o["id"] == "p" && o["upload"] == "pdf1"));
+    assert_eq!(h.uploads.as_ref().unwrap().borrow().len(), 2, "no upload made by the module");
     assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_ARCHIVE && o["to"] == "m1"));
     assert_eq!(ops.iter().find(|o| o["op"] == "update").unwrap()["types"][MAIL]["archivePdfAt"], "2026-11-29T18:00:00Z");
 }

@@ -54,9 +54,9 @@ pub const TEXT_HTML: &str = "dms:html";
 pub const TEXT_MD: &str = "dms:md";
 pub const TEXT_MDPLAIN: &str = "dms:mdplain";
 
-/// What the operations need from the kernel. Everything but `order_as_system` and
-/// `put_upload_as_system` acts in the caller's identity, so the kernel checks every read and write
-/// against the caller's rights; those two act as the module's carrier `system`.
+/// What the operations need from the kernel. Everything but the `…_as_system` functions acts in the
+/// caller's identity, so the kernel checks every read and write against the caller's rights; those
+/// act as the module's carrier `system`.
 pub trait Host {
     /// One object as the kernel's object view (`parts` with attributes per type, `references`).
     fn get(&self, id: &str) -> Result<Value, String>;
@@ -78,10 +78,6 @@ pub trait Host {
     /// Stores bytes as a new upload handle of the caller, to be used in this order (media type and
     /// file name go with the `content` operation that assigns it).
     fn put_upload(&self, _data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
-        Err(no_uploads())
-    }
-    /// Like `put_upload`, as the carrier `system`, for content that `order_as_system` writes.
-    fn put_upload_as_system(&self, _data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
         Err(no_uploads())
     }
     /// The content of an object the caller can read (its bytes).

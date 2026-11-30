@@ -211,7 +211,8 @@ and stores the result, it renders nothing itself.
   original has changed since the job (`mail.content_changed`). It reads the upload in the caller's identity (at
   most 16 MiB, else `mail.too_large`; it must start with `%PDF-`, else `mail.not_a_pdf`), then, as
   carrier `system`, deletes every earlier archive PDF of the mail, creates the new
-  `mail:ArchivePdf` in the mail's room with its content, sets `archivePdfAt` of the mail and
+  `mail:ArchivePdf` in the mail's room with the caller's upload as its content (which uses the upload
+  up; this needs kernel 0.11.1 or later, where the carrier may assign an upload of the caller handed to the operation), sets `archivePdfAt` of the mail and
   clears `archiveTries`, `archiveError` and `archiveRetryAfter`, in one order. `tool`,
   `toolVersion` and `pdfA` are kept on one line of at most 2000 bytes, `pages` as a whole number
   (dropped when it is none or above a million), `warnings` as a list of at most 100 such lines; `fromSha256` is the hash of the mail's

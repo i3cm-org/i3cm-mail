@@ -56,10 +56,6 @@ impl mail_logic::Host for Kernel<'_> {
         parse(self.0.rooms()?)
     }
 
-    fn put_upload_as_system(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
-        self.0.impersonate("mail:system")?.put_upload(data)
-    }
-
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         // the catalog names carriers qualified with the module
         let system = self.0.impersonate("mail:system")?;
