@@ -29,7 +29,7 @@ pub mod send;
 use serde_json::{Value, json};
 
 pub use import::import;
-pub use mailbox::create_mailbox;
+pub use mailbox::{create_mailbox, link_mailbox_room};
 pub use reply::{reply, reply_subject};
 pub use send::{compose, draft, send, send_job, sent};
 pub use archive::{archive_job, fail_archive_pdf, store_archive_pdf};
@@ -45,6 +45,7 @@ pub const LINK_ATTACHMENT: &str = "mail:MailAttachment.mail";
 pub const LINK_CARRIER: &str = "mail:Mail.carrier";
 pub const LINK_MAILBOX: &str = "mail:Mail.mailbox";
 pub const LINK_READERS: &str = "mail:Mailbox.readers";
+pub const LINK_MAILBOX_ROOM: &str = "mail:Mailbox.room";
 pub const LINK_DUPLICATE: &str = "dms:Document.duplicateOf";
 pub const LINK_PARENT: &str = "base:Room.parent";
 pub const LINK_ARCHIVE: &str = "mail:ArchivePdf.mail";
@@ -115,8 +116,8 @@ fn no_uploads() -> String {
 pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" => 409,
-        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" => 404,
-        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" => 422,
+        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" => 404,
+        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" => 422,
         _ => 400,
     }
 }

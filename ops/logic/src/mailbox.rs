@@ -2,11 +2,14 @@
 //! created in the caller's identity, so only callers with `create` on `mail:Mailbox` succeed; the
 //! room by the module's carrier `system` (callers usually may not create rooms), which then moves
 //! the mailbox into it. A mailbox with the same server and account that the caller can read is
-//! refused with `mail.mailbox_exists`.
+//! refused with `mail.mailbox_exists`. The mailbox points to its room (`room`), and readers of the
+//! mailbox read what lies in that room. `linkMailboxRoom` sets that link for a mailbox created
+//! before it existed.
 
 use serde_json::{Map, Value, json};
 
-use crate::{Host, LINK_PARENT, LINK_READERS, MAILBOX, ROOM, clean, error};
+use crate::import::part;
+use crate::{Host, LINK_MAILBOX_ROOM, LINK_PARENT, LINK_READERS, MAILBOX, ROOM, clean, error};
 
 /// Most readers named when a mailbox is created.
 pub const MAX_READERS: usize = 200;
@@ -99,7 +102,45 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
         { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
         { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
         { "op": "move", "id": mailbox, "room": "r" },
+        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": "r" },
     ]);
     let room = host.order_as_system(&room_ops)?.get("r").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room", json!({ "hint": "report this to the operator of the instance" })))?;
     Ok(json!({ "mailbox": mailbox, "room": room }))
+}
+
+/// `linkMailboxRoom {id}`: points the mailbox to the room it lies in (`room`), as carrier `system`
+/// after checking that the caller may write the mailbox; a link to another room is replaced. The
+/// room must be one of its own: a mailbox in the module room `mail` is refused
+/// (`mail.no_room_of_its_own`), since its readers would read every mail there. Returns
+/// `{mailbox, room, linked}`; `linked` is false when the link was already there.
+pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "give the id of the mailbox" })))?;
+    let not_admin = || error("mail.not_mailbox_admin", "you may not change this mailbox", json!({ "id": id, "hint": "give the id of a mailbox you administer (profile mailboxAdmin)" }));
+    let view = host.get(&id).map_err(|_| not_admin())?;
+    if part(&view, MAILBOX).is_none() {
+        return Err(error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "id": id, "hint": "give the id of a mail:Mailbox" })));
+    }
+    if !host.may(&id, "write@mail:Mailbox")? {
+        return Err(not_admin());
+    }
+    let room = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.not_a_mailbox", "the mailbox has no room", json!({ "id": id, "hint": "give the id of a mailbox whose room you can read" })))?;
+    let module_room = host.rooms().ok().and_then(|r| r.get("mail").and_then(Value::as_str).map(String::from));
+    if module_room.as_deref() == Some(room.as_str()) {
+        return Err(error(
+            "mail.no_room_of_its_own",
+            "the mailbox lies in the module room",
+            json!({ "id": id, "room": room, "hint": "create a new mailbox with createMailbox and move its mails there" }),
+        ));
+    }
+    let linked: Vec<String> = view.get("references").and_then(|r| r.get("room")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+    if linked == [room.clone()] {
+        return Ok(json!({ "mailbox": id, "room": room, "linked": false }));
+    }
+    let mut ops = Vec::new();
+    if !linked.is_empty() {
+        ops.push(json!({ "op": "unlink", "id": id, "end": "room" }));
+    }
+    ops.push(json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": id, "to": room }));
+    host.order_as_system(&Value::Array(ops))?;
+    Ok(json!({ "mailbox": id, "room": room, "linked": true }))
 }

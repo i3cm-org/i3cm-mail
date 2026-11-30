@@ -12,11 +12,17 @@ export const profiles: ProfileDef[] = [
   /** Reads all mailboxes, mails and attachments below the module room. */
   { name: "reader", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
-  /** Reads the mails of the mailboxes that name the account or one of its groups in `readers`. */
+  /**
+   * Reads what lies in the room of a mailbox that names the account or one of its groups in
+   * `readers`: the mailbox, its mails, attachments and archive PDFs, and objects of other modules
+   * put there. A mail moved out of the room is no longer read this way.
+   */
   { name: "mailboxReader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root", when: "readers = %me" },
-    // attachments follow their mail (@inheritsRights), so they need no rule of their own
-    { sign: "+", art: ["read"], types: ["mail:Mail", "dms:Document"], room: "root", when: "mailbox.readers = %me" } ] },
+    { sign: "+", art: ["read"], types: ["*"], room: "root", when: "_room.roomMailbox.readers = %me" },
+    // mailboxes created before they pointed to their room (until `linkMailboxRoom`): by the
+    // mailbox reference as before; attachments follow their mail (@inheritsRights)
+    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root", when: "readers = %me and room.empty()" },
+    { sign: "+", art: ["read"], types: ["mail:Mail", "dms:Document"], room: "root", when: "mailbox.readers = %me and mailbox.room.empty()" } ] },
   /** For importers: reads and creates mails; changes and deletes nothing. */
   { name: "importer", includes: ["mail:reader"], rights: [
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
@@ -28,7 +34,7 @@ export const profiles: ProfileDef[] = [
     // only to delete it and to move it with its mail (the write right on a mail still reaches its
     // archive PDF through @inheritsRights)
     { sign: "+", art: ["delete", "place", "remove"], types: ["mail:ArchivePdf"], room: "mail" } ] },
-  /** Manages mailboxes and names their readers; may call `createMailbox`. */
+  /** Manages mailboxes and names their readers; may call `createMailbox` and `linkMailboxRoom`. */
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
@@ -55,16 +61,18 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document"], room: "mail" },
     { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@needsArchivePdf" } ] },
   /**
-   * Only for the carrier `system`: creates the room of a new mailbox and moves the mailbox into it;
+   * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
+   * points the mailbox to it (also for `linkMailboxRoom`);
    * records the sending drone's report on a mail (`sent`); stores and replaces archive PDFs and
    * records the archiving worker's reports on a mail (`storeArchivePdf`, `failArchivePdf`).
    */
-  { name: "keeper", rights: [
+  { name: "keeper",
+    selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail" },
     { sign: "+", art: ["create"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
-    { sign: "+", art: ["read", "remove", "place"], types: ["mail:Mailbox"], room: "mail" } ] },
+    { sign: "+", art: ["read", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
@@ -89,7 +97,7 @@ export const filters: Record<string, FilterDef> = {
 };
 
 /**
- * Code in `ops/` (WebAssembly component), in the caller's identity (`createMailbox`, `sent`,
+ * Code in `ops/` (WebAssembly component), in the caller's identity (`createMailbox`, `linkMailboxRoom`, `sent`,
  * `storeArchivePdf` and `failArchivePdf` write one step as carrier `system`):
  * - `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`
  *   stores an RFC 822
@@ -98,7 +106,11 @@ export const filters: Record<string, FilterDef> = {
  *   when two imports of it run at the same time), one in another room is linked as `duplicateOf`;
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
  *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, appendSent?}` creates
- *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`;
+ *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`, and
+ *   points the mailbox to that room;
+ * - `linkMailboxRoom {id}` points a mailbox created before 0.7 to the room it lies in (as carrier
+ *   `system` after checking that the caller may write the mailbox; not for a mailbox in the module
+ *   room `mail`); until then its readers read its mails through the mailbox reference;
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text, warnings); it writes nothing;
  * - `compose {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, inReplyTo?, references?, attachments?}`
@@ -135,6 +147,7 @@ export const filters: Record<string, FilterDef> = {
 export const operations: OperationDef[] = [
   { name: "import" },
   { name: "createMailbox", impersonates: ["system"] },
+  { name: "linkMailboxRoom", impersonates: ["system"] },
   { name: "reply" },
   { name: "compose" },
   { name: "draft" },
