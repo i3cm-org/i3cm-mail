@@ -229,11 +229,17 @@ and stores the result, it renders nothing itself.
 - Both reports write expecting the version of the mail they checked: when two workers report the
   same mail (for example after a lock expired), the later report fails with `version.changed`.
 - Only reports count as tries. The worker must report every failure, including a store that the
-  module refuses, with `failArchivePdf`; a worker that stops without a report leaves the mail
-  waiting, so it is taken again.
+  module refuses (`mail.not_a_pdf`, `mail.too_large`, `mail.content_changed`; for the last one
+  `retry`, so that the next job takes the new original), with `failArchivePdf`; a worker that
+  stops without a report leaves the mail waiting, so it is taken again. `mail.not_waiting` needs
+  no report (the mail is archived or its tries are over); after `version.changed` the worker
+  reports again, and a mail reported meanwhile then gives `mail.not_waiting`.
 - A mail is archived again when it comes back into `needsArchivePdf`, that is when `archivePdfAt`
   is removed (and, after failed tries, `archiveTries` is below three); the new PDF then replaces
-  the old one. Clerks may delete an archive PDF; they make one only through `storeArchivePdf`.
+  the old one. Clerks have no right of their own to create or write an archive PDF: they
+  delete it, and they store one only through `storeArchivePdf` (which they may call for any
+  mail, archived or not, so it replaces the PDF). Their write right on the mail still reaches its
+  archive PDF, as for every part.
 - In the views the archive PDF is a sub node `archive` of the mail with its file.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
@@ -259,7 +265,7 @@ with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists
 `mail.html_not_rendered` (the HTML was not converted and there is no plain text),
 `mail.depth_exceeded`. Of `reply`: `mail.address_dropped`.
 
-**Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk` (also changes, moves and deletes mails and attachments, and deletes archive PDFs), `mailboxAdmin`,
+**Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk` (also changes, moves and deletes mails and attachments; deletes and moves archive PDFs), `mailboxAdmin`,
 `mailboxReader` (reads the mails of mailboxes that name the account or a group of it in `readers`;
 attachments are read with the rights on their mail);
 `mailboxUser` (reads mailboxes only, for modules that send with `compose`);
@@ -287,7 +293,7 @@ A mail shows the attributes `sender`, `from`, `subject`, `received`, `folder` an
 `attachmentCount`, the files `mail.eml` (the original), `mail.md`, `body.html` and `body.txt`, and
 the folders `attachments` and `embedded` (nested mails); its tab `attachments` lists file name and
 date added. Once the archive PDF is stored, the mail also has the sub node `archive`, which shows
-the PDF under its file name and the attributes `tool` (from `toolVersion`), `pages` and `pdfA`. A file copied into `attachments` becomes an attachment of the mail. Drafts and sent
+the PDF under its file name and the attributes `tool`, `toolVersion`, `pages` and `pdfA`. A file copied into `attachments` becomes an attachment of the mail. Drafts and sent
 mails appear like received ones, a draft under the day it was written, a sent mail under the day it was queued, and in the folders `Drafts` and
 `Sent`; a draft has no `mail.eml` until `send`. An attachment shows
 its file under its own name, `text.md` (its Markdown) and a tab `concerns`.

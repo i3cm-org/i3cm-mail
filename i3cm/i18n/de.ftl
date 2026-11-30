@@ -34,6 +34,7 @@ mail-mailbox--label-concerns = Betrifft
 mail-mailbox--label-mails = Mails
 mail-mailbox--label-archive = Archiv-PDF
 mail-mailbox--label-tool = Erzeugt mit
+mail-mailbox--label-toolVersion = Version
 mail-mailbox--label-pages = Seiten
 mail-mailbox--label-pdfA = PDF/A-Stufe
 
@@ -57,6 +58,7 @@ mail-recipients--label-concerns = Betrifft
 mail-recipients--label-mails = Mails
 mail-recipients--label-archive = Archiv-PDF
 mail-recipients--label-tool = Erzeugt mit
+mail-recipients--label-toolVersion = Version
 mail-recipients--label-pages = Seiten
 mail-recipients--label-pdfA = PDF/A-Stufe
 
@@ -79,6 +81,7 @@ mail-withAttachments--label-concerns = Betrifft
 mail-withAttachments--label-mails = Mails
 mail-withAttachments--label-archive = Archiv-PDF
 mail-withAttachments--label-tool = Erzeugt mit
+mail-withAttachments--label-toolVersion = Version
 mail-withAttachments--label-pages = Seiten
 mail-withAttachments--label-pdfA = PDF/A-Stufe
 
@@ -102,5 +105,6 @@ mail-folders--label-concerns = Betrifft
 mail-folders--label-mails = Mails
 mail-folders--label-archive = Archiv-PDF
 mail-folders--label-tool = Erzeugt mit
+mail-folders--label-toolVersion = Version
 mail-folders--label-pages = Seiten
 mail-folders--label-pdfA = PDF/A-Stufe

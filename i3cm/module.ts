@@ -24,9 +24,10 @@ export const profiles: ProfileDef[] = [
   { name: "clerk", includes: ["mail:importer"],
     selfService: "clerks read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
     { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
-    // the archive PDF comes from the worker; a clerk may only delete it (the write right on a mail
-    // still reaches its archive PDF through @inheritsRights)
-    { sign: "+", art: ["delete"], types: ["mail:ArchivePdf"], room: "mail" } ] },
+    // the archive PDF comes from the worker: a clerk has no right of its own to create or write it,
+    // only to delete it and to move it with its mail (the write right on a mail still reaches its
+    // archive PDF through @inheritsRights)
+    { sign: "+", art: ["delete", "place", "remove"], types: ["mail:ArchivePdf"], room: "mail" } ] },
   /** Manages mailboxes and names their readers; may call `createMailbox`. */
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [

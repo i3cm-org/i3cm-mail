@@ -42,12 +42,12 @@ fn mail(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), String
 
 /// The caller must be allowed to write the mail. The profile `archiver` of the archiving worker
 /// gives that only while the mail waits for its archive (filter `needsArchivePdf`); else
-/// `mail.not_waiting` when the mail is archived already (a repeated report), `mail.not_archiver`
-/// otherwise.
+/// `mail.not_waiting` when the mail is archived already (a repeated report) or its tries are over,
+/// `mail.not_archiver` otherwise.
 fn check_archiver(host: &dyn Host, id: &str, attrs: &Map<String, Value>) -> Result<(), String> {
     if host.may(id, "write@mail:Mail")? {
         Ok(())
-    } else if archived(attrs) {
+    } else if archived(attrs) || attrs.get("archiveTries").and_then(Value::as_u64).unwrap_or(0) >= MAX_TRIES {
         Err(not_waiting(id, attrs))
     } else {
         Err(error("mail.not_archiver", "the mail does not wait for an archive PDF from you", json!({ "id": id, "hint": "report only mails taken from the filter readyToArchive, as the archiving worker" })))
@@ -108,7 +108,7 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     check_archiver(host, &id, &attrs)?;
     let current = view.get("content").and_then(|c| c.get("sha256")).and_then(Value::as_str).map(String::from);
     if let Some(from) = str_param(params, "sha256")
-        && current.as_deref() != Some(from.as_str())
+        && !current.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&from))
     {
         return Err(error("mail.content_changed", "the original changed after the job was handed out", json!({ "id": id, "sha256": from, "current": current, "hint": "take a new job with archiveJob" })));
     }
@@ -196,9 +196,11 @@ pub fn fail_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String
     if let Some(m) = message {
         a.insert("archiveError".into(), json!(clean::cut_bytes(&m, 2000)));
     }
-    // after the last try there is nothing to wait for
+    // after the last try there is nothing to wait for, and an earlier wait no longer applies
     if status == "retry" && tries < MAX_TRIES {
         a.insert("archiveRetryAfter".into(), json!(stamp(host.now() + retry_wait(tries))));
+    } else {
+        a.insert("archiveRetryAfter".into(), Value::Null);
     }
     order_checked(host, &view, &id, vec![json!({ "op": "update", "id": id, "types": { MAIL: a } })])?;
     Ok(json!({ "mail": id, "archiveTries": tries, "waiting": status == "retry" && tries < MAX_TRIES }))

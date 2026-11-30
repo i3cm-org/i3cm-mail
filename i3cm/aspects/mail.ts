@@ -25,9 +25,9 @@ const mailNode = {
   tabs: { attachments: { path: "attachments", columns: { file: "_content.filename", added: "_createdAt" } } },
 };
 
-/** The archive PDF of a mail: the file under its own name, and what made it (tool with version, pages, PDF/A level). */
+/** The archive PDF of a mail: the file under its own name, and what made it (tool, its version, pages, PDF/A level). */
 const archiveNode = {
-  attributes: { tool: "toolVersion", pages: "pages", pdfA: "pdfA" },
+  attributes: { tool: "tool", toolVersion: "toolVersion", pages: "pages", pdfA: "pdfA" },
   files: { "{_content.filename}": "_content" },
 };
 

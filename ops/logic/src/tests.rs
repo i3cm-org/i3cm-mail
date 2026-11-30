@@ -1471,7 +1471,7 @@ fn fail_archive_pdf_counts_and_waits() {
     let g = archive_host(true);
     let out = fail_archive_pdf(&g, &json!({ "id": "m1", "status": "failed", "error": "broken" })).unwrap();
     assert_eq!(out["archiveTries"], 3, "failed ends the tries");
-    assert!(g.system_orders.borrow()[0][0]["types"][MAIL].get("archiveRetryAfter").is_none());
+    assert!(g.system_orders.borrow()[0][0]["types"][MAIL]["archiveRetryAfter"].is_null());
     let f = archive_host(false);
     assert_eq!(err_id(&fail_archive_pdf(&f, &json!({ "id": "m1", "status": "retry" })).unwrap_err()), "mail.not_archiver");
 }
@@ -1544,7 +1544,7 @@ fn last_retry_sets_no_wait() {
     let out = fail_archive_pdf(&h, &json!({ "id": "m1", "status": "retry" })).unwrap();
     assert_eq!(out["archiveTries"], 3);
     assert_eq!(out["waiting"], false);
-    assert!(h.system_orders.borrow()[0][0]["types"][MAIL].get("archiveRetryAfter").is_none());
+    assert!(h.system_orders.borrow()[0][0]["types"][MAIL]["archiveRetryAfter"].is_null());
 }
 
 fn attachment_view(h: &Fake) {
@@ -1716,4 +1716,26 @@ fn compose_ids_differ_by_bcc() {
     let a = compose(&h, &json!({ "mailbox": "mb1", "bcc": ["a@example.com"], "subject": "Hi", "markdown": "x" })).unwrap();
     let b = compose(&h, &json!({ "mailbox": "mb1", "bcc": ["b@example.com"], "subject": "Hi", "markdown": "x" })).unwrap();
     assert_ne!(a["messageId"], b["messageId"], "same tick, different Bcc");
+}
+
+#[test]
+fn fail_archive_pdf_expects_the_version_and_ends_the_wait() {
+    let h = archive_host(true);
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["_version"] = json!(9);
+    set_mail_attr(&h, "archiveRetryAfter", json!("2026-11-29T18:05:00Z"));
+    let out = fail_archive_pdf(&h, &json!({ "id": "m1", "status": "failed" })).unwrap();
+    assert_eq!(out["waiting"], false);
+    let so = h.system_orders.borrow();
+    assert_eq!(so[0]["expectVersions"]["m1"], 9);
+    let m = &so[0]["ops"][0]["types"][MAIL];
+    assert!(m["archiveRetryAfter"].is_null() && m.as_object().unwrap().contains_key("archiveRetryAfter"));
+}
+
+#[test]
+fn store_after_the_last_try_says_not_waiting_and_sha_ignores_case() {
+    let h = archive_host(false);
+    set_mail_attr(&h, "archiveTries", json!(3));
+    assert_eq!(err_id(&store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1" })).unwrap_err()), "mail.not_waiting");
+    let g = archive_host(true);
+    assert!(store_archive_pdf(&g, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "sha256": "AB".repeat(32) })).is_ok());
 }
