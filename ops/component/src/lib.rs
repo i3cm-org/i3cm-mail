@@ -60,6 +60,14 @@ impl mail_logic::Host for Kernel<'_> {
         self.0.impersonate("mail:system")?.put_upload(data)
     }
 
+    fn get_as_system(&self, id: &str) -> Result<Value, String> {
+        parse(self.0.impersonate("mail:system")?.get(id)?)
+    }
+
+    fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        parse(self.0.impersonate("mail:system")?.query(type_, &filter.to_string())?)
+    }
+
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         // the catalog names carriers qualified with the module
         let system = self.0.impersonate("mail:system")?;

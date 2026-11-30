@@ -68,6 +68,14 @@ pub trait Host {
     fn order(&self, ops: &Value) -> Result<Value, String>;
     /// Apply operations in the open order as the carrier `system`.
     fn order_as_system(&self, ops: &Value) -> Result<Value, String>;
+    /// `get` as the carrier `system` (for checks that must not depend on what the caller can read).
+    fn get_as_system(&self, id: &str) -> Result<Value, String> {
+        Err(error("mail.bad_params", "this host cannot read as the carrier", json!({ "id": id, "hint": "run the operation in the kernel" })))
+    }
+    /// `query` as the carrier `system`.
+    fn query_as_system(&self, _type: &str, _filter: &Value) -> Result<Value, String> {
+        Err(error("mail.bad_params", "this host cannot read as the carrier", json!({ "hint": "run the operation in the kernel" })))
+    }
     /// Whether the kernel offers upload handles to module code (`upload`, `put_upload`).
     fn uploads(&self) -> bool {
         false
@@ -117,7 +125,7 @@ pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" => 409,
         "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" => 404,
-        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" => 422,
+        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" => 422,
         _ => 400,
     }
 }

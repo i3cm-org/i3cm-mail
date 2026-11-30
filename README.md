@@ -139,14 +139,16 @@ read with the same `server` and `account` is refused with `mail.mailbox_exists` 
 names it). `readers` are ids of accounts or groups; an id named twice counts once.
 A mailbox created before 0.7 does not point to its room yet; until `linkMailboxRoom` (caller with
 write on the mailbox, profile `mailboxAdmin`) its readers read its mails through the mail's
-`mailbox` reference, as before. `linkMailboxRoom` refuses a mailbox that lies in the module room
-`mail` (`mail.no_room_of_its_own`) or in a room with another mailbox the caller can read
-(`mail.room_shared`): its readers would read the other mails there. Once linked, the readers read
+`mailbox` reference, as before. `linkMailboxRoom` links only the room `createMailbox` made with
+the mailbox: it refuses a mailbox in the module room `mail`, a room made more than 60 seconds
+after the mailbox or before it, and a room that points to another mailbox
+(`mail.no_room_of_its_own`), and a room where another mailbox lies (`mail.room_shared`). These
+checks read as the carrier `system`, so a mailbox the caller cannot read counts as well. Once linked, the readers read
 what lies in the room and nothing else: mails of the mailbox kept in other rooms (imported with
 `room`, or moved) are no longer read through the mailbox, and a mailbox moved out of its room
-loses its readers until it is linked again. A link to a room outside the module room `mail` can
-only be ended by someone who may write that room (the tenant administrator), not by
-`linkMailboxRoom`.
+loses its readers until it is linked again. A link to a room outside the module room `mail` may
+need someone who may write that room (the tenant administrator) to end it; `linkMailboxRoom` then
+answers with the kernel's `rights.denied`.
 
 **Reply:** `to` is `replyTo` of the mail, else `from`; addresses that do not fit a header line are
 left out and reported in `warnings` as `{"error_id": "mail.address_dropped", "params":
@@ -265,7 +267,7 @@ and stores the result, it renders nothing itself.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.no_room_of_its_own`, `mail.room_shared`,
+`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.no_room_of_its_own`, `mail.room_shared`, `mail.too_many_mailboxes` (more mailboxes than `linkMailboxRoom` can check),
 `mail.not_a_mail`, `mail.no_recipient` (no usable address in `to`, `cc` and `bcc`),
 `mail.no_sender` (the mail has no mailbox, or the mailbox has no address in `smtpAccount` or
 `account`), `mail.not_a_draft`, `mail.not_queued`, `mail.not_dispatcher` (the caller of `sent`
@@ -279,7 +281,7 @@ the job), `mail.not_a_pdf`,
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
 `mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed` and `mail.room_shared`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
 `mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver` and `mail.not_mailbox_admin`, 422 for `mail.too_large`,
-`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf` and `mail.no_room_of_its_own`, 400 otherwise. Errors of the kernel
+`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own` and `mail.too_many_mailboxes`, 400 otherwise. Errors of the kernel
 (about rights, upload handles such as `upload.not_found` or `upload.consumed`, or
 `integrity.not_unique`) come back unchanged.
 

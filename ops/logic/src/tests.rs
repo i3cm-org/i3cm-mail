@@ -131,6 +131,24 @@ impl Host for Fake {
         Ok(result_for(ops))
     }
 
+    fn get_as_system(&self, id: &str) -> Result<Value, String> {
+        // the carrier reads what the caller may not
+        self.views.borrow().iter().find(|(i, _)| i == id).map(|(_, v)| v.clone()).ok_or_else(|| error("object.not_found", "no such object", json!({ "id": id })))
+    }
+
+    fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        self.queries.borrow_mut().push((format!("system:{type_}"), filter.clone()));
+        // mailboxes in pages of `limit`, `after` the id of the last one of the page before
+        let limit = filter["limit"].as_u64().unwrap_or(100) as usize;
+        let start = match filter["after"].as_str() {
+            Some(a) => self.mailboxes.iter().position(|m| m["id"] == a).map_or(self.mailboxes.len(), |i| i + 1),
+            None => 0,
+        };
+        let page: Vec<Value> = self.mailboxes.iter().skip(start).take(limit).cloned().collect();
+        let next = if start + limit < self.mailboxes.len() { page.last().map(|m| m["id"].clone()) } else { None };
+        Ok(json!({ "items": page, "next": next }))
+    }
+
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         self.system_orders.borrow_mut().push(ops.clone());
         Ok(result_for(ops))
@@ -842,14 +860,21 @@ fn create_mailbox_defaults_to_the_module_room() {
 // ---------------------------------------------------------------- linkMailboxRoom
 
 fn mailbox_view(room: &str) -> Value {
-    json!({ "id": "mb1", "room": room, "parts": [ { "type": MAILBOX, "attributes": { "name": "n", "server": "s", "account": "a" } } ] })
+    json!({ "id": "mb1", "room": room, "created_at": "2026-11-01T10:00:00Z", "parts": [ { "type": MAILBOX, "attributes": { "name": "n", "server": "s", "account": "a" } } ] })
 }
 
-/// a kernel that names the module rooms, a caller who may write, mailbox `mb1` in room `r1`
+fn room_view(id: &str, created: &str, mailboxes: &[&str]) -> Value {
+    json!({ "id": id, "room": "room-mail", "created_at": created, "parts": [ { "type": ROOM, "attributes": { "name": "n" } } ], "references": { "roomMailbox": mailboxes } })
+}
+
+/// a kernel that names the module rooms, a caller who may write, mailbox `mb1` in room `r1`, which
+/// `createMailbox` made two seconds after it; the caller cannot read the room
 fn admin_host() -> Fake {
     let mut h = Fake::with_uploads(&[]);
     h.may = true;
     h.views.borrow_mut()[0].1 = mailbox_view("r1");
+    h.views.borrow_mut().push(("r1".into(), room_view("r1", "2026-11-01T10:00:02Z", &[])));
+    h.hidden.push("r1".into());
     h
 }
 
@@ -868,12 +893,41 @@ fn link_mailbox_room_points_the_mailbox_to_its_room() {
         { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "mb1", "to": "r1" },
     ]));
     assert!(h.orders.borrow().is_empty(), "written as the carrier only");
+    assert!(h.queries.borrow().iter().all(|(t, _)| t.starts_with("system:")), "the room is checked as the carrier");
 }
 
 #[test]
-fn link_mailbox_room_refuses_a_shared_room() {
+fn link_mailbox_room_uses_the_kernels_id_and_keeps_a_link() {
     let mut h = admin_host();
-    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" }), json!({ "id": "mb2", "room": "r1" })];
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+    // the caller's spelling of the id differs from the kernel's
+    let v = h.views.borrow()[0].1.clone();
+    h.views.borrow_mut().push(("MB1".into(), v));
+    assert_eq!(link_mailbox_room(&h, &json!({ "id": "MB1" })).unwrap()["mailbox"], "mb1");
+    // already linked: nothing written
+    h.system_orders.borrow_mut().clear();
+    h.views.borrow_mut()[1].1 = room_view("r1", "2026-11-01T10:00:02Z", &["mb1"]);
+    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn link_mailbox_room_refuses_a_room_not_made_with_the_mailbox() {
+    for (created, linked) in [("2026-10-01T00:00:00Z", vec![]), ("2026-11-01T10:05:00Z", vec![]), ("2026-11-01T10:00:02Z", vec!["mbX"])] {
+        let h = admin_host();
+        h.views.borrow_mut()[1].1 = room_view("r1", created, &linked);
+        let e: Value = serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+        assert_eq!(e["error_id"], "mail.no_room_of_its_own", "{created} {linked:?}");
+        assert!(h.system_orders.borrow().is_empty());
+    }
+}
+
+#[test]
+fn link_mailbox_room_refuses_a_shared_room_on_any_page() {
+    let mut h = admin_host();
+    // the other mailbox is on the third page; the caller need not be able to read it
+    h.mailboxes = (0..250).map(|i| json!({ "id": format!("m{i:03}"), "room": "rX" })).collect();
+    h.mailboxes.push(json!({ "id": "mb2", "room": "r1" }));
     let e: Value = serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
     assert_eq!(e["error_id"], "mail.room_shared");
     assert_eq!(e["params"]["other"], "mb2");
