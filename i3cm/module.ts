@@ -59,7 +59,8 @@ export const profiles: ProfileDef[] = [
    * records the sending drone's report on a mail (`sent`); stores and replaces archive PDFs and
    * records the archiving worker's reports on a mail (`storeArchivePdf`, `failArchivePdf`).
    */
-  { name: "keeper", rights: [
+  { name: "keeper",
+    selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail" },
     { sign: "+", art: ["create"], types: ["base:Room"], room: "mail" },
@@ -118,6 +119,7 @@ export const filters: Record<string, FilterDef> = {
  * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent` or `done`, `failed`, or
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the caller may write
  *   the queued mail (profile `dispatcher`; `clerk` may as well), expecting the version it checked;
+ *   `sent` and `failed` clear `retryAfter`, `sent` also an earlier `sendError` and `smtpResponse`;
  * - `archiveJob {id}` gives the archiving worker its job: `{worker: "archive-pdf", task, inputs:
  *   [{name: "eml", object, sha256}]}`; it reads only;
  * - `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, tool?, toolVersion?, pdfA?,

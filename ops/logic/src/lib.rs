@@ -107,12 +107,14 @@ fn no_uploads() -> String {
 }
 
 /// The HTTP status of an error of this module: conflicts 409, missing objects 404, input that is
-/// well-formed but cannot be processed 422, everything else 400.
+/// well-formed but cannot be processed 422, a kernel lacking what the operation needs 501,
+/// everything else 400.
 pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" => 409,
         "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" => 404,
         "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" => 422,
+        "mail.kernel_too_old" => 501,
         _ => 400,
     }
 }

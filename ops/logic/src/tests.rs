@@ -40,6 +40,8 @@ struct Fake {
     contents: Vec<(String, Vec<u8>)>,
     /// what `may` answers
     may: bool,
+    /// an error `order_as_system` gives instead of applying
+    fail_system_order: Option<String>,
 }
 
 impl Fake {
@@ -57,6 +59,7 @@ impl Fake {
             texts: vec![],
             contents: vec![],
             may: false,
+            fail_system_order: None,
         }
     }
 
@@ -132,6 +135,9 @@ impl Host for Fake {
     }
 
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
+        if let Some(e) = &self.fail_system_order {
+            return Err(e.clone());
+        }
         self.system_orders.borrow_mut().push(ops.clone());
         Ok(result_for(ops))
     }
@@ -149,6 +155,9 @@ impl Host for Fake {
         let store = self.uploads.as_ref().ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
         if handle == "huge" {
             return Err(error("module.content_too_large", "larger than 16 MiB", json!({})));
+        }
+        if handle == "used" {
+            return Err(error("upload.consumed", "the upload is used up", json!({ "id": handle })));
         }
         store.borrow().iter().find(|(h, _)| h == handle).map(|(_, d)| d.clone()).ok_or_else(|| error("upload.not_found", "no such upload", json!({ "id": handle })))
     }
@@ -1286,6 +1295,10 @@ fn sent_records_the_report_of_the_drone() {
     assert!(m.as_object().unwrap().contains_key("retryAfter") && m["retryAfter"].is_null());
     assert_eq!(m["sendError"], "550 no such user", "a given error is kept");
     drop(so);
+    let g = queued_host(true);
+    sent(&g, &json!({ "id": "d1", "status": "sent", "error": "250 after 2 tries" })).unwrap();
+    assert_eq!(g.system_orders.borrow()[0][0]["types"][MAIL]["sendError"], "250 after 2 tries", "a new error replaces the cleared one");
+    assert!(g.system_orders.borrow()[0][0]["types"][MAIL]["smtpResponse"].is_null(), "the answer of an earlier try is cleared");
     let r = queued_host(true);
     let out = sent(&r, &json!({ "id": "d1", "status": "retry", "error": "421 try later" })).unwrap();
     assert_eq!(out["sendStatus"], "queued");
@@ -1523,6 +1536,33 @@ fn store_archive_pdf_ends_the_tries_and_expects_the_version() {
     assert!(m["archiveTries"].is_null() && m["archiveError"].is_null() && m["archiveRetryAfter"].is_null());
     assert!(m.as_object().unwrap().contains_key("archiveTries"), "cleared, not left out");
     assert_eq!(create(ops, "p")["types"][ARCHIVE]["pages"], 4, "4.0 is a page count");
+}
+
+#[test]
+fn store_archive_pdf_repeated_after_a_lost_answer_is_not_waiting() {
+    // a clerk may write the mail even when it is archived; the first store used the upload up
+    let h = archive_host(true);
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["parts"][0]["attributes"]["archivePdfAt"] = json!("2026-11-29T17:00:00Z");
+    let e = store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "used" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_waiting");
+    assert!(h.system_orders.borrow().is_empty());
+    // on a mail still waiting, a used-up upload is the kernel's error
+    let w = archive_host(true);
+    let e = store_archive_pdf(&w, &json!({ "id": "m1", "status": "done", "upload": "used" })).unwrap_err();
+    assert_eq!(err_id(&e), "upload.consumed");
+}
+
+#[test]
+fn store_archive_pdf_names_an_old_kernel_and_takes_the_handle_as_given() {
+    let mut h = archive_host(true);
+    h.fail_system_order = Some(error("upload.not_found", "no such upload", json!({ "id": "pdf1" })));
+    let e = store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.kernel_too_old");
+    assert_eq!(status("mail.kernel_too_old"), 501);
+    let h = archive_host(true);
+    let e = store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": " pdf1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    assert!(h.system_orders.borrow().is_empty());
 }
 
 #[test]

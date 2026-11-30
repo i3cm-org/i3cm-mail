@@ -87,7 +87,7 @@ export class Mail extends Document {
   archiveRetryAfter?: DateTime;
   /** How often the sending drone reported on the mail (`sent`, `failed` or `retry`). */
   sendAttempts?: Int;
-  /** The last error the drone reported; it stays until a report names another. */
+  /** The last error the drone reported; it stays until a report names another or the mail is `sent`. */
   sendError?: string;
   /** The server's answer when it took the mail (for example its queue id). */
   smtpResponse?: string;

@@ -99,6 +99,10 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
         return Err(bad("status", "status must be done", "report failures with failArchivePdf"));
     }
     let upload = str_param(params, "upload").ok_or_else(|| bad("upload", "upload (the handle of the PDF) is required", "upload the PDF and give its handle"))?;
+    // the kernel lets the carrier assign only the handle exactly as it was handed in
+    if params.get("upload").and_then(Value::as_str) != Some(upload.as_str()) {
+        return Err(bad("upload", "upload must be the handle exactly as the kernel gave it", "give the handle without spaces or other characters around it"));
+    }
     let media = str_param(params, "mediaType").unwrap_or_else(|| "application/pdf".into());
     // compared without parameters, as the kernel stores media types
     if !media.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/pdf") {
@@ -114,8 +118,12 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     }
     let data = host.upload(&upload).map_err(|e| {
         let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
-        if kernel.get("error_id").and_then(Value::as_str) == Some("module.content_too_large") {
+        let kernel_id = kernel.get("error_id").and_then(Value::as_str);
+        if kernel_id == Some("module.content_too_large") {
             error("mail.too_large", "the PDF is larger than module code can read", json!({ "limit": MAX_PDF, "hint": "make a smaller PDF (lower image resolution)" }))
+        } else if kernel_id == Some("upload.consumed") && archived(&attrs) {
+            // a repeated report after a lost answer: the first one stored the PDF and used the upload up
+            not_waiting(&id, &attrs)
         } else {
             e
         }
@@ -158,7 +166,16 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     let now = host.now();
     // a stored archive ends the tries: archiving the mail again starts with a full budget
     ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "archivePdfAt": stamp(now), "archiveTries": null, "archiveError": null, "archiveRetryAfter": null } } }));
-    let created = order_checked(host, &view, &id, ops)?;
+    let created = order_checked(host, &view, &id, ops).map_err(|e| {
+        // the upload was read as the caller just before, so a kernel that cannot find it for the
+        // carrier is one that does not let the carrier assign a caller's upload (before 0.11.1)
+        let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+        if kernel.get("error_id").and_then(Value::as_str) == Some("upload.not_found") {
+            error("mail.kernel_too_old", "the kernel does not let the module store the worker's upload", json!({ "needs": "kernel 0.11.1 or later", "hint": "the operator updates the kernel; report a retry, not a failure" }))
+        } else {
+            e
+        }
+    })?;
     let pdf = created.get("p").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the archive PDF", json!({ "hint": "report this to the operator of the instance" })))?;
     Ok(json!({ "mail": id, "archivePdf": pdf, "replaced": earlier.len() }))
 }
