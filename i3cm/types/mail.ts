@@ -81,13 +81,13 @@ export class Mail extends Document {
   archivePdfAt?: DateTime;
   /** Failed tries of the archiving worker; at 3 the mail leaves `needsArchivePdf` (a `failed` report sets it to 3). */
   archiveTries?: Int;
-  /** The last error the archiving worker reported; it stays when a later try succeeds. */
+  /** The last error the archiving worker reported; cleared when an archive PDF is stored. */
   archiveError?: string;
   /** After a `retry` report of the archiving worker: the earliest time of the next try (filter `readyToArchive`). */
   archiveRetryAfter?: DateTime;
   /** How often the sending drone reported on the mail (`sent`, `failed` or `retry`). */
   sendAttempts?: Int;
-  /** The last error the drone reported; it stays until a report names another or the mail is `sent`. */
+  /** The last error the drone reported; it stays until a report names another, and a `sent` report clears an earlier one it does not replace. */
   sendError?: string;
   /** The server's answer when it took the mail (for example its queue id); a `sent` report clears an earlier one it does not replace. */
   smtpResponse?: string;

@@ -168,8 +168,9 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
         // caller still can, the kernel does not let the carrier assign it (kernels before 0.11.1
         // never do); an upload gone meanwhile keeps the kernel's own error
         let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+        // (the read again is the only way module code has to see that the upload still exists)
         if kernel.get("error_id").and_then(Value::as_str) == Some("upload.not_found") && host.upload(&upload).is_ok() {
-            error("mail.kernel_too_old", "the kernel refused the worker's upload for the carrier (kernels before 0.11.1 always do)", json!({ "needs": "kernel 0.11.1 or later", "upload": upload, "cause": kernel, "hint": "do not report a try: release the mail; the operator updates the kernel" }))
+            error("mail.kernel_too_old", "the kernel refused the worker's upload for the carrier (kernels before 0.11.1 always do)", json!({ "needs": "kernel 0.11.1 or later", "upload": upload, "cause": kernel, "hint": "do not report a try: release the mail, delete or keep the upload, and stop archiving until the operator has updated the kernel" }))
         } else {
             e
         }

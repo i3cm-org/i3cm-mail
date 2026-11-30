@@ -223,7 +223,8 @@ and stores the result, it renders nothing itself.
   by the worker gives `mail.not_waiting` (the mail is archived already). When the kernel refuses
   the carrier the worker's upload (every kernel before 0.11.1 does), the store fails with
   `mail.kernel_too_old`; that is the operator's to fix and no try of the worker: it releases the mail
-  without a report.
+  without a report, deletes or keeps its upload, and stops archiving until the kernel is updated
+  (otherwise every new attempt leaves another open upload).
 - `failArchivePdf` adds one to `archiveTries` and keeps `archiveError` (`errorId: description`, or
   what is given, at most 2000 bytes). `retry` sets `archiveRetryAfter`, 1 minute ahead after the
   first try and 5 minutes after the second; the third try (without a wait) ends the tries, and so does `failed`,
