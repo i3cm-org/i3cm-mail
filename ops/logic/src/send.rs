@@ -378,7 +378,7 @@ pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
 }
 
 /// A new Message-ID (without angle brackets): a hash of `id` (the mail's id; for `compose` the
-/// mailbox, recipients, subject and a hash of the body) and the time, at the domain of the sender.
+/// mailbox, `to` and `cc`, subject and a hash of the body) and the time, at the domain of the sender.
 pub fn message_id(id: &str, now: DateTime<Utc>, from: &str) -> String {
     let h = crate::hash::sha256_hex(format!("{id}|{}", now.to_rfc3339_opts(SecondsFormat::Nanos, true)).as_bytes());
     let domain = from.rsplit('@').next().filter(|d| !d.is_empty()).unwrap_or("i3cm.invalid");
@@ -678,9 +678,10 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
         f.name = n;
     }
     let now = host.now();
-    // all recipients and the body go into the seed, so messages that differ only in Bcc or text get
-    // different ids even in the same tick; the mailbox id, which no recipient sees, keeps it unguessable
-    let seed = format!("{mb}|{}|{}|{}", to.iter().chain(&cc).chain(&bcc).cloned().collect::<Vec<_>>().join(","), subject, crate::hash::sha256_hex(markdown.as_bytes()));
+    // Bcc stays out of the seed: a recipient who can read the mailbox knows everything else and
+    // could test guessed Bcc addresses against the id. Each call is its own invocation, so the time
+    // in nanoseconds keeps messages that differ only in Bcc apart.
+    let seed = format!("{mb}|{}|{}|{}", to.iter().chain(&cc).cloned().collect::<Vec<_>>().join(","), subject, crate::hash::sha256_hex(markdown.as_bytes()));
     let mid = message_id(&seed, now, &from);
     let eml = build_eml(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files });
     if eml.len() > MAX_ORIGINAL {
