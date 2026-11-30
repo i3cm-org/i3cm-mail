@@ -59,7 +59,8 @@ back, the module itself never connects to a server.
   display name unless it is an address; quoted or as encoded words when needed),
   `Reply-To` (from `replyTo`), `To`, `Cc` (`To: undisclosed-recipients:;` when there are only Bcc
   recipients), the subject (`title`, which the views show and edit, unless it is "(no subject)";
-  else `subject`; so an API client changes the subject of a draft by writing `title`; encoded
+  else `subject`; so an API client changes the subject of a draft by writing `title`, and removes
+  it by removing `subject` and setting `title` to "(no subject)"; encoded
   words when needed, a word longer than 900 bytes is cut), `Date`, a new `Message-ID` at the sender's domain,
   `In-Reply-To`, `References`; long header lines are folded. The recipients are checked again as
   `draft` checks them, since they may have been edited (`mail.bad_params` with `params.address`,
@@ -77,7 +78,7 @@ back, the module itself never connects to a server.
   `sentAt` stays unset until the drone reports the mail as sent. It needs `write` at the mail
   (profile `clerk`). A mail that is neither `draft` nor `failed` gives `mail.not_a_draft`.
 - `compose` builds the same message without a draft and stores nothing (with a new `Message-ID`
-  each call), for modules that keep
+  each call; Bcc does not go into it), for modules that keep
   their own letters and send them through the drone. An attachment given as `document` must be
   an object with content that the caller may read (asked with the caller's rights, not the
   module's; else `mail.not_readable` or `mail.no_content`); `filename` overrides its file name.
@@ -103,8 +104,9 @@ back, the module itself never connects to a server.
   which the profile `dispatcher` gives, and `clerk` as well. The write expects the version of the
   mail that was checked: when two drones report the same mail (for example after a lock expired),
   the later report fails with `version.changed` and counts nothing. A drone that gets
-  `version.changed` repeats its report: if the mail was reported already, the repeat gives
-  `mail.not_queued`, which means there is nothing left to report.
+  `version.changed` repeats its report, which is then checked against the new state: it gives
+  `mail.not_queued` (nothing left to report) only when the earlier report ended the sending;
+  after an earlier `retry` it is taken and counted like any report.
 - A module that only sends from a mailbox (for example with `compose`) needs to read it: the
   profile `mailboxUser` gives exactly that.
 - Addresses are ASCII (`name@example.org`); internationalized addresses are not supported yet.

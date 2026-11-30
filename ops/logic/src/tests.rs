@@ -1710,12 +1710,13 @@ fn media_types_of_attachments() {
 }
 
 #[test]
-fn compose_ids_differ_by_bcc() {
+fn compose_ids_keep_bcc_out() {
     let mut h = sending_host();
     h.may = true;
     let a = compose(&h, &json!({ "mailbox": "mb1", "bcc": ["a@example.com"], "subject": "Hi", "markdown": "x" })).unwrap();
     let b = compose(&h, &json!({ "mailbox": "mb1", "bcc": ["b@example.com"], "subject": "Hi", "markdown": "x" })).unwrap();
-    assert_ne!(a["messageId"], b["messageId"], "same tick, different Bcc");
+    // the fake clock stands still: equal ids show that Bcc does not reach the id
+    assert_eq!(a["messageId"], b["messageId"]);
 }
 
 #[test]
