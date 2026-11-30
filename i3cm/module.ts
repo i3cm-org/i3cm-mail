@@ -70,7 +70,8 @@ export const profiles: ProfileDef[] = [
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail" },
-    { sign: "+", art: ["create"], types: ["base:Room"], room: "mail" },
+    // write: linking a mailbox to an existing room (linkMailboxRoom) needs write at both ends
+    { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["read", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" } ] },
 ];
