@@ -1672,3 +1672,48 @@ fn send_job_takes_the_envelope_fixed_by_send() {
     h.contents.push(("d1".into(), b"x".to_vec()));
     assert_eq!(send_job(&h, &json!({ "id": "d1" })).unwrap()["rcpt"], json!(["bob@example.com"]));
 }
+
+#[test]
+fn resend_without_text_ends_the_old_texts() {
+    let mut h = sending_host();
+    h.texts.clear();
+    let mut v = draft_view("failed");
+    v["texts"] = json!([TEXT_TXT, TEXT_MDPLAIN]);
+    v["references"]["attachments"] = json!([]);
+    add_view(&h, "d1", v);
+    send(&h, &json!({ "id": "d1" })).unwrap();
+    let ops = h.ops();
+    let ended: Vec<&Value> = ops.iter().filter(|o| o["op"] == "text" && o["content"].is_null()).collect();
+    assert_eq!(ended.len(), 2, "{ops:?}");
+    assert!(ended.iter().any(|o| o["textType"] == TEXT_TXT) && ended.iter().any(|o| o["textType"] == TEXT_MDPLAIN));
+}
+
+#[test]
+fn media_types_of_attachments() {
+    let subject = format!("Grüße {}", "lang ".repeat(30));
+    let eml = crate::send::build_eml(&crate::send::Outgoing {
+        from: "office@example.org", from_name: Some("Bärbel Office"), reply_to: &[], to: &["bob@example.com".into()], cc: &[], subject: &subject, date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "Hi",
+        files: &[
+            File { name: "fwd.eml".into(), media_type: "message/rfc822".into(), data: vec![1] },
+            File { name: "a.txt".into(), media_type: "Text/Plain; format=flowed; charset=\"iso-8859-1\"".into(), data: vec![1] },
+            File { name: "b".into(), media_type: "a/b/c".into(), data: vec![1] },
+        ],
+    });
+    let text = String::from_utf8(eml.clone()).unwrap();
+    assert!(!text.contains("message/rfc822"), "no base64 message part");
+    assert!(text.contains("Content-Type: text/plain; charset=iso-8859-1\r\n"), "{text}");
+    assert_eq!(text.matches("Content-Type: application/octet-stream\r\n").count(), 2);
+    let parsed = crate::parse::parse(&eml, None).unwrap();
+    assert_eq!(parsed.mail.header.subject.as_deref().map(str::trim_end), Some(subject.trim_end()), "folded subject comes back");
+    assert_eq!(parsed.mail.header.sender().as_deref(), Some("Bärbel Office"));
+}
+
+#[test]
+fn compose_ids_differ_by_bcc() {
+    let mut h = sending_host();
+    h.may = true;
+    let a = compose(&h, &json!({ "mailbox": "mb1", "bcc": ["a@example.com"], "subject": "Hi", "markdown": "x" })).unwrap();
+    let b = compose(&h, &json!({ "mailbox": "mb1", "bcc": ["b@example.com"], "subject": "Hi", "markdown": "x" })).unwrap();
+    assert_ne!(a["messageId"], b["messageId"], "same tick, different Bcc");
+}

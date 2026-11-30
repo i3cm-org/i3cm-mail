@@ -303,14 +303,24 @@ fn header(name: &str, value: &str) -> String {
     out
 }
 
-/// A media type that fits `Content-Type` (`type/subtype` of token characters, parameters dropped),
-/// else `application/octet-stream`.
+/// A media type that fits `Content-Type` of a base64 part: `type/subtype` of token characters, with
+/// only a `charset` parameter kept for `text/*`; `message/*` and `multipart/*` (which must not be
+/// base64, RFC 2045 6.4) and anything else become `application/octet-stream`.
 fn media_type(m: &str) -> String {
-    let m = m.split(';').next().unwrap_or_default().trim();
     let token = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b));
-    match m.split_once('/') {
-        Some((t, st)) if token(t) && token(st) => m.to_ascii_lowercase(),
-        _ => "application/octet-stream".into(),
+    let mut parts = m.split(';');
+    let base = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+    let ok = match base.split_once('/') {
+        Some((t, st)) => token(t) && token(st) && t != "message" && t != "multipart",
+        None => false,
+    };
+    if !ok {
+        return "application/octet-stream".into();
+    }
+    let charset = parts.filter_map(|p| p.split_once('=')).find(|(k, _)| k.trim().eq_ignore_ascii_case("charset")).map(|(_, v)| v.trim().trim_matches('"').to_string()).filter(|v| token(v));
+    match charset {
+        Some(c) if base.starts_with("text/") => format!("{base}; charset={c}"),
+        _ => base,
     }
 }
 
@@ -369,7 +379,7 @@ pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
 }
 
 /// A new Message-ID (without angle brackets): a hash of `id` (the mail's id; for `compose` the
-/// mailbox, recipients and subject) and the time, at the domain of the sender.
+/// mailbox, recipients, subject and a hash of the body) and the time, at the domain of the sender.
 pub fn message_id(id: &str, now: DateTime<Utc>, from: &str) -> String {
     let h = crate::hash::sha256_hex(format!("{id}|{}", now.to_rfc3339_opts(SecondsFormat::Nanos, true)).as_bytes());
     let domain = from.rsplit('@').next().filter(|d| !d.is_empty()).unwrap_or("i3cm.invalid");
@@ -406,9 +416,10 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if to.len() + cc.len() + bcc.len() > MAX_RECIPIENTS {
         return Err(error("mail.bad_params", "too many recipients", json!({ "id": id, "param": "to", "limit": MAX_RECIPIENTS, "hint": "send to a list address instead" })));
     }
-    // the views show and edit the subject as `title`; a draft without subject has the placeholder
+    // the views show and edit the subject as `title`, so `title` is the subject of a draft; only
+    // the placeholder of a draft without subject defers to `subject`
     let subject = match get("title") {
-        Some(t) if t != parse::NO_SUBJECT && Some(&t) != get("subject").as_ref() => t,
+        Some(t) if t != parse::NO_SUBJECT => t,
         _ => get("subject").unwrap_or_default(),
     };
     // a draft without a text is sent with an empty body
@@ -668,8 +679,9 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
         f.name = n;
     }
     let now = host.now();
-    // the seed leaves Bcc out: a recipient must not be able to test guessed Bcc addresses against it
-    let seed = format!("{mb}|{}|{}|{}", to.iter().chain(&cc).cloned().collect::<Vec<_>>().join(","), subject, crate::hash::sha256_hex(markdown.as_bytes()));
+    // all recipients and the body go into the seed, so messages that differ only in Bcc or text get
+    // different ids even in the same tick; the mailbox id, which no recipient sees, keeps it unguessable
+    let seed = format!("{mb}|{}|{}|{}", to.iter().chain(&cc).chain(&bcc).cloned().collect::<Vec<_>>().join(","), subject, crate::hash::sha256_hex(markdown.as_bytes()));
     let mid = message_id(&seed, now, &from);
     let eml = build_eml(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files });
     if eml.len() > MAX_ORIGINAL {
