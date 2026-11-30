@@ -23,7 +23,10 @@ export const profiles: ProfileDef[] = [
   /** Works with mails: also changes, moves and deletes them. */
   { name: "clerk", includes: ["mail:importer"],
     selfService: "clerks read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
-    { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document"], room: "mail" } ] },
+    { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
+    // the archive PDF comes from the worker; a clerk may only delete it (the write right on a mail
+    // still reaches its archive PDF through @inheritsRights)
+    { sign: "+", art: ["delete"], types: ["mail:ArchivePdf"], room: "mail" } ] },
   /** Manages mailboxes and names their readers; may call `createMailbox`. */
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
@@ -43,7 +46,8 @@ export const profiles: ProfileDef[] = [
   /**
    * For the archiving worker: reads mailboxes and mails with their attachments and archive PDFs, and may write
    * only mails waiting for their archive (filter `needsArchivePdf`), which is what `storeArchivePdf`
-   * and `failArchivePdf` ask before they write as carrier `system`.
+   * and `failArchivePdf` ask before they write as carrier `system`. It is a plain write right: the
+   * worker could also change such a mail directly, so give the profile only to the worker.
    */
   { name: "archiver",
     selfService: "the archiving worker ends the waiting of a mail it archived; that it then may no longer write the mail is intended", rights: [
@@ -115,9 +119,10 @@ export const filters: Record<string, FilterDef> = {
  * - `archiveJob {id}` gives the archiving worker its job: `{worker: "archive-pdf", task, inputs:
  *   [{name: "eml", object, sha256}]}`; it reads only;
  * - `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, tool?, toolVersion?, pdfA?,
- *   pages?, warnings?, metrics?}` stores the worker's PDF as the mail's `mail:ArchivePdf` (an earlier
+ *   pages?, warnings?, metrics?, sha256?}` stores the worker's PDF as the mail's `mail:ArchivePdf` (an earlier
  *   one is replaced) and sets `archivePdfAt`, as carrier `system` after checking that the caller may
- *   write the waiting mail (profile `archiver`; `clerk` may as well); of `metrics` only `pages` is used, when `pages` is missing;
+ *   write the waiting mail (profile `archiver`; `clerk` may as well); of `metrics` only `pages` is used, when `pages` is missing; `note` is ignored; with `sha256` (from
+ *   the job) a PDF of an original that has changed since is refused;
  * - `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
  *   failed try of the worker and keeps its error, as carrier `system` after the same check; `retry`
  *   lets the mail wait 1 minute after the first try and 5 minutes after the second, `failed` and

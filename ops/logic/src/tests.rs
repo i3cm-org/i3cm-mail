@@ -1499,6 +1499,54 @@ fn store_archive_pdf_takes_pages_from_metrics() {
     assert_eq!(create(so[0].as_array().unwrap(), "p")["types"][ARCHIVE]["pages"], 4);
 }
 
+fn set_mail_attr(h: &Fake, key: &str, v: Value) {
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["parts"][0]["attributes"][key] = v;
+}
+
+#[test]
+fn store_archive_pdf_ends_the_tries_and_expects_the_version() {
+    let h = archive_host(true);
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["_version"] = json!(5);
+    store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "sha256": "ab".repeat(32), "pages": 4.0 })).unwrap();
+    let so = h.system_orders.borrow();
+    assert_eq!(so[0]["expectVersions"]["m1"], 5);
+    let ops = so[0]["ops"].as_array().unwrap();
+    let m = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][MAIL];
+    assert!(m["archiveTries"].is_null() && m["archiveError"].is_null() && m["archiveRetryAfter"].is_null());
+    assert!(m.as_object().unwrap().contains_key("archiveTries"), "cleared, not left out");
+    assert_eq!(create(ops, "p")["types"][ARCHIVE]["pages"], 4, "4.0 is a page count");
+}
+
+#[test]
+fn store_archive_pdf_refuses_a_changed_original_and_odd_pages() {
+    let h = archive_host(true);
+    let e = store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "sha256": "cd".repeat(32) })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.content_changed");
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
+    assert!(h.system_orders.borrow().is_empty());
+    let g = archive_host(true);
+    store_archive_pdf(&g, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "pages": 1.5, "metrics": { "pages": 99_999_999_999u64 } })).unwrap();
+    assert!(create(g.system_orders.borrow()[0].as_array().unwrap(), "p")["types"][ARCHIVE].get("pages").is_none());
+}
+
+#[test]
+fn repeated_store_says_not_waiting() {
+    // the worker lost its write right with the first store; its second report is no rights problem
+    let h = archive_host(false);
+    set_mail_attr(&h, "archivePdfAt", json!("2026-11-29T17:00:00Z"));
+    assert_eq!(err_id(&store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1" })).unwrap_err()), "mail.not_waiting");
+}
+
+#[test]
+fn last_retry_sets_no_wait() {
+    let h = archive_host(true);
+    set_mail_attr(&h, "archiveTries", json!(2));
+    let out = fail_archive_pdf(&h, &json!({ "id": "m1", "status": "retry" })).unwrap();
+    assert_eq!(out["archiveTries"], 3);
+    assert_eq!(out["waiting"], false);
+    assert!(h.system_orders.borrow()[0][0]["types"][MAIL].get("archiveRetryAfter").is_none());
+}
+
 fn attachment_view(h: &Fake) {
     add_view(h, "att1", json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }));
 }

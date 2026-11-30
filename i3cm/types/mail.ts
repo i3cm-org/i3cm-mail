@@ -111,15 +111,16 @@ export class MailAttachment extends Document {
  * The archive copy of a mail: one PDF/A file with the header, the body (inline images resolved) and
  * the list of attachments, made by an archiving worker from the mail's original. It is not a
  * document of `dms`, so document renderers leave it alone. It lives in the room of its mail, is part
- * of it, is deleted with it, and is read with the rights the caller has on the mail. It is written
- * only by `storeArchivePdf`, which replaces an earlier one. `tool`, `toolVersion`, `pdfA` (the PDF/A
+ * of it, is deleted with it, and is read and written with the rights the caller has on the mail;
+ * a mail has at most one. `storeArchivePdf` stores it and replaces an earlier one; clerks may
+ * delete it and make one only through `storeArchivePdf`. `tool`, `toolVersion`, `pdfA` (the PDF/A
  * level) and `pages` are what the worker reports. `fromSha256` is the hash of the
  * original it was made from; `warnings` name what could not be shown (for example an inline image
  * that no part holds).
  */
 @ns("mail") @hasContent("application/pdf")
 export class ArchivePdf {
-  @partOf @inheritsRights mail!: Ref<Mail, "archivePdf">;
+  @partOf @inheritsRights mail!: Ref<Mail, "archivePdf", "0..1">;
   tool?: string;
   toolVersion?: string;
   pdfA?: string;

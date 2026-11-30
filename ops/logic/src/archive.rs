@@ -14,6 +14,8 @@ use crate::{ARCHIVE, Host, LINK_ARCHIVE, MAIL, clean, error};
 pub const MAX_TRIES: u64 = 3;
 /// Largest PDF stored, in bytes (what module code may read of an upload).
 pub const MAX_PDF: usize = 16 * 1024 * 1024;
+/// Most pages taken from a report; a larger number is no page count.
+const MAX_PAGES: u64 = 1_000_000;
 
 fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -40,12 +42,33 @@ fn mail(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), String
 
 /// The caller must be allowed to write the mail. The profile `archiver` of the archiving worker
 /// gives that only while the mail waits for its archive (filter `needsArchivePdf`); else
-/// `mail.not_archiver`.
-fn check_archiver(host: &dyn Host, id: &str) -> Result<(), String> {
+/// `mail.not_waiting` when the mail is archived already (a repeated report), `mail.not_archiver`
+/// otherwise.
+fn check_archiver(host: &dyn Host, id: &str, attrs: &Map<String, Value>) -> Result<(), String> {
     if host.may(id, "write@mail:Mail")? {
         Ok(())
+    } else if archived(attrs) {
+        Err(not_waiting(id, attrs))
     } else {
         Err(error("mail.not_archiver", "the mail does not wait for an archive PDF from you", json!({ "id": id, "hint": "report only mails taken from the filter readyToArchive, as the archiving worker" })))
+    }
+}
+
+fn archived(attrs: &Map<String, Value>) -> bool {
+    attrs.get("archivePdfAt").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+}
+
+fn not_waiting(id: &str, attrs: &Map<String, Value>) -> String {
+    error("mail.not_waiting", "the mail does not wait for an archive PDF", json!({ "id": id, "archiveTries": attrs.get("archiveTries").and_then(Value::as_u64).unwrap_or(0), "hint": "nothing to report: it is archived or its tries are over" }))
+}
+
+/// An order as carrier `system` that expects the mail unchanged since it was read: of two workers
+/// holding the same mail (an expired lock) only the first one writes, the second gets
+/// `version.changed`.
+fn order_checked(host: &dyn Host, view: &Value, id: &str, ops: Vec<Value>) -> Result<Value, String> {
+    match view.get("_version").and_then(Value::as_i64) {
+        Some(v) => host.order_as_system(&json!({ "ops": ops, "expectVersions": { id: v } })),
+        None => host.order_as_system(&Value::Array(ops)),
     }
 }
 
@@ -60,9 +83,12 @@ pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     Ok(json!({ "worker": "archive-pdf", "task": {}, "inputs": [ { "name": "eml", "object": id, "sha256": sha } ] }))
 }
 
-/// `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, tool?, toolVersion?, pdfA?,
-/// pages?, warnings?, metrics?}`: stores the PDF as the mail's `mail:ArchivePdf`, replacing an
-/// earlier one, and marks the mail as archived (`archivePdfAt`). The upload is read in the caller's
+/// `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, sha256?, tool?, toolVersion?,
+/// pdfA?, pages?, warnings?, metrics?}`: stores the PDF as the mail's `mail:ArchivePdf`, replacing an
+/// earlier one, and marks the mail as archived (`archivePdfAt`; `archiveTries`, `archiveError` and
+/// `archiveRetryAfter` are cleared). `sha256` is the hash of the original the PDF was made from (as
+/// `archiveJob` gave it); when it is given and the original has changed since, the PDF is refused
+/// (`mail.content_changed`). The upload is read in the caller's
 /// identity and must be a PDF (`mail.not_a_pdf`) of at most `MAX_PDF` bytes (`mail.too_large`);
 /// everything is written as carrier `system`, in one order, after the caller is found to be the
 /// worker. Of `metrics` only `pages` is used, when `pages` is missing. Returns `{mail, archivePdf, replaced}` (`replaced`: the number of
@@ -78,8 +104,14 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     if !media.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/pdf") {
         return Err(bad("mediaType", "the archive must be a PDF", "give application/pdf"));
     }
-    let (view, _) = mail(host, &id)?;
-    check_archiver(host, &id)?;
+    let (view, attrs) = mail(host, &id)?;
+    check_archiver(host, &id, &attrs)?;
+    let current = view.get("content").and_then(|c| c.get("sha256")).and_then(Value::as_str).map(String::from);
+    if let Some(from) = str_param(params, "sha256")
+        && current.as_deref() != Some(from.as_str())
+    {
+        return Err(error("mail.content_changed", "the original changed after the job was handed out", json!({ "id": id, "sha256": from, "current": current, "hint": "take a new job with archiveJob" })));
+    }
     let data = host.upload(&upload).map_err(|e| {
         let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
         if kernel.get("error_id").and_then(Value::as_str) == Some("module.content_too_large") {
@@ -100,8 +132,9 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
             a.insert(key.into(), json!(v));
         }
     }
-    // a worker that reports only its metrics gives the page count there
-    if let Some(p) = params.get("pages").and_then(Value::as_u64).or_else(|| params.get("metrics").and_then(|m| m.get("pages")).and_then(Value::as_u64)) {
+    // a worker that reports only its metrics gives the page count there; 4.0 counts as 4
+    let pages = |v: Option<&Value>| v.and_then(|v| v.as_u64().or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && *f >= 0.0).map(|f| f as u64))).filter(|p| *p <= MAX_PAGES);
+    if let Some(p) = pages(params.get("pages")).or_else(|| pages(params.get("metrics").and_then(|m| m.get("pages")))) {
         a.insert("pages".into(), json!(p));
     }
     let warnings: Vec<String> = params.get("warnings").and_then(Value::as_array).map(|w| w.iter().filter_map(Value::as_str).map(clean::line).filter(|s| !s.is_empty()).map(|s| clean::cut_bytes(&s, 2000).to_string()).take(100).collect()).unwrap_or_default();
@@ -109,7 +142,7 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
         a.insert("warnings".into(), json!(warnings));
     }
     // the original the PDF was made from, to tell a stale archive
-    if let Some(sha) = view.get("content").and_then(|c| c.get("sha256")).and_then(Value::as_str) {
+    if let Some(sha) = &current {
         a.insert("fromSha256".into(), json!(sha));
     }
     let mut ops: Vec<Value> = Vec::new();
@@ -122,8 +155,9 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     let handle = host.put_upload_as_system(&data, "application/pdf", &filename)?;
     ops.push(json!({ "op": "content", "id": "p", "mediaType": "application/pdf", "filename": filename, "upload": handle }));
     let now = host.now();
-    ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "archivePdfAt": stamp(now) } } }));
-    let created = host.order_as_system(&Value::Array(ops))?;
+    // a stored archive ends the tries: archiving the mail again starts with a full budget
+    ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "archivePdfAt": stamp(now), "archiveTries": null, "archiveError": null, "archiveRetryAfter": null } } }));
+    let created = order_checked(host, &view, &id, ops)?;
     let pdf = created.get("p").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the archive PDF", json!({ "hint": "report this to the operator of the instance" })))?;
     Ok(json!({ "mail": id, "archivePdf": pdf, "replaced": earlier.len() }))
 }
@@ -133,6 +167,7 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
 /// given). `failed` ends the tries (it sets them to `MAX_TRIES` at least), `retry` lets the mail
 /// wait (`archiveRetryAfter`, by `retry_wait`: 1 minute after the first try, 5 after the second)
 /// until the next try; with the third try the mail leaves `needsArchivePdf`. `hint` is ignored.
+/// Only reports count: a worker that dies without one leaves the mail waiting as it was.
 /// Written as carrier `system` after the caller is found to be the worker. Returns
 /// `{mail, archiveTries, waiting}`.
 pub fn fail_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -142,13 +177,13 @@ pub fn fail_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String
         Some(s @ ("failed" | "retry")) => s.to_string(),
         _ => return Err(bad("status", "status must be failed or retry", "report failed (giving up) or retry (trying again later)")),
     };
-    let (_, attrs) = mail(host, &id)?;
+    let (view, attrs) = mail(host, &id)?;
     let tries_so_far = attrs.get("archiveTries").and_then(Value::as_u64).unwrap_or(0);
-    if attrs.get("archivePdfAt").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) || tries_so_far >= MAX_TRIES {
-        return Err(error("mail.not_waiting", "the mail does not wait for an archive PDF", json!({ "id": id, "archiveTries": tries_so_far, "hint": "nothing to report: it is archived or its tries are over" })));
+    if archived(&attrs) || tries_so_far >= MAX_TRIES {
+        return Err(not_waiting(&id, &attrs));
     }
-    check_archiver(host, &id)?;
-    let tries = attrs.get("archiveTries").and_then(Value::as_u64).unwrap_or(0) + 1;
+    check_archiver(host, &id, &attrs)?;
+    let tries = tries_so_far + 1;
     let tries = if status == "failed" { tries.max(MAX_TRIES) } else { tries };
     let message = match (short(params, "errorId"), short(params, "description"), short(params, "error")) {
         (Some(i), Some(d), _) => Some(format!("{i}: {d}")),
@@ -161,9 +196,10 @@ pub fn fail_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String
     if let Some(m) = message {
         a.insert("archiveError".into(), json!(clean::cut_bytes(&m, 2000)));
     }
-    if status == "retry" {
+    // after the last try there is nothing to wait for
+    if status == "retry" && tries < MAX_TRIES {
         a.insert("archiveRetryAfter".into(), json!(stamp(host.now() + retry_wait(tries))));
     }
-    host.order_as_system(&json!([{ "op": "update", "id": id, "types": { MAIL: a } }]))?;
+    order_checked(host, &view, &id, vec![json!({ "op": "update", "id": id, "types": { MAIL: a } })])?;
     Ok(json!({ "mail": id, "archiveTries": tries, "waiting": status == "retry" && tries < MAX_TRIES }))
 }
