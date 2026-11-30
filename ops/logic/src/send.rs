@@ -537,12 +537,16 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut a = Map::new();
     a.insert("sendAttempts".into(), json!(attempts));
     match status.as_str() {
+        // a final report ends the wait; an error of an earlier try no longer applies after `sent`
         "sent" => {
             a.insert("sendStatus".into(), json!("sent"));
             a.insert("sentAt".into(), json!(stamp(at)));
+            a.insert("retryAfter".into(), Value::Null);
+            a.insert("sendError".into(), Value::Null);
         }
         "failed" => {
             a.insert("sendStatus".into(), json!("failed"));
+            a.insert("retryAfter".into(), Value::Null);
         }
         // retry: the mail stays queued and leaves `readyToSend` until the wait is over; the wait
         // counts from now, not from `at`, so a wrong clock of the drone cannot park the mail

@@ -99,7 +99,8 @@ back, the module itself never connects to a server.
   with a new `Message-ID` and queues it again), `retry` keeps it queued and sets `retryAfter` (1, 5, 15, then 60 minutes after the report as the
   module receives it, not after `at`, by the number of reports), so it leaves `readyToSend` until then. Every report adds one to
   `sendAttempts` and may set `sendError` and `smtpResponse` (one line, at most 2000 bytes); values
-  of earlier reports stay until a report gives new ones. The report is written by the carrier
+  of earlier reports stay until a report gives new ones, except that `sent` and `failed` clear `retryAfter` and `sent`
+  clears a `sendError` it does not give. The report is written by the carrier
   `system` after checking, in this order, that the mail is readable (else `mail.not_dispatcher`), is a mail, is `queued` (else `mail.not_queued`) and that the caller may write it (else `mail.not_dispatcher`),
   which the profile `dispatcher` gives, and `clerk` as well. The write expects the version of the
   mail that was checked: when two drones report the same mail (for example after a lock expired),

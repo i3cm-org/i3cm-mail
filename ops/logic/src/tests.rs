@@ -1279,6 +1279,16 @@ fn sent_records_the_report_of_the_drone() {
     assert_eq!(m["sentAt"], "2026-11-29T18:05:00Z");
     assert_eq!(m["smtpResponse"], "250 2.0.0 Ok: queued as ABC");
     assert!(h.orders.borrow().is_empty(), "written as the carrier only");
+    // the wait and the error of an earlier try end with the final report
+    assert!(m.as_object().unwrap().contains_key("retryAfter") && m["retryAfter"].is_null());
+    assert!(m.as_object().unwrap().contains_key("sendError") && m["sendError"].is_null());
+    drop(so);
+    let f = queued_host(true);
+    sent(&f, &json!({ "id": "d1", "status": "failed", "error": "550 no such user" })).unwrap();
+    let so = f.system_orders.borrow();
+    let m = &so[0][0]["types"][MAIL];
+    assert!(m.as_object().unwrap().contains_key("retryAfter") && m["retryAfter"].is_null());
+    assert_eq!(m["sendError"], "550 no such user", "a given error is kept");
     drop(so);
     let r = queued_host(true);
     let out = sent(&r, &json!({ "id": "d1", "status": "retry", "error": "421 try later" })).unwrap();
