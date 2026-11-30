@@ -51,16 +51,23 @@ back, the module itself never connects to a server.
   `attachments` folder, attributes). The caller must read the mailbox and needs the rights of
   `importer`.
 - `send` builds the final RFC 822 message from the draft as it is then: `From` (with `sender` as
-  display name when it differs from the address; quoted or as encoded words when needed),
-  `Reply-To` (from `replyTo`), `To`, `Cc`, the
-  subject (encoded words when needed), `Date`, a new `Message-ID` at the sender's domain,
-  `In-Reply-To`, `References`; the `md` text as `text/plain` (7bit, or base64 when it is not ASCII
+  display name unless it is an address; quoted or as encoded words when needed),
+  `Reply-To` (from `replyTo`), `To`, `Cc` (`To: undisclosed-recipients:;` when there are only Bcc
+  recipients), the subject (`title` as the views show it, unless it is "(no subject)"; else
+  `subject`; encoded words when needed), `Date`, a new `Message-ID` at the sender's domain,
+  `In-Reply-To`, `References`; long header lines are folded. The recipients are checked again as
+  `draft` checks them, since they may have been edited (`mail.bad_params` with `params.address`,
+  `mail.no_recipient`, at most 100). Then the `md` text as `text/plain` (7bit, or base64 when it is not ASCII
   or has a line longer than 998 characters; empty when the mail has no `md`, an error when it cannot
   be read); every attachment of the mail (at most 50, else `mail.too_many_parts`) as a part of
-  `multipart/mixed`, base64, with its file name (repeated names get `_2`, `_3`). Bcc never goes into the message; it stays
+  `multipart/mixed`, base64, with its media type (parameters dropped; `application/octet-stream`
+  when it is not a valid type) and file name (repeated names get `_2`, `_3`). Bcc never goes into the message; it stays
   at the mail for the envelope. The message is read like an import and stored as the content with
   its header data, `contentHash`, `txt` and `mdplain`, so a later import of the sent copy into the
-  same mailbox is a duplicate. The mail becomes `queued` with `queuedAt` and folder `Sent`;
+  same mailbox is a duplicate; a `txt` or `mdplain` of an earlier message that the new one has
+  not is ended. The mail becomes `queued` with `queuedAt`, folder `Sent` (it stays there if the
+  sending fails) and `recipients` fixed as the envelope; a new sending starts afresh:
+  `sendAttempts` becomes 0 and `retryAfter`, `sendError` and `smtpResponse` are cleared.
   `sentAt` stays unset until the drone reports the mail as sent. It needs `write` at the mail
   (profile `clerk`). A mail that is neither `draft` nor `failed` gives `mail.not_a_draft`.
 - `compose` builds the same message without a draft and stores nothing, for modules that keep
@@ -76,18 +83,22 @@ back, the module itself never connects to a server.
   it uses `now()`, so it serves no events and is polled), taking them
   by lock (`POST /v1/locks` with the filter), reads each with `sendJob` (or `_content` and the
   attributes directly), sends the message unchanged (envelope from the sender address, recipients
-  from `to`, `cc` and `bcc`) and calls `sent`. `sendJob` gives `rcpt` without repeated addresses
-  and without addresses that do not fit a header; `messageId` is `null` when the mail has none.
+  from `recipients` as `send` fixed them, so later edits of `to`, `cc` and `bcc` do not change
+  who gets the message) and calls `sent`. `sendJob` gives `rcpt` without repeated addresses
+  (from `to`, `cc` and `bcc` for a mail queued without `recipients`); `messageId` is `null` when the mail has none.
 - `sent` takes a mail that is `queued` (else `mail.not_queued`): status `sent` (or `done`) makes it `sent` and
-  sets `sentAt` (`at`, default now), `failed` ends the sending (a new `send` builds a new message
-  with a new `Message-ID` and queues it again), `retry` keeps it queued and sets `retryAfter` (1, 5, 15, then 60 minutes after the report, by the
-  number of reports), so it leaves `readyToSend` until then. Every report adds one to
+  sets `sentAt` (`at`, the time of sending, default now), `failed` ends the sending (a new `send` builds a new message
+  with a new `Message-ID` and queues it again), `retry` keeps it queued and sets `retryAfter` (1, 5, 15, then 60 minutes after the report as the
+  module receives it, not after `at`, by the number of reports), so it leaves `readyToSend` until then. Every report adds one to
   `sendAttempts` and may set `sendError` and `smtpResponse` (one line, at most 2000 bytes); values
   of earlier reports stay until a report gives new ones. The report is written by the carrier
   `system` after checking, in this order, that the mail is readable (else `mail.not_dispatcher`), is a mail, is `queued` (else `mail.not_queued`) and that the caller may write it (else `mail.not_dispatcher`),
-  which the profile `dispatcher` gives, and `clerk` as well.
+  which the profile `dispatcher` gives, and `clerk` as well. The write expects the version of the
+  mail that was checked: when two drones report the same mail (for example after a lock expired),
+  the later report fails with `version.changed` and counts nothing.
 - A module that only sends from a mailbox (for example with `compose`) needs to read it: the
   profile `mailboxUser` gives exactly that.
+- Addresses are ASCII (`name@example.org`); internationalized addresses are not supported yet.
 - Limits: at most 100 addresses in `to`, `cc` and `bcc` together, at most 50 attachments given to
   `draft` or `compose` (`mail.too_many_parts`), and a message of at most 16 MiB
   (`mail.too_large`).
