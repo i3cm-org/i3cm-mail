@@ -89,7 +89,7 @@ export class Mail extends Document {
   sendAttempts?: Int;
   /** The last error the drone reported; it stays until a report names another or the mail is `sent`. */
   sendError?: string;
-  /** The server's answer when it took the mail (for example its queue id). */
+  /** The server's answer when it took the mail (for example its queue id); a `sent` report clears an earlier one it does not replace. */
   smtpResponse?: string;
   @partOf carrier?: Ref<Mail, "embedded">;
 }

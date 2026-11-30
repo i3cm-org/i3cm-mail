@@ -101,7 +101,7 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     let upload = str_param(params, "upload").ok_or_else(|| bad("upload", "upload (the handle of the PDF) is required", "upload the PDF and give its handle"))?;
     // the kernel lets the carrier assign only the handle exactly as it was handed in
     if params.get("upload").and_then(Value::as_str) != Some(upload.as_str()) {
-        return Err(bad("upload", "upload must be the handle exactly as the kernel gave it", "give the handle without spaces or other characters around it"));
+        return Err(bad("upload", "upload must be the handle exactly as the kernel gave it", "give the handle unchanged, without added spaces or other characters"));
     }
     let media = str_param(params, "mediaType").unwrap_or_else(|| "application/pdf".into());
     // compared without parameters, as the kernel stores media types
@@ -121,9 +121,6 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
         let kernel_id = kernel.get("error_id").and_then(Value::as_str);
         if kernel_id == Some("module.content_too_large") {
             error("mail.too_large", "the PDF is larger than module code can read", json!({ "limit": MAX_PDF, "hint": "make a smaller PDF (lower image resolution)" }))
-        } else if kernel_id == Some("upload.consumed") && archived(&attrs) {
-            // a repeated report after a lost answer: the first one stored the PDF and used the upload up
-            not_waiting(&id, &attrs)
         } else {
             e
         }
@@ -167,11 +164,12 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     // a stored archive ends the tries: archiving the mail again starts with a full budget
     ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "archivePdfAt": stamp(now), "archiveTries": null, "archiveError": null, "archiveRetryAfter": null } } }));
     let created = order_checked(host, &view, &id, ops).map_err(|e| {
-        // the upload was read as the caller just before, so a kernel that cannot find it for the
-        // carrier is one that does not let the carrier assign a caller's upload (before 0.11.1)
+        // the only upload in the order is the caller's: when the carrier cannot find it while the
+        // caller still can, the kernel does not let the carrier assign it (kernels before 0.11.1
+        // never do); an upload gone meanwhile keeps the kernel's own error
         let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
-        if kernel.get("error_id").and_then(Value::as_str) == Some("upload.not_found") {
-            error("mail.kernel_too_old", "the kernel does not let the module store the worker's upload", json!({ "needs": "kernel 0.11.1 or later", "hint": "the operator updates the kernel; report a retry, not a failure" }))
+        if kernel.get("error_id").and_then(Value::as_str) == Some("upload.not_found") && host.upload(&upload).is_ok() {
+            error("mail.kernel_too_old", "the kernel refused the worker's upload for the carrier (kernels before 0.11.1 always do)", json!({ "needs": "kernel 0.11.1 or later", "upload": upload, "cause": kernel, "hint": "do not report a try: release the mail; the operator updates the kernel" }))
         } else {
             e
         }

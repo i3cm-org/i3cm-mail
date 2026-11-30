@@ -126,13 +126,15 @@ export const filters: Record<string, FilterDef> = {
  *   pages?, warnings?, metrics?, sha256?}` stores the worker's PDF as the mail's `mail:ArchivePdf` (an earlier
  *   one is replaced) and sets `archivePdfAt`, as carrier `system` after checking that the caller may
  *   write the waiting mail (profile `archiver`; `clerk` may as well); of `metrics` only `pages` is used, when `pages` is missing; `note` is ignored; with `sha256` (from
- *   the job) a PDF of an original that has changed since is refused;
+ *   the job) a PDF of an original that has changed since is refused; the carrier assigns the worker's
+ *   upload itself, which uses it up (the handle must come unchanged; kernel 0.11.1 or later, else
+ *   `mail.kernel_too_old`);
  * - `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
  *   failed try of the worker and keeps its error, as carrier `system` after the same check; `retry`
  *   lets the mail wait 1 minute after the first try and 5 minutes after the second, `failed` and
  *   the third try end the tries; `hint` is ignored.
  *
- * Errors carry an HTTP `status` (400, 404, 409 or 422).
+ * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */
 export const operations: OperationDef[] = [
   { name: "import" },

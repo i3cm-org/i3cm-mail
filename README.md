@@ -177,6 +177,7 @@ hash of its file, and does not count as a duplicate of a mail.
 
 **Upload handles** (kernel world `i3cm:module@0.6.2` or later): the original given as `upload`
 becomes the mail's content as it is; attachments are stored through new handles instead of base64.
+(`storeArchivePdf` needs more: kernel 0.11.1, see below.)
 A mail larger than 16 MiB comes as three uploads: `upload` (the complete original, not read),
 `stripped` (a copy with the bodies of the large parts left empty, which is parsed; at most 16 MiB)
 and `parts` (`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by their MIME
@@ -219,8 +220,10 @@ and stores the result, it renders nothing itself.
   original at that moment. In the result, `archivePdf` is the id of the new object and `replaced`
   the number of archive PDFs deleted. A successful call uses the caller's upload up; when the call
   fails, the upload stays the caller's to use again or to delete. A repeated call after a lost answer
-  gives `mail.not_waiting` (the mail is archived already). On an older kernel the store fails with
-  `mail.kernel_too_old` (501), which is the operator's to fix, not a failed try of the worker.
+  by the worker gives `mail.not_waiting` (the mail is archived already). When the kernel refuses
+  the carrier the worker's upload (every kernel before 0.11.1 does), the store fails with
+  `mail.kernel_too_old`; that is the operator's to fix and no try of the worker: it releases the mail
+  without a report.
 - `failArchivePdf` adds one to `archiveTries` and keeps `archiveError` (`errorId: description`, or
   what is given, at most 2000 bytes). `retry` sets `archiveRetryAfter`, 1 minute ahead after the
   first try and 5 minutes after the second; the third try (without a wait) ends the tries, and so does `failed`,
@@ -239,7 +242,8 @@ and stores the result, it renders nothing itself.
   module refuses (`mail.not_a_pdf`, `mail.too_large`, `mail.content_changed`; for the last one
   `retry`, so that the next job takes the new original), with `failArchivePdf`; a worker that
   stops without a report leaves the mail waiting, so it is taken again. `mail.not_waiting` needs
-  no report (the mail is archived or its tries are over); after `version.changed` the worker
+  no report (the mail is archived or its tries are over), nor does `mail.kernel_too_old` (the worker
+  releases the mail); after `version.changed` the worker
   reports again, and the repeat is checked against the new state: it gives `mail.not_waiting`
   only when the earlier report ended the waiting (a stored PDF, or the last try); after an
   earlier `retry` it is taken and counted as a try of its own.
@@ -266,11 +270,11 @@ the job), `mail.not_a_pdf`, `mail.kernel_too_old` (the kernel cannot do what the
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
 `mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting` and `mail.content_changed`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
 `mail.not_dispatcher`, `mail.not_readable` and `mail.not_archiver`, 422 for `mail.too_large`,
-`mail.too_many_parts`, `mail.no_content` and `mail.not_a_pdf`, 501 for `mail.kernel_too_old`, 400
-otherwise. Errors of the kernel (about rights, upload handles such as `upload.not_found` or
-`upload.consumed`, or `integrity.not_unique`) come back unchanged, except that `storeArchivePdf`
-reports `upload.consumed` at an archived mail as `mail.not_waiting` and `upload.not_found` of its
-carrier order as `mail.kernel_too_old`.
+`mail.too_many_parts`, `mail.no_content` and `mail.not_a_pdf`, 400 otherwise (also for
+`mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
+`upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that
+`storeArchivePdf` reports `upload.not_found` of its carrier order as `mail.kernel_too_old` while the
+caller can still read the upload (the kernel's error is in `params.cause`).
 
 **Warnings** of `import`: `mail.cid_unresolved` (an image names a `cid:` that no part has),
 `mail.html_not_rendered` (the HTML was not converted and there is no plain text),

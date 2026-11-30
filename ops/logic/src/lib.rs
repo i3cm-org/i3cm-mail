@@ -54,9 +54,9 @@ pub const TEXT_HTML: &str = "dms:html";
 pub const TEXT_MD: &str = "dms:md";
 pub const TEXT_MDPLAIN: &str = "dms:mdplain";
 
-/// What the operations need from the kernel. Everything but the `…_as_system` functions acts in the
-/// caller's identity, so the kernel checks every read and write against the caller's rights; those
-/// act as the module's carrier `system`.
+/// What the operations need from the kernel. Everything but `order_as_system` acts in the caller's
+/// identity, so the kernel checks every read and write against the caller's rights;
+/// `order_as_system` acts as the module's carrier `system`.
 pub trait Host {
     /// One object as the kernel's object view (`parts` with attributes per type, `references`).
     fn get(&self, id: &str) -> Result<Value, String>;
@@ -107,14 +107,12 @@ fn no_uploads() -> String {
 }
 
 /// The HTTP status of an error of this module: conflicts 409, missing objects 404, input that is
-/// well-formed but cannot be processed 422, a kernel lacking what the operation needs 501,
-/// everything else 400.
+/// well-formed but cannot be processed 422, everything else 400 (the kernel passes on no other).
 pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" => 409,
         "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" => 404,
         "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" => 422,
-        "mail.kernel_too_old" => 501,
         _ => 400,
     }
 }
