@@ -50,6 +50,7 @@ export class Mailbox {
  */
 @ns("mail") @hasContent("message/rfc822") @uniqueIn("room", "contentHash")
 export class Mail extends Document {
+  /** The subject as in the header. For a draft the views edit `title`, and `send` takes `title`. */
   @indexed subject?: string;
   @indexed from?: string;
   to?: string[];

@@ -35,7 +35,7 @@ write one step as the module's carrier `system`:
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`?, `replyTo`?, `fromName`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus"}` (`sendStatus` is `queued`): the final message stored and queued |
-| `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "copy"?}`: the stored message (base64), the envelope recipients (`to`, `cc`, `bcc`), the mailbox to send from; `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
+| `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "copy"?}`: the stored message (base64), the envelope recipients (`recipients` as `send` fixed them), the mailbox to send from; `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
 
 **Sending:** the module writes and queues mails; a sending drone sends them over SMTP and reports
@@ -53,15 +53,16 @@ back, the module itself never connects to a server.
 - `send` builds the final RFC 822 message from the draft as it is then: `From` (with `sender` as
   display name unless it is an address; quoted or as encoded words when needed),
   `Reply-To` (from `replyTo`), `To`, `Cc` (`To: undisclosed-recipients:;` when there are only Bcc
-  recipients), the subject (`title` as the views show it, unless it is "(no subject)"; else
-  `subject`; encoded words when needed), `Date`, a new `Message-ID` at the sender's domain,
+  recipients), the subject (`title`, which the views show and edit, unless it is "(no subject)";
+  else `subject`; so an API client changes the subject of a draft by writing `title`; encoded
+  words when needed, a word longer than 900 bytes is cut), `Date`, a new `Message-ID` at the sender's domain,
   `In-Reply-To`, `References`; long header lines are folded. The recipients are checked again as
   `draft` checks them, since they may have been edited (`mail.bad_params` with `params.address`,
   `mail.no_recipient`, at most 100). Then the `md` text as `text/plain` (7bit, or base64 when it is not ASCII
   or has a line longer than 998 characters; empty when the mail has no `md`, an error when it cannot
   be read); every attachment of the mail (at most 50, else `mail.too_many_parts`) as a part of
-  `multipart/mixed`, base64, with its media type (parameters dropped; `application/octet-stream`
-  when it is not a valid type) and file name (repeated names get `_2`, `_3`). Bcc never goes into the message; it stays
+  `multipart/mixed`, base64, with its media type (only `charset` kept, for `text/*`; `application/octet-stream` for
+  `message/*`, `multipart/*` and types that are not valid) and file name (repeated names get `_2`, `_3`). Bcc never goes into the message; it stays
   at the mail for the envelope. The message is read like an import and stored as the content with
   its header data, `contentHash`, `txt` and `mdplain`, so a later import of the sent copy into the
   same mailbox is a duplicate; a `txt` or `mdplain` of an earlier message that the new one has
@@ -70,7 +71,8 @@ back, the module itself never connects to a server.
   `sendAttempts` becomes 0 and `retryAfter`, `sendError` and `smtpResponse` are cleared.
   `sentAt` stays unset until the drone reports the mail as sent. It needs `write` at the mail
   (profile `clerk`). A mail that is neither `draft` nor `failed` gives `mail.not_a_draft`.
-- `compose` builds the same message without a draft and stores nothing, for modules that keep
+- `compose` builds the same message without a draft and stores nothing (with a new `Message-ID`
+  each call), for modules that keep
   their own letters and send them through the drone. An attachment given as `document` must be
   an object with content that the caller may read (asked with the caller's rights, not the
   module's; else `mail.not_readable` or `mail.no_content`); `filename` overrides its file name.
@@ -95,7 +97,9 @@ back, the module itself never connects to a server.
   `system` after checking, in this order, that the mail is readable (else `mail.not_dispatcher`), is a mail, is `queued` (else `mail.not_queued`) and that the caller may write it (else `mail.not_dispatcher`),
   which the profile `dispatcher` gives, and `clerk` as well. The write expects the version of the
   mail that was checked: when two drones report the same mail (for example after a lock expired),
-  the later report fails with `version.changed` and counts nothing.
+  the later report fails with `version.changed` and counts nothing. A drone that gets
+  `version.changed` repeats its report: if the mail was reported already, the repeat gives
+  `mail.not_queued`, which means there is nothing left to report.
 - A module that only sends from a mailbox (for example with `compose`) needs to read it: the
   profile `mailboxUser` gives exactly that.
 - Addresses are ASCII (`name@example.org`); internationalized addresses are not supported yet.
