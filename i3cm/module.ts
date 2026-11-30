@@ -110,8 +110,9 @@ export const filters: Record<string, FilterDef> = {
  *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`, and
  *   points the mailbox to that room;
  * - `linkMailboxRoom {id}` points a mailbox created before 0.7 to the room it lies in (as carrier
- *   `system` after checking that the caller may write the mailbox; not for a mailbox in the module
- *   room `mail`); until then its readers read its mails through the mailbox reference;
+ *   `system` after checking that the caller may write the mailbox, ending an earlier link; not for
+ *   a mailbox in the module room `mail` or in a room with another mailbox); until then its readers
+ *   read its mails through the mailbox reference;
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text, warnings); it writes nothing;
  * - `compose {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, inReplyTo?, references?, attachments?}`

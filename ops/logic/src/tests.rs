@@ -841,53 +841,81 @@ fn create_mailbox_defaults_to_the_module_room() {
 
 // ---------------------------------------------------------------- linkMailboxRoom
 
-fn mailbox_view(room: &str, linked: &[&str]) -> Value {
-    json!({ "id": "mb1", "room": room, "parts": [ { "type": MAILBOX, "attributes": { "name": "n", "server": "s", "account": "a" } } ], "references": { "room": linked } })
+fn mailbox_view(room: &str) -> Value {
+    json!({ "id": "mb1", "room": room, "parts": [ { "type": MAILBOX, "attributes": { "name": "n", "server": "s", "account": "a" } } ] })
+}
+
+/// a kernel that names the module rooms, a caller who may write, mailbox `mb1` in room `r1`
+fn admin_host() -> Fake {
+    let mut h = Fake::with_uploads(&[]);
+    h.may = true;
+    h.views.borrow_mut()[0].1 = mailbox_view("r1");
+    h
 }
 
 #[test]
 fn link_mailbox_room_points_the_mailbox_to_its_room() {
-    let mut h = Fake::new();
-    h.may = true;
-    h.views.borrow_mut()[0].1 = mailbox_view("r1", &[]);
+    let mut h = admin_host();
+    // the mailbox itself and mailboxes in other rooms do not count
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" }), json!({ "id": "mb2", "room": "r2" })];
     let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
-    assert_eq!(out, json!({ "mailbox": "mb1", "room": "r1", "linked": true }));
+    assert_eq!(out, json!({ "mailbox": "mb1", "room": "r1" }));
     let so = h.system_orders.borrow();
     assert_eq!(so.len(), 1);
-    assert_eq!(so[0], json!([{ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "mb1", "to": "r1" }]));
+    // an earlier link ends in the same order, also one the caller cannot see
+    assert_eq!(so[0], json!([
+        { "op": "unlink", "id": "mb1", "end": "room" },
+        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "mb1", "to": "r1" },
+    ]));
     assert!(h.orders.borrow().is_empty(), "written as the carrier only");
 }
 
 #[test]
-fn link_mailbox_room_keeps_a_link_and_replaces_one_to_another_room() {
-    let mut h = Fake::new();
-    h.may = true;
-    h.views.borrow_mut()[0].1 = mailbox_view("r1", &["r1"]);
-    assert_eq!(link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap()["linked"], false);
+fn link_mailbox_room_refuses_a_shared_room() {
+    let mut h = admin_host();
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" }), json!({ "id": "mb2", "room": "r1" })];
+    let e: Value = serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.room_shared");
+    assert_eq!(e["params"]["other"], "mb2");
+    assert_eq!(crate::status("mail.room_shared"), 409);
     assert!(h.system_orders.borrow().is_empty());
-    h.views.borrow_mut()[0].1 = mailbox_view("r1", &["r0"]);
-    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
-    let so = h.system_orders.borrow();
-    assert_eq!(so[0][0], json!({ "op": "unlink", "id": "mb1", "end": "room" }));
-    assert_eq!(so[0][1]["to"], "r1");
 }
 
 #[test]
 fn link_mailbox_room_needs_write_and_a_room_of_its_own() {
-    let h = Fake::new();
+    let mut h = admin_host();
+    h.may = false;
     assert_eq!(err_id(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()), "mail.not_mailbox_admin");
-    assert_eq!(err_id(&link_mailbox_room(&h, &json!({ "id": "nope" })).unwrap_err()), "mail.not_mailbox_admin");
-    assert_eq!(err_id(&link_mailbox_room(&h, &json!({})).unwrap_err()), "mail.bad_params");
-    let mut h = Fake::with_uploads(&[]);
+    assert_eq!(crate::status("mail.not_mailbox_admin"), 404);
     h.may = true;
-    h.views.borrow_mut()[0].1 = mailbox_view("room-mail", &[]);
+    assert_eq!(err_id(&link_mailbox_room(&h, &json!({ "id": "nope" })).unwrap_err()), "mail.not_a_mailbox");
+    assert_eq!(err_id(&link_mailbox_room(&h, &json!({})).unwrap_err()), "mail.bad_params");
+    h.views.borrow_mut()[0].1 = mailbox_view("room-mail");
     let e: Value = serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
     assert_eq!(e["error_id"], "mail.no_room_of_its_own");
     assert_eq!(crate::status("mail.no_room_of_its_own"), 422);
-    assert_eq!(crate::status("mail.not_mailbox_admin"), 404);
     h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "parts": [] });
     assert_eq!(err_id(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()), "mail.not_a_mailbox");
     assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn link_mailbox_room_fails_closed_without_the_module_room() {
+    // a kernel that does not name the module rooms: refused, not linked unchecked
+    let mut h = Fake::new();
+    h.may = true;
+    h.views.borrow_mut()[0].1 = mailbox_view("r1");
+    assert!(link_mailbox_room(&h, &json!({ "id": "mb1" })).is_err());
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn create_mailbox_links_the_room_also_below_a_given_parent() {
+    let host = Fake::new();
+    create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" })).unwrap();
+    let sys = host.system_orders.borrow();
+    assert_eq!(sys[0][1]["to"], "p");
+    assert_eq!(sys[0][3], json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "r" }));
 }
 
 #[test]

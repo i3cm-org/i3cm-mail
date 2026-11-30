@@ -8,7 +8,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::import::part;
+use crate::import::{MAX_PAGES, PAGE, items, part};
 use crate::{Host, LINK_MAILBOX_ROOM, LINK_PARENT, LINK_READERS, MAILBOX, ROOM, clean, error};
 
 /// Most readers named when a mailbox is created.
@@ -109,38 +109,53 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
 }
 
 /// `linkMailboxRoom {id}`: points the mailbox to the room it lies in (`room`), as carrier `system`
-/// after checking that the caller may write the mailbox; a link to another room is replaced. The
-/// room must be one of its own: a mailbox in the module room `mail` is refused
-/// (`mail.no_room_of_its_own`), since its readers would read every mail there. Returns
-/// `{mailbox, room, linked}`; `linked` is false when the link was already there.
+/// after checking that the caller may write the mailbox; any earlier link is ended in the same
+/// order (also one the caller cannot see). The room must be one of its own: a mailbox in the
+/// module room `mail` is refused (`mail.no_room_of_its_own`), and so is a room where another
+/// mailbox the caller can read lies (`mail.room_shared`), since the readers of one would read the
+/// other's mails. Returns `{mailbox, room}`.
 pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "give the id of the mailbox" })))?;
-    let not_admin = || error("mail.not_mailbox_admin", "you may not change this mailbox", json!({ "id": id, "hint": "give the id of a mailbox you administer (profile mailboxAdmin)" }));
-    let view = host.get(&id).map_err(|_| not_admin())?;
+    let view = host.get(&id).map_err(|_| error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "id": id, "hint": "give the id of a mailbox you can read" })))?;
     if part(&view, MAILBOX).is_none() {
         return Err(error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "id": id, "hint": "give the id of a mail:Mailbox" })));
     }
     if !host.may(&id, "write@mail:Mailbox")? {
-        return Err(not_admin());
+        return Err(error("mail.not_mailbox_admin", "you may not change this mailbox", json!({ "id": id, "hint": "give the id of a mailbox you administer (profile mailboxAdmin)" })));
     }
-    let room = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.not_a_mailbox", "the mailbox has no room", json!({ "id": id, "hint": "give the id of a mailbox whose room you can read" })))?;
-    let module_room = host.rooms().ok().and_then(|r| r.get("mail").and_then(Value::as_str).map(String::from));
-    if module_room.as_deref() == Some(room.as_str()) {
+    let room = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room of the mailbox", json!({ "id": id, "hint": "report this to the operator of the instance" })))?;
+    // fail closed: without the module room the check below could not hold
+    let module_room = host.rooms()?.get("mail").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "hint": "run the operation in a kernel that names the module rooms" })))?;
+    if module_room == room {
         return Err(error(
             "mail.no_room_of_its_own",
             "the mailbox lies in the module room",
             json!({ "id": id, "room": room, "hint": "create a new mailbox with createMailbox and move its mails there" }),
         ));
     }
-    let linked: Vec<String> = view.get("references").and_then(|r| r.get("room")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-    if linked == [room.clone()] {
-        return Ok(json!({ "mailbox": id, "room": room, "linked": false }));
+    let mut after: Option<String> = None;
+    for _ in 0..MAX_PAGES {
+        let mut filter = json!({ "where": "server.exists()", "limit": PAGE });
+        if let Some(a) = &after {
+            filter["after"] = json!(a);
+        }
+        let (page, next) = items(&host.query(MAILBOX, &filter)?);
+        if let Some(other) = page.iter().find(|m| m.get("room").and_then(Value::as_str) == Some(room.as_str()) && m.get("id").and_then(Value::as_str) != Some(id.as_str())) {
+            return Err(error(
+                "mail.room_shared",
+                "another mailbox lies in the same room",
+                json!({ "id": id, "room": room, "other": other.get("id"), "hint": "give each mailbox a room of its own: create a new mailbox with createMailbox and move the mails there" }),
+            ));
+        }
+        match next {
+            Some(n) => after = Some(n),
+            None => break,
+        }
     }
-    let mut ops = Vec::new();
-    if !linked.is_empty() {
-        ops.push(json!({ "op": "unlink", "id": id, "end": "room" }));
-    }
-    ops.push(json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": id, "to": room }));
-    host.order_as_system(&Value::Array(ops))?;
-    Ok(json!({ "mailbox": id, "room": room, "linked": true }))
+    let ops = json!([
+        { "op": "unlink", "id": id, "end": "room" },
+        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": id, "to": room },
+    ]);
+    host.order_as_system(&ops)?;
+    Ok(json!({ "mailbox": id, "room": room }))
 }

@@ -15,7 +15,10 @@ separate program that holds the SMTP credentials and talks to the mail server) t
 queue and reports back. An archiving worker (also a separate program) makes a PDF/A copy of each
 mail, which the module stores with the mail. The module does not fetch, send or render mail itself.
 
-From 0.7 it needs a kernel whose rights paths know the step `_room` (0.11.1 or later).
+From 0.7 it needs kernel 0.11.1 or later: its rights paths know the step `_room`, and linking a
+reference that a rights path runs over with a room needs write at both ends. Earlier builds of
+0.11.1 that lack the second rule let anyone who may write a mailbox and read some room open that
+room to the mailbox's readers; do not run 0.7 on them.
 
 ## Types
 
@@ -35,7 +38,7 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMail
 |---|---|---|
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle) or `base64` (at most 16 MiB read); for larger mails `stripped` and `parts` (below); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, default the module room `mail`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `appendSent`? (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it, pointing to it |
-| `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room", "linked"}`: the mailbox points to the room it lies in; `linked` is false when it already did |
+| `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`?, `replyTo`?, `fromName`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
@@ -137,7 +140,13 @@ names it). `readers` are ids of accounts or groups; an id named twice counts onc
 A mailbox created before 0.7 does not point to its room yet; until `linkMailboxRoom` (caller with
 write on the mailbox, profile `mailboxAdmin`) its readers read its mails through the mail's
 `mailbox` reference, as before. `linkMailboxRoom` refuses a mailbox that lies in the module room
-`mail` (`mail.no_room_of_its_own`): its readers would read every mail there.
+`mail` (`mail.no_room_of_its_own`) or in a room with another mailbox the caller can read
+(`mail.room_shared`): its readers would read the other mails there. Once linked, the readers read
+what lies in the room and nothing else: mails of the mailbox kept in other rooms (imported with
+`room`, or moved) are no longer read through the mailbox, and a mailbox moved out of its room
+loses its readers until it is linked again. A link to a room outside the module room `mail` can
+only be ended by someone who may write that room (the tenant administrator), not by
+`linkMailboxRoom`.
 
 **Reply:** `to` is `replyTo` of the mail, else `from`; addresses that do not fit a header line are
 left out and reported in `warnings` as `{"error_id": "mail.address_dropped", "params":
@@ -256,7 +265,7 @@ and stores the result, it renders nothing itself.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.no_room_of_its_own`,
+`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.no_room_of_its_own`, `mail.room_shared`,
 `mail.not_a_mail`, `mail.no_recipient` (no usable address in `to`, `cc` and `bcc`),
 `mail.no_sender` (the mail has no mailbox, or the mailbox has no address in `smtpAccount` or
 `account`), `mail.not_a_draft`, `mail.not_queued`, `mail.not_dispatcher` (the caller of `sent`
@@ -268,7 +277,7 @@ the job), `mail.not_a_pdf`,
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
-`mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting` and `mail.content_changed`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
+`mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed` and `mail.room_shared`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
 `mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver` and `mail.not_mailbox_admin`, 422 for `mail.too_large`,
 `mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf` and `mail.no_room_of_its_own`, 400 otherwise. Errors of the kernel
 (about rights, upload handles such as `upload.not_found` or `upload.consumed`, or

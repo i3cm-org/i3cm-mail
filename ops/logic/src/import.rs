@@ -16,9 +16,9 @@ use crate::{ATTACHMENT, Host, LINK_ATTACHMENT, LINK_CARRIER, LINK_DUPLICATE, LIN
 /// build.
 pub const MAX_ORIGINAL: usize = 16 * 1024 * 1024;
 /// Page size of the duplicate search.
-const PAGE: usize = 100;
+pub(crate) const PAGE: usize = 100;
 /// Most pages of the duplicate search (hits beyond `PAGE` × `MAX_PAGES` are not looked at).
-const MAX_PAGES: usize = 50;
+pub(crate) const MAX_PAGES: usize = 50;
 
 fn str_param<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
     params.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
@@ -37,7 +37,7 @@ pub fn part<'a>(view: &'a Value, t: &str) -> Option<&'a Map<String, Value>> {
     view.get("parts")?.as_array()?.iter().find(|p| p.get("type").and_then(Value::as_str) == Some(t))?.get("attributes")?.as_object()
 }
 
-fn items(found: &Value) -> (Vec<Value>, Option<String>) {
+pub(crate) fn items(found: &Value) -> (Vec<Value>, Option<String>) {
     match found {
         Value::Array(a) => (a.clone(), None),
         Value::Object(o) => (

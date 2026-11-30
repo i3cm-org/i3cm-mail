@@ -25,7 +25,7 @@ export class Mailbox {
   smtpCredentialRef?: string;
   appendSent?: boolean;
   readers!: Ref<Carrier, "readableMailboxes">[];
-  /** The room of the mailbox; one room belongs to at most one mailbox. Set by the module. */
+  /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;
 }
 
