@@ -223,7 +223,7 @@ and stores the result, it renders nothing itself.
   another try. A mail that has `archivePdfAt` or three tries already gives `mail.not_waiting`.
 - Both reports check, after their parameters and that the mail is readable and a mail, that the
   caller may write the mail (else `mail.not_archiver`, or `mail.not_waiting` when the mail is
-  archived already, as for a repeated report); `failArchivePdf` first checks that the mail still
+  archived already, as for a repeated report, or its tries are over); `failArchivePdf` first checks that the mail still
   waits (else `mail.not_waiting`), `storeArchivePdf` does not. The profile `archiver` gives the
   write right only while the mail is in `needsArchivePdf`; `clerk` may write every mail. The write
   right of `archiver` is a plain one: the worker could also change a waiting mail directly, so
@@ -235,7 +235,9 @@ and stores the result, it renders nothing itself.
   `retry`, so that the next job takes the new original), with `failArchivePdf`; a worker that
   stops without a report leaves the mail waiting, so it is taken again. `mail.not_waiting` needs
   no report (the mail is archived or its tries are over); after `version.changed` the worker
-  reports again, and a mail reported meanwhile then gives `mail.not_waiting`.
+  reports again, and the repeat is checked against the new state: it gives `mail.not_waiting`
+  only when the earlier report ended the waiting (a stored PDF, or the last try); after an
+  earlier `retry` it is taken and counted as a try of its own.
 - A mail is archived again when it comes back into `needsArchivePdf`, that is when `archivePdfAt`
   is removed (and, after failed tries, `archiveTries` is below three); the new PDF then replaces
   the old one. Clerks have no right of their own to create or write an archive PDF: they
