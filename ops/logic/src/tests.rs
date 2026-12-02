@@ -2186,3 +2186,119 @@ fn store_after_the_last_try_says_not_waiting_and_sha_ignores_case() {
     let g = archive_host(true);
     assert!(store_archive_pdf(&g, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "sha256": "AB".repeat(32) })).is_ok());
 }
+
+// ---------------------------------------------------------------- TNEF
+
+fn tnef_host(may: bool) -> Fake {
+    let mut h = Fake::with_uploads(&[("u1", b"PDF bytes"), ("u2", b"XLSX bytes")]);
+    h.may = may;
+    add_view(&h, "t1", json!({ "id": "t1", "room": "r1", "_version": 4,
+        "parts": [ { "type": ATTACHMENT, "attributes": { "title": "winmail.dat", "inline": false, "documentDate": "2026-12-01", "tnefTries": 1 } } ],
+        "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef", "filename": "winmail.dat" },
+        "references": { "mail": ["m1"], "tnefParts": ["p0"] } }));
+    add_view(&h, "p0", json!({ "id": "p0", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "a.pdf", "inline": false, "tnefDepth": 1 } } ],
+        "content": { "sha256": "11".repeat(32), "mediaType": "application/pdf", "filename": "a.pdf" } }));
+    add_view(&h, "m1", json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Hi" } } ] }));
+    h
+}
+
+fn tnef_part(upload: &str, name: &str, sha: &str) -> Value {
+    json!({ "upload": upload, "filename": name, "mediaType": "application/pdf", "size": 9, "sha256": sha })
+}
+
+#[test]
+fn tnef_job_names_the_tnef() {
+    let h = tnef_host(false);
+    let job = tnef_job(&h, &json!({ "id": "t1" })).unwrap();
+    assert_eq!(job, json!({ "worker": "tnef", "task": {}, "inputs": [ { "name": "tnef", "object": "t1", "sha256": "cd".repeat(32) } ] }));
+    assert_eq!(err_id(&tnef_job(&h, &json!({ "id": "p0" })).unwrap_err()), "mail.not_tnef");
+}
+
+#[test]
+fn add_tnef_parts_stores_new_parts_once() {
+    let h = tnef_host(true);
+    let params = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "ok",
+        "parts": [ tnef_part("u1", "a.pdf", &"11".repeat(32)), tnef_part("u2", "b.xlsx", &"22".repeat(32)), tnef_part("u2", "b.xlsx", &"22".repeat(32)) ] });
+    let out = add_tnef_parts(&h, &params).unwrap();
+    assert_eq!(out["skipped"], 2, "the part there already and the repeated one");
+    assert_eq!(out["parts"], json!(["id-t2"]));
+    assert!(h.orders.borrow().is_empty(), "written as the carrier only");
+    let so = h.system_orders.borrow();
+    let ops = so[0]["ops"].as_array().unwrap();
+    assert_eq!(so[0]["expectVersions"]["t1"], 4);
+    let a = &create(ops, "t2")["types"][ATTACHMENT];
+    assert_eq!(a["title"], "b.xlsx");
+    assert_eq!(a["tnefDepth"], 1);
+    assert_eq!(a["inline"], false);
+    assert_eq!(a["documentDate"], "2026-12-01");
+    assert_eq!(create(ops, "t2")["room"], "r1");
+    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_ATTACHMENT && o["from"] == "t2" && o["to"] == "m1"));
+    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_FROM_TNEF && o["from"] == "t2" && o["to"] == "t1"));
+    assert!(ops.iter().any(|o| o["op"] == "content" && o["id"] == "t2" && o["upload"] == "u2" && o["filename"] == "b.xlsx"));
+    let u = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][ATTACHMENT];
+    assert_eq!(u["tnefStatus"], "ok");
+    assert_eq!(u["tnefTries"], Value::Null);
+    assert_eq!(u["tnefFromSha256"], "cd".repeat(32));
+}
+
+#[test]
+fn add_tnef_parts_puts_the_body_on_a_mail_without_one() {
+    let h = tnef_host(true);
+    let params = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "note": "one part unreadable", "parts": [], "body": { "md": "# Hello\n\nThe **body**." } });
+    let out = add_tnef_parts(&h, &params).unwrap();
+    assert_eq!(out["bodyToMail"], true);
+    let so = h.system_orders.borrow();
+    let ops = so[0]["ops"].as_array().unwrap();
+    assert!(ops.iter().any(|o| o["op"] == "text" && o["id"] == "t1" && o["textType"] == TEXT_MD));
+    assert!(ops.iter().any(|o| o["op"] == "text" && o["id"] == "m1" && o["textType"] == TEXT_MDPLAIN));
+    let u = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][ATTACHMENT];
+    assert_eq!(u["tnefStatus"], "partial");
+    assert_eq!(u["tnefNote"], "one part unreadable");
+    drop(so);
+    // a mail with a body of its own keeps it
+    let mut g = tnef_host(true);
+    g.texts.push(("m1".into(), TEXT_TXT.into(), "plain body".into()));
+    let out = add_tnef_parts(&g, &params).unwrap();
+    assert_eq!(out["bodyToMail"], false);
+    let so = g.system_orders.borrow();
+    assert!(!so[0]["ops"].as_array().unwrap().iter().any(|o| o["op"] == "text" && o["id"] == "m1"));
+}
+
+#[test]
+fn add_tnef_parts_checks_caller_content_and_params() {
+    let ok = |extra: Value| { let mut p = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "ok", "parts": [] }); for (k, v) in extra.as_object().unwrap() { p[k] = v.clone(); } p };
+    assert_eq!(err_id(&add_tnef_parts(&tnef_host(false), &ok(json!({}))).unwrap_err()), "mail.not_tnef_worker");
+    let h = tnef_host(true);
+    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "sha256": "ef".repeat(32) }))).unwrap_err()), "mail.content_changed");
+    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "outcome": "done" }))).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "status": "failed" }))).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "parts": [ { "upload": "u1", "filename": "x" } ] }))).unwrap_err()), "mail.bad_params");
+    let many: Vec<Value> = (0..101).map(|i| tnef_part("u1", &format!("f{i}"), &"11".repeat(32))).collect();
+    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "parts": many }))).unwrap_err()), "mail.too_many_parts");
+    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "p0" }))).unwrap_err()), "mail.not_tnef");
+    assert!(h.system_orders.borrow().is_empty());
+    // done or too deep: not waiting
+    add_view(&h, "t2", json!({ "id": "t2", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.tnef", "tnefStatus": "ok" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/vnd.ms-tnef" } }));
+    add_view(&h, "t3", json!({ "id": "t3", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.tnef", "tnefDepth": 2 } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/vnd.ms-tnef" } }));
+    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "t2" }))).unwrap_err()), "mail.not_waiting");
+    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "t3" }))).unwrap_err()), "mail.not_waiting");
+    // winmail.dat sent as octet-stream counts as TNEF
+    add_view(&h, "t4", json!({ "id": "t4", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "winmail.dat" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/octet-stream" }, "references": { "mail": ["m1"] } }));
+    add_tnef_parts(&h, &ok(json!({ "id": "t4", "outcome": "skipped", "note": "tnef.invalid" }))).unwrap();
+}
+
+#[test]
+fn fail_tnef_counts_and_waits() {
+    let h = tnef_host(true);
+    let out = fail_tnef(&h, &json!({ "id": "t1", "status": "retry", "errorId": "tnef.io", "description": "read failed" })).unwrap();
+    assert_eq!(out, json!({ "id": "t1", "tnefTries": 2, "waiting": true }));
+    let so = h.system_orders.borrow();
+    let u = &so[0]["ops"][0]["types"][ATTACHMENT];
+    assert_eq!(u["tnefError"], "tnef.io: read failed");
+    assert!(u["tnefRetryAfter"].is_string());
+    drop(so);
+    let g = tnef_host(true);
+    assert_eq!(fail_tnef(&g, &json!({ "id": "t1", "status": "failed" })).unwrap()["tnefTries"], 3);
+    assert_eq!(err_id(&fail_tnef(&tnef_host(false), &json!({ "id": "t1", "status": "retry" })).unwrap_err()), "mail.not_tnef_worker");
+    assert_eq!(err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "done" })).unwrap_err()), "mail.bad_params");
+}

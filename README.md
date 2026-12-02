@@ -25,13 +25,13 @@ link of a mailbox to a room (see Mailbox).
 |---|---|
 | `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (default `account` and `credentialRef`; `smtpAccount`, else `account`, is the sender address and must be an address), `appendSent`? (the drone also stores sent mails in the IMAP sent folder), `room`? (its room, set by the module). It lives in a room of its own, together with its mails. |
 | `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. For the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter`. |
-| `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
+| `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`; for TNEF (`winmail.dat`) `fromTnef`? (the TNEF attachment a part was unpacked from, other end: `tnefParts`), `tnefDepth`?, and at the TNEF attachment `tnefStatus`?, `tnefAt`?, `tnefTries`?, `tnefError`?, `tnefRetryAfter`?, `tnefFromSha256`?, `tnefNote`?. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
 | `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `mail` (other end: `archivePdf`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Not a `dms:Document`, so document renderers leave it alone. It lives in the room of its mail, is part of it, is deleted with it, and is read and written with the rights on the mail; a mail has at most one (`storeArchivePdf` replaces it). |
 
 ## Operations
 
 All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMailbox`, `linkMailboxRoom`, `sent`,
-`storeArchivePdf` and `failArchivePdf` write one step as the module's carrier `system`:
+`storeArchivePdf`, `failArchivePdf`, `addTnefParts` and `failTnef` write one step as the module's carrier `system`:
 
 | Operation | Parameters | Result |
 |---|---|---|
@@ -48,6 +48,9 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMail
 | `archiveJob` | `id` (a mail) | `{"worker": "archive-pdf", "task": {}, "inputs": [{"name": "eml", "object", "sha256"}]}`: the job of the archiving worker; reads only |
 | `storeArchivePdf` | `id`, `status` (`done`), `upload` (handle of the PDF, at most 16 MiB), `mediaType`? (`application/pdf`, parameters ignored), `filename`? (default `archive.pdf`), `sha256`? (of the original, as `archiveJob` gave it), `tool`?, `toolVersion`?, `pdfA`?, `pages`? (number), `warnings`? (list of strings), `metrics`? (only `metrics.pages` is used, when `pages` is missing), `note`? (ignored) | `{"mail", "archivePdf", "replaced"}`: the PDF stored as the mail's archive PDF |
 | `failArchivePdf` | `id`, `status` (`failed` or `retry`), `errorId`?, `description`?, `error`?, `hint`? (ignored) | `{"mail", "archiveTries", "waiting"}`: a failed try of the worker recorded |
+| `tnefJob` | `id` (a TNEF attachment) | `{"worker": "tnef", "task": {}, "inputs": [{"name": "tnef", "object", "sha256"}]}`: the job of the TNEF worker; reads only |
+| `addTnefParts` | `id`, `status` (`done`), `sha256` (of the TNEF), `outcome` (`ok`, `partial` or `skipped`), `parts` (at most 100 of `{upload, filename, mediaType?, size?, sha256}`), `body`? (`{md}`, the RTF body), `note`?, `toolVersion`? (ignored) | `{"id", "mail", "parts" (ids of the new attachments), "skipped", "outcome", "bodyToMail"}` |
+| `failTnef` | `id`, `status` (`failed` or `retry`), `errorId`?, `description`?, `error`?, `hint`? (ignored) | `{"id", "tnefTries", "waiting"}` |
 
 **Sending:** the module writes and queues mails; a sending drone sends them over SMTP and reports
 back, the module itself never connects to a server.
@@ -305,6 +308,37 @@ and stores the result, it renders nothing itself.
   archive PDF, as for every part.
 - In the views the archive PDF is a sub node `archive` of the mail with its file.
 
+**TNEF:** Outlook may pack attachments and an RTF body into one attachment (`winmail.dat`). A
+separate TNEF worker unpacks it; the module hands out the job and stores the files as attachments
+of the same mail, it parses no TNEF itself.
+
+- The worker takes TNEF attachments by lock from `readyForTnef`; `needsTnef` (which serves events)
+  holds attachments of media type `application/ms-tnef` or `application/vnd.ms-tnef`, or
+  `application/octet-stream` titled `winmail.dat` (the media type stays as the sender gave it),
+  whose `tnefStatus` is empty or `partial`, with fewer than three failed tries and `tnefDepth`
+  below 2. `readyForTnef` leaves out those still waiting after a `retry`.
+- `tnefJob` names the TNEF attachment and the SHA-256 of its content; it reads only.
+- `addTnefParts` checks that the attachment is TNEF (else `mail.not_tnef`), still waits (else
+  `mail.not_waiting`) and that the caller may write it (else `mail.not_tnef_worker`; the profile
+  `tnefReader` gives that only while it is in `needsTnef`), and that `sha256` is still its
+  content (else `mail.content_changed`). Each part needs its upload handle, unchanged, and the
+  SHA-256 of the file; the file name is cleaned as on import, the media type defaults to
+  `application/octet-stream`; more than 100 parts in one call give `mail.too_many_parts`. As
+  carrier `system`, in one order expecting the version of the
+  TNEF attachment it checked, it creates each part as a `mail:MailAttachment` of the TNEF
+  attachment's mail, in the mail's room, with `inline` false, `fromTnef` and `tnefDepth` (one
+  more than the TNEF attachment's), assigning the caller's upload (which uses it up). A part with
+  the same file name and SHA-256 as one the TNEF attachment has already (or one earlier in the
+  call) is skipped, so a repeated or continued call stores nothing twice. `body.md` becomes the
+  texts `md` and `mdplain` of the TNEF attachment, and of the mail too when the mail has none of
+  `txt`, `html` and `md`. `outcome` goes to `tnefStatus`; `partial` keeps the attachment in
+  `needsTnef` for a further call, `ok` and `skipped` end the waiting. `note` (at most 2000 bytes)
+  goes to `tnefNote`; `tnefTries`, `tnefError` and `tnefRetryAfter` are cleared.
+- A TNEF stream nested in a TNEF attachment is stored as a part like any other; with its TNEF
+  media type it is unpacked in turn, its parts going to the same mail with `tnefDepth` 2, which is
+  not unpacked further.
+- `failTnef` counts tries like `failArchivePdf`, at the TNEF attachment.
+
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
 `mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.no_room_of_its_own`, `mail.room_shared`, `mail.too_many_mailboxes` (more than 5000 mailboxes: the room checks cannot finish), `mail.no_attach` (`mail:Mailbox` attached to an existing object),
@@ -315,13 +349,14 @@ cannot read or may not write the queued mail), `mail.not_readable` and `mail.no_
 attachment of `compose`, or a mail without original for `archiveJob`), `mail.not_archiver` (the
 caller of `storeArchivePdf` or `failArchivePdf` may not write the mail), `mail.not_waiting`
 (a report at a mail that no longer waits), `mail.content_changed` (the original changed after
-the job), `mail.not_a_pdf`, `mail.kernel_too_old` (the kernel cannot do what the operation needs),
+the job), `mail.not_a_pdf`, `mail.not_tnef` (not a TNEF attachment of a mail), `mail.not_tnef_worker` (the
+caller of `addTnefParts` or `failTnef` may not write the TNEF attachment), `mail.kernel_too_old` (the kernel cannot do what the operation needs),
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
 `mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed` and `mail.room_shared`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
-`mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver` and `mail.not_mailbox_admin`, 422 for `mail.too_large`,
-`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes` and `mail.no_attach`, 400 otherwise (also for
+`mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin` and `mail.not_tnef_worker`, 422 for `mail.too_large`,
+`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach` and `mail.not_tnef`, 400 otherwise (also for
 `mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
 `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that
 `storeArchivePdf` reports `upload.not_found` of its carrier order as `mail.kernel_too_old` while the
@@ -341,8 +376,10 @@ their room yet, the mails through their `mailbox` reference, attachments with th
 `needsSend`);
 `archiver` (for the archiving worker: reads mailboxes, mails, attachments and archive PDFs, writes
 only mails in `needsArchivePdf`);
-the carrier `system` (profile `keeper`) creates mailbox rooms and points mailboxes to them, records the drone's reports and
-stores archive PDFs. The rights on mails and mailboxes,
+`tnefReader` (for the TNEF worker: reads mailboxes, mails and attachments, writes only attachments
+in `needsTnef`);
+the carrier `system` (profile `keeper`) creates mailbox rooms and points mailboxes to them, records the drone's reports,
+stores archive PDFs and the parts of TNEF attachments. The rights on mails and mailboxes,
 except those of `mailboxReader`, are given for the module room `mail`: create mailbox rooms below it.
 
 ## Views
