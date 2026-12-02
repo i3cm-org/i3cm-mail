@@ -19,7 +19,8 @@ pub const MAX_RECIPIENTS: usize = 100;
 /// Most attachments given to `draft` or `compose` in one call.
 pub const MAX_ATTACHMENTS: usize = 50;
 
-/// Waits before the next try after a `retry` report: by the number of reports so far.
+/// Waits before the next try after a `retry` report: by the number of reports so far (1, 5, 15,
+/// then 60 minutes). Also used for the tries of the archiving worker.
 pub fn retry_wait(attempts: u64) -> chrono::Duration {
     match attempts {
         0 | 1 => chrono::Duration::minutes(1),
@@ -507,7 +508,8 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// `sent {id, status, error?, smtpResponse?, at?}`: what the sending drone reports. `sent` and
 /// `failed` end the sending, `retry` keeps the mail queued. Written as carrier `system` after the
 /// caller is found to have `write` at the queued mail (profile `dispatcher`). `at` is the time of
-/// sending for `sent` (default now). Every report adds one to `sendAttempts`. Returns
+/// sending for `sent` (default now). Every report adds one to `sendAttempts`. `sent` and `failed`
+/// clear `retryAfter`; `sent` also clears `sendError` and `smtpResponse` it does not give. Returns
 /// `{mail, sendStatus, sendAttempts}`.
 pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of the queued mail")?;
@@ -536,12 +538,17 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut a = Map::new();
     a.insert("sendAttempts".into(), json!(attempts));
     match status.as_str() {
+        // a final report ends the wait; error and answer of an earlier try no longer apply after `sent`
         "sent" => {
             a.insert("sendStatus".into(), json!("sent"));
             a.insert("sentAt".into(), json!(stamp(at)));
+            a.insert("retryAfter".into(), Value::Null);
+            a.insert("sendError".into(), Value::Null);
+            a.insert("smtpResponse".into(), Value::Null);
         }
         "failed" => {
             a.insert("sendStatus".into(), json!("failed"));
+            a.insert("retryAfter".into(), Value::Null);
         }
         // retry: the mail stays queued and leaves `readyToSend` until the wait is over; the wait
         // counts from now, not from `at`, so a wrong clock of the drone cannot park the mail

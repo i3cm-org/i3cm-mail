@@ -6,6 +6,8 @@ mail-MailAttachment-name = { $title }
 mail-MailAttachment-description = Mail-Anhang
 mail-Mailbox-name = { $name }
 mail-Mailbox-description = Postfach { $account } auf { $server }
+mail-ArchivePdf-name = Archiv-PDF
+mail-ArchivePdf-description = Archivfassung einer Mail
 mail-Mail-sendStatus-draft = Entwurf
 mail-Mail-sendStatus-queued = In der Warteschlange
 mail-Mail-sendStatus-sent = Gesendet
@@ -30,6 +32,11 @@ mail-mailbox--label-title = Titel
 mail-mailbox--label-added = Hinzugefügt
 mail-mailbox--label-concerns = Betrifft
 mail-mailbox--label-mails = Mails
+mail-mailbox--label-archive = Archiv-PDF
+mail-mailbox--label-tool = Erzeugt mit
+mail-mailbox--label-toolVersion = Version
+mail-mailbox--label-pages = Seiten
+mail-mailbox--label-pdfA = PDF/A-Stufe
 
 ## Sicht recipients
 mail-recipients--label-_name = Mails nach Empfänger
@@ -49,6 +56,11 @@ mail-recipients--label-title = Titel
 mail-recipients--label-added = Hinzugefügt
 mail-recipients--label-concerns = Betrifft
 mail-recipients--label-mails = Mails
+mail-recipients--label-archive = Archiv-PDF
+mail-recipients--label-tool = Erzeugt mit
+mail-recipients--label-toolVersion = Version
+mail-recipients--label-pages = Seiten
+mail-recipients--label-pdfA = PDF/A-Stufe
 
 ## Sicht withAttachments
 mail-withAttachments--label-_name = Mails mit Anhängen
@@ -67,6 +79,11 @@ mail-withAttachments--label-title = Titel
 mail-withAttachments--label-added = Hinzugefügt
 mail-withAttachments--label-concerns = Betrifft
 mail-withAttachments--label-mails = Mails
+mail-withAttachments--label-archive = Archiv-PDF
+mail-withAttachments--label-tool = Erzeugt mit
+mail-withAttachments--label-toolVersion = Version
+mail-withAttachments--label-pages = Seiten
+mail-withAttachments--label-pdfA = PDF/A-Stufe
 
 ## Sicht folders
 mail-folders--label-_name = Mails nach Ordner
@@ -86,3 +103,8 @@ mail-folders--label-title = Titel
 mail-folders--label-added = Hinzugefügt
 mail-folders--label-concerns = Betrifft
 mail-folders--label-mails = Mails
+mail-folders--label-archive = Archiv-PDF
+mail-folders--label-tool = Erzeugt mit
+mail-folders--label-toolVersion = Version
+mail-folders--label-pages = Seiten
+mail-folders--label-pdfA = PDF/A-Stufe

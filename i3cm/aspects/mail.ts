@@ -10,20 +10,28 @@ const attachmentNode = {
 /**
  * A mail with its files, attachments and nested mails, the same in every view. `mail.md` links images
  * to `attachments/<file>/<file>`, so the attachments are a folder of sub nodes next to it. The tab
- * `attachments` lists them with file name and date added.
+ * `attachments` lists them with file name and date added. The archive PDF, once stored, is the
+ * direct sub node `archive`.
  */
 const mailNode = {
   attributes: { sender: "sender", from: "from", subject: "title", received: "receivedAt", folder: "folder", attachmentCount: "attachments.count()" },
   subNodes: {
     attachments: { path: "attachments", folder: true, dropType: "mail:MailAttachment" }, // files copied in become attachments
     embedded: { path: "embedded", folder: true },
+    archive: { path: "archivePdf" }, // the archive PDF, once the archiving worker made it
   },
   // mail.md shows md, else the plain text; writing it always writes md, never the plain text
   files: { "mail.eml": "_content", "mail.md": ["_texts.md", "_texts.txt"], "body.html": "_texts.html", "body.txt": "_texts.txt" },
   tabs: { attachments: { path: "attachments", columns: { file: "_content.filename", added: "_createdAt" } } },
 };
 
-const nodes = { "mail:Mail": mailNode, "mail:MailAttachment": attachmentNode };
+/** The archive PDF of a mail: the file under its own name, and what made it (tool, its version, pages, PDF/A level). */
+const archiveNode = {
+  attributes: { tool: "tool", toolVersion: "toolVersion", pages: "pages", pdfA: "pdfA" },
+  files: { "{_content.filename}": "_content" },
+};
+
+const nodes = { "mail:Mail": mailNode, "mail:MailAttachment": attachmentNode, "mail:ArchivePdf": archiveNode };
 
 /**
  * Mail filing: one folder per day of receipt, then one entry per mail; a day shows its mails as a table.

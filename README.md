@@ -12,20 +12,22 @@ their attachments, and show the mails of a day, a folder or a recipient as a tab
 Received mails enter through the operation `mail:import`, called by an importer, the tools or the
 API. Mails to send are written as drafts and queued (`mail:draft`, `mail:send`); a sending drone (a
 separate program that holds the SMTP credentials and talks to the mail server) takes them from the
-queue and reports back. The module does not fetch or send mail itself.
+queue and reports back. An archiving worker (also a separate program) makes a PDF/A copy of each
+mail, which the module stores with the mail. The module does not fetch, send or render mail itself.
 
 ## Types
 
 | Type | What it is |
 |---|---|
 | `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (default `account` and `credentialRef`; `smtpAccount`, else `account`, is the sender address and must be an address), `appendSent`? (the drone also stores sent mails in the IMAP sent folder). It lives in a room of its own, together with its mails. |
-| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. |
+| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. For the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter`. |
 | `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
+| `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `mail` (other end: `archivePdf`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Not a `dms:Document`, so document renderers leave it alone. It lives in the room of its mail, is part of it, is deleted with it, and is read and written with the rights on the mail; a mail has at most one (`storeArchivePdf` replaces it). |
 
 ## Operations
 
-All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMailbox` and `sent`
-write one step as the module's carrier `system`:
+All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMailbox`, `sent`,
+`storeArchivePdf` and `failArchivePdf` write one step as the module's carrier `system`:
 
 | Operation | Parameters | Result |
 |---|---|---|
@@ -37,6 +39,9 @@ write one step as the module's carrier `system`:
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus"}` (`sendStatus` is `queued`): the final message stored and queued |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "copy"?}`: the stored message (base64), the envelope recipients (`recipients` as `send` fixed them), the mailbox to send from; `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
+| `archiveJob` | `id` (a mail) | `{"worker": "archive-pdf", "task": {}, "inputs": [{"name": "eml", "object", "sha256"}]}`: the job of the archiving worker; reads only |
+| `storeArchivePdf` | `id`, `status` (`done`), `upload` (handle of the PDF, at most 16 MiB), `mediaType`? (`application/pdf`, parameters ignored), `filename`? (default `archive.pdf`), `sha256`? (of the original, as `archiveJob` gave it), `tool`?, `toolVersion`?, `pdfA`?, `pages`? (number), `warnings`? (list of strings), `metrics`? (only `metrics.pages` is used, when `pages` is missing), `note`? (ignored) | `{"mail", "archivePdf", "replaced"}`: the PDF stored as the mail's archive PDF |
+| `failArchivePdf` | `id`, `status` (`failed` or `retry`), `errorId`?, `description`?, `error`?, `hint`? (ignored) | `{"mail", "archiveTries", "waiting"}`: a failed try of the worker recorded |
 
 **Sending:** the module writes and queues mails; a sending drone sends them over SMTP and reports
 back, the module itself never connects to a server.
@@ -94,7 +99,8 @@ back, the module itself never connects to a server.
   with a new `Message-ID` and queues it again), `retry` keeps it queued and sets `retryAfter` (1, 5, 15, then 60 minutes after the report as the
   module receives it, not after `at`, by the number of reports), so it leaves `readyToSend` until then. Every report adds one to
   `sendAttempts` and may set `sendError` and `smtpResponse` (one line, at most 2000 bytes); values
-  of earlier reports stay until a report gives new ones. The report is written by the carrier
+  of earlier reports stay until a report gives new ones, except that `sent` and `failed` clear `retryAfter` and `sent`
+  clears a `sendError` and `smtpResponse` it does not give. The report is written by the carrier
   `system` after checking, in this order, that the mail is readable (else `mail.not_dispatcher`), is a mail, is `queued` (else `mail.not_queued`) and that the caller may write it (else `mail.not_dispatcher`),
   which the profile `dispatcher` gives, and `clerk` as well. The write expects the version of the
   mail that was checked: when two drones report the same mail (for example after a lock expired),
@@ -171,6 +177,7 @@ hash of its file, and does not count as a duplicate of a mail.
 
 **Upload handles** (kernel world `i3cm:module@0.6.2` or later): the original given as `upload`
 becomes the mail's content as it is; attachments are stored through new handles instead of base64.
+(`storeArchivePdf` needs more: kernel 0.11.1, see below.)
 A mail larger than 16 MiB comes as three uploads: `upload` (the complete original, not read),
 `stripped` (a copy with the bodies of the large parts left empty, which is parsed; at most 16 MiB)
 and `parts` (`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by their MIME
@@ -190,32 +197,100 @@ their last path part, cleaned and at most 200 bytes; a part without a usable nam
 `attachment-<n>.<extension>`, and a name that occurs twice in one mail gets `_2`, `_3`, … before
 the extension.
 
+**Archive PDF:** a separate archiving worker makes a faithful PDF/A copy of each mail (header,
+body with its inline images, list of attachments) from the original; the module hands out the job
+and stores the result, it renders nothing itself.
+- The worker learns of mails through events of the filter `needsArchivePdf`: mails with a key
+  (`contentHash`, so not nested ones) and their original, received or sent (not drafts, queued or
+  failed ones), without `archivePdfAt` and with fewer than three failed tries. It takes them by
+  lock from `readyToArchive`, the same without mails still waiting after a `retry` (it uses
+  `now()`, so it is polled).
+- `archiveJob` names the original (`object` is the mail, whose `_content` is the input `eml`) with
+  its SHA-256; `task` is empty. It reads only, for any mail the caller can read, and gives
+  `mail.no_content` for a mail without original.
+- `storeArchivePdf` takes only `status` `done`. With `sha256` it refuses the PDF when the mail's
+  original has changed since the job (`mail.content_changed`). It reads the upload in the caller's identity (at
+  most 16 MiB, else `mail.too_large`; it must start with `%PDF-`, else `mail.not_a_pdf`), then, as
+  carrier `system`, deletes every earlier archive PDF of the mail, creates the new
+  `mail:ArchivePdf` in the mail's room with the caller's upload as its content (which uses the upload
+  up; this needs kernel 0.11.1 or later, where the carrier may assign an upload of the caller handed to the operation), sets `archivePdfAt` of the mail and
+  clears `archiveTries`, `archiveError` and `archiveRetryAfter`, in one order. `tool`,
+  `toolVersion` and `pdfA` are kept on one line of at most 2000 bytes, `pages` as a whole number
+  (dropped when it is none or above a million), `warnings` as a list of at most 100 such lines; `fromSha256` is the hash of the mail's
+  original at that moment. In the result, `archivePdf` is the id of the new object and `replaced`
+  the number of archive PDFs deleted. A successful call uses the caller's upload up; when the call
+  fails, the upload stays the caller's to use again or to delete. A repeated call after a lost answer
+  by the worker gives `mail.not_waiting` (the mail is archived already). When the kernel refuses
+  the carrier the worker's upload (every kernel before 0.11.1 does), the store fails with
+  `mail.kernel_too_old`; that is the operator's to fix and no try of the worker: it releases the mail
+  without a report, deletes or keeps its upload, and stops archiving until the kernel is updated
+  (otherwise every new attempt leaves another open upload).
+- `failArchivePdf` adds one to `archiveTries` and keeps `archiveError` (`errorId: description`, or
+  what is given, at most 2000 bytes). `retry` sets `archiveRetryAfter`, 1 minute ahead after the
+  first try and 5 minutes after the second; the third try (without a wait) ends the tries, and so does `failed`,
+  which sets `archiveTries` to three. In the result, `waiting` says whether the mail waits for
+  another try. A mail that has `archivePdfAt` or three tries already gives `mail.not_waiting`.
+- Both reports check, after their parameters and that the mail is readable and a mail, that the
+  caller may write the mail (else `mail.not_archiver`, or `mail.not_waiting` when the mail is
+  archived already, as for a repeated report, or its tries are over); `failArchivePdf` first checks that the mail still
+  waits (else `mail.not_waiting`), `storeArchivePdf` does not. The profile `archiver` gives the
+  write right only while the mail is in `needsArchivePdf`; `clerk` may write every mail. The write
+  right of `archiver` is a plain one: the worker could also change a waiting mail directly, so
+  give the profile only to the worker.
+- Both reports write expecting the version of the mail they checked: when two workers report the
+  same mail (for example after a lock expired), the later report fails with `version.changed`.
+- Only reports count as tries. The worker must report every failure, including a store that the
+  module refuses (`mail.not_a_pdf`, `mail.too_large`, `mail.content_changed`; for the last one
+  `retry`, so that the next job takes the new original), with `failArchivePdf`; a worker that
+  stops without a report leaves the mail waiting, so it is taken again. `mail.not_waiting` needs
+  no report (the mail is archived or its tries are over), nor does `mail.kernel_too_old` (the worker
+  releases the mail); after `version.changed` the worker
+  reports again, and the repeat is checked against the new state: it gives `mail.not_waiting`
+  only when the earlier report ended the waiting (a stored PDF, or the last try); after an
+  earlier `retry` it is taken and counted as a try of its own.
+- A mail is archived again when it comes back into `needsArchivePdf`, that is when `archivePdfAt`
+  is removed (and, after failed tries, `archiveTries` is below three); the new PDF then replaces
+  the old one. Clerks have no right of their own to create or write an archive PDF: they
+  delete it, and they store one only through `storeArchivePdf` (which they may call for any
+  mail, archived or not, so it replaces the PDF). Their write right on the mail still reaches its
+  archive PDF, as for every part.
+- In the views the archive PDF is a sub node `archive` of the mail with its file.
+
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
 `mail.not_a_mail`, `mail.no_recipient` (no usable address in `to`, `cc` and `bcc`),
 `mail.no_sender` (the mail has no mailbox, or the mailbox has no address in `smtpAccount` or
 `account`), `mail.not_a_draft`, `mail.not_queued`, `mail.not_dispatcher` (the caller of `sent`
 cannot read or may not write the queued mail), `mail.not_readable` and `mail.no_content` (an
-attachment of `compose`), `mail.upload` (only from a host without upload handles; the shipped
-component always has them), `mail.unknown_operation`, `mail.order_result` (the kernel did not
-report a created object); each with `hint` and an HTTP `status`: 409 for `mail.duplicate`,
-`mail.mailbox_exists`, `mail.not_a_draft` and `mail.not_queued`, 404 for `mail.not_a_mailbox`,
-`mail.not_a_mail`, `mail.not_dispatcher` and `mail.not_readable`, 422 for `mail.too_large`,
-`mail.too_many_parts` and `mail.no_content`, 400 otherwise. Errors of the kernel (about rights,
-upload handles such as `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come
-back unchanged.
+attachment of `compose`, or a mail without original for `archiveJob`), `mail.not_archiver` (the
+caller of `storeArchivePdf` or `failArchivePdf` may not write the mail), `mail.not_waiting`
+(a report at a mail that no longer waits), `mail.content_changed` (the original changed after
+the job), `mail.not_a_pdf`, `mail.kernel_too_old` (the kernel cannot do what the operation needs),
+`mail.upload` (only from a host without upload handles; the shipped component always has them),
+`mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
+with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
+`mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting` and `mail.content_changed`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
+`mail.not_dispatcher`, `mail.not_readable` and `mail.not_archiver`, 422 for `mail.too_large`,
+`mail.too_many_parts`, `mail.no_content` and `mail.not_a_pdf`, 400 otherwise (also for
+`mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
+`upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that
+`storeArchivePdf` reports `upload.not_found` of its carrier order as `mail.kernel_too_old` while the
+caller can still read the upload (the kernel's error is in `params.cause`).
 
 **Warnings** of `import`: `mail.cid_unresolved` (an image names a `cid:` that no part has),
 `mail.html_not_rendered` (the HTML was not converted and there is no plain text),
 `mail.depth_exceeded`. Of `reply`: `mail.address_dropped`.
 
-**Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk`, `mailboxAdmin`,
+**Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk` (also changes, moves and deletes mails and attachments; deletes and moves archive PDFs), `mailboxAdmin`,
 `mailboxReader` (reads the mails of mailboxes that name the account or a group of it in `readers`;
 attachments are read with the rights on their mail);
 `mailboxUser` (reads mailboxes only, for modules that send with `compose`);
 `dispatcher` (for the sending drone: reads mailboxes, mails and attachments, writes only mails in
 `needsSend`);
-the carrier `system` (profile `keeper`) creates mailbox rooms and records the drone's reports. The rights on mails and mailboxes,
+`archiver` (for the archiving worker: reads mailboxes, mails, attachments and archive PDFs, writes
+only mails in `needsArchivePdf`);
+the carrier `system` (profile `keeper`) creates mailbox rooms, records the drone's reports and
+stores archive PDFs. The rights on mails and mailboxes,
 except those of `mailboxReader`, are given for the module room `mail`: create mailbox rooms below it.
 
 ## Views
@@ -225,7 +300,7 @@ All four list the mails that are not nested in another mail. A group also shows 
 
 | View | Groups | Tab `mails` of a group |
 |---|---|---|
-| `mailbox` | day of receipt | table: sender address, subject, received, attachments (count); the columns are attributes of the mail itself, so they are filled for every mail and sort in the database, except the count |
+| `mailbox` | day of receipt | table: sender address, subject, received, attachments (count); the columns are attributes of the mail itself and sort in the database, except the count; the subject or sender address is empty for a mail that has none (the mail node still shows `title`, for example "(no subject)") |
 | `recipients` | recipient; a mail appears under each of its recipients | table: sender address, subject, received (only columns that sort in the database, since a recipient may have very many mails) |
 | `withAttachments` | day of receipt; only mails with attachments | table as in `mailbox` |
 | `folders` | folder, then day of receipt | folder: list of its mails; day: table as in `mailbox` |
@@ -233,7 +308,8 @@ All four list the mails that are not nested in another mail. A group also shows 
 A mail shows the attributes `sender`, `from`, `subject`, `received`, `folder` and
 `attachmentCount`, the files `mail.eml` (the original), `mail.md`, `body.html` and `body.txt`, and
 the folders `attachments` and `embedded` (nested mails); its tab `attachments` lists file name and
-date added. A file copied into `attachments` becomes an attachment of the mail. Drafts and sent
+date added. Once the archive PDF is stored, the mail also has the sub node `archive`, which shows
+the PDF under its file name and the attributes `tool`, `toolVersion`, `pages` and `pdfA`. A file copied into `attachments` becomes an attachment of the mail. Drafts and sent
 mails appear like received ones, a draft under the day it was written, a sent mail under the day it was queued, and in the folders `Drafts` and
 `Sent`; a draft has no `mail.eml` until `send`. An attachment shows
 its file under its own name, `text.md` (its Markdown) and a tab `concerns`.
@@ -242,9 +318,9 @@ its file under its own name, `text.md` (its Markdown) and a tab `concerns`.
 
 ```
 i3cm/
-  module.ts            module "mail", requires base and dms; profiles, carrier, filter, operations
+  module.ts            module "mail", requires base and dms; profiles, carrier, filters, operations
   index.ts             re-exports the types (import from "@i3cm/mail")
-  types/mail.ts        Mailbox, Mail and MailAttachment (the last two are dms Documents)
+  types/mail.ts        Mailbox, Mail, MailAttachment (the last two are dms Documents), ArchivePdf
   aspects/mail.ts      views: mailbox (by day), recipients, withAttachments, folders
   i18n/{de,en}.ftl     display texts
   ui/mail.html         templates for the UI frame

@@ -47,6 +47,9 @@ export class Mailbox {
  * its mailbox, `sender` its display name (else the address), the text in `md`, no content and no `contentHash`. `send` builds the
  * message, stores it as the content with its header data and key, and queues the mail (folder
  * `Sent`); `sentAt` is set once the drone has reported it as sent.
+ *
+ * A received or sent mail with its original gets an archive PDF (`archivePdf`), made by an archiving
+ * worker; `archivePdfAt`, `archiveTries`, `archiveError` and `archiveRetryAfter` record that work.
  */
 @ns("mail") @hasContent("message/rfc822") @uniqueIn("room", "contentHash")
 export class Mail extends Document {
@@ -74,11 +77,19 @@ export class Mail extends Document {
   queuedAt?: DateTime;
   /** After a `retry` report: the earliest time of the next try (filter `readyToSend`). */
   retryAfter?: DateTime;
+  /** When the archive PDF was stored (`storeArchivePdf`); the mail then leaves `needsArchivePdf`. */
+  archivePdfAt?: DateTime;
+  /** Failed tries of the archiving worker; at 3 the mail leaves `needsArchivePdf` (a `failed` report sets it to 3). */
+  archiveTries?: Int;
+  /** The last error the archiving worker reported; cleared when an archive PDF is stored. */
+  archiveError?: string;
+  /** After a `retry` report of the archiving worker: the earliest time of the next try (filter `readyToArchive`). */
+  archiveRetryAfter?: DateTime;
   /** How often the sending drone reported on the mail (`sent`, `failed` or `retry`). */
   sendAttempts?: Int;
-  /** The last error the drone reported; it stays until a report names another. */
+  /** The last error the drone reported; it stays until a report names another, and a `sent` report clears an earlier one it does not replace. */
   sendError?: string;
-  /** The server's answer when it took the mail (for example its queue id). */
+  /** The server's answer when it took the mail (for example its queue id); a `sent` report clears an earlier one it does not replace. */
   smtpResponse?: string;
   @partOf carrier?: Ref<Mail, "embedded">;
 }
@@ -95,4 +106,26 @@ export class MailAttachment extends Document {
   @partOf @inheritsRights mail!: Ref<Mail, "attachments">;
   @indexed contentId?: string;
   inline!: boolean;
+}
+
+/**
+ * The archive copy of a mail: one PDF/A file with the header, the body (inline images resolved) and
+ * the list of attachments, made by an archiving worker from the mail's original. It is not a
+ * document of `dms`, so document renderers leave it alone. It lives in the room of its mail, is part
+ * of it, is deleted with it, and is read and written with the rights the caller has on the mail;
+ * a mail has at most one. `storeArchivePdf` stores it and replaces an earlier one; clerks may
+ * delete it and make one only through `storeArchivePdf`. `tool`, `toolVersion`, `pdfA` (the PDF/A
+ * level) and `pages` are what the worker reports. `fromSha256` is the hash of the
+ * original it was made from; `warnings` name what could not be shown (for example an inline image
+ * that no part holds).
+ */
+@ns("mail") @hasContent("application/pdf")
+export class ArchivePdf {
+  @partOf @inheritsRights mail!: Ref<Mail, "archivePdf", "0..1">;
+  tool?: string;
+  toolVersion?: string;
+  pdfA?: string;
+  pages?: Int;
+  fromSha256?: string;
+  warnings?: string[];
 }
