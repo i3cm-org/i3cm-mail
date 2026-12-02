@@ -231,6 +231,4 @@ export const hooks: HookDef[] = [
   { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "commit", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "link", end: "fromTnef", phase: "commit", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "unlink", end: "fromTnef", phase: "commit", op: "checkAttachment" },
-  { type: "mail:MailAttachment", on: "link", end: "tnefParts", phase: "commit", op: "checkAttachment" },
-  { type: "mail:MailAttachment", on: "unlink", end: "tnefParts", phase: "commit", op: "checkAttachment" },
 ];

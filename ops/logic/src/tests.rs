@@ -2475,6 +2475,10 @@ fn check_attachment_guards_the_worker() {
     assert_eq!(err_id(&check_attachment(&h, &part_link("link", "p7", "t1")).unwrap_err()), "mail.tnef_fields");
     assert_eq!(err_id(&check_attachment(&h, &part_link("unlink", "t1", "p5")).unwrap_err()), "mail.tnef_fields");
     assert!(check_attachment(&h, &part_link("unlink", "t1", "gone")).is_ok(), "the part is deleted");
+    // called directly about an object the caller cannot read: nothing to tell
+    let mut q = tnef_host(true);
+    q.hidden.push("t1".into());
+    assert_eq!(check_attachment(&q, &commit("unlink", "mail:MailAttachment.mail", "t1")).unwrap(), json!({}));
     assert!(check_attachment(&h, &commit("unlink", "other:Thing.mail", "t1")).is_ok(), "another reference with an end mail");
     assert!(check_attachment(&h, &commit("unlink", "mail:MailAttachment.mail", "gone")).is_ok(), "deleted in the same order");
     // whoever may write the mail (the module as system, a clerk) may set them

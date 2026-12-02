@@ -404,16 +404,23 @@ const TNEF_FIELDS: [&str; 8] = ["tnefStatus", "tnefAt", "tnefTries", "tnefError"
 /// - phase `commit` on `unlink` of `mail:MailAttachment.mail`: refused (`mail.attachment_fixed`)
 ///   unless the attachment is gone by the end of the order; an attachment stays with the mail it
 ///   was made for (deleting it, or the mail, runs no hook).
-/// - phase `commit` on `link` or `unlink` of `mail:MailAttachment.fromTnef` (either end; a commit
+/// - phase `commit` on `link` or `unlink` of `mail:MailAttachment.fromTnef` (at the part's end; a commit
 ///   hook runs as the caller of the whole call, not as `system`, so it checks the result instead of
-///   rights): a link only for a part with `tnefDepth` (which only those who may write the mail set)
-///   of the same mail as the TNEF attachment, no unlink unless one of the two is deleted
+///   rights): a link only for a part with `tnefDepth` (set in an update only by those who may
+///   write the mail; whoever may create attachments, such as the importer, can create one with it)
+///   of the same mail as the TNEF attachment, no unlink unless one of the two is deleted (or no longer readable as `system`, which the kernel answers
+///   alike)
 ///   (`mail.tnef_fields`). So the worker cannot add foreign parts to a TNEF attachment's list or
 ///   take its parts away.
 pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the attachment) is required", "this operation runs as a hook"))?;
     let phase = params.get("phase").and_then(Value::as_str);
     let on = params.get("on").and_then(Value::as_str);
+    // only about objects the caller reads (as a hook the caller always does; called directly it
+    // must not tell what exists or how it is linked)
+    if host.get(&id).is_err() {
+        return Ok(json!({}));
+    }
     match (phase, on) {
         (Some("before"), Some("update")) => {
             let types = params.get("op").and_then(|o| o.get("types")).and_then(Value::as_object);

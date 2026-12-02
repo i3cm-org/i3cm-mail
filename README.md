@@ -379,8 +379,11 @@ of the same mail, it parses no TNEF itself.
   `tnef…` attributes needs the right to write the attachment's mail (`mail.tnef_fields`; the
   module's carrier and clerks have it), linking a part to a TNEF attachment (`fromTnef`) is
   accepted only for a part with `tnefDepth` of the same mail, unlinking one only when the order
-  deletes it (`mail.tnef_fields`), and unlinking an attachment from its mail is refused for everyone unless the order
-  deletes it (`mail.attachment_fixed`; delete it instead). It could still change `inline` and
+  deletes it (`mail.tnef_fields`); whoever may create attachments (the importer, a clerk) can
+  still create one with `tnefDepth` and link it so, and unlinking an attachment from its mail is refused unless the order deletes it
+  (`mail.attachment_fixed`). An attachment the module's carrier cannot read any more (outside the
+  module room's tree) counts as deleted here; called directly the hook says nothing about objects
+  the caller cannot read. It could still change `inline` and
   `contentId` of a waiting TNEF attachment (title, content and texts are the document's, which
   the profile does not write), so give the profile only to the worker.
 
