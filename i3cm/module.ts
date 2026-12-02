@@ -70,10 +70,12 @@ export const profiles: ProfileDef[] = [
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail" },
-    // write: linking a mailbox to an existing room (linkMailboxRoom) needs write at both ends
+    // write: for kernels that require write at both ends to link a room (linkMailboxRoom)
     { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
-    { sign: "+", art: ["read", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" } ] },
+    { sign: "+", art: ["read", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" },
+    // the room checks see every mailbox, also those other profiles put outside the module room
+    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];

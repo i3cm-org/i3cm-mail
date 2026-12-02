@@ -111,8 +111,10 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
 /// Longest time between a mailbox and its room when `createMailbox` made both. Both come from one
 /// operation, one transaction, so their times are equal; the margin only allows for clocks. The
 /// check is safe because `mailboxAdmin` cannot move mailboxes (no `place`/`remove`): a mailbox
-/// created later in an existing room is always younger than the room. A profile that may move
-/// mailboxes below `mail` would undo this.
+/// created later in an existing room is always younger than the room (`created_at` is the start of
+/// the creating transaction, and room ids come from the kernel, so no one can link a room made
+/// later on purpose). A profile that may move mailboxes would undo this. The second leg is
+/// `checkMailboxRoom`: a mailbox must lie in the room it points to.
 pub const ROOM_WINDOW_SECS: i64 = 10;
 
 fn created_at(view: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -126,9 +128,10 @@ fn error_id(e: &str) -> Option<String> {
 /// The checks of a mailbox's own room, read as carrier `system` so they do not depend on what the
 /// caller can read: not the module room, made with the mailbox (at most `ROOM_WINDOW_SECS` after
 /// it), linked to no other mailbox (`mail.no_room_of_its_own`), and no other mailbox lies in it
-/// (`mail.room_shared`). Returns the mailboxes linked to the room.
-fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str) -> Result<Vec<String>, String> {
-    let not_its_own = |why: &str| error("mail.no_room_of_its_own", why, json!({ "id": id, "room": room, "hint": "create a new mailbox with createMailbox and move its mails there" }));
+/// (`mail.room_shared`). Returns the mailboxes linked to the room. `system` reads every mailbox and
+/// room of the tenant, so nothing is hidden from these checks.
+fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str, hint: &str) -> Result<Vec<String>, String> {
+    let not_its_own = |why: &str| error("mail.no_room_of_its_own", why, json!({ "id": id, "room": room, "hint": hint }));
     // fail closed: without the module room the check below could not hold
     let module_room = host.rooms()?.get("mail").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "hint": "run the operation in a kernel that names the module rooms" })))?;
     if module_room.as_str() == room {
@@ -149,7 +152,7 @@ fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str) -> Result
     let mut after: Option<String> = None;
     let mut done = false;
     for _ in 0..MAX_PAGES {
-        // no `where`: every mailbox the carrier reads (all below the module room)
+        // no `where`: every mailbox of the tenant (the carrier reads them all)
         let mut filter = json!({ "limit": PAGE });
         if let Some(a) = &after {
             filter["after"] = json!(a);
@@ -198,7 +201,7 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         return Err(error("mail.not_mailbox_admin", "you may not change this mailbox", json!({ "id": id, "hint": "give the id of a mailbox you administer (profile mailboxAdmin)" })));
     }
     let room = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room of the mailbox", json!({ "id": id, "hint": "report this to the operator of the instance" })))?;
-    let linked = check_own_room(host, &id, &view, &room)?;
+    let linked = check_own_room(host, &id, &view, &room, "create a new mailbox with createMailbox and move its mails there")?;
     if linked == [id.clone()] {
         return Ok(json!({ "mailbox": id, "room": room }));
     }
@@ -216,7 +219,8 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
 /// to any room they can read). On the end state of the order, as carrier `system`: the mailbox lies
 /// in the room it points to, and that room passes the checks of `linkMailboxRoom`. Otherwise the
 /// whole order is refused (`mail.no_room_of_its_own`, `mail.room_shared`). A mailbox that is gone
-/// or points to no room passes.
+/// or points to no room passes. Called as an operation, it answers only about a mailbox the caller
+/// can read (`mail.not_a_mailbox` otherwise), so it tells nothing the caller could not see.
 pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "the kernel calls this hook with the id of the mailbox" })))?;
     let view = match host.get_as_system(&id) {
@@ -228,6 +232,10 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
         return Ok(json!({}));
     }
     let id = view.get("id").and_then(Value::as_str).map(String::from).unwrap_or(id);
+    // whoever made or linked the mailbox in this order reads it; anyone else learns nothing
+    if !host.may(&id, "read@mail:Mailbox")? {
+        return Err(error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "hint": "give the id of a mailbox you can read" })));
+    }
     let linked: Vec<String> = view.get("references").and_then(|r| r.get("room")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
     if linked.is_empty() {
         return Ok(json!({}));
@@ -236,6 +244,6 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
     if let Some(other) = linked.iter().find(|r| **r != location) {
         return Err(error("mail.no_room_of_its_own", "the mailbox points to a room it does not lie in", json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" })));
     }
-    check_own_room(host, &id, &view, &location)?;
+    check_own_room(host, &id, &view, &location, "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms")?;
     Ok(json!({}))
 }
