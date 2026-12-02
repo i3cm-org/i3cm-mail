@@ -208,7 +208,7 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         return Ok(json!({ "mailbox": id, "room": room }));
     }
     let ops = json!([
-        { "op": "unlink", "id": id, "end": "room" },
+        { "op": "unlink", "id": id, "end": "room", "reference": LINK_MAILBOX_ROOM },
         { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": id, "to": room },
     ]);
     host.order_as_system(&ops)?;
@@ -227,14 +227,32 @@ fn events(params: &Value) -> Vec<&Value> {
     }
 }
 
-/// The rooms the order linked the mailbox to at `room` (`other` of each link event); a link event
-/// without `other` cannot be checked and is refused.
+/// Whether an event is a link or unlink of the mailbox at `room` of `mail:Mailbox.room` (another
+/// type on the object may use the end name `room` too).
+fn of_mailbox_room(e: &Value, on: &str) -> bool {
+    e.get("on").and_then(Value::as_str) == Some(on)
+        && e.get("end").and_then(Value::as_str) == Some("room")
+        && e.get("reference").and_then(Value::as_str) == Some(LINK_MAILBOX_ROOM)
+}
+
+/// The rooms the order linked the mailbox to at `room` and did not unlink again, from its link and
+/// unlink events in order. These do not depend on what the kernel lists in a view, which holds
+/// only ends its reader can read, at most 100 per end, by end name. An event without `other`
+/// cannot be checked and is refused.
 fn rooms_linked_here(params: &Value) -> Result<Vec<String>, String> {
-    events(params)
-        .into_iter()
-        .filter(|e| e.get("on").and_then(Value::as_str) == Some("link") && e.get("end").and_then(Value::as_str) == Some("room"))
-        .map(|e| e.get("other").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "a link event names no room", json!({ "hint": "report this to the operator of the instance" }))))
-        .collect()
+    let mut rooms: Vec<String> = vec![];
+    for e in events(params) {
+        let (link, unlink) = (of_mailbox_room(e, "link"), of_mailbox_room(e, "unlink"));
+        if !link && !unlink {
+            continue;
+        }
+        let other = e.get("other").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "a link event names no room", json!({ "hint": "report this to the operator of the instance" })))?;
+        rooms.retain(|r| r != &other);
+        if link {
+            rooms.push(other);
+        }
+    }
+    Ok(rooms)
 }
 
 /// `system` reads every mailbox in the room tree. One it cannot read is gone, or lies in a room
@@ -245,7 +263,7 @@ fn rooms_linked_here(params: &Value) -> Result<Vec<String>, String> {
 /// order, or one `createMailbox` makes below a room outside the tree); otherwise (created only,
 /// unlinked or updated, or called as an operation) it passes.
 fn unseen(params: &Value, id: &str) -> Result<Value, String> {
-    let linked_here = events(params).iter().any(|e| e.get("on").and_then(Value::as_str) == Some("link"));
+    let linked_here = events(params).iter().any(|e| of_mailbox_room(e, "link"));
     if !linked_here {
         return Ok(json!({}));
     }
@@ -292,23 +310,17 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
     let mut linked: Vec<String> = view.get("references").and_then(|r| r.get("room")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
     let truncated = view.get("referencesTruncated").and_then(Value::as_array).is_some_and(|a| a.iter().any(|e| e.as_str() == Some("room")));
     if truncated {
-        return Err(error("mail.no_room_of_its_own", "the kernel did not list all rooms the mailbox points to", json!({ "id": id, "hint": "a mailbox points to one room; unlink the others" })));
+        return Err(error("mail.no_room_of_its_own", "the kernel did not list all objects the mailbox points to at room", json!({ "id": id, "hint": "remove other types with an end room from the mailbox" })));
     }
-    // The kernel lists only the ends its reader can read, and by end name only (another type on
-    // the object may use the name `room` too). So every room the order linked at `room` must show
-    // up in `linked`, or name the mailbox from its own side (`roomMailbox`), or be readable without
-    // naming it (unlinked again within the order). A room `system` cannot read is refused.
+    // Every room the order left linked at `room` counts, also one the view does not show: a room
+    // `system` cannot read (its room object lies outside the room tree) is refused here, any other
+    // must be the mailbox's own room like every listed one.
     for other in rooms_linked_here(params)? {
         if linked.contains(&other) {
             continue;
         }
         match host.get_as_system(&other) {
-            Ok(r) => {
-                let names_it = r.get("references").and_then(|x| x.get("roomMailbox")).and_then(Value::as_array).is_some_and(|a| a.iter().any(|m| m.as_str() == Some(id.as_str())));
-                if names_it {
-                    linked.push(other);
-                }
-            }
+            Ok(_) => linked.push(other),
             Err(e) if error_id(&e).as_deref() == Some("object.not_found") => {
                 return Err(error("mail.no_room_of_its_own", "the mailbox points to a room whose room object lies outside the room tree, where it cannot be checked", json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" })));
             }

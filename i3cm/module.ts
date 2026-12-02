@@ -179,4 +179,5 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "create", phase: "before", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "create", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "link", end: "room", phase: "commit", op: "checkMailboxRoom" },
+  { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
 ];
