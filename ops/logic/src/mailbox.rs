@@ -114,7 +114,8 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
 /// created later in an existing room is always younger than the room (`created_at` is the start of
 /// the creating transaction, and room ids come from the kernel, so no one can link a room made
 /// later on purpose). A profile that may move mailboxes would undo this, and so would attaching
-/// `mail:Mailbox` to an older object (refused by `checkMailboxRoom` in phase `before`). The second
+/// `mail:Mailbox` to an older object (refused by `checkMailboxRoom` in phase `before`; a type of
+/// another module that brings `mail:Mailbox` along runs no hook of mail and is not caught). The second
 /// leg is `checkMailboxRoom`: a mailbox must lie in the room it points to.
 pub const ROOM_WINDOW_SECS: i64 = 10;
 
@@ -214,7 +215,8 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
     Ok(json!({ "mailbox": id, "room": room }))
 }
 
-/// `checkMailboxRoom` (hook, phase `commit`, on creating a mailbox and on a link at its end `room`):
+/// `checkMailboxRoom` (hook, phase `commit` on creating a mailbox and on a link at its end `room`,
+/// phase `before` on creating one):
 /// what lies in a mailbox's room is read by the readers of the mailbox, so a mailbox may only point
 /// to its own room, however the link was made (the kernel lets whoever writes the mailbox link it
 /// to any room they can read). On the end state of the order, as carrier `system`: the mailbox lies
