@@ -319,8 +319,10 @@ of the same mail, it parses no TNEF itself.
   `winmail.dat`, `Winmail.dat` or `WINMAIL.DAT` (the media type stays as the sender gave it),
   whose `tnefStatus` is empty or `partial`, with fewer than three failed tries and `tnefDepth`
   below 2. `tnefOpen` adds that the mail is received or sent (a draft, queued or failed mail's
-  attachments are the sender's; an event for one is answered with `mail.not_waiting`), and is
-  what `tnefReader` may write. `readyForTnef` is `tnefOpen` without the attachments still waiting
+  attachments are the sender's; all three operations answer `mail.not_waiting` for one), and is
+  what `tnefReader` may write. An attachment of a draft that is sent later raises no new event
+  (the attachment does not change): the worker must poll `readyForTnef` as well, not only follow
+  events. `readyForTnef` is `tnefOpen` without the attachments still waiting
   after a `retry` or a `partial` report that added nothing.
 - `tnefJob` names the TNEF attachment and the SHA-256 of its content; it reads only, and gives
   `mail.not_waiting` for an attachment that no longer waits or belongs to a draft, queued or
@@ -348,8 +350,9 @@ of the same mail, it parses no TNEF itself.
   archive reset) the order also expects the mail's version, so that of two TNEF attachments of one
   mail only the first body is written and a concurrent archive is not lost: the other call gets
   `version.changed`. The new parts' links lock the mail, so while another worker holds it (the
-  archiving worker, for example) the call gets the kernel's `lock.held`. Neither is a try: the
-  worker releases the attachment and takes it again later, without `failTnef`.
+  archiving worker, for example) the call gets the kernel's `lock.held`. Neither is a try, nor is
+  the kernel's `order.retry`: the worker releases the attachment and takes it again after a
+  while (a minute, say), without `failTnef`.
   When the attachment has more parts than the kernel lists (`mail.too_many_parts`), a call can
   still end it with no parts. `outcome` goes to `tnefStatus`; `partial` keeps the attachment in
   `needsTnef` for a further call, `ok` and `skipped` end the waiting; a `partial` call that adds

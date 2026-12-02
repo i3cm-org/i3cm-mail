@@ -117,7 +117,7 @@ export const filters: Record<string, FilterDef> = {
    * `application/octet-stream` under the name `winmail.dat`; not yet unpacked, or only in part,
    * fewer than three failed tries, and not a TNEF part of a TNEF part (depth 2). It serves events
    * (no path over references); `tnefOpen` adds that the mail is received or sent (not a draft,
-   * queued or failed one), and is what the worker may write. `readyForTnef` is `tnefOpen` without the ones waiting after a
+   * queued or failed one), and is what the worker may write. `readyForTnef` (polled) is `tnefOpen` without the ones waiting after a
    * `retry` report.
    */
   needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },

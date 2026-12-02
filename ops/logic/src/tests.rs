@@ -2227,7 +2227,7 @@ fn add_tnef_parts_stores_new_parts_once() {
     assert!(h.orders.borrow().is_empty(), "written as the carrier only");
     let so = h.system_orders.borrow();
     let ops = so[0]["ops"].as_array().unwrap();
-    assert_eq!(so[0]["expectVersions"]["t1"], 4);
+    assert_eq!(so[0]["expectVersions"], json!({ "t1": 4, "m1": 7 }), "parts link to the mail: its version is expected too");
     let a = &create(ops, "t2")["types"][ATTACHMENT];
     assert_eq!(a["title"], "b.xlsx");
     assert_eq!(a["tnefDepth"], 1);
@@ -2282,8 +2282,8 @@ fn add_tnef_parts_checks_caller_content_and_params() {
     assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "p0" }))).unwrap_err()), "mail.not_tnef");
     assert!(h.system_orders.borrow().is_empty());
     // done or too deep: not waiting
-    add_view(&h, "t2", json!({ "id": "t2", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.tnef", "tnefStatus": "ok" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/vnd.ms-tnef" } }));
-    add_view(&h, "t3", json!({ "id": "t3", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.tnef", "tnefDepth": 2 } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/vnd.ms-tnef" } }));
+    add_view(&h, "t2", json!({ "id": "t2", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.tnef", "tnefStatus": "ok" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/vnd.ms-tnef" }, "references": { "mail": ["m1"] } }));
+    add_view(&h, "t3", json!({ "id": "t3", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.tnef", "tnefDepth": 2 } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/vnd.ms-tnef" }, "references": { "mail": ["m1"] } }));
     assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "t2" }))).unwrap_err()), "mail.not_waiting");
     assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "t3" }))).unwrap_err()), "mail.not_waiting");
     // winmail.dat sent as octet-stream counts as TNEF
