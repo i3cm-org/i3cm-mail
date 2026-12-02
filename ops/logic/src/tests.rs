@@ -200,7 +200,7 @@ impl Host for Fake {
     }
 
     fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
-        self.texts.iter().find(|(i, t, _)| i == id && t == text_type).map(|(_, _, x)| x.clone()).ok_or_else(|| error("object.not_found", "no text", json!({ "id": id })))
+        self.texts.iter().find(|(i, t, _)| i == id && t == text_type).map(|(_, _, x)| x.clone()).ok_or_else(|| error("text.none", "the object has no such text", json!({ "id": id })))
     }
 
     fn may(&self, _id: &str, art: &str) -> Result<bool, String> {

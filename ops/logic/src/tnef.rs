@@ -117,13 +117,13 @@ fn parts(params: &Value) -> Result<Vec<Part>, String> {
 }
 
 /// Whether the object has a body text (`txt`, `html` or `md`). A text that does not exist reads as
-/// `object.not_found`.
+/// `text.none` (`object.not_found` from older kernels).
 fn has_body(host: &dyn Host, id: &str) -> Result<bool, String> {
     for t in [TEXT_TXT, TEXT_HTML, TEXT_MD] {
         match host.text(id, t) {
             Ok(s) if !s.trim().is_empty() => return Ok(true),
             Ok(_) => {}
-            Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("object.not_found") => {}
+            Err(e) if matches!(crate::mailbox::error_id(&e).as_deref(), Some("text.none" | "object.not_found")) => {}
             Err(e) => return Err(e),
         }
     }
