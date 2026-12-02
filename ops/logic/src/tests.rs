@@ -1022,6 +1022,18 @@ fn check_mailbox_room_passes_the_own_room_and_no_link() {
 }
 
 #[test]
+fn check_mailbox_room_refuses_attaching_a_mailbox() {
+    let h = hook_host(&[]);
+    let attach = json!({ "phase": "before", "on": "create", "id": "o1", "op": { "op": "attach", "id": "o1", "types": { MAILBOX: { "name": "n" } } } });
+    assert_eq!(err_id(&check_mailbox_room(&h, &attach).unwrap_err()), "mail.no_attach");
+    assert_eq!(crate::status("mail.no_attach"), 422);
+    // a plain create passes phase before without reading anything
+    let create = json!({ "phase": "before", "on": "create", "op": { "op": "create", "types": { MAILBOX: { "name": "n" } } } });
+    check_mailbox_room(&h, &create).unwrap();
+    assert!(h.queries.borrow().is_empty());
+}
+
+#[test]
 fn check_mailbox_room_tells_nothing_about_a_mailbox_the_caller_cannot_read() {
     let mut h = hook_host(&["rX"]);
     h.may_read = Some(false);

@@ -118,7 +118,8 @@ export const filters: Record<string, FilterDef> = {
  * - `checkMailboxRoom` (hook, on the end state of every order that creates a mailbox or links one
  *   at `room`): as carrier `system`, the mailbox must lie in the room it points to and that room
  *   must pass the checks of `linkMailboxRoom`, otherwise the order is refused
- *   (`mail.no_room_of_its_own`, `mail.room_shared`), however the link was made;
+ *   (`mail.no_room_of_its_own`, `mail.room_shared`), however the link was made; attaching
+ *   `mail:Mailbox` to an existing object is refused (`mail.no_attach`);
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text, warnings); it writes nothing;
  * - `compose {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, inReplyTo?, references?, attachments?}`
@@ -173,6 +174,7 @@ export const operations: OperationDef[] = [
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
 export const hooks: HookDef[] = [
+  { type: "mail:Mailbox", on: "create", phase: "before", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "create", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "link", end: "room", phase: "commit", op: "checkMailboxRoom" },
 ];

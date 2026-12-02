@@ -113,8 +113,9 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
 /// check is safe because `mailboxAdmin` cannot move mailboxes (no `place`/`remove`): a mailbox
 /// created later in an existing room is always younger than the room (`created_at` is the start of
 /// the creating transaction, and room ids come from the kernel, so no one can link a room made
-/// later on purpose). A profile that may move mailboxes would undo this. The second leg is
-/// `checkMailboxRoom`: a mailbox must lie in the room it points to.
+/// later on purpose). A profile that may move mailboxes would undo this, and so would attaching
+/// `mail:Mailbox` to an older object (refused by `checkMailboxRoom` in phase `before`). The second
+/// leg is `checkMailboxRoom`: a mailbox must lie in the room it points to.
 pub const ROOM_WINDOW_SECS: i64 = 10;
 
 fn created_at(view: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -219,9 +220,19 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
 /// to any room they can read). On the end state of the order, as carrier `system`: the mailbox lies
 /// in the room it points to, and that room passes the checks of `linkMailboxRoom`. Otherwise the
 /// whole order is refused (`mail.no_room_of_its_own`, `mail.room_shared`). A mailbox that is gone
-/// or points to no room passes. Called as an operation, it answers only about a mailbox the caller
-/// can read (`mail.not_a_mailbox` otherwise), so it tells nothing the caller could not see.
+/// or points to no room passes. The identity that started the order must read the mailbox
+/// (`mail.not_a_mailbox` otherwise); called as an operation, it answers only about such a mailbox,
+/// though its errors may name the room or another mailbox involved.
+///
+/// In phase `before` of `create` it refuses attaching `mail:Mailbox` to an existing object
+/// (`mail.no_attach`): that object keeps its own creation time and could pass as made with a room.
 pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    if params.get("phase").and_then(Value::as_str) == Some("before") {
+        if params.get("op").and_then(|o| o.get("op")).and_then(Value::as_str) == Some("attach") {
+            return Err(error("mail.no_attach", "a mailbox cannot be attached to an existing object", json!({ "hint": "create a new mailbox with createMailbox" })));
+        }
+        return Ok(json!({}));
+    }
     let id = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "the kernel calls this hook with the id of the mailbox" })))?;
     let view = match host.get_as_system(&id) {
         Ok(v) => v,
@@ -234,7 +245,7 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
     let id = view.get("id").and_then(Value::as_str).map(String::from).unwrap_or(id);
     // whoever made or linked the mailbox in this order reads it; anyone else learns nothing
     if !host.may(&id, "read@mail:Mailbox")? {
-        return Err(error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "hint": "give the id of a mailbox you can read" })));
+        return Err(error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "hint": "give the id of a mailbox you can read; an order that creates or links a mailbox must be started by someone who can read it" })));
     }
     let linked: Vec<String> = view.get("references").and_then(|r| r.get("room")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
     if linked.is_empty() {

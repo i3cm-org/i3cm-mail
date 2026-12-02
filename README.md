@@ -38,7 +38,7 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMail
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle) or `base64` (at most 16 MiB read); for larger mails `stripped` and `parts` (below); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, default the module room `mail`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `appendSent`? (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it, pointing to it |
 | `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
-| `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room; runs as a hook at the end of every order that creates a mailbox or links one to a room |
+| `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox or links one to a room |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`?, `replyTo`?, `fromName`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
@@ -147,17 +147,21 @@ room points to another mailbox; and with `mail.room_shared` when another mailbox
 These checks read as the carrier `system`, which reads every mailbox of the tenant, also those
 the caller cannot read. Once linked, the readers read
 what lies in the room and nothing else: mails of the mailbox kept in other rooms (imported with
-`room`, or moved) are no longer read through the mailbox. A mailbox moved out of its room (only
-the carrier and the tenant administrator can move one) still points to its old room, and its
-readers keep reading that room.
+`room`, or moved) are no longer read through the mailbox. A mailbox moved out of its room still
+points to its old room, and its readers keep reading that room. Of the module's profiles only the
+carrier may move a mailbox; tenant profiles should not grant `place` or `remove` on
+`mail:Mailbox`, because whoever can move mailboxes can get one past the room checks.
 These rules hold however the link is made. The kernel lets whoever writes a mailbox link it to
 any room they can read, and its readers would then read that room. So at the end of every order
 that creates a mailbox or links one at `room`, the module checks the end state as `system`. The
 mailbox must lie in the room it points to, and that room must pass the checks of
 `linkMailboxRoom`. Otherwise the whole order is refused, mostly with `mail.no_room_of_its_own` or
 `mail.room_shared`. In a tenant with more than 5000 mailboxes the check cannot finish, and such
-orders, `createMailbox` included, fail with `mail.too_many_mailboxes`. The check is also the
-operation `checkMailboxRoom {id}`; it answers only about a mailbox the caller can read.
+orders, `createMailbox` included, fail with `mail.too_many_mailboxes`. Whoever starts such an
+order must be able to read the mailbox (`mail.not_a_mailbox` otherwise). Attaching `mail:Mailbox`
+to an existing object is refused with `mail.no_attach`, since that object's age says nothing about
+its room. The check is also the operation `checkMailboxRoom {id}`; it answers only about a mailbox
+the caller can read, though its errors may name the room or another mailbox involved.
 
 **Reply:** `to` is `replyTo` of the mail, else `from`; addresses that do not fit a header line are
 left out and reported in `warnings` as `{"error_id": "mail.address_dropped", "params":
@@ -285,7 +289,7 @@ and stores the result, it renders nothing itself.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.no_room_of_its_own`, `mail.room_shared`, `mail.too_many_mailboxes` (more than 5000 mailboxes: the room checks cannot finish),
+`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.no_room_of_its_own`, `mail.room_shared`, `mail.too_many_mailboxes` (more than 5000 mailboxes: the room checks cannot finish), `mail.no_attach`,
 `mail.not_a_mail`, `mail.no_recipient` (no usable address in `to`, `cc` and `bcc`),
 `mail.no_sender` (the mail has no mailbox, or the mailbox has no address in `smtpAccount` or
 `account`), `mail.not_a_draft`, `mail.not_queued`, `mail.not_dispatcher` (the caller of `sent`
@@ -299,7 +303,7 @@ the job), `mail.not_a_pdf`, `mail.kernel_too_old` (the kernel cannot do what the
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
 `mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed` and `mail.room_shared`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
 `mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver` and `mail.not_mailbox_admin`, 422 for `mail.too_large`,
-`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own` and `mail.too_many_mailboxes`, 400 otherwise (also for
+`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes` and `mail.no_attach`, 400 otherwise (also for
 `mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
 `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that
 `storeArchivePdf` reports `upload.not_found` of its carrier order as `mail.kernel_too_old` while the
