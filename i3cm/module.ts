@@ -211,7 +211,7 @@ export const operations: OperationDef[] = [
   { name: "archiveJob" },
   { name: "storeArchivePdf", impersonates: ["system"] },
   { name: "failArchivePdf", impersonates: ["system"] },
-  { name: "tnefJob" },
+  { name: "tnefJob", impersonates: ["system"] },
   { name: "addTnefParts", impersonates: ["system"] },
   { name: "failTnef", impersonates: ["system"] },
 ];

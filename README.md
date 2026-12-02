@@ -31,7 +31,8 @@ link of a mailbox to a room (see Mailbox).
 ## Operations
 
 All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMailbox`, `linkMailboxRoom`, `sent`,
-`storeArchivePdf`, `failArchivePdf`, `addTnefParts` and `failTnef` write one step as the module's carrier `system`:
+`storeArchivePdf`, `failArchivePdf`, `addTnefParts` and `failTnef` write one step as the module's carrier `system` (`tnefJob`
+reads the mail as `system`):
 
 | Operation | Parameters | Result |
 |---|---|---|
