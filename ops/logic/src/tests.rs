@@ -1114,6 +1114,23 @@ fn check_mailbox_room_refuses_on_other_kernel_errors() {
 }
 
 #[test]
+fn check_mailbox_room_refuses_a_linked_room_the_carrier_cannot_read() {
+    // the kernel hides ends its reader cannot read: the carrier's view lists no room, but the order
+    // linked the mailbox to rX, a room outside the room tree
+    let h = hook_host(&[]);
+    let link = |other: &str| json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "room", "other": other, "triggers": [{ "on": "link", "end": "room", "other": other }] });
+    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &link("rX")).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.no_room_of_its_own");
+    assert_eq!(e["params"]["room"], "rX");
+    // a room the carrier reads that is not linked any more: unlinked again in the order, passes
+    check_mailbox_room(&h, &link("r1")).unwrap();
+    // a link at another end does not count
+    check_mailbox_room(&h, &json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "readers", "other": "rX" })).unwrap();
+    // the own room, listed: the usual checks
+    check_mailbox_room(&hook_host(&["r1"]), &link("r1")).unwrap();
+}
+
+#[test]
 fn check_mailbox_room_refuses_a_shared_room_and_too_many_mailboxes() {
     let mut h = hook_host(&["r1"]);
     h.mailboxes.push(json!({ "id": "mb2", "room": "r1" }));

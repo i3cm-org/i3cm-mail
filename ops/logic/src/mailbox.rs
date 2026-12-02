@@ -222,6 +222,23 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
 /// order linked the mailbox at `room`, it is refused (also a mailbox linked and deleted in one
 /// order, or one `createMailbox` makes below a room outside the tree); otherwise (created only,
 /// unlinked or updated, or called as an operation) it passes.
+/// The events of the hook call: `triggers`, or the parameters themselves for one event.
+fn events(params: &Value) -> Vec<&Value> {
+    match params.get("triggers").and_then(Value::as_array) {
+        Some(t) if !t.is_empty() => t.iter().collect(),
+        _ => vec![params],
+    }
+}
+
+/// The rooms the order linked the mailbox to at `room` (`other` of each link event).
+fn rooms_linked_here(params: &Value) -> Vec<String> {
+    events(params)
+        .into_iter()
+        .filter(|e| e.get("on").and_then(Value::as_str) == Some("link") && e.get("end").and_then(Value::as_str) == Some("room"))
+        .filter_map(|e| e.get("other").and_then(Value::as_str).map(String::from))
+        .collect()
+}
+
 fn unseen(params: &Value, id: &str) -> Result<Value, String> {
     let linked_here = params.get("on").and_then(Value::as_str) == Some("link")
         || params.get("triggers").and_then(Value::as_array).is_some_and(|t| t.iter().any(|t| t.get("on").and_then(Value::as_str) == Some("link")));
@@ -267,6 +284,21 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
         return Err(error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "hint": "give the id of a mailbox you can read; an order that creates or links a mailbox must be started by someone who can read it" })));
     }
     let linked: Vec<String> = view.get("references").and_then(|r| r.get("room")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+    // The kernel lists only the ends its reader can read, so a room `system` cannot read (outside
+    // the room tree) would hide the link. Every room the order linked at `room` must therefore
+    // show up in `linked`, or be readable and so unlinked again within the order.
+    for other in rooms_linked_here(params) {
+        if linked.contains(&other) {
+            continue;
+        }
+        match host.get_as_system(&other) {
+            Ok(_) => {}
+            Err(e) if error_id(&e).as_deref() == Some("object.not_found") => {
+                return Err(error("mail.no_room_of_its_own", "the mailbox points to a room outside the room tree, where it cannot be checked", json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" })));
+            }
+            Err(e) => return Err(e),
+        }
+    }
     if linked.is_empty() {
         return Ok(json!({}));
     }

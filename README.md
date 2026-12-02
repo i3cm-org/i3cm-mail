@@ -150,24 +150,31 @@ what lies in the room and nothing else: mails of the mailbox kept in other rooms
 `room`, or moved) are no longer read through the mailbox. A mailbox moved out of its room still
 points to its old room, and its readers keep reading that room. Of the module's profiles only the
 carrier may move a mailbox; tenant profiles should not grant `place` or `remove` on
-`mail:Mailbox`, because whoever can move mailboxes can get one past the room checks. For the same
-reason no type of another module should bring `mail:Mailbox` along: the kernel runs no hook for
-types that come implied, so attaching such a type to an existing object is not refused.
+`mail:Mailbox`, because whoever can move mailboxes can get one past the room checks: the rule that
+the room was made with the mailbox holds for good, so an old mailbox moved into a room made within
+10 seconds after it (and kept empty until then) passes them. For the same reason no type of another
+module should bring `mail:Mailbox` along: the kernel runs no hook for types that come implied, so
+attaching such a type to an existing, older object is not refused and the object may pass as made
+with a room.
 These rules hold however the link is made. The kernel lets whoever writes a mailbox link it to
 any room they can read, and its readers would then read that room. So at the end of every order
 that creates a mailbox or links one at `room`, the module checks the end state as `system`. The
 mailbox must lie in the room it points to, and that room must pass the checks of
-`linkMailboxRoom`. Otherwise the whole order is refused, mostly with `mail.no_room_of_its_own` or
+`linkMailboxRoom`; a room the order linked that `system` cannot read (outside the room tree) fails
+as well. Otherwise the whole order is refused, mostly with `mail.no_room_of_its_own` or
 `mail.room_shared`. A mailbox in a room outside the room tree (a room without `parent`, or below a
 room without `parent`) cannot be checked, so an order that links it at `room` is refused, and so is
 `createMailbox` below such a room. Hanging a room into the tree runs no check: before doing so,
-unlink any mailbox in it that points to another room. In a tenant with more than 5000 mailboxes the
-check cannot finish, and such orders, `createMailbox` included, fail with `mail.too_many_mailboxes`.
-Whoever starts such an order must be able to read the mailbox if it lies in the room tree
-(`mail.not_a_mailbox` otherwise). Attaching `mail:Mailbox` to an existing object is refused with
-`mail.no_attach`, since that object's age says nothing about its room. The check is also the
-operation `checkMailboxRoom {id}`; it answers only about a mailbox the caller can read, though its
-errors may name the room or another mailbox involved.
+unlink any mailbox in it that points to another room. The check looks through all mailboxes of the
+room tree; in a tenant with more than 5000 mailboxes it cannot finish, and such orders,
+`createMailbox` included, fail with `mail.too_many_mailboxes`. Whoever starts such an order must
+be able to read the mailbox if it lies in the room tree (`mail.not_a_mailbox` otherwise), also when
+a profile could create or link it without reading it. Attaching `mail:Mailbox` to an existing
+object is refused with `mail.no_attach`, since that object's age says nothing about its room. The
+check is also the operation `checkMailboxRoom {id}`; it answers only about a mailbox the caller can
+read, though its errors may name the room or another mailbox involved. Its answer tells an id that
+does not exist (`{}`) from a mailbox the caller cannot read (`mail.not_a_mailbox`); ids are random,
+so this reveals little.
 
 **Reply:** `to` is `replyTo` of the mail, else `from`; addresses that do not fit a header line are
 left out and reported in `warnings` as `{"error_id": "mail.address_dropped", "params":
