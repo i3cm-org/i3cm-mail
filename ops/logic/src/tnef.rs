@@ -78,6 +78,19 @@ fn check_worker(host: &dyn Host, id: &str, view: &Value, attrs: &Map<String, Val
     }
 }
 
+/// The mail the TNEF attachment belongs to, read as carrier `system` (the checks must not depend on
+/// what the caller reads): `(id, view, attributes)`. Drafts, queued and failed mails are the
+/// sender's: their TNEF attachments are not unpacked (`mail.not_waiting`, as the filter `tnefOpen`).
+fn owning_mail(host: &dyn Host, id: &str, view: &Value) -> Result<(String, Value, Map<String, Value>), String> {
+    let mail = view.get("references").and_then(|r| r.get("mail")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.not_tnef", "the attachment belongs to no mail", json!({ "id": id, "hint": "give an attachment of a mail" })))?;
+    let mail_view = host.get_as_system(&mail)?;
+    let attrs = part(&mail_view, MAIL).cloned().ok_or_else(|| error("mail.not_tnef", "the attachment belongs to no mail", json!({ "id": id, "mail": mail, "hint": "give an attachment of a mail" })))?;
+    if let Some(s) = attrs.get("sendStatus").and_then(Value::as_str).filter(|s| *s != "sent") {
+        return Err(error("mail.not_waiting", "the mail is not received or sent yet", json!({ "id": id, "mail": mail, "sendStatus": s, "hint": "TNEF attachments of drafts, queued and failed mails are not unpacked" })));
+    }
+    Ok((mail, mail_view, attrs))
+}
+
 fn sha_of(view: &Value) -> Option<String> {
     view.get("content").and_then(|c| c.get("sha256")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from)
 }
@@ -93,6 +106,7 @@ pub fn tnef_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if done(&attrs) {
         return Err(not_waiting(&id, &attrs));
     }
+    owning_mail(host, &id, &view)?;
     let sha = sha_of(&view).ok_or_else(|| error("mail.no_content", "the attachment has no content", json!({ "id": id, "hint": "only attachments with content can be unpacked" })))?;
     Ok(json!({ "worker": "tnef", "task": {}, "inputs": [ { "name": "tnef", "object": id, "sha256": sha } ] }))
 }
@@ -171,14 +185,8 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     if !current.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&from)) {
         return Err(error("mail.content_changed", "the TNEF changed after the job was handed out", json!({ "id": id, "sha256": from, "current": current, "hint": "take a new job with tnefJob" })));
     }
-    let mail = view.get("references").and_then(|r| r.get("mail")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.not_tnef", "the attachment belongs to no mail", json!({ "id": id, "hint": "give an attachment of a mail" })))?;
-    let mail_view = host.get(&mail)?;
+    let (mail, mail_view, mail_attrs) = owning_mail(host, &id, &view)?;
     let room = mail_view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.not_a_mail", "the mail has no room", json!({ "id": mail, "hint": "give an attachment of a mail you can read" })))?;
-    let mail_attrs = part(&mail_view, MAIL).cloned().unwrap_or_default();
-    // drafts, queued and failed mails are the sender's: their parts are not unpacked (as needsTnef)
-    if let Some(s) = mail_attrs.get("sendStatus").and_then(Value::as_str).filter(|s| *s != "sent") {
-        return Err(error("mail.not_waiting", "the mail is not received or sent yet", json!({ "id": id, "mail": mail, "sendStatus": s, "hint": "TNEF attachments of drafts are not unpacked" })));
-    }
     let mut handles: Vec<&str> = given.iter().map(|p| p.upload.as_str()).collect();
     handles.sort_unstable();
     if handles.windows(2).any(|w| w[0] == w[1]) {
@@ -190,7 +198,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let mut have: Vec<(String, String)> = Vec::new();
     let earlier: Vec<String> = view.get("references").and_then(|r| r.get("tnefParts")).and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
     if !given.is_empty() && view.get("referencesTruncated").and_then(Value::as_array).is_some_and(|a| a.iter().any(|e| e.as_str() == Some("tnefParts"))) {
-        return Err(error("mail.too_many_parts", "the attachment has more parts than can be compared", json!({ "id": id, "hint": "end it with outcome skipped or partial and no parts" })));
+        return Err(error("mail.too_many_parts", "the attachment has more parts than can be compared", json!({ "id": id, "hint": "end it with outcome ok or skipped and no parts" })));
     }
     for p in earlier.iter().filter(|_| !given.is_empty()) {
         let v = host.get_as_system(p)?;
@@ -228,9 +236,16 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
 
     let md = params.get("body").and_then(|b| b.get("md")).and_then(Value::as_str).map(clean::text).filter(|s| !s.trim().is_empty());
     let mut body_to_mail = false;
+    // the body counts as progress only when it is new at the attachment
+    let mut new_body = false;
     if let Some(md) = &md {
         let md = clean::cut_bytes(md, MAX_BODY).to_string();
         let plain = clean::text(&i3cm_mdplain::to_mdplain(&md));
+        new_body = match host.text(&id, TEXT_MD) {
+            Ok(old) => old != md,
+            Err(e) if matches!(crate::mailbox::error_id(&e).as_deref(), Some("text.none" | "object.not_found")) => true,
+            Err(e) => return Err(e),
+        };
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": plain }));
         if !has_body(host, &mail)? {
@@ -247,7 +262,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     a.insert("tnefFromSha256".into(), json!(current));
     a.insert("tnefNote".into(), short(params, "note").map(Value::from).unwrap_or(Value::Null));
     a.insert("tnefError".into(), Value::Null);
-    if outcome == "partial" && made.is_empty() && md.is_none() {
+    if outcome == "partial" && made.is_empty() && !new_body {
         // a partial report that adds nothing is a try: it waits, and the third ends the waiting
         let n = tries(&attrs) + 1;
         a.insert("tnefTries".into(), json!(n));
@@ -263,7 +278,9 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     if rearchive {
         ops.push(json!({ "op": "update", "id": mail, "types": { MAIL: { "archivePdfAt": null, "archiveTries": null, "archiveError": null, "archiveRetryAfter": null } } }));
     }
-    let created = if body_to_mail || rearchive {
+    // the mail is locked and changed through the new parts' links too: expect the version it was
+    // read at, so that a concurrent archive or body write is not lost
+    let created = if body_to_mail || rearchive || !made.is_empty() {
         // two TNEF attachments of one mail: the later write must not overwrite the earlier one
         let mut expect = Map::new();
         for (oid, v) in [(&id, &view), (&mail, &mail_view)] {
@@ -292,6 +309,7 @@ pub fn fail_tnef(host: &dyn Host, params: &Value) -> Result<Value, String> {
     };
     let (view, attrs) = attachment(host, &id)?;
     check_worker(host, &id, &view, &attrs)?;
+    owning_mail(host, &id, &view)?;
     let n = tries(&attrs) + 1;
     let n = if status == "failed" { n.max(MAX_TRIES) } else { n };
     let message = match (short(params, "errorId"), short(params, "description"), short(params, "error")) {

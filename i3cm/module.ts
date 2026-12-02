@@ -64,14 +64,14 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@needsArchivePdf" } ] },
   /**
    * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes and mails with their attachments,
-   * and may write only TNEF attachments waiting to be unpacked (filter `needsTnef`), which is what
+   * and may write only TNEF attachments waiting to be unpacked (filter `tnefOpen`), which is what
    * `addTnefParts` and `failTnef` ask before they write as carrier `system`. Give it only to the
    * worker.
    */
   { name: "tnefReader",
     selfService: "the unpacking worker ends the waiting of a TNEF attachment it unpacked; that it then may no longer write it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
-    { sign: "+", art: ["write"], types: ["mail:MailAttachment"], room: "mail", when: "@needsTnef" } ] },
+    { sign: "+", art: ["write"], types: ["mail:MailAttachment"], room: "mail", when: "@tnefOpen" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
    * points the mailbox to it (also for `linkMailboxRoom`);
@@ -115,12 +115,14 @@ export const filters: Record<string, FilterDef> = {
   /**
    * TNEF attachments (`winmail.dat`) waiting for the unpacking worker: by media type, or sent as
    * `application/octet-stream` under the name `winmail.dat`; not yet unpacked, or only in part,
-   * fewer than three failed tries, not a TNEF part of a TNEF part (depth 2), and of a mail
-   * received or sent (not a draft, queued or failed one). `readyForTnef` is the same without the ones waiting after a
+   * fewer than three failed tries, and not a TNEF part of a TNEF part (depth 2). It serves events
+   * (no path over references); `tnefOpen` adds that the mail is received or sent (not a draft,
+   * queued or failed one), and is what the worker may write. `readyForTnef` is `tnefOpen` without the ones waiting after a
    * `retry` report.
    */
-  needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2) and (mail.sendStatus.empty() or mail.sendStatus = 'sent')" },
-  readyForTnef: { type: "mail:MailAttachment", where: "@needsTnef and (tnefRetryAfter.empty() or tnefRetryAfter <= now())" },
+  needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },
+  tnefOpen: { type: "mail:MailAttachment", where: "@needsTnef and (mail.sendStatus.empty() or mail.sendStatus = 'sent')" },
+  readyForTnef: { type: "mail:MailAttachment", where: "@tnefOpen and (tnefRetryAfter.empty() or tnefRetryAfter <= now())" },
 };
 
 /**

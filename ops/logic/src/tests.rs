@@ -2336,3 +2336,19 @@ fn add_tnef_parts_waits_counts_and_rearchives() {
     assert_eq!(so[0]["expectVersions"]["m1"], 9);
     assert!(so[0]["ops"].as_array().unwrap().iter().any(|o| o["op"] == "update" && o["id"] == "m1" && o["types"][MAIL]["archivePdfAt"].is_null()));
 }
+
+#[test]
+fn add_tnef_parts_counts_a_repeated_body_and_fail_tnef_skips_drafts() {
+    let mut h = tnef_host(true);
+    h.texts.push(("t1".into(), TEXT_MD.into(), "# Same".into()));
+    add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [], "body": { "md": "# Same" } })).unwrap();
+    let so = h.system_orders.borrow();
+    let u = &so[0]["ops"].as_array().unwrap().iter().find(|o| o["op"] == "update" && o["id"] == "t1").unwrap()["types"][ATTACHMENT];
+    assert_eq!(u["tnefTries"], 2, "the same body again is no progress");
+    drop(so);
+    let d = tnef_host(true);
+    d.views.borrow_mut().retain(|(i, _)| i != "m1");
+    add_view(&d, "m1", json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }));
+    assert_eq!(err_id(&fail_tnef(&d, &json!({ "id": "t1", "status": "failed" })).unwrap_err()), "mail.not_waiting");
+    assert_eq!(err_id(&tnef_job(&d, &json!({ "id": "t1" })).unwrap_err()), "mail.not_waiting");
+}

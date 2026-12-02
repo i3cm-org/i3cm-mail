@@ -49,7 +49,7 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMail
 | `storeArchivePdf` | `id`, `status` (`done`), `upload` (handle of the PDF, at most 16 MiB), `mediaType`? (`application/pdf`, parameters ignored), `filename`? (default `archive.pdf`), `sha256`? (of the original, as `archiveJob` gave it), `tool`?, `toolVersion`?, `pdfA`?, `pages`? (number), `warnings`? (list of strings), `metrics`? (only `metrics.pages` is used, when `pages` is missing), `note`? (ignored) | `{"mail", "archivePdf", "replaced"}`: the PDF stored as the mail's archive PDF |
 | `failArchivePdf` | `id`, `status` (`failed` or `retry`), `errorId`?, `description`?, `error`?, `hint`? (ignored) | `{"mail", "archiveTries", "waiting"}`: a failed try of the worker recorded |
 | `tnefJob` | `id` (a TNEF attachment) | `{"worker": "tnef", "task": {}, "inputs": [{"name": "tnef", "object", "sha256"}]}`: the job of the TNEF worker; reads only |
-| `addTnefParts` | `id`, `status` (`done`), `sha256` (of the TNEF), `outcome` (`ok`, `partial` or `skipped`), `parts` (at most 100 of `{upload, filename, mediaType?, size?, sha256}`), `body`? (`{md}`, the RTF body), `note`?, `toolVersion`? (ignored) | `{"id", "mail", "parts" (ids of the new attachments), "skipped", "outcome", "bodyToMail"}` |
+| `addTnefParts` | `id`, `status` (`done`), `sha256` (of the TNEF), `outcome` (`ok`, `partial` or `skipped`), `parts` (at most 100 of `{upload, filename, mediaType?, size?, sha256}`), `body`? (`{md}`, the RTF body), `note`?, `toolVersion`? (ignored) | `{"id", "mail", "parts" (ids of the new attachments), "skipped", "outcome", "bodyToMail", "rearchive"}` |
 | `failTnef` | `id`, `status` (`failed` or `retry`), `errorId`?, `description`?, `error`?, `hint`? (ignored) | `{"id", "tnefTries", "waiting"}` |
 
 **Sending:** the module writes and queues mails; a sending drone sends them over SMTP and reports
@@ -312,15 +312,18 @@ and stores the result, it renders nothing itself.
 separate TNEF worker unpacks it; the module hands out the job and stores the files as attachments
 of the same mail, it parses no TNEF itself.
 
-- The worker takes TNEF attachments by lock from `readyForTnef`; `needsTnef` (which serves events)
-  holds attachments of media type `application/ms-tnef` or `application/vnd.ms-tnef`, or
-  `application/octet-stream` titled `winmail.dat`, `Winmail.dat` or `WINMAIL.DAT` (the media type stays as the sender gave it),
+- The worker learns of TNEF attachments through events of the filter `needsTnef` and takes them
+  by lock from `readyForTnef` (polled). `needsTnef` holds attachments of media type
+  `application/ms-tnef` or `application/vnd.ms-tnef`, or `application/octet-stream` titled
+  `winmail.dat`, `Winmail.dat` or `WINMAIL.DAT` (the media type stays as the sender gave it),
   whose `tnefStatus` is empty or `partial`, with fewer than three failed tries and `tnefDepth`
-  below 2, of a mail received or sent (not a draft, queued or failed mail, whose attachments are
-  the sender's). `readyForTnef` leaves out those still waiting after a `retry` or a `partial`
-  report that added nothing.
+  below 2. `tnefOpen` adds that the mail is received or sent (a draft, queued or failed mail's
+  attachments are the sender's; an event for one is answered with `mail.not_waiting`), and is
+  what `tnefReader` may write. `readyForTnef` is `tnefOpen` without the attachments still waiting
+  after a `retry` or a `partial` report that added nothing.
 - `tnefJob` names the TNEF attachment and the SHA-256 of its content; it reads only, and gives
-  `mail.not_waiting` for an attachment that no longer waits and `mail.no_content` for one without
+  `mail.not_waiting` for an attachment that no longer waits or belongs to a draft, queued or
+  failed mail and `mail.no_content` for one without
   content.
 - `addTnefParts` checks that the attachment is TNEF (else `mail.not_tnef`), still waits (else
   `mail.not_waiting`, also for an attachment of a draft, queued or failed mail) and that the
@@ -340,12 +343,16 @@ of the same mail, it parses no TNEF itself.
   the same file name and SHA-256 as one the TNEF attachment has already (or one earlier in the
   call) is skipped, so a repeated or continued call stores nothing twice. `body.md` becomes the
   texts `md` and `mdplain` of the TNEF attachment, and of the mail too when the mail has none of
-  `txt`, `html` and `md`; the order then also expects the mail's version, so that of two TNEF
-  attachments of one mail only the first body is written (the other gets `version.changed`).
+  `txt`, `html` and `md`. When it writes to the mail (a body, new parts linked to it, or the
+  archive reset) the order also expects the mail's version, so that of two TNEF attachments of one
+  mail only the first body is written and a concurrent archive is not lost: the other call gets
+  `version.changed`. The new parts' links lock the mail, so while another worker holds it (the
+  archiving worker, for example) the call gets the kernel's `lock.held`. Neither is a try: the
+  worker releases the attachment and takes it again later, without `failTnef`.
   When the attachment has more parts than the kernel lists (`mail.too_many_parts`), a call can
   still end it with no parts. `outcome` goes to `tnefStatus`; `partial` keeps the attachment in
   `needsTnef` for a further call, `ok` and `skipped` end the waiting; a `partial` call that adds
-  neither a part nor a body counts as a try and waits like `retry`, so the third one ends the
+  neither a part nor a new body (one the attachment does not have yet) counts as a try and waits like `retry`, so the third one ends the
   waiting. An upload handle given twice is refused (`mail.bad_params`). When the mail had an
   archive PDF and gains a part or its body, `archivePdfAt` and the archive tries are cleared, so the
   mail is archived again (the result says `rearchive`). `note` (at most 2000 bytes)
@@ -353,7 +360,8 @@ of the same mail, it parses no TNEF itself.
 - A TNEF stream nested in a TNEF attachment is stored as a part like any other; with its TNEF
   media type it is unpacked in turn, its parts going to the same mail with `tnefDepth` 2, which is
   not unpacked further.
-- `failTnef` counts tries like `failArchivePdf`, at the TNEF attachment.
+- `failTnef` counts tries like `failArchivePdf`, at the TNEF attachment, with the same checks as
+  `addTnefParts` (also `mail.not_waiting` for a draft's attachment).
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
