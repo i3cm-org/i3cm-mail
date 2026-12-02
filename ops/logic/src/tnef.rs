@@ -140,7 +140,12 @@ fn same_name(stored: &str, given: &str) -> bool {
         _ => (n.to_string(), String::new()),
     };
     let ((ss, se), (gs, ge)) = (split(stored), split(given));
-    se.eq_ignore_ascii_case(&ge) && ss.rsplit_once('_').is_some_and(|(s, n)| s.eq_ignore_ascii_case(&gs) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    // `unique` may have cut the stem to keep `stem_n.ext` within MAX_FILENAME
+    let cut = stored.len() + 8 >= clean::MAX_FILENAME;
+    se.eq_ignore_ascii_case(&ge)
+        && ss.rsplit_once('_').is_some_and(|(s, n)| {
+            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && (s.eq_ignore_ascii_case(&gs) || (cut && gs.to_lowercase().starts_with(&s.to_lowercase())))
+        })
 }
 
 fn parts(params: &Value) -> Result<Vec<Part>, String> {
@@ -191,8 +196,10 @@ fn has_body(host: &dyn Host, id: &str) -> Result<bool, String> {
 /// of the TNEF the parts come from; when the attachment's content has changed since, nothing is
 /// stored (`mail.content_changed`). Written as carrier `system` in one order, expecting the version
 /// of the attachment it checked, and of the mail when the order writes to it or links parts to it; the order assigns the caller's
-/// uploads itself, which uses them up. Returns `{id, mail, parts, skipped, outcome, bodyToMail,
-/// rearchive}`.
+/// uploads itself, which uses them up. A name another part has already gets `_2`, `_3`; a mail gets
+/// parts only up to MAX_MAIL_ATTACHMENTS attachments, parts beyond are counted in `dropped` and end
+/// the unpacking (`ok`, with a note). Returns `{id, mail, parts, skipped, outcome, bodyToMail,
+/// rearchive, dropped}`.
 pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").or_else(|| str_param(params, "tnef")).ok_or_else(|| bad("id", "id (the TNEF attachment) is required", "give the id of the attachment the job was for"))?;
     if let Some(s) = str_param(params, "status")
@@ -305,7 +312,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let mut note = short(params, "note");
     let outcome = if dropped > 0 {
         let limit = format!("{dropped} parts not stored: a mail gets TNEF parts only up to {MAX_MAIL_ATTACHMENTS} attachments");
-        note = Some(clean::cut_bytes(&note.map(|n| format!("{n}; {limit}")).unwrap_or(limit), 2000).to_string());
+        note = Some(clean::cut_bytes(&note.map(|n| format!("{limit}; {n}")).unwrap_or(limit), 2000).to_string());
         "ok".to_string()
     } else {
         outcome
@@ -394,8 +401,12 @@ const TNEF_FIELDS: [&str; 8] = ["tnefStatus", "tnefAt", "tnefTries", "tnefError"
 /// - phase `before` on `update`: an update that sets any of the TNEF attributes needs the right to
 ///   write the attachment's mail (the module's own carrier `system` has it, and so do clerks);
 ///   else `mail.tnef_fields`. So the worker cannot clear its tries or the depth of a part.
-/// - phase `commit` on `unlink` at its end `mail`: refused (`mail.attachment_fixed`); an
-///   attachment stays with the mail it was made for (deleting it, or the mail, runs no hook).
+/// - phase `commit` on `unlink` of `mail:MailAttachment.mail`: refused (`mail.attachment_fixed`)
+///   unless the attachment is gone by the end of the order; an attachment stays with the mail it
+///   was made for (deleting it, or the mail, runs no hook).
+/// - phase `commit` on `link` or `unlink` of `mail:MailAttachment.fromTnef` (either end): needs the
+///   right to write the attachment's mail, like the unpacking state (`mail.tnef_fields`), so the
+///   worker cannot add foreign parts to a TNEF attachment's list or take its parts away.
 pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the attachment) is required", "this operation runs as a hook"))?;
     let phase = params.get("phase").and_then(Value::as_str);
@@ -414,8 +425,35 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
                 _ => Err(error("mail.tnef_fields", "the unpacking state of a TNEF attachment is written by the module", json!({ "id": id, "hint": "report with addTnefParts or failTnef" }))),
             }
         }
-        // registered only for the end `mail`
-        (Some("commit"), Some("unlink")) => Err(error("mail.attachment_fixed", "an attachment stays with its mail", json!({ "id": id, "hint": "delete the attachment instead" }))),
+        (Some("commit"), _) => {
+            let one = [params.clone()];
+            let triggers = params.get("triggers").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&one);
+            // the attachment as it stands at the end of the order; gone (deleted) is fine
+            let view = match host.get_as_system(&id) {
+                Ok(v) => v,
+                Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("object.not_found") => return Ok(json!({})),
+                Err(e) => return Err(e),
+            };
+            for t in triggers {
+                let reference = t.get("reference").and_then(Value::as_str);
+                let on = t.get("on").and_then(Value::as_str);
+                if reference == Some(LINK_ATTACHMENT) && on == Some("unlink") {
+                    return Err(error("mail.attachment_fixed", "an attachment stays with its mail", json!({ "id": id, "hint": "delete the attachment instead" })));
+                }
+                if reference == Some(LINK_FROM_TNEF) {
+                    let mail = view.get("references").and_then(|r| r.get("mail")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).map(String::from);
+                    if !matches!(mail, Some(m) if host.may(&m, "write@mail:Mail")?) {
+                        return Err(error("mail.tnef_fields", "the parts of a TNEF attachment are linked by the module", json!({ "id": id, "hint": "report with addTnefParts" })));
+                    }
+                }
+            }
+            Ok(json!({}))
+        }
         _ => Ok(json!({})),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn same_name_for_tests(stored: &str, given: &str) -> bool {
+    same_name(stored, given)
 }

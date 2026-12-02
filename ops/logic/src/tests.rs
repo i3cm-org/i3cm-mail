@@ -2462,9 +2462,24 @@ fn check_attachment_guards_the_worker() {
     assert_eq!(err_id(&check_attachment(&h, &upd(json!({ "tnefTries": null }))).unwrap_err()), "mail.tnef_fields");
     assert_eq!(err_id(&check_attachment(&h, &upd(json!({ "tnefDepth": 0 }))).unwrap_err()), "mail.tnef_fields");
     assert!(check_attachment(&h, &upd(json!({ "inline": true }))).is_ok());
-    let unlink = |end: &str| json!({ "phase": "commit", "on": "unlink", "id": "t1", "end": end, "triggers": [ { "phase": "commit", "on": "unlink", "id": "t1", "end": end } ] });
-    assert_eq!(err_id(&check_attachment(&h, &unlink("mail")).unwrap_err()), "mail.attachment_fixed");
+    let commit = |on: &str, reference: &str, id: &str| { let t = json!({ "phase": "commit", "on": on, "id": id, "reference": reference }); let mut p = t.clone(); p["triggers"] = json!([t]); p };
+    assert_eq!(err_id(&check_attachment(&h, &commit("unlink", "mail:MailAttachment.mail", "t1")).unwrap_err()), "mail.attachment_fixed");
+    assert_eq!(err_id(&check_attachment(&h, &commit("link", "mail:MailAttachment.fromTnef", "t1")).unwrap_err()), "mail.tnef_fields");
+    assert_eq!(err_id(&check_attachment(&h, &commit("unlink", "mail:MailAttachment.fromTnef", "t1")).unwrap_err()), "mail.tnef_fields");
+    assert!(check_attachment(&h, &commit("unlink", "other:Thing.mail", "t1")).is_ok(), "another reference with an end mail");
+    assert!(check_attachment(&h, &commit("unlink", "mail:MailAttachment.mail", "gone")).is_ok(), "deleted in the same order");
+    assert!(check_attachment(&tnef_host(true), &commit("link", "mail:MailAttachment.fromTnef", "t1")).is_ok(), "the module links its parts");
     // whoever may write the mail (the module as system, a clerk) may set them
     let g = tnef_host(true);
     assert!(check_attachment(&g, &upd(json!({ "tnefStatus": "ok" }))).is_ok());
+}
+
+#[test]
+fn same_name_finds_cut_and_numbered_names() {
+    let long = format!("{}.pdf", "n".repeat(196));
+    let names = crate::clean::unique(&[long.clone(), long.clone()]);
+    assert_ne!(names[0], names[1]);
+    assert!(crate::tnef::same_name_for_tests(&names[1], &long));
+    assert!(crate::tnef::same_name_for_tests("a_2.pdf", "a.pdf"));
+    assert!(!crate::tnef::same_name_for_tests("ab_2.pdf", "a.pdf"));
 }

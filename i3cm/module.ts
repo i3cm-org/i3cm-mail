@@ -67,8 +67,8 @@ export const profiles: ProfileDef[] = [
    * and may write only TNEF attachments waiting to be unpacked (filter `tnefOpen`), which is what
    * `addTnefParts` and `failTnef` ask before they write as carrier `system`. It is a plain write
    * right: the hook `checkAttachment` keeps the worker from changing the unpacking state or moving
-   * the attachment to another mail, but it could still change other attributes of a waiting TNEF
-   * attachment (its title, `inline`), so give the profile only to the worker.
+   * the attachment to another mail or linking parts to it, but it could still change `inline` and
+   * `contentId` of a waiting TNEF attachment, so give the profile only to the worker.
    */
   { name: "tnefReader",
     selfService: "the unpacking worker ends the waiting of a TNEF attachment it unpacked; that it then may no longer write it is intended", rights: [
@@ -188,7 +188,9 @@ export const filters: Record<string, FilterDef> = {
  * - `addTnefParts {id, status: "done", sha256, outcome, parts: [{upload, filename, mediaType?, size?,
  *   sha256}], body?: {md}, note?, toolVersion?}` stores the unpacked files as attachments of the
  *   same mail (`fromTnef` names the TNEF attachment, `tnefDepth` how deep they lie), skipping a
- *   part with the same file name and sha256 that is there already; `body.md` (the RTF body as
+ *   part with the same file name and sha256 that is there already (a name taken by another part
+ *   gets `_2`, `_3`); a mail gets parts only up to 100 attachments in all, parts beyond are counted
+ *   in `dropped` and end the unpacking; `body.md` (the RTF body as
  *   Markdown) goes to the TNEF attachment, and to the mail when it has no body of its own;
  *   `outcome` (`ok`, `partial` or `skipped`) is kept in `tnefStatus`, `note` in `tnefNote`;
  *   `toolVersion` is ignored; as carrier `system` after checking that the caller may write the waiting TNEF
@@ -227,4 +229,8 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "commit", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "link", end: "fromTnef", phase: "commit", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "unlink", end: "fromTnef", phase: "commit", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "link", end: "tnefParts", phase: "commit", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "unlink", end: "tnefParts", phase: "commit", op: "checkAttachment" },
 ];
