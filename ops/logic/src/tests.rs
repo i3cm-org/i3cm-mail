@@ -28,7 +28,7 @@ struct Fake {
     docs: Vec<Doc>,
     /// ids that `get` refuses (not readable)
     hidden: Vec<String>,
-    /// objects the carrier cannot read either (outside the room tree)
+    /// objects the carrier cannot read (gone, or outside the room tree)
     system_hidden: Vec<String>,
     mailboxes: Vec<Value>,
     views: RefCell<Vec<(String, Value)>>,
@@ -1081,19 +1081,17 @@ fn check_mailbox_room_refuses_a_foreign_room() {
 
 #[test]
 fn check_mailbox_room_refuses_a_link_outside_the_room_tree() {
-    // the mailbox lies in a room without parent: the carrier does not read it, the order's identity does
-    let mut h = hook_host(&["rF"]);
-    h.views.borrow_mut()[0].1["room"] = json!("rF");
-    h.system_hidden.push("mb1".into());
-    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
-    assert_eq!(e["error_id"], "mail.no_room_of_its_own");
-    // without a link, or when nobody in the order sees it (gone), it passes
-    let mut h = hook_host(&[]);
-    h.system_hidden.push("mb1".into());
-    check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    // the mailbox lies outside the room tree at the end of the order: the carrier does not read it,
+    // whatever the order's identity sees; refused when the order linked it at `room`
     let mut h = hook_host(&["rF"]);
     h.system_hidden.push("mb1".into());
     h.hidden.push("mb1".into());
+    for p in [json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "room" }), json!({ "phase": "commit", "on": "create", "id": "mb1", "triggers": [{ "on": "create" }, { "on": "link", "end": "room" }] })] {
+        let e: Value = serde_json::from_str(&check_mailbox_room(&h, &p).unwrap_err()).unwrap();
+        assert_eq!(e["error_id"], "mail.no_room_of_its_own", "{p}");
+    }
+    // only created there, gone, or asked as an operation: passes
+    check_mailbox_room(&h, &json!({ "phase": "commit", "on": "create", "id": "mb1", "triggers": [{ "on": "create" }] })).unwrap();
     check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
 }
 

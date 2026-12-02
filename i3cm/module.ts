@@ -74,7 +74,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["read", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" },
-    // the room checks see every mailbox, also those other profiles put outside the module room
+    // the room checks see every mailbox in the room tree, also outside the module room
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" } ] },
 ];
 

@@ -144,7 +144,7 @@ write on the mailbox, profile `mailboxAdmin`) its readers read its mails through
 the mailbox. It refuses with `mail.no_room_of_its_own` when the mailbox lies in the module room
 `mail`, when the room was made before the mailbox or more than 10 seconds after it, or when the
 room points to another mailbox; and with `mail.room_shared` when another mailbox lies in the room.
-These checks read as the carrier `system`, which reads every mailbox of the tenant, also those
+These checks read as the carrier `system`, which reads every mailbox in the room tree, also those
 the caller cannot read. Once linked, the readers read
 what lies in the room and nothing else: mails of the mailbox kept in other rooms (imported with
 `room`, or moved) are no longer read through the mailbox. A mailbox moved out of its room still
@@ -158,11 +158,14 @@ any room they can read, and its readers would then read that room. So at the end
 that creates a mailbox or links one at `room`, the module checks the end state as `system`. The
 mailbox must lie in the room it points to, and that room must pass the checks of
 `linkMailboxRoom`. Otherwise the whole order is refused, mostly with `mail.no_room_of_its_own` or
-`mail.room_shared`. A mailbox in a room outside the room tree (a room without `parent`) cannot be
-checked, so it may not point to a room at all. In a tenant with more than 5000 mailboxes the check cannot finish, and such
+`mail.room_shared`. A mailbox in a room outside the room tree (a room without `parent`, or below
+one) cannot be checked, so an order that links it at `room` is refused; hang its room into the
+tree first. Hanging a room into the tree runs no check, so unlink a mailbox there that points to
+another room before. In a tenant with more than 5000 mailboxes the check cannot finish, and such
 orders, `createMailbox` included, fail with `mail.too_many_mailboxes`. Whoever starts such an
-order must be able to read the mailbox (`mail.not_a_mailbox` otherwise). Attaching `mail:Mailbox`
-to an existing object is refused with `mail.no_attach`, since that object's age says nothing about
+order must be able to read the mailbox if it lies in the room tree (`mail.not_a_mailbox`
+otherwise). Attaching `mail:Mailbox` to an existing object is refused with `mail.no_attach`,
+since that object's age says nothing about
 its room. The check is also the operation `checkMailboxRoom {id}`; it answers only about a mailbox
 the caller can read, though its errors may name the room or another mailbox involved.
 
