@@ -266,9 +266,8 @@ fn unseen(params: &Value, id: &str) -> Result<Value, String> {
     Err(error("mail.no_room_of_its_own", "the mailbox is gone or lies outside the room tree, where its room cannot be checked", json!({ "id": id, "hint": "create mailboxes with createMailbox below a room of the room tree, and link a mailbox only while its room lies in the tree" })))
 }
 
-/// `checkMailboxRoom` (hook, phase `commit` on creating a mailbox and on a link or unlink at its end
-/// `room`,
-/// phase `before` on creating one):
+/// `checkMailboxRoom` (hook, phase `commit` on creating a mailbox and on a link or unlink at its
+/// end `room`, phase `before` on creating one):
 /// what lies in a mailbox's room is read by the readers of the mailbox, so a mailbox may only point
 /// to its own room, however the link was made (the kernel lets whoever writes the mailbox link it
 /// to any room they can read). On the end state of the order, as carrier `system`: the mailbox lies

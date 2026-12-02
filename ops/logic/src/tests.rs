@@ -1122,7 +1122,7 @@ fn check_mailbox_room_refuses_a_linked_room_the_carrier_cannot_read() {
     let e: Value = serde_json::from_str(&check_mailbox_room(&h, &link("rX")).unwrap_err()).unwrap();
     assert_eq!(e["error_id"], "mail.no_room_of_its_own");
     assert_eq!(e["params"]["room"], "rX");
-    // a room the carrier reads that is not linked any more: unlinked again in the order, passes
+    // a link to the mailbox's own room (the location) passes, also when it was unlinked again
     check_mailbox_room(&h, &link("r1")).unwrap();
     // a link at another end does not count
     check_mailbox_room(&h, &json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "readers", "other": "rX" })).unwrap();
@@ -1168,6 +1168,10 @@ fn check_mailbox_room_takes_the_links_from_the_order_events() {
     let mut h2 = hook_host(&["r1"]);
     h2.system_hidden.push("rX".into());
     assert_eq!(err_id(&check_mailbox_room(&h2, &call(vec![ul("r1"), lk("rX"), ul("rX")])).unwrap_err()), "mail.no_room_of_its_own");
+    // the events of linkMailboxRoom: unlink a foreign room, link the own one
+    check_mailbox_room(&h2, &call(vec![ul("rX"), lk("r1")])).unwrap();
+    // unlinked and linked again: the link counts
+    assert_eq!(err_id(&check_mailbox_room(&h2, &call(vec![ul("rX"), lk("rX")])).unwrap_err()), "mail.no_room_of_its_own");
     // events of another reference with an end `room` do not count
     let foreign = json!({ "on": "link", "reference": "x:Tag.room", "end": "room", "other": "rX" });
     check_mailbox_room(&h2, &call(vec![foreign])).unwrap();
