@@ -985,6 +985,57 @@ fn link_mailbox_room_fails_closed_without_the_module_room() {
     assert!(h.system_orders.borrow().is_empty());
 }
 
+// ---------------------------------------------------------------- checkMailboxRoom (hook)
+
+/// the end state of an order: mailbox `mb1` in room `r1`, pointing to `linked`
+fn hook_host(linked: &[&str]) -> Fake {
+    let mut h = admin_host();
+    h.may = false;
+    let mut v = mailbox_view("r1");
+    v["references"] = json!({ "room": linked });
+    h.views.borrow_mut()[0].1 = v;
+    h.views.borrow_mut()[1].1 = room_view("r1", "2026-11-01T10:00:02Z", &["mb1"]);
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+    h
+}
+
+#[test]
+fn check_mailbox_room_passes_the_own_room_and_no_link() {
+    // as createMailbox and linkMailboxRoom leave it; the caller need not read the room
+    check_mailbox_room(&hook_host(&["r1"]), &json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "room" })).unwrap();
+    check_mailbox_room(&hook_host(&[]), &json!({ "phase": "commit", "on": "create", "id": "mb1" })).unwrap();
+    // gone by the end of the order
+    check_mailbox_room(&hook_host(&["r1"]), &json!({ "id": "gone" })).unwrap();
+    assert_eq!(err_id(&check_mailbox_room(&hook_host(&["r1"]), &json!({})).unwrap_err()), "mail.bad_params");
+}
+
+#[test]
+fn check_mailbox_room_refuses_a_foreign_room() {
+    // linked to a room the mailbox does not lie in (another module's room, read by the admin)
+    let h = hook_host(&["rX"]);
+    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.no_room_of_its_own");
+    assert_eq!(e["params"]["room"], "rX");
+    // a mailbox made later in another mailbox's room, linked to it
+    let h = hook_host(&["r1"]);
+    h.views.borrow_mut()[0].1["created_at"] = json!("2026-11-02T00:00:00Z");
+    h.views.borrow_mut()[1].1 = room_view("r1", "2026-11-01T10:00:02Z", &["mb0", "mb1"]);
+    assert_eq!(err_id(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()), "mail.no_room_of_its_own");
+    // the module room itself
+    let h = hook_host(&["room-mail"]);
+    h.views.borrow_mut()[0].1["room"] = json!("room-mail");
+    assert_eq!(err_id(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()), "mail.no_room_of_its_own");
+}
+
+#[test]
+fn check_mailbox_room_refuses_a_shared_room() {
+    let mut h = hook_host(&["r1"]);
+    h.mailboxes.push(json!({ "id": "mb2", "room": "r1" }));
+    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.room_shared");
+    assert_eq!(e["params"]["other"], "mb2");
+}
+
 #[test]
 fn create_mailbox_links_the_room_also_below_a_given_parent() {
     let host = Fake::new();

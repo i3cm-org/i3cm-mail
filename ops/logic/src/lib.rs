@@ -29,7 +29,7 @@ pub mod send;
 use serde_json::{Value, json};
 
 pub use import::import;
-pub use mailbox::{create_mailbox, link_mailbox_room};
+pub use mailbox::{check_mailbox_room, create_mailbox, link_mailbox_room};
 pub use reply::{reply, reply_subject};
 pub use send::{compose, draft, send, send_job, sent};
 pub use archive::{archive_job, fail_archive_pdf, store_archive_pdf};

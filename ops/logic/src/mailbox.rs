@@ -123,6 +123,59 @@ fn error_id(e: &str) -> Option<String> {
     serde_json::from_str::<Value>(e).ok()?.get("error_id")?.as_str().map(String::from)
 }
 
+/// The checks of a mailbox's own room, read as carrier `system` so they do not depend on what the
+/// caller can read: not the module room, made with the mailbox (at most `ROOM_WINDOW_SECS` after
+/// it), linked to no other mailbox (`mail.no_room_of_its_own`), and no other mailbox lies in it
+/// (`mail.room_shared`). Returns the mailboxes linked to the room.
+fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str) -> Result<Vec<String>, String> {
+    let not_its_own = |why: &str| error("mail.no_room_of_its_own", why, json!({ "id": id, "room": room, "hint": "create a new mailbox with createMailbox and move its mails there" }));
+    // fail closed: without the module room the check below could not hold
+    let module_room = host.rooms()?.get("mail").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "hint": "run the operation in a kernel that names the module rooms" })))?;
+    if module_room.as_str() == room {
+        return Err(not_its_own("the mailbox lies in the module room"));
+    }
+    let room_view = host.get_as_system(room)?;
+    let made_with = match (created_at(view), created_at(&room_view)) {
+        (Some(m), Some(r)) => r >= m && (r - m).num_seconds() <= ROOM_WINDOW_SECS,
+        _ => false,
+    };
+    if !made_with {
+        return Err(not_its_own("the room was not made with the mailbox"));
+    }
+    let linked: Vec<String> = room_view.get("references").and_then(|r| r.get("roomMailbox")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+    if linked.iter().any(|m| m != id) {
+        return Err(not_its_own("the room belongs to another mailbox"));
+    }
+    let mut after: Option<String> = None;
+    let mut done = false;
+    for _ in 0..MAX_PAGES {
+        // no `where`: every mailbox the carrier reads (all below the module room)
+        let mut filter = json!({ "limit": PAGE });
+        if let Some(a) = &after {
+            filter["after"] = json!(a);
+        }
+        let (page, next) = items(&host.query_as_system(MAILBOX, &filter)?);
+        if let Some(other) = page.iter().find(|m| m.get("room").and_then(Value::as_str) == Some(room) && m.get("id").and_then(Value::as_str) != Some(id)) {
+            return Err(error(
+                "mail.room_shared",
+                "another mailbox lies in the same room",
+                json!({ "id": id, "room": room, "other": other.get("id"), "hint": "give each mailbox a room of its own: create a new mailbox with createMailbox and move the mails there" }),
+            ));
+        }
+        match next {
+            Some(n) => after = Some(n),
+            None => {
+                done = true;
+                break;
+            }
+        }
+    }
+    if !done {
+        return Err(error("mail.too_many_mailboxes", "too many mailboxes to check the room", json!({ "id": id, "limit": MAX_PAGES * PAGE, "hint": "report this to the operator of the instance" })));
+    }
+    Ok(linked)
+}
+
 /// `linkMailboxRoom {id}`: points a mailbox made by `createMailbox` before 0.7 to the room made with
 /// it (`room`), as carrier `system` after checking that the caller may write the mailbox; any
 /// earlier link is ended in the same order. The checks of the room read as `system`, so they do
@@ -145,52 +198,8 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         return Err(error("mail.not_mailbox_admin", "you may not change this mailbox", json!({ "id": id, "hint": "give the id of a mailbox you administer (profile mailboxAdmin)" })));
     }
     let room = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room of the mailbox", json!({ "id": id, "hint": "report this to the operator of the instance" })))?;
-    let not_its_own = |why: &str| error("mail.no_room_of_its_own", why, json!({ "id": id, "room": room, "hint": "create a new mailbox with createMailbox and move its mails there" }));
-    // fail closed: without the module room the check below could not hold
-    let module_room = host.rooms()?.get("mail").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "hint": "run the operation in a kernel that names the module rooms" })))?;
-    if module_room == room {
-        return Err(not_its_own("the mailbox lies in the module room"));
-    }
-    let room_view = host.get_as_system(&room)?;
-    let made_with = match (created_at(&view), created_at(&room_view)) {
-        (Some(m), Some(r)) => r >= m && (r - m).num_seconds() <= ROOM_WINDOW_SECS,
-        _ => false,
-    };
-    if !made_with {
-        return Err(not_its_own("the room was not made with the mailbox"));
-    }
-    let linked: Vec<&str> = room_view.get("references").and_then(|r| r.get("roomMailbox")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    if linked.iter().any(|m| *m != id) {
-        return Err(not_its_own("the room belongs to another mailbox"));
-    }
-    let mut after: Option<String> = None;
-    let mut done = false;
-    for _ in 0..MAX_PAGES {
-        // no `where`: every mailbox the carrier reads (all below the module room)
-        let mut filter = json!({ "limit": PAGE });
-        if let Some(a) = &after {
-            filter["after"] = json!(a);
-        }
-        let (page, next) = items(&host.query_as_system(MAILBOX, &filter)?);
-        if let Some(other) = page.iter().find(|m| m.get("room").and_then(Value::as_str) == Some(room.as_str()) && m.get("id").and_then(Value::as_str) != Some(id.as_str())) {
-            return Err(error(
-                "mail.room_shared",
-                "another mailbox lies in the same room",
-                json!({ "id": id, "room": room, "other": other.get("id"), "hint": "give each mailbox a room of its own: create a new mailbox with createMailbox and move the mails there" }),
-            ));
-        }
-        match next {
-            Some(n) => after = Some(n),
-            None => {
-                done = true;
-                break;
-            }
-        }
-    }
-    if !done {
-        return Err(error("mail.too_many_mailboxes", "too many mailboxes to check the room", json!({ "id": id, "limit": MAX_PAGES * PAGE, "hint": "report this to the operator of the instance" })));
-    }
-    if linked == [id.as_str()] {
+    let linked = check_own_room(host, &id, &view, &room)?;
+    if linked == [id.clone()] {
         return Ok(json!({ "mailbox": id, "room": room }));
     }
     let ops = json!([
@@ -199,4 +208,34 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
     ]);
     host.order_as_system(&ops)?;
     Ok(json!({ "mailbox": id, "room": room }))
+}
+
+/// `checkMailboxRoom` (hook, phase `commit`, on creating a mailbox and on a link at its end `room`):
+/// what lies in a mailbox's room is read by the readers of the mailbox, so a mailbox may only point
+/// to its own room, however the link was made (the kernel lets whoever writes the mailbox link it
+/// to any room they can read). On the end state of the order, as carrier `system`: the mailbox lies
+/// in the room it points to, and that room passes the checks of `linkMailboxRoom`. Otherwise the
+/// whole order is refused (`mail.no_room_of_its_own`, `mail.room_shared`). A mailbox that is gone
+/// or points to no room passes.
+pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "the kernel calls this hook with the id of the mailbox" })))?;
+    let view = match host.get_as_system(&id) {
+        Ok(v) => v,
+        Err(e) if error_id(&e).as_deref() == Some("object.not_found") => return Ok(json!({})),
+        Err(e) => return Err(e),
+    };
+    if part(&view, MAILBOX).is_none() {
+        return Ok(json!({}));
+    }
+    let id = view.get("id").and_then(Value::as_str).map(String::from).unwrap_or(id);
+    let linked: Vec<String> = view.get("references").and_then(|r| r.get("room")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+    if linked.is_empty() {
+        return Ok(json!({}));
+    }
+    let location = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room of the mailbox", json!({ "id": id, "hint": "report this to the operator of the instance" })))?;
+    if let Some(other) = linked.iter().find(|r| **r != location) {
+        return Err(error("mail.no_room_of_its_own", "the mailbox points to a room it does not lie in", json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" })));
+    }
+    check_own_room(host, &id, &view, &location)?;
+    Ok(json!({}))
 }

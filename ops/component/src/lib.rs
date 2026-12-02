@@ -79,6 +79,7 @@ impl Guest for Mail {
             "import" => mail_logic::import(&host, &params).map(|v| v.to_string()),
             "createMailbox" => mail_logic::create_mailbox(&host, &params).map(|v| v.to_string()),
             "linkMailboxRoom" => mail_logic::link_mailbox_room(&host, &params).map(|v| v.to_string()),
+            "checkMailboxRoom" => mail_logic::check_mailbox_room(&host, &params).map(|v| v.to_string()),
             "reply" => mail_logic::reply(&host, &params).map(|v| v.to_string()),
             "compose" => mail_logic::compose(&host, &params).map(|v| v.to_string()),
             "draft" => mail_logic::draft(&host, &params).map(|v| v.to_string()),
