@@ -2220,7 +2220,7 @@ fn tnef_job_names_the_tnef() {
 fn add_tnef_parts_stores_new_parts_once() {
     let h = tnef_host(true);
     let params = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "ok",
-        "parts": [ tnef_part("u1", "a.pdf", &"11".repeat(32)), tnef_part("u2", "b.xlsx", &"22".repeat(32)), tnef_part("u2", "b.xlsx", &"22".repeat(32)) ] });
+        "parts": [ tnef_part("u1", "a.pdf", &"11".repeat(32)), tnef_part("u2", "b.xlsx", &"22".repeat(32)), tnef_part("u3", "b.xlsx", &"22".repeat(32)) ] });
     let out = add_tnef_parts(&h, &params).unwrap();
     assert_eq!(out["skipped"], 2, "the part there already and the repeated one");
     assert_eq!(out["parts"], json!(["id-t2"]));
@@ -2305,4 +2305,34 @@ fn fail_tnef_counts_and_waits() {
     assert_eq!(fail_tnef(&g, &json!({ "id": "t1", "status": "failed" })).unwrap()["tnefTries"], 3);
     assert_eq!(err_id(&fail_tnef(&tnef_host(false), &json!({ "id": "t1", "status": "retry" })).unwrap_err()), "mail.not_tnef_worker");
     assert_eq!(err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "done" })).unwrap_err()), "mail.bad_params");
+}
+
+#[test]
+fn add_tnef_parts_waits_counts_and_rearchives() {
+    let p = |extra: Value| { let mut p = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [] }); for (k, v) in extra.as_object().unwrap() { p[k] = v.clone(); } p };
+    // a partial report that adds nothing is a try and waits
+    let h = tnef_host(true);
+    add_tnef_parts(&h, &p(json!({}))).unwrap();
+    let so = h.system_orders.borrow();
+    let u = &so[0]["ops"].as_array().unwrap().iter().find(|o| o["op"] == "update").unwrap()["types"][ATTACHMENT];
+    assert_eq!(u["tnefTries"], 2);
+    assert!(u["tnefRetryAfter"].is_string());
+    drop(so);
+    // the same upload twice
+    let two = json!([ tnef_part("u1", "x.pdf", &"33".repeat(32)), tnef_part("u1", "y.pdf", &"44".repeat(32)) ]);
+    assert_eq!(err_id(&add_tnef_parts(&h, &p(json!({ "parts": two }))).unwrap_err()), "mail.bad_params");
+    // a draft's TNEF is not unpacked
+    let d = tnef_host(true);
+    d.views.borrow_mut().retain(|(i, _)| i != "m1");
+    add_view(&d, "m1", json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft" } } ] }));
+    assert_eq!(err_id(&add_tnef_parts(&d, &p(json!({}))).unwrap_err()), "mail.not_waiting");
+    // an archived mail that gains a part is archived again
+    let r = tnef_host(true);
+    r.views.borrow_mut().retain(|(i, _)| i != "m1");
+    add_view(&r, "m1", json!({ "id": "m1", "room": "r1", "_version": 9, "parts": [ { "type": MAIL, "attributes": { "archivePdfAt": "2026-12-01T10:00:00Z" } } ] }));
+    let out = add_tnef_parts(&r, &p(json!({ "outcome": "ok", "parts": [ tnef_part("u2", "b.xlsx", &"22".repeat(32)) ] }))).unwrap();
+    assert_eq!(out["rearchive"], true);
+    let so = r.system_orders.borrow();
+    assert_eq!(so[0]["expectVersions"]["m1"], 9);
+    assert!(so[0]["ops"].as_array().unwrap().iter().any(|o| o["op"] == "update" && o["id"] == "m1" && o["types"][MAIL]["archivePdfAt"].is_null()));
 }

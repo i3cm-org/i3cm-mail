@@ -115,10 +115,11 @@ export const filters: Record<string, FilterDef> = {
   /**
    * TNEF attachments (`winmail.dat`) waiting for the unpacking worker: by media type, or sent as
    * `application/octet-stream` under the name `winmail.dat`; not yet unpacked, or only in part,
-   * fewer than three failed tries, and not a TNEF part of a TNEF part (depth 2). `readyForTnef` is the same without the ones waiting after a
+   * fewer than three failed tries, not a TNEF part of a TNEF part (depth 2), and of a mail
+   * received or sent (not a draft, queued or failed one). `readyForTnef` is the same without the ones waiting after a
    * `retry` report.
    */
-  needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },
+  needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2) and (mail.sendStatus.empty() or mail.sendStatus = 'sent')" },
   readyForTnef: { type: "mail:MailAttachment", where: "@needsTnef and (tnefRetryAfter.empty() or tnefRetryAfter <= now())" },
 };
 
