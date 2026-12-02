@@ -119,7 +119,8 @@ export const filters: Record<string, FilterDef> = {
  *   at `room`): as carrier `system`, the mailbox must lie in the room it points to and that room
  *   must pass the checks of `linkMailboxRoom`, otherwise the order is refused
  *   (`mail.no_room_of_its_own`, `mail.room_shared`), however the link was made; a mailbox outside
- *   the room tree (where `system` cannot read it) may not be linked at all; attaching
+ *   the room tree (where `system` cannot read it) may not be linked at all, nor may a mailbox be
+ *   linked to a room whose room object `system` cannot read; attaching
  *   `mail:Mailbox` to an existing object is refused (`mail.no_attach`);
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text, warnings); it writes nothing;

@@ -1016,7 +1016,7 @@ fn hook_host(linked: &[&str]) -> Fake {
 #[test]
 fn check_mailbox_room_passes_the_own_room_and_no_link() {
     // as createMailbox and linkMailboxRoom leave it; the caller reads the mailbox but not the room
-    check_mailbox_room(&hook_host(&["r1"]), &json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "room" })).unwrap();
+    check_mailbox_room(&hook_host(&["r1"]), &json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "room", "other": "r1" })).unwrap();
     check_mailbox_room(&hook_host(&[]), &json!({ "phase": "commit", "on": "create", "id": "mb1" })).unwrap();
     // gone by the end of the order, and not linked in it
     check_mailbox_room(&hook_host(&["r1"]), &json!({ "id": "gone" })).unwrap();
@@ -1128,6 +1128,62 @@ fn check_mailbox_room_refuses_a_linked_room_the_carrier_cannot_read() {
     check_mailbox_room(&h, &json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "readers", "other": "rX" })).unwrap();
     // the own room, listed: the usual checks
     check_mailbox_room(&hook_host(&["r1"]), &link("r1")).unwrap();
+}
+
+#[test]
+fn check_mailbox_room_checks_every_linked_room_of_the_order() {
+    // created and linked in one order: the link stands in `triggers` only
+    let mut h = hook_host(&[]);
+    h.views.borrow_mut().push(("rX".into(), room_view("rX", "2026-11-01T10:00:02Z", &[])));
+    h.system_hidden.push("rX".into());
+    let merged = json!({ "phase": "commit", "on": "create", "id": "mb1", "triggers": [{ "on": "create" }, { "on": "link", "end": "room", "other": "rX" }] });
+    assert_eq!(err_id(&check_mailbox_room(&h, &merged).unwrap_err()), "mail.no_room_of_its_own");
+    // as an operation the events of an order do not count
+    check_mailbox_room(&h, &json!({ "id": "mb1", "on": "link", "end": "room", "other": "rX" })).unwrap();
+    // a link event without the room
+    let e = check_mailbox_room(&h, &json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "room" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    // several links, one listed and one hidden
+    let mut h2 = hook_host(&["r1"]);
+    h2.views.borrow_mut().push(("rX".into(), room_view("rX", "2026-11-01T10:00:02Z", &[])));
+    h2.system_hidden.push("rX".into());
+    let two = json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "room", "triggers": [{ "on": "link", "end": "room", "other": "r1" }, { "on": "link", "end": "room", "other": "rX" }] });
+    assert_eq!(err_id(&check_mailbox_room(&h2, &two).unwrap_err()), "mail.no_room_of_its_own");
+}
+
+#[test]
+fn check_mailbox_room_reads_the_link_from_the_room_side() {
+    // another type on the mailbox uses the end name `room`: the view lists no room of mail, but the
+    // foreign room names the mailbox at `roomMailbox`, so it counts as linked and is refused
+    let h = hook_host(&[]);
+    h.views.borrow_mut().push(("rY".into(), room_view("rY", "2026-11-01T10:00:02Z", &["mb1"])));
+    let link = json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "room", "other": "rY" });
+    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &link).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.no_room_of_its_own");
+    assert_eq!(e["params"]["room"], "rY");
+    // a list the kernel cut off is refused
+    let h = hook_host(&["r1"]);
+    h.views.borrow_mut()[0].1["referencesTruncated"] = json!(["room"]);
+    assert_eq!(err_id(&check_mailbox_room(&h, &json!({ "phase": "commit", "on": "create", "id": "mb1" })).unwrap_err()), "mail.no_room_of_its_own");
+}
+
+#[test]
+fn check_mailbox_room_refuses_on_kernel_errors_reading_a_linked_room() {
+    struct Failing(Fake);
+    impl Host for Failing {
+        fn get(&self, id: &str) -> Result<Value, String> { self.0.get(id) }
+        fn query(&self, t: &str, f: &Value) -> Result<Value, String> { self.0.query(t, f) }
+        fn order(&self, o: &Value) -> Result<Value, String> { self.0.order(o) }
+        fn order_as_system(&self, o: &Value) -> Result<Value, String> { self.0.order_as_system(o) }
+        fn get_as_system(&self, id: &str) -> Result<Value, String> {
+            if id == "rX" { Err(error("kernel.internal", "database unavailable", json!({}))) } else { self.0.get_as_system(id) }
+        }
+        fn may(&self, i: &str, a: &str) -> Result<bool, String> { self.0.may(i, a) }
+        fn rooms(&self) -> Result<Value, String> { self.0.rooms() }
+    }
+    let f = Failing(hook_host(&[]));
+    let link = json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "room", "other": "rX" });
+    assert_eq!(err_id(&check_mailbox_room(&f, &link).unwrap_err()), "kernel.internal");
 }
 
 #[test]
