@@ -1,11 +1,12 @@
 import { ns, hasContent, partOf, inheritsRights, indexed, uniqueIn, Ref, DateTime, Enum, Int } from "@i3cm/lib";
-import { Carrier } from "@i3cm/base";
+import { Carrier, Room } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
 /**
- * A mailbox (one IMAP account). It lives in a room of its own; the mails of the mailbox live in the
- * same room and point to it through `mailbox`. `readers` are the accounts and groups that read its
- * mails through the profile `mailboxReader`. `credentialRef` names the importer's credentials; it
+ * A mailbox (one IMAP account). It lives in a room of its own and points to it through `room`; the
+ * mails of the mailbox live in the same room and point to it through `mailbox`. `readers` are the
+ * accounts and groups that read what lies in that room (mails, attachments, archive PDFs, and what
+ * other modules put there) through the profile `mailboxReader`. `credentialRef` names the importer's credentials; it
  * never holds a secret. For sending, `smtpServer` (`host:port`) and `smtpSecurity` name the outgoing
  * server; `smtpAccount` and `smtpCredentialRef` default to `account` and `credentialRef`, and
  * `smtpAccount` (or `account`) is the address mails are sent from. With `appendSent` the sending
@@ -24,6 +25,8 @@ export class Mailbox {
   smtpCredentialRef?: string;
   appendSent?: boolean;
   readers!: Ref<Carrier, "readableMailboxes">[];
+  /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
+  room?: Ref<Room, "roomMailbox", "0..1">;
 }
 
 /**

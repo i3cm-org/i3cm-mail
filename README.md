@@ -15,24 +15,30 @@ separate program that holds the SMTP credentials and talks to the mail server) t
 queue and reports back. An archiving worker (also a separate program) makes a PDF/A copy of each
 mail, which the module stores with the mail. The module does not fetch, send or render mail itself.
 
+From 0.7 it needs kernel 0.11.1 or later: its rights paths know the step `_room`. The kernel lets
+whoever may write a mailbox link it to any room they can read, so the module itself checks every
+link of a mailbox to a room (see Mailbox).
+
 ## Types
 
 | Type | What it is |
 |---|---|
-| `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (default `account` and `credentialRef`; `smtpAccount`, else `account`, is the sender address and must be an address), `appendSent`? (the drone also stores sent mails in the IMAP sent folder). It lives in a room of its own, together with its mails. |
+| `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (default `account` and `credentialRef`; `smtpAccount`, else `account`, is the sender address and must be an address), `appendSent`? (the drone also stores sent mails in the IMAP sent folder), `room`? (its room, set by the module). It lives in a room of its own, together with its mails. |
 | `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. For the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter`. |
 | `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
 | `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `mail` (other end: `archivePdf`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Not a `dms:Document`, so document renderers leave it alone. It lives in the room of its mail, is part of it, is deleted with it, and is read and written with the rights on the mail; a mail has at most one (`storeArchivePdf` replaces it). |
 
 ## Operations
 
-All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMailbox`, `sent`,
+All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMailbox`, `linkMailboxRoom`, `sent`,
 `storeArchivePdf` and `failArchivePdf` write one step as the module's carrier `system`:
 
 | Operation | Parameters | Result |
 |---|---|---|
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle) or `base64` (at most 16 MiB read); for larger mails `stripped` and `parts` (below); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
-| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, default the module room `mail`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `appendSent`? (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it |
+| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, default the module room `mail`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `appendSent`? (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it, pointing to it |
+| `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
+| `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox, or links one to a room or unlinks it, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`) |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`?, `replyTo`?, `fromName`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
@@ -128,9 +134,52 @@ of the original in another room or `null`, and `warnings` a list of
 
 **Mailboxes:** `createMailbox` creates the mailbox in the caller's identity (the caller needs
 `create` on `mail:Mailbox`, profile `mailboxAdmin`) and, as the carrier `system`, a room with the
-name of the mailbox below `parent`; the mailbox is moved into that room. A mailbox the caller can
+name of the mailbox below `parent`; the mailbox is moved into that room and points to it (`room`).
+The readers of the mailbox read what lies in that room (profile `mailboxReader`). A mailbox the caller can
 read with the same `server` and `account` is refused with `mail.mailbox_exists` (`params.existing`
 names it). `readers` are ids of accounts or groups; an id named twice counts once.
+A mailbox created before 0.7 does not point to its room yet; until `linkMailboxRoom` (caller with
+write on the mailbox, profile `mailboxAdmin`) its readers read its mails through the mail's
+`mailbox` reference, as before. `linkMailboxRoom` links only the room `createMailbox` made with
+the mailbox. It refuses with `mail.no_room_of_its_own` when the mailbox lies in the module room
+`mail`, when the room was made before the mailbox or more than 10 seconds after it, or when the
+room points to another mailbox; and with `mail.room_shared` when another mailbox lies in the room.
+These checks read as the carrier `system`, which reads every mailbox in the room tree, also those
+the caller cannot read. Once linked, the readers read
+what lies in the room and nothing else: mails of the mailbox kept in other rooms (imported with
+`room`, or moved) are no longer read through the mailbox. A mailbox moved out of its room still
+points to its old room, and its readers keep reading that room. Of the module's profiles only the
+carrier may move a mailbox; tenant profiles should not grant `place` or `remove` on `mail:Mailbox`,
+because whoever can move mailboxes can get one past the room checks: the rule that the room was made
+with the mailbox compares creation times only, so an old mailbox moved into a room made within 10
+seconds after it (and kept empty until then) passes them. For the same reason no type of another
+module should bring `mail:Mailbox` along: the kernel runs no hook for types that come implied, so
+attaching such a type to an existing, older object is not refused and the object may pass as made
+with a room. These rules hold however the link is made. The kernel lets whoever writes a mailbox
+link it to any room they can read, and its readers would then read that room. So at the end of every
+order that creates a mailbox or links or unlinks one at `room`, the module checks the end state as
+`system`, together with every room the order linked the mailbox to (the kernel's view shows only
+ends its reader can read). Linking a mailbox to another room is refused even if the same order
+unlinks it again. The mailbox must lie in the room it points to, and that room must pass the checks
+of `linkMailboxRoom`; a room the order linked whose room object `system` cannot read (it lies
+outside the room tree) fails as well. Otherwise the whole order is refused, mostly with
+`mail.no_room_of_its_own` or `mail.room_shared`. A mailbox in a room outside the room tree (a room
+without `parent`, or below a room without `parent`) cannot be checked, so an order that links it at
+`room` is refused, and so is `createMailbox` below such a room. Hanging a room into the tree runs no
+check: before doing so, unlink any mailbox in it that points to another room. The check looks
+through all mailboxes of the room tree; in a tenant with more than 5000 mailboxes it cannot finish,
+and such orders, `createMailbox` included, fail with `mail.too_many_mailboxes`. Whoever starts such
+an order, also one that only unlinks, must be able to read the mailbox if it lies in the room tree
+(`mail.not_a_mailbox` otherwise), also when a profile could create or link it without reading it.
+Attaching `mail:Mailbox` to an existing object is refused with `mail.no_attach`, since that object's
+age says nothing about its room. The check is also the operation `checkMailboxRoom {id}`; it answers
+only about a mailbox the caller can read, though its errors may name the room or another mailbox
+involved. Its answer tells an id that does not exist or lies outside the room tree (`{}`) from a
+mailbox the caller cannot read (`mail.not_a_mailbox`); ids are random, so this reveals little. Links
+made while mail was not active in the tenant were never checked; for a mailbox that lies in a room
+of its own, `linkMailboxRoom` ends them and links that room, otherwise unlink them by hand. If
+another module's type with an end named `room` is attached to a mailbox, the check refuses when the
+kernel cannot list all of that end.
 
 **Reply:** `to` is `replyTo` of the mail, else `from`; addresses that do not fit a header line are
 left out and reported in `warnings` as `{"error_id": "mail.address_dropped", "params":
@@ -258,6 +307,7 @@ and stores the result, it renders nothing itself.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
+`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.no_room_of_its_own`, `mail.room_shared`, `mail.too_many_mailboxes` (more than 5000 mailboxes: the room checks cannot finish), `mail.no_attach` (`mail:Mailbox` attached to an existing object),
 `mail.not_a_mail`, `mail.no_recipient` (no usable address in `to`, `cc` and `bcc`),
 `mail.no_sender` (the mail has no mailbox, or the mailbox has no address in `smtpAccount` or
 `account`), `mail.not_a_draft`, `mail.not_queued`, `mail.not_dispatcher` (the caller of `sent`
@@ -269,9 +319,9 @@ the job), `mail.not_a_pdf`, `mail.kernel_too_old` (the kernel cannot do what the
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
-`mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting` and `mail.content_changed`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
-`mail.not_dispatcher`, `mail.not_readable` and `mail.not_archiver`, 422 for `mail.too_large`,
-`mail.too_many_parts`, `mail.no_content` and `mail.not_a_pdf`, 400 otherwise (also for
+`mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed` and `mail.room_shared`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
+`mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver` and `mail.not_mailbox_admin`, 422 for `mail.too_large`,
+`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes` and `mail.no_attach`, 400 otherwise (also for
 `mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
 `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that
 `storeArchivePdf` reports `upload.not_found` of its carrier order as `mail.kernel_too_old` while the
@@ -282,14 +332,16 @@ caller can still read the upload (the kernel's error is in `params.cause`).
 `mail.depth_exceeded`. Of `reply`: `mail.address_dropped`.
 
 **Profiles:** `reader`, `importer` (reads and creates, changes nothing), `clerk` (also changes, moves and deletes mails and attachments; deletes and moves archive PDFs), `mailboxAdmin`,
-`mailboxReader` (reads the mails of mailboxes that name the account or a group of it in `readers`;
-attachments are read with the rights on their mail);
+`mailboxReader` (reads everything in the room of a mailbox that names the account or a group of
+it in `readers`: the mailbox, its mails, attachments, archive PDFs and objects of other modules put
+there; a mail moved out of the room is no longer read this way; for mailboxes that do not point to
+their room yet, the mails through their `mailbox` reference, attachments with the rights on their mail);
 `mailboxUser` (reads mailboxes only, for modules that send with `compose`);
 `dispatcher` (for the sending drone: reads mailboxes, mails and attachments, writes only mails in
 `needsSend`);
 `archiver` (for the archiving worker: reads mailboxes, mails, attachments and archive PDFs, writes
 only mails in `needsArchivePdf`);
-the carrier `system` (profile `keeper`) creates mailbox rooms, records the drone's reports and
+the carrier `system` (profile `keeper`) creates mailbox rooms and points mailboxes to them, records the drone's reports and
 stores archive PDFs. The rights on mails and mailboxes,
 except those of `mailboxReader`, are given for the module room `mail`: create mailbox rooms below it.
 

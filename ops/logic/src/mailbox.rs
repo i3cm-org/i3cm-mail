@@ -2,11 +2,14 @@
 //! created in the caller's identity, so only callers with `create` on `mail:Mailbox` succeed; the
 //! room by the module's carrier `system` (callers usually may not create rooms), which then moves
 //! the mailbox into it. A mailbox with the same server and account that the caller can read is
-//! refused with `mail.mailbox_exists`.
+//! refused with `mail.mailbox_exists`. The mailbox points to its room (`room`), and readers of the
+//! mailbox read what lies in that room. `linkMailboxRoom` sets that link for a mailbox created
+//! before it existed.
 
 use serde_json::{Map, Value, json};
 
-use crate::{Host, LINK_PARENT, LINK_READERS, MAILBOX, ROOM, clean, error};
+use crate::import::{MAX_PAGES, PAGE, items, part};
+use crate::{Host, LINK_MAILBOX_ROOM, LINK_PARENT, LINK_READERS, MAILBOX, ROOM, clean, error};
 
 /// Most readers named when a mailbox is created.
 pub const MAX_READERS: usize = 200;
@@ -99,7 +102,234 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
         { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
         { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
         { "op": "move", "id": mailbox, "room": "r" },
+        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": "r" },
     ]);
     let room = host.order_as_system(&room_ops)?.get("r").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room", json!({ "hint": "report this to the operator of the instance" })))?;
     Ok(json!({ "mailbox": mailbox, "room": room }))
+}
+
+/// Longest time between a mailbox and its room when `createMailbox` made both. Both come from one
+/// operation, one transaction, so their times are equal; the margin only allows for clocks. The
+/// check is safe because `mailboxAdmin` cannot move mailboxes (no `place`/`remove`): a mailbox
+/// created later in an existing room is always younger than the room (`created_at` is the start of
+/// the creating transaction, and room ids come from the kernel, so no one can link a room made
+/// later on purpose). A profile that may move mailboxes would undo this, and so would attaching
+/// `mail:Mailbox` to an older object (refused by `checkMailboxRoom` in phase `before`; a type of
+/// another module that brings `mail:Mailbox` along runs no hook of mail and is not caught). The second
+/// leg is `checkMailboxRoom`: a mailbox must lie in the room it points to.
+pub const ROOM_WINDOW_SECS: i64 = 10;
+
+fn created_at(view: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    view.get("created_at").and_then(Value::as_str).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Utc))
+}
+
+fn error_id(e: &str) -> Option<String> {
+    serde_json::from_str::<Value>(e).ok()?.get("error_id")?.as_str().map(String::from)
+}
+
+/// The checks of a mailbox's own room, read as carrier `system` so they do not depend on what the
+/// caller can read: not the module room, made with the mailbox (at most `ROOM_WINDOW_SECS` after
+/// it), linked to no other mailbox (`mail.no_room_of_its_own`), and no other mailbox lies in it
+/// (`mail.room_shared`). Returns the mailboxes linked to the room. `system` reads every mailbox and
+/// room in the room tree, also those the caller cannot read.
+fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str, hint: &str) -> Result<Vec<String>, String> {
+    let not_its_own = |why: &str| error("mail.no_room_of_its_own", why, json!({ "id": id, "room": room, "hint": hint }));
+    // fail closed: without the module room the check below could not hold
+    let module_room = host.rooms()?.get("mail").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "hint": "run the operation in a kernel that names the module rooms" })))?;
+    if module_room.as_str() == room {
+        return Err(not_its_own("the mailbox lies in the module room"));
+    }
+    let room_view = host.get_as_system(room)?;
+    let made_with = match (created_at(view), created_at(&room_view)) {
+        (Some(m), Some(r)) => r >= m && (r - m).num_seconds() <= ROOM_WINDOW_SECS,
+        _ => false,
+    };
+    if !made_with {
+        return Err(not_its_own("the room was not made with the mailbox"));
+    }
+    let linked: Vec<String> = room_view.get("references").and_then(|r| r.get("roomMailbox")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+    if linked.iter().any(|m| m != id) {
+        return Err(not_its_own("the room belongs to another mailbox"));
+    }
+    let mut after: Option<String> = None;
+    let mut done = false;
+    for _ in 0..MAX_PAGES {
+        // no `where`: every mailbox in the room tree (the carrier reads them all)
+        let mut filter = json!({ "limit": PAGE });
+        if let Some(a) = &after {
+            filter["after"] = json!(a);
+        }
+        let (page, next) = items(&host.query_as_system(MAILBOX, &filter)?);
+        if let Some(other) = page.iter().find(|m| m.get("room").and_then(Value::as_str) == Some(room) && m.get("id").and_then(Value::as_str) != Some(id)) {
+            return Err(error(
+                "mail.room_shared",
+                "another mailbox lies in the same room",
+                json!({ "id": id, "room": room, "other": other.get("id"), "hint": "give each mailbox a room of its own: create a new mailbox with createMailbox and move the mails there" }),
+            ));
+        }
+        match next {
+            Some(n) => after = Some(n),
+            None => {
+                done = true;
+                break;
+            }
+        }
+    }
+    if !done {
+        return Err(error("mail.too_many_mailboxes", "too many mailboxes to check the room", json!({ "id": id, "limit": MAX_PAGES * PAGE, "hint": "report this to the operator of the instance" })));
+    }
+    Ok(linked)
+}
+
+/// `linkMailboxRoom {id}`: points a mailbox made by `createMailbox` before 0.7 to the room made with
+/// it (`room`), as carrier `system` after checking that the caller may write the mailbox; any
+/// earlier link is ended in the same order. The checks of the room read as `system`, so they do
+/// not depend on what the caller can read: the room must have been made with the mailbox (at most
+/// `ROOM_WINDOW_SECS` after it) and point to no other mailbox (`mail.no_room_of_its_own`), and no
+/// other mailbox may lie in it (`mail.room_shared`). Returns `{mailbox, room}`.
+pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let given = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "give the id of the mailbox" })))?;
+    let unreadable = || error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "id": given, "hint": "give the id of a mailbox you can read" }));
+    let view = host.get(&given).map_err(|e| match error_id(&e).as_deref() {
+        Some("rights.denied" | "object.not_found" | "object.bad_id") => unreadable(),
+        _ => e,
+    })?;
+    if part(&view, MAILBOX).is_none() {
+        return Err(error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "id": given, "hint": "give the id of a mail:Mailbox" })));
+    }
+    // the kernel's form of the id, for comparisons and the order
+    let id = view.get("id").and_then(Value::as_str).map(String::from).unwrap_or(given.clone());
+    if !host.may(&id, "write@mail:Mailbox")? {
+        return Err(error("mail.not_mailbox_admin", "you may not change this mailbox", json!({ "id": id, "hint": "give the id of a mailbox you administer (profile mailboxAdmin)" })));
+    }
+    let room = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room of the mailbox", json!({ "id": id, "hint": "report this to the operator of the instance" })))?;
+    let linked = check_own_room(host, &id, &view, &room, "create a new mailbox with createMailbox and move its mails there")?;
+    if linked == [id.clone()] {
+        return Ok(json!({ "mailbox": id, "room": room }));
+    }
+    let ops = json!([
+        { "op": "unlink", "id": id, "end": "room", "reference": LINK_MAILBOX_ROOM },
+        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": id, "to": room },
+    ]);
+    host.order_as_system(&ops)?;
+    Ok(json!({ "mailbox": id, "room": room }))
+}
+
+/// The events of a hook call in phase `commit`: `triggers`, or the parameters themselves for one
+/// event. Called as an operation (no phase `commit`), there are none.
+fn events(params: &Value) -> Vec<&Value> {
+    if params.get("phase").and_then(Value::as_str) != Some("commit") {
+        return vec![];
+    }
+    match params.get("triggers").and_then(Value::as_array) {
+        Some(t) if !t.is_empty() => t.iter().collect(),
+        _ => vec![params],
+    }
+}
+
+/// Whether an event is a link or unlink of the mailbox at `room` of `mail:Mailbox.room` (another
+/// type on the object may use the end name `room` too).
+fn of_mailbox_room(e: &Value, on: &str) -> bool {
+    e.get("on").and_then(Value::as_str) == Some(on)
+        && e.get("end").and_then(Value::as_str) == Some("room")
+        && e.get("reference").and_then(Value::as_str) == Some(LINK_MAILBOX_ROOM)
+}
+
+/// Every room the order linked the mailbox to at `room`, from its link events. Unlinks do not
+/// count: the kernel lists identical events once, so a link made again after an unlink would not
+/// show twice. These do not depend on what the kernel lists in a view, which holds only ends its
+/// reader can read, at most 100 per end, by end name. A link event without `other` cannot be
+/// checked and is refused.
+fn rooms_linked_here(params: &Value) -> Result<Vec<String>, String> {
+    let mut rooms: Vec<String> = vec![];
+    for e in events(params).into_iter().filter(|e| of_mailbox_room(e, "link")) {
+        let other = e.get("other").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "a link event names no room", json!({ "hint": "report this to the operator of the instance" })))?;
+        if !rooms.contains(&other) {
+            rooms.push(other);
+        }
+    }
+    Ok(rooms)
+}
+
+/// `system` reads every mailbox in the room tree. One it cannot read is gone, or lies in a room
+/// outside the tree (a room without `parent`, or below one), where rights from the root do not
+/// reach: its room cannot be checked, and it would open that room once the room is hung into the
+/// tree again (a `parent` link runs no hook of mail). The two cannot be told apart, so if the
+/// order linked the mailbox at `room`, it is refused (also a mailbox linked and deleted in one
+/// order, or one `createMailbox` makes below a room outside the tree); otherwise (created only,
+/// unlinked or updated, or called as an operation) it passes.
+fn unseen(params: &Value, id: &str) -> Result<Value, String> {
+    let linked_here = events(params).iter().any(|e| of_mailbox_room(e, "link"));
+    if !linked_here {
+        return Ok(json!({}));
+    }
+    Err(error("mail.no_room_of_its_own", "the mailbox is gone or lies outside the room tree, where its room cannot be checked", json!({ "id": id, "hint": "create mailboxes with createMailbox below a room of the room tree, and link a mailbox only while its room lies in the tree" })))
+}
+
+/// `checkMailboxRoom` (hook, phase `commit` on creating a mailbox and on a link or unlink at its
+/// end `room`, phase `before` on creating one):
+/// what lies in a mailbox's room is read by the readers of the mailbox, so a mailbox may only point
+/// to its own room, however the link was made (the kernel lets whoever writes the mailbox link it
+/// to any room they can read). On the end state of the order, as carrier `system`: the mailbox lies
+/// in the room it points to, and that room passes the checks of `linkMailboxRoom`. Otherwise the
+/// whole order is refused (`mail.no_room_of_its_own`, `mail.room_shared`). Every room the order
+/// linked at `room` must be one `system` reads; the kernel hides links to rooms it cannot read. A
+/// mailbox that points to no room passes, and so does one `system` cannot read (gone, or outside
+/// the room tree) unless the order linked it at `room`. Called as an operation, the events of an
+/// order do not count. The identity that started the order must read the mailbox
+/// (`mail.not_a_mailbox` otherwise); called as an operation, it answers only about such a mailbox,
+/// though its errors may name the room or another mailbox involved.
+///
+/// In phase `before` of `create` it refuses attaching `mail:Mailbox` to an existing object
+/// (`mail.no_attach`): that object keeps its own creation time and could pass as made with a room.
+pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    if params.get("phase").and_then(Value::as_str) == Some("before") {
+        if params.get("op").and_then(|o| o.get("op")).and_then(Value::as_str) == Some("attach") {
+            return Err(error("mail.no_attach", "a mailbox cannot be attached to an existing object", json!({ "hint": "create a new mailbox with createMailbox" })));
+        }
+        return Ok(json!({}));
+    }
+    let id = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "the kernel calls this hook with the id of the mailbox" })))?;
+    let view = match host.get_as_system(&id) {
+        Ok(v) => v,
+        Err(e) if error_id(&e).as_deref() == Some("object.not_found") => return unseen(params, &id),
+        Err(e) => return Err(e),
+    };
+    if part(&view, MAILBOX).is_none() {
+        return Ok(json!({}));
+    }
+    let id = view.get("id").and_then(Value::as_str).map(String::from).unwrap_or(id);
+    // whoever made or linked the mailbox in this order reads it; anyone else learns nothing
+    if !host.may(&id, "read@mail:Mailbox")? {
+        return Err(error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "hint": "give the id of a mailbox you can read; an order that creates or links a mailbox must be started by someone who can read it" })));
+    }
+    let mut linked: Vec<String> = view.get("references").and_then(|r| r.get("room")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+    let truncated = view.get("referencesTruncated").and_then(Value::as_array).is_some_and(|a| a.iter().any(|e| e.as_str() == Some("room")));
+    if truncated {
+        return Err(error("mail.no_room_of_its_own", "the kernel did not list all objects the mailbox points to at room", json!({ "id": id, "hint": "remove other types with an end room from the mailbox" })));
+    }
+    // Every room the order linked at `room` counts, also one the view does not show: a room
+    // `system` cannot read (its room object lies outside the room tree) is refused here, any other
+    // must be the mailbox's own room like every listed one.
+    for other in rooms_linked_here(params)? {
+        if linked.contains(&other) {
+            continue;
+        }
+        match host.get_as_system(&other) {
+            Ok(_) => linked.push(other),
+            Err(e) if error_id(&e).as_deref() == Some("object.not_found") => {
+                return Err(error("mail.no_room_of_its_own", "the mailbox points to a room whose room object lies outside the room tree, where it cannot be checked", json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" })));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if linked.is_empty() {
+        return Ok(json!({}));
+    }
+    let location = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room of the mailbox", json!({ "id": id, "hint": "report this to the operator of the instance" })))?;
+    if let Some(other) = linked.iter().find(|r| **r != location) {
+        return Err(error("mail.no_room_of_its_own", "the mailbox points to a room it does not lie in", json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" })));
+    }
+    check_own_room(host, &id, &view, &location, "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms")?;
+    Ok(json!({}))
 }

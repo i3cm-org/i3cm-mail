@@ -56,6 +56,14 @@ impl mail_logic::Host for Kernel<'_> {
         parse(self.0.rooms()?)
     }
 
+    fn get_as_system(&self, id: &str) -> Result<Value, String> {
+        parse(self.0.impersonate("mail:system")?.get(id)?)
+    }
+
+    fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        parse(self.0.impersonate("mail:system")?.query(type_, &filter.to_string())?)
+    }
+
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         // the catalog names carriers qualified with the module
         let system = self.0.impersonate("mail:system")?;
@@ -70,6 +78,8 @@ impl Guest for Mail {
         match op.as_str() {
             "import" => mail_logic::import(&host, &params).map(|v| v.to_string()),
             "createMailbox" => mail_logic::create_mailbox(&host, &params).map(|v| v.to_string()),
+            "linkMailboxRoom" => mail_logic::link_mailbox_room(&host, &params).map(|v| v.to_string()),
+            "checkMailboxRoom" => mail_logic::check_mailbox_room(&host, &params).map(|v| v.to_string()),
             "reply" => mail_logic::reply(&host, &params).map(|v| v.to_string()),
             "compose" => mail_logic::compose(&host, &params).map(|v| v.to_string()),
             "draft" => mail_logic::draft(&host, &params).map(|v| v.to_string()),
