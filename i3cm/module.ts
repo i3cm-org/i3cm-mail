@@ -65,8 +65,10 @@ export const profiles: ProfileDef[] = [
   /**
    * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes and mails with their attachments,
    * and may write only TNEF attachments waiting to be unpacked (filter `tnefOpen`), which is what
-   * `addTnefParts` and `failTnef` ask before they write as carrier `system`. Give it only to the
-   * worker.
+   * `addTnefParts` and `failTnef` ask before they write as carrier `system`. It is a plain write
+   * right: the hook `checkAttachment` keeps the worker from changing the unpacking state or moving
+   * the attachment to another mail, but it could still change other attributes of a waiting TNEF
+   * attachment (its title, `inline`), so give the profile only to the worker.
    */
   { name: "tnefReader",
     selfService: "the unpacking worker ends the waiting of a TNEF attachment it unpacked; that it then may no longer write it is intended", rights: [
@@ -120,7 +122,7 @@ export const filters: Record<string, FilterDef> = {
    * queued or failed one), and is what the worker may write. `readyForTnef` (polled) is `tnefOpen` without the ones waiting after a
    * `retry` report.
    */
-  needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },
+  needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or _content.mediaType = 'application/x-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },
   tnefOpen: { type: "mail:MailAttachment", where: "@needsTnef and (mail.sendStatus.empty() or mail.sendStatus = 'sent')" },
   readyForTnef: { type: "mail:MailAttachment", where: "@tnefOpen and (tnefRetryAfter.empty() or tnefRetryAfter <= now())" },
 };
@@ -214,6 +216,7 @@ export const operations: OperationDef[] = [
   { name: "tnefJob", impersonates: ["system"] },
   { name: "addTnefParts", impersonates: ["system"] },
   { name: "failTnef", impersonates: ["system"] },
+  { name: "checkAttachment", impersonates: ["system"] },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -222,4 +225,6 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "create", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "link", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
+  { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "commit", op: "checkAttachment" },
 ];

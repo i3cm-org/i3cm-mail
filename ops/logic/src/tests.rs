@@ -44,6 +44,8 @@ struct Fake {
     may: bool,
     /// answers `may` for `read@…` when set (else as `may`)
     may_read: Option<bool>,
+    /// answers `may` for one object and right `(id, art)` before all else
+    grants: Vec<(String, String, bool)>,
     /// an error `order_as_system` gives instead of applying; with `uploads_gone` the uploads are
     /// gone as well (deleted or expired meanwhile)
     fail_system_order: Option<String>,
@@ -67,6 +69,7 @@ impl Fake {
             contents: vec![],
             may: false,
             may_read: None,
+            grants: vec![],
             fail_system_order: None,
             uploads_gone: false,
         }
@@ -203,7 +206,10 @@ impl Host for Fake {
         self.texts.iter().find(|(i, t, _)| i == id && t == text_type).map(|(_, _, x)| x.clone()).ok_or_else(|| error("text.none", "the object has no such text", json!({ "id": id })))
     }
 
-    fn may(&self, _id: &str, art: &str) -> Result<bool, String> {
+    fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        if let Some((_, _, g)) = self.grants.iter().find(|(i, a, _)| i == id && a == art) {
+            return Ok(*g);
+        }
         if art.starts_with("read@") && let Some(r) = self.may_read {
             return Ok(r);
         }
@@ -2351,4 +2357,114 @@ fn add_tnef_parts_counts_a_repeated_body_and_fail_tnef_skips_drafts() {
     add_view(&d, "m1", json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }));
     assert_eq!(err_id(&fail_tnef(&d, &json!({ "id": "t1", "status": "failed" })).unwrap_err()), "mail.not_waiting");
     assert_eq!(err_id(&tnef_job(&d, &json!({ "id": "t1" })).unwrap_err()), "mail.not_waiting");
+}
+
+fn tnef_order(h: &Fake) -> Vec<Value> {
+    h.system_orders.borrow()[0]["ops"].as_array().unwrap().clone()
+}
+
+#[test]
+fn add_tnef_parts_names_types_and_depth() {
+    let h = tnef_host(true);
+    h.uploads.as_ref().unwrap().borrow_mut().extend([("u3".to_string(), b"C".to_vec()), ("u4".to_string(), b"D".to_vec())]);
+    h.views.borrow_mut().retain(|(i, _)| i != "t1");
+    add_view(&h, "t1", json!({ "id": "t1", "room": "r1", "_version": 4,
+        "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1 } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } } ],
+        "content": { "sha256": "cd".repeat(32), "mediaType": "application/x-tnef" }, "references": { "mail": ["m1"], "tnefParts": ["p0"] } }));
+    let out = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [
+        { "upload": "u1", "filename": "a.pdf", "mediaType": "Application/PDF; name=a.pdf", "sha256": "22".repeat(32) },
+        { "upload": "u2", "filename": "invoice\u{202E}fdp.exe", "sha256": "33".repeat(32) },
+        { "upload": "u3", "filename": "", "sha256": "44".repeat(32) } ] })).unwrap();
+    assert_eq!(out["parts"].as_array().unwrap().len(), 3);
+    let ops = tnef_order(&h);
+    let contents: Vec<&Value> = ops.iter().filter(|o| o["op"] == "content").collect();
+    assert_eq!(contents[0]["filename"], "a_2.pdf", "a.pdf is taken by an earlier part with other bytes");
+    assert_eq!(contents[0]["mediaType"], "application/pdf");
+    assert_eq!(contents[1]["filename"], "invoicefdp.exe");
+    assert_eq!(contents[1]["mediaType"], "application/octet-stream");
+    assert_eq!(contents[2]["filename"], "part-44444444");
+    let made = ops.iter().find(|o| o["op"] == "create").unwrap();
+    assert_eq!(made["types"][ATTACHMENT]["tnefDepth"], 2);
+    assert_eq!(made["types"][ATTACHMENT]["title"], "a_2.pdf");
+    // the same call again: a_2.pdf stands for a.pdf, nothing new
+    h.views.borrow_mut().retain(|(i, _)| i != "t1");
+    add_view(&h, "t1", json!({ "id": "t1", "room": "r1", "_version": 5,
+        "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1, "tnefStatus": "partial" } } ],
+        "content": { "sha256": "cd".repeat(32), "mediaType": "application/x-tnef" }, "references": { "mail": ["m1"], "tnefParts": ["p0", "q1"] } }));
+    add_view(&h, "q1", json!({ "id": "q1", "parts": [], "content": { "sha256": "22".repeat(32), "filename": "a_2.pdf" } }));
+    let again = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [ { "upload": "u4", "filename": "a.pdf", "sha256": "22".repeat(32) } ] })).unwrap();
+    assert_eq!(again["skipped"], 1);
+}
+
+#[test]
+fn add_tnef_parts_stops_at_the_mail_limit() {
+    let h = tnef_host(true);
+    h.views.borrow_mut().retain(|(i, _)| i != "m1");
+    let many: Vec<String> = (0..99).map(|i| format!("x{i}")).collect();
+    add_view(&h, "m1", json!({ "id": "m1", "room": "r1", "_version": 7, "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "attachments": many } }));
+    let out = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial",
+        "parts": [ tnef_part("u1", "b.pdf", &"22".repeat(32)), tnef_part("u2", "c.pdf", &"33".repeat(32)) ] })).unwrap();
+    assert_eq!((out["parts"].as_array().unwrap().len(), out["dropped"].clone(), out["outcome"].clone()), (1, json!(1), json!("ok")));
+    let u = tnef_order(&h).into_iter().find(|o| o["op"] == "update" && o["id"] == "t1").unwrap();
+    assert!(u["types"][ATTACHMENT]["tnefNote"].as_str().unwrap().contains("1 parts not stored"));
+    // a list the kernel cut: nothing can be added
+    let g = tnef_host(true);
+    g.views.borrow_mut().retain(|(i, _)| i != "t1");
+    add_view(&g, "t1", json!({ "id": "t1", "room": "r1", "_version": 4, "parts": [ { "type": ATTACHMENT, "attributes": {} } ],
+        "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef" }, "references": { "mail": ["m1"], "tnefParts": [] }, "referencesTruncated": ["tnefParts"] }));
+    assert_eq!(add_tnef_parts(&g, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [ tnef_part("u1", "b.pdf", &"22".repeat(32)) ] })).unwrap()["dropped"], 1);
+}
+
+#[test]
+fn add_tnef_parts_body_cases_and_non_tnef_with_mail() {
+    // the mail has an HTML body: the RTF body stays at the attachment
+    let mut h = tnef_host(true);
+    h.texts.push(("m1".into(), TEXT_HTML.into(), "<p>Hi</p>".into()));
+    let out = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [], "body": { "md": "x".repeat(MAX_BODY_TEST + 10) } })).unwrap();
+    assert_eq!(out["bodyToMail"], false);
+    let ops = tnef_order(&h);
+    let texts: Vec<&Value> = ops.iter().filter(|o| o["op"] == "text").collect();
+    assert!(texts.iter().all(|o| o["id"] == "t1"));
+    assert!(texts.iter().any(|o| o["content"].as_str().is_some_and(|c| c.len() == MAX_BODY_TEST)), "the body is cut at 4 MiB");
+    // an archived mail without a body gets the body and is archived again
+    let g = tnef_host(true);
+    g.views.borrow_mut().retain(|(i, _)| i != "m1");
+    add_view(&g, "m1", json!({ "id": "m1", "room": "r1", "_version": 7, "parts": [ { "type": MAIL, "attributes": { "archivePdfAt": "2026-12-01T00:00:00Z" } } ] }));
+    let out = add_tnef_parts(&g, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [], "body": { "md": "# Hi" } })).unwrap();
+    assert_eq!((out["bodyToMail"].clone(), out["rearchive"].clone()), (json!(true), json!(true)));
+    // a PDF attachment of a mail is not TNEF
+    let p = tnef_host(true);
+    add_view(&p, "pdf", json!({ "id": "pdf", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} }, { "type": DOCUMENT, "attributes": { "title": "a.pdf" } } ], "content": { "sha256": "11".repeat(32), "mediaType": "application/pdf" }, "references": { "mail": ["m1"] } }));
+    assert_eq!(err_id(&add_tnef_parts(&p, &json!({ "id": "pdf", "status": "done", "sha256": "11".repeat(32), "parts": [] })).unwrap_err()), "mail.not_tnef");
+    assert_eq!(err_id(&tnef_job(&p, &json!({ "id": "pdf" })).unwrap_err()), "mail.not_tnef");
+}
+
+const MAX_BODY_TEST: usize = 4 * 1024 * 1024;
+
+#[test]
+fn fail_tnef_third_try_ends_and_rights_per_object() {
+    let h = tnef_host(true);
+    h.views.borrow_mut().retain(|(i, _)| i != "t1");
+    add_view(&h, "t1", json!({ "id": "t1", "room": "r1", "_version": 4, "parts": [ { "type": ATTACHMENT, "attributes": { "tnefTries": 2 } } ],
+        "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef" }, "references": { "mail": ["m1"] } }));
+    assert_eq!(fail_tnef(&h, &json!({ "id": "t1", "status": "retry" })).unwrap(), json!({ "id": "t1", "tnefTries": 3, "waiting": false }));
+    // the right is asked for the attachment itself
+    let mut g = tnef_host(true);
+    g.grants.push(("t1".into(), "write@mail:MailAttachment".into(), false));
+    assert_eq!(err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "retry" })).unwrap_err()), "mail.not_tnef_worker");
+}
+
+#[test]
+fn check_attachment_guards_the_worker() {
+    let mut h = tnef_host(true);
+    h.grants.push(("m1".into(), "write@mail:Mail".into(), false));
+    let upd = |attrs: Value| json!({ "phase": "before", "on": "update", "id": "t1", "op": { "op": "update", "id": "t1", "types": { ATTACHMENT: attrs } } });
+    assert_eq!(err_id(&check_attachment(&h, &upd(json!({ "tnefTries": null }))).unwrap_err()), "mail.tnef_fields");
+    assert_eq!(err_id(&check_attachment(&h, &upd(json!({ "tnefDepth": 0 }))).unwrap_err()), "mail.tnef_fields");
+    assert!(check_attachment(&h, &upd(json!({ "inline": true }))).is_ok());
+    let unlink = |end: &str| json!({ "phase": "commit", "on": "unlink", "id": "t1", "end": end, "triggers": [ { "phase": "commit", "on": "unlink", "id": "t1", "end": end } ] });
+    assert_eq!(err_id(&check_attachment(&h, &unlink("mail")).unwrap_err()), "mail.attachment_fixed");
+    // whoever may write the mail (the module as system, a clerk) may set them
+    let g = tnef_host(true);
+    assert!(check_attachment(&g, &upd(json!({ "tnefStatus": "ok" }))).is_ok());
 }

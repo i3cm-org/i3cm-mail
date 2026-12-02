@@ -14,12 +14,16 @@ use crate::{ATTACHMENT, DOCUMENT, Host, MAIL, LINK_ATTACHMENT, LINK_FROM_TNEF, T
 pub const MAX_TRIES: u64 = 3;
 /// Most parts stored in one call.
 pub const MAX_PARTS: usize = 100;
+/// Most attachments a mail gets in all through TNEF parts: none are stored beyond this count of
+/// attachments (also the most the kernel lists per reference end, so the parts of one TNEF
+/// attachment can always be compared).
+pub const MAX_MAIL_ATTACHMENTS: usize = 100;
 /// Depth from which a TNEF part is not unpacked again (as in the filter `needsTnef`).
 pub const MAX_DEPTH: u64 = 2;
 /// Largest body text taken, in bytes.
 const MAX_BODY: usize = 4 * 1024 * 1024;
 
-const TNEF_TYPES: [&str; 2] = ["application/ms-tnef", "application/vnd.ms-tnef"];
+const TNEF_TYPES: [&str; 3] = ["application/ms-tnef", "application/vnd.ms-tnef", "application/x-tnef"];
 
 /// The TNEF attachment with its attributes, readable by the caller: those of `mail:MailAttachment`
 /// and, where it has none of the name, those of its document part (`title`, `documentDate`).
@@ -119,6 +123,26 @@ struct Part {
     sha256: String,
 }
 
+/// Without the controls that turn the direction of text (a name such as `invoice\u{202E}fdp.exe`
+/// would show as `invoiceexe.pdf`).
+fn no_bidi(s: &str) -> String {
+    s.chars().filter(|c| !matches!(*c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')).collect()
+}
+
+/// Whether a stored part name stands for the given one: the same, or made unique from it
+/// (`name_2.ext`).
+fn same_name(stored: &str, given: &str) -> bool {
+    if stored.eq_ignore_ascii_case(given) {
+        return true;
+    }
+    let split = |n: &str| match n.rfind('.') {
+        Some(i) if i > 0 => (n[..i].to_string(), n[i..].to_string()),
+        _ => (n.to_string(), String::new()),
+    };
+    let ((ss, se), (gs, ge)) = (split(stored), split(given));
+    se.eq_ignore_ascii_case(&ge) && ss.rsplit_once('_').is_some_and(|(s, n)| s.eq_ignore_ascii_case(&gs) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn parts(params: &Value) -> Result<Vec<Part>, String> {
     let list = match params.get("parts") {
         None | Some(Value::Null) => return Ok(vec![]),
@@ -131,10 +155,11 @@ fn parts(params: &Value) -> Result<Vec<Part>, String> {
     let mut out = Vec::new();
     for (i, p) in list.iter().enumerate() {
         let upload = p.get("upload").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| bad(&format!("parts[{i}].upload"), "each part needs its upload handle", "upload the file and give its handle unchanged"))?;
-        let media_type = p.get("mediaType").and_then(Value::as_str).map(clean::line).filter(|s| s.contains('/') && s.len() <= 200).unwrap_or_else(|| "application/octet-stream".into());
+        // stored as the kernel compares media types: lower case, without parameters
+        let media_type = p.get("mediaType").and_then(Value::as_str).map(|m| clean::line(m.split(';').next().unwrap_or("")).to_ascii_lowercase()).filter(|s| s.contains('/') && s.len() <= 200).unwrap_or_else(|| "application/octet-stream".into());
         let sha256 = p.get("sha256").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(|| bad(&format!("parts[{i}].sha256"), "each part needs the sha256 of its file (64 hex digits)", "give the hash of the unpacked file"))?;
         // a part without a usable name is named by its hash, so a continued call names it alike
-        let filename = p.get("filename").and_then(Value::as_str).and_then(clean::filename).unwrap_or_else(|| format!("part-{}", &sha256[..8]));
+        let filename = p.get("filename").and_then(Value::as_str).map(no_bidi).as_deref().and_then(clean::filename).unwrap_or_else(|| format!("part-{}", &sha256[..8]));
         out.push(Part { upload, filename, media_type, sha256 });
     }
     Ok(out)
@@ -142,6 +167,7 @@ fn parts(params: &Value) -> Result<Vec<Part>, String> {
 
 /// Whether the object has a body text (`txt`, `html` or `md`). A text that does not exist reads as
 /// `text.none` (`object.not_found` from older kernels).
+/// Read as the caller: the worker reads the mail and its texts (profile `tnefReader`).
 fn has_body(host: &dyn Host, id: &str) -> Result<bool, String> {
     for t in [TEXT_TXT, TEXT_HTML, TEXT_MD] {
         match host.text(id, t) {
@@ -196,12 +222,18 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
         return Err(bad("parts", "an upload handle is given twice", "upload each part on its own"));
     }
 
-    // parts there already, by file name and sha256 (read as system: the check must not depend on
-    // what the caller reads)
+    // room left at the mail (read as system): a mail gets TNEF parts only up to
+    // MAX_MAIL_ATTACHMENTS attachments in all, which also keeps the parts of one TNEF attachment
+    // within what the kernel lists
+    let truncated = |v: &Value, end: &str| v.get("referencesTruncated").and_then(Value::as_array).is_some_and(|a| a.iter().any(|e| e.as_str() == Some(end)));
+    let count = mail_view.get("references").and_then(|r| r.get("attachments")).and_then(Value::as_array).map_or(0, Vec::len);
+    let mut free = if truncated(&mail_view, "attachments") { 0 } else { MAX_MAIL_ATTACHMENTS.saturating_sub(count) };
+    // parts there already, by file name and sha256 (the ids from the attachment as the caller
+    // reads it, each part read as system)
     let mut have: Vec<(String, String)> = Vec::new();
     let earlier: Vec<String> = view.get("references").and_then(|r| r.get("tnefParts")).and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-    if !given.is_empty() && view.get("referencesTruncated").and_then(Value::as_array).is_some_and(|a| a.iter().any(|e| e.as_str() == Some("tnefParts"))) {
-        return Err(error("mail.too_many_parts", "the attachment has more parts than can be compared", json!({ "id": id, "hint": "end it with outcome ok or skipped and no parts" })));
+    if truncated(&view, "tnefParts") {
+        free = 0;
     }
     for p in earlier.iter().filter(|_| !given.is_empty()) {
         let v = host.get_as_system(p)?;
@@ -216,15 +248,25 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let mut ops: Vec<Value> = Vec::new();
     let mut made: Vec<String> = Vec::new();
     let mut skipped = 0usize;
+    let mut dropped = 0usize;
     for (i, p) in given.iter().enumerate() {
-        if have.iter().any(|(n, s)| *n == p.filename && *s == p.sha256) {
+        if have.iter().any(|(n, s)| same_name(n, &p.filename) && *s == p.sha256) {
             skipped += 1;
             continue;
         }
-        have.push((p.filename.clone(), p.sha256.clone()));
+        if free == 0 {
+            dropped += 1;
+            continue;
+        }
+        free -= 1;
+        // a name another part of this TNEF attachment has already gets `_2`, `_3`, ...
+        let mut names: Vec<String> = have.iter().map(|(n, _)| n.clone()).collect();
+        names.push(p.filename.clone());
+        let name = clean::unique(&names).pop().unwrap_or_else(|| p.filename.clone());
+        have.push((name.clone(), p.sha256.clone()));
         let r = format!("t{}", i + 1);
         let mut a = Map::new();
-        a.insert("title".into(), json!(p.filename));
+        a.insert("title".into(), json!(name));
         if let Some(d) = &date {
             a.insert("documentDate".into(), d.clone());
         }
@@ -233,7 +275,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
         ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { ATTACHMENT: a } }));
         ops.push(json!({ "op": "link", "reference": LINK_ATTACHMENT, "from": r, "to": mail }));
         ops.push(json!({ "op": "link", "reference": LINK_FROM_TNEF, "from": r, "to": id }));
-        ops.push(json!({ "op": "content", "id": r, "mediaType": p.media_type, "filename": p.filename, "upload": p.upload }));
+        ops.push(json!({ "op": "content", "id": r, "mediaType": p.media_type, "filename": name, "upload": p.upload }));
         made.push(r);
     }
 
@@ -259,11 +301,20 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     }
 
     let now = host.now();
+    // parts over the limit are not stored, now or later: the unpacking ends here, and says so
+    let mut note = short(params, "note");
+    let outcome = if dropped > 0 {
+        let limit = format!("{dropped} parts not stored: a mail gets TNEF parts only up to {MAX_MAIL_ATTACHMENTS} attachments");
+        note = Some(clean::cut_bytes(&note.map(|n| format!("{n}; {limit}")).unwrap_or(limit), 2000).to_string());
+        "ok".to_string()
+    } else {
+        outcome
+    };
     let mut a = Map::new();
     a.insert("tnefStatus".into(), json!(outcome));
     a.insert("tnefAt".into(), json!(stamp(now)));
     a.insert("tnefFromSha256".into(), json!(current));
-    a.insert("tnefNote".into(), short(params, "note").map(Value::from).unwrap_or(Value::Null));
+    a.insert("tnefNote".into(), note.map(Value::from).unwrap_or(Value::Null));
     a.insert("tnefError".into(), Value::Null);
     if outcome == "partial" && made.is_empty() && !new_body {
         // a partial report that adds nothing is a try: it waits, and the third ends the waiting
@@ -296,7 +347,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
         order_checked(host, &view, &id, ops)?
     };
     let ids: Vec<Value> = made.iter().map(|r| created.get(r).cloned().unwrap_or(Value::Null)).collect();
-    Ok(json!({ "id": id, "mail": mail, "parts": ids, "skipped": skipped, "outcome": outcome, "bodyToMail": body_to_mail, "rearchive": rearchive }))
+    Ok(json!({ "id": id, "mail": mail, "parts": ids, "skipped": skipped, "outcome": outcome, "bodyToMail": body_to_mail, "rearchive": rearchive, "dropped": dropped }))
 }
 
 /// `failTnef {id, status: "failed" | "retry", errorId?, description?, error?, hint?}`: counts the
@@ -333,4 +384,38 @@ pub fn fail_tnef(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     order_checked(host, &view, &id, vec![json!({ "op": "update", "id": id, "types": { ATTACHMENT: a } })])?;
     Ok(json!({ "id": id, "tnefTries": n, "waiting": status == "retry" && n < MAX_TRIES }))
+}
+
+/// The attributes that record the unpacking of a TNEF attachment.
+const TNEF_FIELDS: [&str; 8] = ["tnefStatus", "tnefAt", "tnefTries", "tnefError", "tnefRetryAfter", "tnefFromSha256", "tnefNote", "tnefDepth"];
+
+/// `checkAttachment` (hook on `mail:MailAttachment`): the TNEF worker's write right (profile
+/// `tnefReader`) is a plain one, so the module guards what it must not use it for.
+/// - phase `before` on `update`: an update that sets any of the TNEF attributes needs the right to
+///   write the attachment's mail (the module's own carrier `system` has it, and so do clerks);
+///   else `mail.tnef_fields`. So the worker cannot clear its tries or the depth of a part.
+/// - phase `commit` on `unlink` at its end `mail`: refused (`mail.attachment_fixed`); an
+///   attachment stays with the mail it was made for (deleting it, or the mail, runs no hook).
+pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the attachment) is required", "this operation runs as a hook"))?;
+    let phase = params.get("phase").and_then(Value::as_str);
+    let on = params.get("on").and_then(Value::as_str);
+    match (phase, on) {
+        (Some("before"), Some("update")) => {
+            let types = params.get("op").and_then(|o| o.get("types")).and_then(Value::as_object);
+            let touches = types.is_some_and(|t| t.values().filter_map(Value::as_object).any(|a| a.keys().any(|k| TNEF_FIELDS.contains(&k.as_str()))));
+            if !touches {
+                return Ok(json!({}));
+            }
+            let view = host.get_as_system(&id)?;
+            let mail = view.get("references").and_then(|r| r.get("mail")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).map(String::from);
+            match mail {
+                Some(m) if host.may(&m, "write@mail:Mail")? => Ok(json!({})),
+                _ => Err(error("mail.tnef_fields", "the unpacking state of a TNEF attachment is written by the module", json!({ "id": id, "hint": "report with addTnefParts or failTnef" }))),
+            }
+        }
+        // registered only for the end `mail`
+        (Some("commit"), Some("unlink")) => Err(error("mail.attachment_fixed", "an attachment stays with its mail", json!({ "id": id, "hint": "delete the attachment instead" }))),
+        _ => Ok(json!({})),
+    }
 }
