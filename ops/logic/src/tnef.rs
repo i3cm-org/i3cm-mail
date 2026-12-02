@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::archive::{bad, order_checked, short, stamp, str_param};
 use crate::import::part;
 use crate::send::retry_wait;
-use crate::{ATTACHMENT, Host, LINK_ATTACHMENT, LINK_FROM_TNEF, TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error};
+use crate::{ATTACHMENT, DOCUMENT, Host, LINK_ATTACHMENT, LINK_FROM_TNEF, TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error};
 
 /// Tries of the worker before a TNEF attachment leaves `needsTnef`.
 pub const MAX_TRIES: u64 = 3;
@@ -21,10 +21,16 @@ const MAX_BODY: usize = 4 * 1024 * 1024;
 
 const TNEF_TYPES: [&str; 2] = ["application/ms-tnef", "application/vnd.ms-tnef"];
 
-/// The TNEF attachment with its attributes, readable by the caller.
+/// The TNEF attachment with its attributes, readable by the caller: those of `mail:MailAttachment`
+/// and, where it has none of the name, those of its document part (`title`, `documentDate`).
 fn attachment(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), String> {
     let view = host.get(id)?;
-    let attrs = part(&view, ATTACHMENT).cloned().ok_or_else(|| error("mail.not_tnef", "the object is not an attachment of a mail", json!({ "id": id, "hint": "give the id of a mail:MailAttachment taken from the filter readyForTnef" })))?;
+    let mut attrs = part(&view, ATTACHMENT).cloned().ok_or_else(|| error("mail.not_tnef", "the object is not an attachment of a mail", json!({ "id": id, "hint": "give the id of a mail:MailAttachment taken from the filter readyForTnef" })))?;
+    if let Some(doc) = part(&view, DOCUMENT) {
+        for (k, v) in doc {
+            attrs.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
     Ok((view, attrs))
 }
 

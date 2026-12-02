@@ -2193,7 +2193,7 @@ fn tnef_host(may: bool) -> Fake {
     let mut h = Fake::with_uploads(&[("u1", b"PDF bytes"), ("u2", b"XLSX bytes")]);
     h.may = may;
     add_view(&h, "t1", json!({ "id": "t1", "room": "r1", "_version": 4,
-        "parts": [ { "type": ATTACHMENT, "attributes": { "title": "winmail.dat", "inline": false, "documentDate": "2026-12-01", "tnefTries": 1 } } ],
+        "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false, "tnefTries": 1 } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat", "documentDate": "2026-12-01" } } ],
         "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef", "filename": "winmail.dat" },
         "references": { "mail": ["m1"], "tnefParts": ["p0"] } }));
     add_view(&h, "p0", json!({ "id": "p0", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "a.pdf", "inline": false, "tnefDepth": 1 } } ],
@@ -2287,7 +2287,7 @@ fn add_tnef_parts_checks_caller_content_and_params() {
     assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "t2" }))).unwrap_err()), "mail.not_waiting");
     assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "t3" }))).unwrap_err()), "mail.not_waiting");
     // winmail.dat sent as octet-stream counts as TNEF
-    add_view(&h, "t4", json!({ "id": "t4", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "winmail.dat" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/octet-stream" }, "references": { "mail": ["m1"] } }));
+    add_view(&h, "t4", json!({ "id": "t4", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/octet-stream" }, "references": { "mail": ["m1"] } }));
     add_tnef_parts(&h, &ok(json!({ "id": "t4", "outcome": "skipped", "note": "tnef.invalid" }))).unwrap();
 }
 
