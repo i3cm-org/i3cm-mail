@@ -404,9 +404,12 @@ const TNEF_FIELDS: [&str; 8] = ["tnefStatus", "tnefAt", "tnefTries", "tnefError"
 /// - phase `commit` on `unlink` of `mail:MailAttachment.mail`: refused (`mail.attachment_fixed`)
 ///   unless the attachment is gone by the end of the order; an attachment stays with the mail it
 ///   was made for (deleting it, or the mail, runs no hook).
-/// - phase `commit` on `link` or `unlink` of `mail:MailAttachment.fromTnef` (either end): needs the
-///   right to write the attachment's mail, like the unpacking state (`mail.tnef_fields`), so the
-///   worker cannot add foreign parts to a TNEF attachment's list or take its parts away.
+/// - phase `commit` on `link` or `unlink` of `mail:MailAttachment.fromTnef` (either end; a commit
+///   hook runs as the caller of the whole call, not as `system`, so it checks the result instead of
+///   rights): a link only for a part with `tnefDepth` (which only those who may write the mail set)
+///   of the same mail as the TNEF attachment, no unlink unless one of the two is deleted
+///   (`mail.tnef_fields`). So the worker cannot add foreign parts to a TNEF attachment's list or
+///   take its parts away.
 pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the attachment) is required", "this operation runs as a hook"))?;
     let phase = params.get("phase").and_then(Value::as_str);
@@ -441,9 +444,23 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
                     return Err(error("mail.attachment_fixed", "an attachment stays with its mail", json!({ "id": id, "hint": "delete the attachment instead" })));
                 }
                 if reference == Some(LINK_FROM_TNEF) {
-                    let mail = view.get("references").and_then(|r| r.get("mail")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).map(String::from);
-                    if !matches!(mail, Some(m) if host.may(&m, "write@mail:Mail")?) {
-                        return Err(error("mail.tnef_fields", "the parts of a TNEF attachment are linked by the module", json!({ "id": id, "hint": "report with addTnefParts" })));
+                    let refused = || error("mail.tnef_fields", "the parts of a TNEF attachment are linked by the module", json!({ "id": id, "hint": "report with addTnefParts" }));
+                    let Some(other) = t.get("other").and_then(Value::as_str) else { return Err(refused()) };
+                    let other_view = match host.get_as_system(other) {
+                        Ok(v) => v,
+                        Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("object.not_found") => continue,
+                        Err(e) => return Err(e),
+                    };
+                    if on != Some("link") {
+                        return Err(refused());
+                    }
+                    // which of the two is the part: the one whose fromTnef names the other
+                    let names = |v: &Value, o: &str| v.get("references").and_then(|r| r.get("fromTnef")).and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x.as_str() == Some(o)));
+                    let (part, tnef) = if names(&view, other) { (&view, &other_view) } else if names(&other_view, &id) { (&other_view, &view) } else { return Err(refused()) };
+                    let mail_of = |v: &Value| v.get("references").and_then(|r| r.get("mail")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).map(String::from);
+                    let part_depth = part_attrs(part).and_then(|a| a.get("tnefDepth")).and_then(Value::as_u64).unwrap_or(0);
+                    if part_depth == 0 || mail_of(part).is_none() || mail_of(part) != mail_of(tnef) {
+                        return Err(refused());
                     }
                 }
             }
@@ -456,4 +473,8 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
 #[cfg(test)]
 pub(crate) fn same_name_for_tests(stored: &str, given: &str) -> bool {
     same_name(stored, given)
+}
+
+fn part_attrs(view: &Value) -> Option<&Map<String, Value>> {
+    part(view, ATTACHMENT)
 }

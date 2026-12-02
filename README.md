@@ -377,8 +377,9 @@ of the same mail, it parses no TNEF itself.
 - The worker's write right (profile `tnefReader`) is a plain one on the attachments in `tnefOpen`.
   The hook `checkAttachment` keeps it from what it must not do: an update that sets any of the
   `tnef…` attributes needs the right to write the attachment's mail (`mail.tnef_fields`; the
-  module's carrier and clerks have it), so does linking or unlinking parts of a TNEF attachment
-  (`fromTnef`), and unlinking an attachment from its mail is refused for everyone unless the order
+  module's carrier and clerks have it), linking a part to a TNEF attachment (`fromTnef`) is
+  accepted only for a part with `tnefDepth` of the same mail, unlinking one only when the order
+  deletes it (`mail.tnef_fields`), and unlinking an attachment from its mail is refused for everyone unless the order
   deletes it (`mail.attachment_fixed`; delete it instead). It could still change `inline` and
   `contentId` of a waiting TNEF attachment (title, content and texts are the document's, which
   the profile does not write), so give the profile only to the worker.
