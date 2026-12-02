@@ -55,9 +55,9 @@ pub const TEXT_HTML: &str = "dms:html";
 pub const TEXT_MD: &str = "dms:md";
 pub const TEXT_MDPLAIN: &str = "dms:mdplain";
 
-/// What the operations need from the kernel. Everything but `order_as_system` and
-/// `put_upload_as_system` acts in the caller's identity, so the kernel checks every read and write
-/// against the caller's rights; those two act as the module's carrier `system`.
+/// What the operations need from the kernel. Everything but `order_as_system` acts in the caller's
+/// identity, so the kernel checks every read and write against the caller's rights;
+/// `order_as_system` acts as the module's carrier `system`.
 pub trait Host {
     /// One object as the kernel's object view (`parts` with attributes per type, `references`).
     fn get(&self, id: &str) -> Result<Value, String>;
@@ -89,10 +89,6 @@ pub trait Host {
     fn put_upload(&self, _data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
         Err(no_uploads())
     }
-    /// Like `put_upload`, as the carrier `system`, for content that `order_as_system` writes.
-    fn put_upload_as_system(&self, _data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
-        Err(no_uploads())
-    }
     /// The content of an object the caller can read (its bytes).
     fn content(&self, id: &str) -> Result<Vec<u8>, String> {
         Err(error("mail.bad_params", "this host cannot read contents", json!({ "id": id, "hint": "run the operation in the kernel" })))
@@ -120,7 +116,7 @@ fn no_uploads() -> String {
 }
 
 /// The HTTP status of an error of this module: conflicts 409, missing objects 404, input that is
-/// well-formed but cannot be processed 422, everything else 400.
+/// well-formed but cannot be processed 422, everything else 400 (the kernel passes on no other).
 pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" => 409,

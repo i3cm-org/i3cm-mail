@@ -105,7 +105,8 @@ back, the module itself never connects to a server.
   with a new `Message-ID` and queues it again), `retry` keeps it queued and sets `retryAfter` (1, 5, 15, then 60 minutes after the report as the
   module receives it, not after `at`, by the number of reports), so it leaves `readyToSend` until then. Every report adds one to
   `sendAttempts` and may set `sendError` and `smtpResponse` (one line, at most 2000 bytes); values
-  of earlier reports stay until a report gives new ones. The report is written by the carrier
+  of earlier reports stay until a report gives new ones, except that `sent` and `failed` clear `retryAfter` and `sent`
+  clears a `sendError` and `smtpResponse` it does not give. The report is written by the carrier
   `system` after checking, in this order, that the mail is readable (else `mail.not_dispatcher`), is a mail, is `queued` (else `mail.not_queued`) and that the caller may write it (else `mail.not_dispatcher`),
   which the profile `dispatcher` gives, and `clerk` as well. The write expects the version of the
   mail that was checked: when two drones report the same mail (for example after a lock expired),
@@ -196,6 +197,7 @@ hash of its file, and does not count as a duplicate of a mail.
 
 **Upload handles** (kernel world `i3cm:module@0.6.2` or later): the original given as `upload`
 becomes the mail's content as it is; attachments are stored through new handles instead of base64.
+(`storeArchivePdf` needs more: kernel 0.11.1, see below.)
 A mail larger than 16 MiB comes as three uploads: `upload` (the complete original, not read),
 `stripped` (a copy with the bodies of the large parts left empty, which is parsed; at most 16 MiB)
 and `parts` (`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by their MIME
@@ -230,12 +232,19 @@ and stores the result, it renders nothing itself.
   original has changed since the job (`mail.content_changed`). It reads the upload in the caller's identity (at
   most 16 MiB, else `mail.too_large`; it must start with `%PDF-`, else `mail.not_a_pdf`), then, as
   carrier `system`, deletes every earlier archive PDF of the mail, creates the new
-  `mail:ArchivePdf` in the mail's room with its content, sets `archivePdfAt` of the mail and
+  `mail:ArchivePdf` in the mail's room with the caller's upload as its content (which uses the upload
+  up; this needs kernel 0.11.1 or later, where the carrier may assign an upload of the caller handed to the operation), sets `archivePdfAt` of the mail and
   clears `archiveTries`, `archiveError` and `archiveRetryAfter`, in one order. `tool`,
   `toolVersion` and `pdfA` are kept on one line of at most 2000 bytes, `pages` as a whole number
   (dropped when it is none or above a million), `warnings` as a list of at most 100 such lines; `fromSha256` is the hash of the mail's
   original at that moment. In the result, `archivePdf` is the id of the new object and `replaced`
-  the number of archive PDFs deleted. The caller's upload is only read; delete it afterwards.
+  the number of archive PDFs deleted. A successful call uses the caller's upload up; when the call
+  fails, the upload stays the caller's to use again or to delete. A repeated call after a lost answer
+  by the worker gives `mail.not_waiting` (the mail is archived already). When the kernel refuses
+  the carrier the worker's upload (every kernel before 0.11.1 does), the store fails with
+  `mail.kernel_too_old`; that is the operator's to fix and no try of the worker: it releases the mail
+  without a report, deletes or keeps its upload, and stops archiving until the kernel is updated
+  (otherwise every new attempt leaves another open upload).
 - `failArchivePdf` adds one to `archiveTries` and keeps `archiveError` (`errorId: description`, or
   what is given, at most 2000 bytes). `retry` sets `archiveRetryAfter`, 1 minute ahead after the
   first try and 5 minutes after the second; the third try (without a wait) ends the tries, and so does `failed`,
@@ -254,7 +263,8 @@ and stores the result, it renders nothing itself.
   module refuses (`mail.not_a_pdf`, `mail.too_large`, `mail.content_changed`; for the last one
   `retry`, so that the next job takes the new original), with `failArchivePdf`; a worker that
   stops without a report leaves the mail waiting, so it is taken again. `mail.not_waiting` needs
-  no report (the mail is archived or its tries are over); after `version.changed` the worker
+  no report (the mail is archived or its tries are over), nor does `mail.kernel_too_old` (the worker
+  releases the mail); after `version.changed` the worker
   reports again, and the repeat is checked against the new state: it gives `mail.not_waiting`
   only when the earlier report ended the waiting (a stored PDF, or the last try); after an
   earlier `retry` it is taken and counted as a try of its own.
@@ -276,15 +286,17 @@ cannot read or may not write the queued mail), `mail.not_readable` and `mail.no_
 attachment of `compose`, or a mail without original for `archiveJob`), `mail.not_archiver` (the
 caller of `storeArchivePdf` or `failArchivePdf` may not write the mail), `mail.not_waiting`
 (a report at a mail that no longer waits), `mail.content_changed` (the original changed after
-the job), `mail.not_a_pdf`,
+the job), `mail.not_a_pdf`, `mail.kernel_too_old` (the kernel cannot do what the operation needs),
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
 `mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed` and `mail.room_shared`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
 `mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver` and `mail.not_mailbox_admin`, 422 for `mail.too_large`,
-`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own` and `mail.too_many_mailboxes`, 400 otherwise. Errors of the kernel
-(about rights, upload handles such as `upload.not_found` or `upload.consumed`, or
-`integrity.not_unique`) come back unchanged.
+`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own` and `mail.too_many_mailboxes`, 400 otherwise (also for
+`mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
+`upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that
+`storeArchivePdf` reports `upload.not_found` of its carrier order as `mail.kernel_too_old` while the
+caller can still read the upload (the kernel's error is in `params.cause`).
 
 **Warnings** of `import`: `mail.cid_unresolved` (an image names a `cid:` that no part has),
 `mail.html_not_rendered` (the HTML was not converted and there is no plain text),

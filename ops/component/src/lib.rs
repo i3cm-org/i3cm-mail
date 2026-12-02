@@ -56,10 +56,6 @@ impl mail_logic::Host for Kernel<'_> {
         parse(self.0.rooms()?)
     }
 
-    fn put_upload_as_system(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
-        self.0.impersonate("mail:system")?.put_upload(data)
-    }
-
     fn get_as_system(&self, id: &str) -> Result<Value, String> {
         parse(self.0.impersonate("mail:system")?.get(id)?)
     }
