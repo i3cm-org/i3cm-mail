@@ -38,7 +38,7 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `createMail
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle) or `base64` (at most 16 MiB read); for larger mails `stripped` and `parts` (below); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "warnings"}` |
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, default the module room `mail`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `appendSent`? (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it, pointing to it |
 | `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
-| `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox or links one to a room, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`) |
+| `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox or links or unlinks one to a room, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`) |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`?, `replyTo`?, `fromName`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
@@ -158,27 +158,28 @@ attaching such a type to an existing, older object is not refused and the object
 with a room. These rules hold however the link is made. The kernel lets whoever writes a mailbox
 link it to any room they can read, and its readers would then read that room. So at the end of every
 order that creates a mailbox or links or unlinks one at `room`, the module checks the end state as
-`system`, together with the rooms the order linked and did not unlink again (the kernel's view shows
-only ends its reader can read). The mailbox must lie in the room it points to, and that room must
-pass the checks of `linkMailboxRoom`; a room the order linked whose room object `system` cannot read
-(it lies outside the room tree) fails as well. Otherwise the whole order is refused, mostly with
+`system`, together with every room the order linked the mailbox to (the kernel's view shows only
+ends its reader can read). Linking a mailbox to another room and back within one order is refused
+too. The mailbox must lie in the room it points to, and that room must pass the checks of
+`linkMailboxRoom`; a room the order linked whose room object `system` cannot read (it lies outside
+the room tree) fails as well. Otherwise the whole order is refused, mostly with
 `mail.no_room_of_its_own` or `mail.room_shared`. A mailbox in a room outside the room tree (a room
 without `parent`, or below a room without `parent`) cannot be checked, so an order that links it at
 `room` is refused, and so is `createMailbox` below such a room. Hanging a room into the tree runs no
 check: before doing so, unlink any mailbox in it that points to another room. The check looks
 through all mailboxes of the room tree; in a tenant with more than 5000 mailboxes it cannot finish,
 and such orders, `createMailbox` included, fail with `mail.too_many_mailboxes`. Whoever starts such
-an order must be able to read the mailbox if it lies in the room tree (`mail.not_a_mailbox`
-otherwise), also when a profile could create or link it without reading it. Attaching `mail:Mailbox`
-to an existing object is refused with `mail.no_attach`, since that object's age says nothing about
-its room. The check is also the operation `checkMailboxRoom {id}`; it answers only about a mailbox
-the caller can read, though its errors may name the room or another mailbox involved. Its answer
-tells an id that does not exist or lies outside the room tree (`{}`) from a mailbox the caller
-cannot read (`mail.not_a_mailbox`); ids are random, so this reveals little. Links made while mail
-was not active in the tenant were never checked; for a mailbox that lies in a room of its own,
-`linkMailboxRoom` ends them and links that room, otherwise unlink them by hand. If another module's
-type with an end named `room` is attached to a mailbox, the check refuses when the kernel cannot
-list all of that end.
+an order, also one that only unlinks, must be able to read the mailbox if it lies in the room tree
+(`mail.not_a_mailbox` otherwise), also when a profile could create or link it without reading it.
+Attaching `mail:Mailbox` to an existing object is refused with `mail.no_attach`, since that object's
+age says nothing about its room. The check is also the operation `checkMailboxRoom {id}`; it answers
+only about a mailbox the caller can read, though its errors may name the room or another mailbox
+involved. Its answer tells an id that does not exist or lies outside the room tree (`{}`) from a
+mailbox the caller cannot read (`mail.not_a_mailbox`); ids are random, so this reveals little. Links
+made while mail was not active in the tenant were never checked; for a mailbox that lies in a room
+of its own, `linkMailboxRoom` ends them and links that room, otherwise unlink them by hand. If
+another module's type with an end named `room` is attached to a mailbox, the check refuses when the
+kernel cannot list all of that end.
 
 **Reply:** `to` is `replyTo` of the mail, else `from`; addresses that do not fit a header line are
 left out and reported in `warnings` as `{"error_id": "mail.address_dropped", "params":

@@ -115,8 +115,8 @@ export const filters: Record<string, FilterDef> = {
  *   with it (as carrier `system` after checking that the caller may write the mailbox, ending an
  *   earlier link; the room is checked as `system`: made with the mailbox, no other mailbox in it or
  *   linked to it); until then its readers read its mails through the mailbox reference;
- * - `checkMailboxRoom` (hook, on the end state of every order that creates a mailbox or links one
- *   at `room`): as carrier `system`, the mailbox must lie in the room it points to and that room
+ * - `checkMailboxRoom` (hook, on the end state of every order that creates a mailbox or links or
+ *   unlinks one at `room`): as carrier `system`, the mailbox must lie in the room it points to and that room
  *   must pass the checks of `linkMailboxRoom`, otherwise the order is refused
  *   (`mail.no_room_of_its_own`, `mail.room_shared`), however the link was made; a mailbox outside
  *   the room tree (where `system` cannot read it) may not be linked at all, nor may a mailbox be

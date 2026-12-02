@@ -1162,13 +1162,12 @@ fn check_mailbox_room_takes_the_links_from_the_order_events() {
     h.views.borrow_mut().push(("rY".into(), room_view("rY", "2026-11-01T10:00:02Z", &[])));
     let e: Value = serde_json::from_str(&check_mailbox_room(&h, &call(vec![lk("rY")])).unwrap_err()).unwrap();
     assert_eq!(e["error_id"], "mail.no_room_of_its_own");
-    // linked and unlinked again in the order: passes, also for a room `system` cannot read
-    check_mailbox_room(&h, &call(vec![lk("rY"), ul("rY")])).unwrap();
-    let mut h2 = hook_host(&[]);
+    // linked and unlinked again in the order: still refused (the kernel lists identical events
+    // once, so a link made again would not show)
+    assert_eq!(err_id(&check_mailbox_room(&h, &call(vec![lk("rY"), ul("rY")])).unwrap_err()), "mail.no_room_of_its_own");
+    let mut h2 = hook_host(&["r1"]);
     h2.system_hidden.push("rX".into());
-    check_mailbox_room(&h2, &call(vec![lk("rX"), ul("rX")])).unwrap();
-    // unlinked and linked again: counts
-    assert_eq!(err_id(&check_mailbox_room(&h2, &call(vec![ul("rX"), lk("rX")])).unwrap_err()), "mail.no_room_of_its_own");
+    assert_eq!(err_id(&check_mailbox_room(&h2, &call(vec![ul("r1"), lk("rX"), ul("rX")])).unwrap_err()), "mail.no_room_of_its_own");
     // events of another reference with an end `room` do not count
     let foreign = json!({ "on": "link", "reference": "x:Tag.room", "end": "room", "other": "rX" });
     check_mailbox_room(&h2, &call(vec![foreign])).unwrap();

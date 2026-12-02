@@ -235,20 +235,16 @@ fn of_mailbox_room(e: &Value, on: &str) -> bool {
         && e.get("reference").and_then(Value::as_str) == Some(LINK_MAILBOX_ROOM)
 }
 
-/// The rooms the order linked the mailbox to at `room` and did not unlink again, from its link and
-/// unlink events in order. These do not depend on what the kernel lists in a view, which holds
-/// only ends its reader can read, at most 100 per end, by end name. An event without `other`
-/// cannot be checked and is refused.
+/// Every room the order linked the mailbox to at `room`, from its link events. Unlinks do not
+/// count: the kernel lists identical events once, so a link made again after an unlink would not
+/// show twice. These do not depend on what the kernel lists in a view, which holds only ends its
+/// reader can read, at most 100 per end, by end name. A link event without `other` cannot be
+/// checked and is refused.
 fn rooms_linked_here(params: &Value) -> Result<Vec<String>, String> {
     let mut rooms: Vec<String> = vec![];
-    for e in events(params) {
-        let (link, unlink) = (of_mailbox_room(e, "link"), of_mailbox_room(e, "unlink"));
-        if !link && !unlink {
-            continue;
-        }
+    for e in events(params).into_iter().filter(|e| of_mailbox_room(e, "link")) {
         let other = e.get("other").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "a link event names no room", json!({ "hint": "report this to the operator of the instance" })))?;
-        rooms.retain(|r| r != &other);
-        if link {
+        if !rooms.contains(&other) {
             rooms.push(other);
         }
     }
@@ -270,7 +266,8 @@ fn unseen(params: &Value, id: &str) -> Result<Value, String> {
     Err(error("mail.no_room_of_its_own", "the mailbox is gone or lies outside the room tree, where its room cannot be checked", json!({ "id": id, "hint": "create mailboxes with createMailbox below a room of the room tree, and link a mailbox only while its room lies in the tree" })))
 }
 
-/// `checkMailboxRoom` (hook, phase `commit` on creating a mailbox and on a link at its end `room`,
+/// `checkMailboxRoom` (hook, phase `commit` on creating a mailbox and on a link or unlink at its end
+/// `room`,
 /// phase `before` on creating one):
 /// what lies in a mailbox's room is read by the readers of the mailbox, so a mailbox may only point
 /// to its own room, however the link was made (the kernel lets whoever writes the mailbox link it
@@ -312,7 +309,7 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
     if truncated {
         return Err(error("mail.no_room_of_its_own", "the kernel did not list all objects the mailbox points to at room", json!({ "id": id, "hint": "remove other types with an end room from the mailbox" })));
     }
-    // Every room the order left linked at `room` counts, also one the view does not show: a room
+    // Every room the order linked at `room` counts, also one the view does not show: a room
     // `system` cannot read (its room object lies outside the room tree) is refused here, any other
     // must be the mailbox's own room like every listed one.
     for other in rooms_linked_here(params)? {
