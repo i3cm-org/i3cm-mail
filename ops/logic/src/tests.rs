@@ -28,6 +28,8 @@ struct Fake {
     docs: Vec<Doc>,
     /// ids that `get` refuses (not readable)
     hidden: Vec<String>,
+    /// objects the carrier cannot read either (outside the room tree)
+    system_hidden: Vec<String>,
     mailboxes: Vec<Value>,
     views: RefCell<Vec<(String, Value)>>,
     orders: RefCell<Vec<Value>>,
@@ -54,6 +56,7 @@ impl Fake {
         Fake {
             docs: vec![],
             hidden: vec![],
+            system_hidden: vec![],
             mailboxes: vec![],
             views: RefCell::new(vec![("mb1".into(), mailbox)]),
             orders: RefCell::new(vec![]),
@@ -141,6 +144,9 @@ impl Host for Fake {
     }
 
     fn get_as_system(&self, id: &str) -> Result<Value, String> {
+        if self.system_hidden.iter().any(|h| h == id) {
+            return Err(error("object.not_found", "no such object", json!({ "id": id })));
+        }
         // the carrier reads what the caller may not
         self.views.borrow().iter().find(|(i, _)| i == id).map(|(_, v)| v.clone()).ok_or_else(|| error("object.not_found", "no such object", json!({ "id": id })))
     }
@@ -1071,6 +1077,24 @@ fn check_mailbox_room_refuses_a_foreign_room() {
     let h = hook_host(&["r1"]);
     h.views.borrow_mut()[0].1.as_object_mut().unwrap().remove("room");
     assert_eq!(err_id(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()), "mail.order_result");
+}
+
+#[test]
+fn check_mailbox_room_refuses_a_link_outside_the_room_tree() {
+    // the mailbox lies in a room without parent: the carrier does not read it, the order's identity does
+    let mut h = hook_host(&["rF"]);
+    h.views.borrow_mut()[0].1["room"] = json!("rF");
+    h.system_hidden.push("mb1".into());
+    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.no_room_of_its_own");
+    // without a link, or when nobody in the order sees it (gone), it passes
+    let mut h = hook_host(&[]);
+    h.system_hidden.push("mb1".into());
+    check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    let mut h = hook_host(&["rF"]);
+    h.system_hidden.push("mb1".into());
+    h.hidden.push("mb1".into());
+    check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
 }
 
 #[test]

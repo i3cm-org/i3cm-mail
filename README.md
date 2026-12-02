@@ -158,7 +158,8 @@ any room they can read, and its readers would then read that room. So at the end
 that creates a mailbox or links one at `room`, the module checks the end state as `system`. The
 mailbox must lie in the room it points to, and that room must pass the checks of
 `linkMailboxRoom`. Otherwise the whole order is refused, mostly with `mail.no_room_of_its_own` or
-`mail.room_shared`. In a tenant with more than 5000 mailboxes the check cannot finish, and such
+`mail.room_shared`. A mailbox in a room outside the room tree (a room without `parent`) cannot be
+checked, so it may not point to a room at all. In a tenant with more than 5000 mailboxes the check cannot finish, and such
 orders, `createMailbox` included, fail with `mail.too_many_mailboxes`. Whoever starts such an
 order must be able to read the mailbox (`mail.not_a_mailbox` otherwise). Attaching `mail:Mailbox`
 to an existing object is refused with `mail.no_attach`, since that object's age says nothing about

@@ -228,6 +228,22 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
 ///
 /// In phase `before` of `create` it refuses attaching `mail:Mailbox` to an existing object
 /// (`mail.no_attach`): that object keeps its own creation time and could pass as made with a room.
+/// `system` reads every mailbox in the room tree. One it cannot read is gone, or lies in a room
+/// outside the tree (made without `parent`), where rights from the root do not reach. A link from
+/// such a mailbox cannot be checked, and it opens the room once the room is hung into the tree
+/// (a `parent` link runs no hook of mail), so it is refused when the order's identity sees it.
+fn outside_the_tree(host: &dyn Host, id: &str) -> Result<Value, String> {
+    let Ok(view) = host.get(id) else { return Ok(json!({})) };
+    if part(&view, MAILBOX).is_none() {
+        return Ok(json!({}));
+    }
+    let linked = view.get("references").and_then(|r| r.get("room")).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+    if !linked {
+        return Ok(json!({}));
+    }
+    Err(error("mail.no_room_of_its_own", "the mailbox lies outside the room tree, where its room cannot be checked", json!({ "id": id, "hint": "create mailboxes with createMailbox; do not link mailboxes that lie in rooms without a parent" })))
+}
+
 pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) == Some("before") {
         if params.get("op").and_then(|o| o.get("op")).and_then(Value::as_str) == Some("attach") {
@@ -238,7 +254,7 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
     let id = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "the kernel calls this hook with the id of the mailbox" })))?;
     let view = match host.get_as_system(&id) {
         Ok(v) => v,
-        Err(e) if error_id(&e).as_deref() == Some("object.not_found") => return Ok(json!({})),
+        Err(e) if error_id(&e).as_deref() == Some("object.not_found") => return outside_the_tree(host, &id),
         Err(e) => return Err(e),
     };
     if part(&view, MAILBOX).is_none() {
