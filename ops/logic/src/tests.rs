@@ -2198,7 +2198,7 @@ fn tnef_host(may: bool) -> Fake {
         "references": { "mail": ["m1"], "tnefParts": ["p0"] } }));
     add_view(&h, "p0", json!({ "id": "p0", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "a.pdf", "inline": false, "tnefDepth": 1 } } ],
         "content": { "sha256": "11".repeat(32), "mediaType": "application/pdf", "filename": "a.pdf" } }));
-    add_view(&h, "m1", json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Hi" } } ] }));
+    add_view(&h, "m1", json!({ "id": "m1", "room": "r1", "_version": 7, "parts": [ { "type": MAIL, "attributes": { "subject": "Hi" } } ] }));
     h
 }
 
@@ -2212,6 +2212,8 @@ fn tnef_job_names_the_tnef() {
     let job = tnef_job(&h, &json!({ "id": "t1" })).unwrap();
     assert_eq!(job, json!({ "worker": "tnef", "task": {}, "inputs": [ { "name": "tnef", "object": "t1", "sha256": "cd".repeat(32) } ] }));
     assert_eq!(err_id(&tnef_job(&h, &json!({ "id": "p0" })).unwrap_err()), "mail.not_tnef");
+    add_view(&h, "t9", json!({ "id": "t9", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "Winmail.dat", "tnefStatus": "skipped" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/octet-stream" } }));
+    assert_eq!(err_id(&tnef_job(&h, &json!({ "id": "t9" })).unwrap_err()), "mail.not_waiting");
 }
 
 #[test]
@@ -2231,6 +2233,7 @@ fn add_tnef_parts_stores_new_parts_once() {
     assert_eq!(a["tnefDepth"], 1);
     assert_eq!(a["inline"], false);
     assert_eq!(a["documentDate"], "2026-12-01");
+    assert!(a.get("contentHash").is_none(), "no hash taken from the worker's word");
     assert_eq!(create(ops, "t2")["room"], "r1");
     assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_ATTACHMENT && o["from"] == "t2" && o["to"] == "m1"));
     assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_FROM_TNEF && o["from"] == "t2" && o["to"] == "t1"));
@@ -2248,6 +2251,7 @@ fn add_tnef_parts_puts_the_body_on_a_mail_without_one() {
     let out = add_tnef_parts(&h, &params).unwrap();
     assert_eq!(out["bodyToMail"], true);
     let so = h.system_orders.borrow();
+    assert_eq!(so[0]["expectVersions"], json!({ "t1": 4, "m1": 7 }), "the mail's body is written once");
     let ops = so[0]["ops"].as_array().unwrap();
     assert!(ops.iter().any(|o| o["op"] == "text" && o["id"] == "t1" && o["textType"] == TEXT_MD));
     assert!(ops.iter().any(|o| o["op"] == "text" && o["id"] == "m1" && o["textType"] == TEXT_MDPLAIN));

@@ -314,15 +314,19 @@ of the same mail, it parses no TNEF itself.
 
 - The worker takes TNEF attachments by lock from `readyForTnef`; `needsTnef` (which serves events)
   holds attachments of media type `application/ms-tnef` or `application/vnd.ms-tnef`, or
-  `application/octet-stream` titled `winmail.dat` (the media type stays as the sender gave it),
+  `application/octet-stream` titled `winmail.dat`, `Winmail.dat` or `WINMAIL.DAT` (the media type stays as the sender gave it),
   whose `tnefStatus` is empty or `partial`, with fewer than three failed tries and `tnefDepth`
   below 2. `readyForTnef` leaves out those still waiting after a `retry`.
-- `tnefJob` names the TNEF attachment and the SHA-256 of its content; it reads only.
+- `tnefJob` names the TNEF attachment and the SHA-256 of its content; it reads only, and gives
+  `mail.not_waiting` for an attachment that no longer waits and `mail.no_content` for one without
+  content.
 - `addTnefParts` checks that the attachment is TNEF (else `mail.not_tnef`), still waits (else
   `mail.not_waiting`) and that the caller may write it (else `mail.not_tnef_worker`; the profile
   `tnefReader` gives that only while it is in `needsTnef`), and that `sha256` is still its
   content (else `mail.content_changed`). Each part needs its upload handle, unchanged, and the
-  SHA-256 of the file; the file name is cleaned as on import, the media type defaults to
+  SHA-256 of the file (the key against repeats; the stored hash is the kernel's own); `size` is
+  not used. The file name is cleaned as on import (a part without one is called `part-` and the
+  first 8 digits of its hash), the media type defaults to
   `application/octet-stream`; more than 100 parts in one call give `mail.too_many_parts`. As
   carrier `system`, in one order expecting the version of the
   TNEF attachment it checked, it creates each part as a `mail:MailAttachment` of the TNEF
@@ -331,7 +335,10 @@ of the same mail, it parses no TNEF itself.
   the same file name and SHA-256 as one the TNEF attachment has already (or one earlier in the
   call) is skipped, so a repeated or continued call stores nothing twice. `body.md` becomes the
   texts `md` and `mdplain` of the TNEF attachment, and of the mail too when the mail has none of
-  `txt`, `html` and `md`. `outcome` goes to `tnefStatus`; `partial` keeps the attachment in
+  `txt`, `html` and `md`; the order then also expects the mail's version, so that of two TNEF
+  attachments of one mail only the first body is written (the other gets `version.changed`).
+  When the attachment has more parts than the kernel lists (`mail.too_many_parts`), a call can
+  still end it with no parts. `outcome` goes to `tnefStatus`; `partial` keeps the attachment in
   `needsTnef` for a further call, `ok` and `skipped` end the waiting. `note` (at most 2000 bytes)
   goes to `tnefNote`; `tnefTries`, `tnefError` and `tnefRetryAfter` are cleared.
 - A TNEF stream nested in a TNEF attachment is stored as a part like any other; with its TNEF
@@ -348,7 +355,7 @@ of the same mail, it parses no TNEF itself.
 cannot read or may not write the queued mail), `mail.not_readable` and `mail.no_content` (an
 attachment of `compose`, or a mail without original for `archiveJob`), `mail.not_archiver` (the
 caller of `storeArchivePdf` or `failArchivePdf` may not write the mail), `mail.not_waiting`
-(a report at a mail that no longer waits), `mail.content_changed` (the original changed after
+(a report at a mail or TNEF attachment that no longer waits), `mail.content_changed` (the original changed after
 the job), `mail.not_a_pdf`, `mail.not_tnef` (not a TNEF attachment of a mail), `mail.not_tnef_worker` (the
 caller of `addTnefParts` or `failTnef` may not write the TNEF attachment), `mail.kernel_too_old` (the kernel cannot do what the operation needs),
 `mail.upload` (only from a host without upload handles; the shipped component always has them),

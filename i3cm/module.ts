@@ -5,9 +5,11 @@ export const module = { name: "mail", requires: ["base", "dms"] };
 export const rooms: string[] = ["mail"];
 
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
-// inherited document part of a mail. The write rights of `dispatcher`, `archiver` and `keeper` are
-// the exception: `sent`, `storeArchivePdf` and `failArchivePdf` change only attributes of
-// `mail:Mail` itself.
+// inherited document part of a mail. The write rights of `dispatcher`, `archiver`, `tnefReader`
+// and `keeper` on `mail:Mail` are the exception: `sent`, `storeArchivePdf` and `failArchivePdf`
+// change only attributes of `mail:Mail` itself, and `tnefReader` writes only attributes of
+// `mail:MailAttachment` (through `addTnefParts` and `failTnef`); `keeper` names `dms:Document` for
+// the parts and texts of TNEF attachments.
 export const profiles: ProfileDef[] = [
   /** Reads all mailboxes, mails and attachments below the module room. */
   { name: "reader", rights: [
@@ -80,8 +82,9 @@ export const profiles: ProfileDef[] = [
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail" },
-    // the parts of a TNEF attachment (addTnefParts) and its unpacking state
-    { sign: "+", art: ["read", "create", "write"], types: ["mail:MailAttachment"], room: "mail" },
+    // the parts of a TNEF attachment (addTnefParts), its unpacking state, and the RTF body as text of
+    // the attachment or the mail (texts and content belong to the document part)
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:MailAttachment", "dms:Document"], room: "mail" },
     // write: for kernels that require write at both ends to link a room (linkMailboxRoom)
     { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
@@ -115,7 +118,7 @@ export const filters: Record<string, FilterDef> = {
    * fewer than three failed tries, and not a TNEF part of a TNEF part (depth 2). `readyForTnef` is the same without the ones waiting after a
    * `retry` report.
    */
-  needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },
+  needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },
   readyForTnef: { type: "mail:MailAttachment", where: "@needsTnef and (tnefRetryAfter.empty() or tnefRetryAfter <= now())" },
 };
 
