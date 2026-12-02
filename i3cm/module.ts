@@ -5,9 +5,11 @@ export const module = { name: "mail", requires: ["base", "dms"] };
 export const rooms: string[] = ["mail"];
 
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
-// inherited document part of a mail. The write rights of `dispatcher`, `archiver` and `keeper` are
-// the exception: `sent`, `storeArchivePdf` and `failArchivePdf` change only attributes of
-// `mail:Mail` itself.
+// inherited document part of a mail. The write rights of `dispatcher`, `archiver`, `tnefReader`
+// and `keeper` on `mail:Mail` are the exception: `sent`, `storeArchivePdf` and `failArchivePdf`
+// change only attributes of `mail:Mail` itself, and `tnefReader` writes only attributes of
+// `mail:MailAttachment` (through `addTnefParts` and `failTnef`); `keeper` names `dms:Document` for
+// the parts and texts of TNEF attachments.
 export const profiles: ProfileDef[] = [
   /** Reads all mailboxes, mails and attachments below the module room. */
   { name: "reader", rights: [
@@ -61,6 +63,18 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document"], room: "mail" },
     { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@needsArchivePdf" } ] },
   /**
+   * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes and mails with their attachments,
+   * and may write only TNEF attachments waiting to be unpacked (filter `tnefOpen`), which is what
+   * `addTnefParts` and `failTnef` ask before they write as carrier `system`. It is a plain write
+   * right: the hook `checkAttachment` keeps the worker from changing the unpacking state or moving
+   * the attachment to another mail or linking parts to it, but it could still change `inline` and
+   * `contentId` of a waiting TNEF attachment, so give the profile only to the worker.
+   */
+  { name: "tnefReader",
+    selfService: "the unpacking worker ends the waiting of a TNEF attachment it unpacked; that it then may no longer write it is intended", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
+    { sign: "+", art: ["write"], types: ["mail:MailAttachment"], room: "mail", when: "@tnefOpen" } ] },
+  /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
    * points the mailbox to it (also for `linkMailboxRoom`);
    * records the sending drone's report on a mail (`sent`); stores and replaces archive PDFs and
@@ -70,6 +84,9 @@ export const profiles: ProfileDef[] = [
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail" },
+    // the parts of a TNEF attachment (addTnefParts), its unpacking state, and the RTF body as text of
+    // the attachment or the mail (texts and content belong to the document part)
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:MailAttachment", "dms:Document"], room: "mail" },
     // write: for kernels that require write at both ends to link a room (linkMailboxRoom)
     { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
@@ -97,6 +114,17 @@ export const filters: Record<string, FilterDef> = {
    */
   needsArchivePdf: { type: "mail:Mail", where: "contentHash.exists() and _content.exists() and archivePdfAt.empty() and (sendStatus.empty() or sendStatus = 'sent') and (archiveTries.empty() or archiveTries < 3)" },
   readyToArchive: { type: "mail:Mail", where: "@needsArchivePdf and (archiveRetryAfter.empty() or archiveRetryAfter <= now())" },
+  /**
+   * TNEF attachments (`winmail.dat`) waiting for the unpacking worker: by media type, or sent as
+   * `application/octet-stream` under the name `winmail.dat`; not yet unpacked, or only in part,
+   * fewer than three failed tries, and not a TNEF part of a TNEF part (depth 2). It serves events
+   * (no path over references); `tnefOpen` adds that the mail is received or sent (not a draft,
+   * queued or failed one), and is what the worker may write. `readyForTnef` (polled) is `tnefOpen` without the ones waiting after a
+   * `retry` report.
+   */
+  needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or _content.mediaType = 'application/x-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },
+  tnefOpen: { type: "mail:MailAttachment", where: "@needsTnef and (mail.sendStatus.empty() or mail.sendStatus = 'sent')" },
+  readyForTnef: { type: "mail:MailAttachment", where: "@tnefOpen and (tnefRetryAfter.empty() or tnefRetryAfter <= now())" },
 };
 
 /**
@@ -154,7 +182,22 @@ export const filters: Record<string, FilterDef> = {
  * - `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
  *   failed try of the worker and keeps its error, as carrier `system` after the same check; `retry`
  *   lets the mail wait 1 minute after the first try and 5 minutes after the second, `failed` and
- *   the third try end the tries; `hint` is ignored.
+ *   the third try end the tries; `hint` is ignored;
+ * - `tnefJob {id}` gives the TNEF unpacking worker its job: `{worker: "tnef", task, inputs: [{name:
+ *   "tnef", object, sha256}]}` for a TNEF attachment; it reads only;
+ * - `addTnefParts {id, status: "done", sha256, outcome, parts: [{upload, filename, mediaType?, size?,
+ *   sha256}], body?: {md}, note?, toolVersion?}` stores the unpacked files as attachments of the
+ *   same mail (`fromTnef` names the TNEF attachment, `tnefDepth` how deep they lie), skipping a
+ *   part with the same file name and sha256 that is there already (a name taken by another part
+ *   gets `_2`, `_3`); a mail gets parts only up to 100 attachments in all, parts beyond are counted
+ *   in `dropped` and end the unpacking; `body.md` (the RTF body as
+ *   Markdown) goes to the TNEF attachment, and to the mail when it has no body of its own;
+ *   `outcome` (`ok`, `partial` or `skipped`) is kept in `tnefStatus`, `note` in `tnefNote`;
+ *   `toolVersion` is ignored; as carrier `system` after checking that the caller may write the waiting TNEF
+ *   attachment (profile `tnefReader`), refused when its content changed since the job
+ *   (`mail.content_changed`); at most 100 parts per call;
+ * - `failTnef {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
+ *   failed try of the unpacking worker like `failArchivePdf`.
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */
@@ -172,6 +215,10 @@ export const operations: OperationDef[] = [
   { name: "archiveJob" },
   { name: "storeArchivePdf", impersonates: ["system"] },
   { name: "failArchivePdf", impersonates: ["system"] },
+  { name: "tnefJob", impersonates: ["system"] },
+  { name: "addTnefParts", impersonates: ["system"] },
+  { name: "failTnef", impersonates: ["system"] },
+  { name: "checkAttachment", impersonates: ["system"] },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -180,4 +227,8 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "create", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "link", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
+  { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "commit", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "link", end: "fromTnef", phase: "commit", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "unlink", end: "fromTnef", phase: "commit", op: "checkAttachment" },
 ];

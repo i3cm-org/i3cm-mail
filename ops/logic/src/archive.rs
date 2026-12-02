@@ -17,19 +17,19 @@ pub const MAX_PDF: usize = 16 * 1024 * 1024;
 /// Most pages taken from a report; a larger number is no page count.
 const MAX_PAGES: u64 = 1_000_000;
 
-fn stamp(t: DateTime<Utc>) -> String {
+pub(crate) fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-fn bad(param: &str, description: &str, hint: &str) -> String {
+pub(crate) fn bad(param: &str, description: &str, hint: &str) -> String {
     error("mail.bad_params", description, json!({ "param": param, "hint": hint }))
 }
 
-fn str_param(params: &Value, key: &str) -> Option<String> {
+pub(crate) fn str_param(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())
 }
 
-fn short(params: &Value, key: &str) -> Option<String> {
+pub(crate) fn short(params: &Value, key: &str) -> Option<String> {
     str_param(params, key).map(|s| clean::cut_bytes(&s, 2000).to_string())
 }
 
@@ -65,7 +65,7 @@ fn not_waiting(id: &str, attrs: &Map<String, Value>) -> String {
 /// An order as carrier `system` that expects the mail unchanged since it was read: of two workers
 /// holding the same mail (an expired lock) only the first one writes, the second gets
 /// `version.changed`.
-fn order_checked(host: &dyn Host, view: &Value, id: &str, ops: Vec<Value>) -> Result<Value, String> {
+pub(crate) fn order_checked(host: &dyn Host, view: &Value, id: &str, ops: Vec<Value>) -> Result<Value, String> {
     match view.get("_version").and_then(Value::as_i64) {
         Some(v) => host.order_as_system(&json!({ "ops": ops, "expectVersions": { id: v } })),
         None => host.order_as_system(&Value::Array(ops)),

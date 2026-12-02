@@ -25,6 +25,7 @@ pub mod mailbox;
 pub mod parse;
 pub mod reply;
 pub mod send;
+pub mod tnef;
 
 use serde_json::{Value, json};
 
@@ -33,6 +34,7 @@ pub use mailbox::{check_mailbox_room, create_mailbox, link_mailbox_room};
 pub use reply::{reply, reply_subject};
 pub use send::{compose, draft, send, send_job, sent};
 pub use archive::{archive_job, fail_archive_pdf, store_archive_pdf};
+pub use tnef::{add_tnef_parts, check_attachment, fail_tnef, tnef_job};
 
 pub const MAIL: &str = "mail:Mail";
 pub const ATTACHMENT: &str = "mail:MailAttachment";
@@ -49,6 +51,7 @@ pub const LINK_MAILBOX_ROOM: &str = "mail:Mailbox.room";
 pub const LINK_DUPLICATE: &str = "dms:Document.duplicateOf";
 pub const LINK_PARENT: &str = "base:Room.parent";
 pub const LINK_ARCHIVE: &str = "mail:ArchivePdf.mail";
+pub const LINK_FROM_TNEF: &str = "mail:MailAttachment.fromTnef";
 
 pub const TEXT_TXT: &str = "dms:txt";
 pub const TEXT_HTML: &str = "dms:html";
@@ -120,8 +123,8 @@ fn no_uploads() -> String {
 pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" => 409,
-        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" => 404,
-        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" | "mail.no_attach" => 422,
+        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" | "mail.not_tnef_worker" => 404,
+        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" | "mail.no_attach" | "mail.not_tnef" | "mail.tnef_fields" | "mail.attachment_fixed" => 422,
         _ => 400,
     }
 }

@@ -89,7 +89,11 @@ impl Guest for Mail {
             "archiveJob" => mail_logic::archive_job(&host, &params).map(|v| v.to_string()),
             "storeArchivePdf" => mail_logic::store_archive_pdf(&host, &params).map(|v| v.to_string()),
             "failArchivePdf" => mail_logic::fail_archive_pdf(&host, &params).map(|v| v.to_string()),
-            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob, sent, archiveJob, storeArchivePdf and failArchivePdf" }))),
+            "tnefJob" => mail_logic::tnef_job(&host, &params).map(|v| v.to_string()),
+            "addTnefParts" => mail_logic::add_tnef_parts(&host, &params).map(|v| v.to_string()),
+            "failTnef" => mail_logic::fail_tnef(&host, &params).map(|v| v.to_string()),
+            "checkAttachment" => mail_logic::check_attachment(&host, &params).map(|v| v.to_string()),
+            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef and checkAttachment" }))),
         }
     }
 }

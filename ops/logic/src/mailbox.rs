@@ -123,7 +123,7 @@ fn created_at(view: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
     view.get("created_at").and_then(Value::as_str).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Utc))
 }
 
-fn error_id(e: &str) -> Option<String> {
+pub(crate) fn error_id(e: &str) -> Option<String> {
     serde_json::from_str::<Value>(e).ok()?.get("error_id")?.as_str().map(String::from)
 }
 

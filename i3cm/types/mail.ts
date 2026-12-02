@@ -109,6 +109,26 @@ export class MailAttachment extends Document {
   @partOf @inheritsRights mail!: Ref<Mail, "attachments">;
   @indexed contentId?: string;
   inline!: boolean;
+  /** For a part unpacked from a TNEF attachment (`winmail.dat`, `addTnefParts`): that attachment. */
+  fromTnef?: Ref<MailAttachment, "tnefParts">;
+  /** At a TNEF attachment: `ok` or `skipped` when the unpacking worker is done, `partial` while it
+   * is not (the attachment stays in `needsTnef`). */
+  tnefStatus?: Enum<"ok" | "partial" | "skipped">;
+  /** When the unpacking worker last stored parts (`addTnefParts`). */
+  tnefAt?: DateTime;
+  /** Failed tries of the unpacking worker; at 3 the attachment leaves `needsTnef`. */
+  tnefTries?: Int;
+  /** The last error the unpacking worker reported; cleared when parts are stored. */
+  tnefError?: string;
+  /** After a `retry` report: the earliest time of the next try (filter `readyForTnef`). */
+  tnefRetryAfter?: DateTime;
+  /** The sha256 of the TNEF content the parts were unpacked from. */
+  tnefFromSha256?: string;
+  /** The worker's note on a `partial` or `skipped` unpacking (what is missing, or why). */
+  tnefNote?: string;
+  /** For a part unpacked from a TNEF attachment: how deep it lies (1 for a part of a TNEF attachment
+   * of the mail, 2 for a part of such a part). A TNEF part at depth 2 is not unpacked again. */
+  tnefDepth?: Int;
 }
 
 /**
