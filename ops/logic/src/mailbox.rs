@@ -154,7 +154,7 @@ fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str, hint: &st
     let mut after: Option<String> = None;
     let mut done = false;
     for _ in 0..MAX_PAGES {
-        // no `where`: every mailbox of the tenant (the carrier reads them all)
+        // no `where`: every mailbox in the room tree (the carrier reads them all)
         let mut filter = json!({ "limit": PAGE });
         if let Some(a) = &after {
             filter["after"] = json!(a);
@@ -218,15 +218,17 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
 /// `system` reads every mailbox in the room tree. One it cannot read is gone, or lies in a room
 /// outside the tree (a room without `parent`, or below one), where rights from the root do not
 /// reach: its room cannot be checked, and it would open that room once the room is hung into the
-/// tree again (a `parent` link runs no hook of mail). So if the order linked the mailbox at
-/// `room`, it is refused; otherwise (created only, or called as an operation) it passes.
+/// tree again (a `parent` link runs no hook of mail). The two cannot be told apart, so if the
+/// order linked the mailbox at `room`, it is refused (also a mailbox linked and deleted in one
+/// order, or one `createMailbox` makes below a room outside the tree); otherwise (created only,
+/// unlinked or updated, or called as an operation) it passes.
 fn unseen(params: &Value, id: &str) -> Result<Value, String> {
     let linked_here = params.get("on").and_then(Value::as_str) == Some("link")
         || params.get("triggers").and_then(Value::as_array).is_some_and(|t| t.iter().any(|t| t.get("on").and_then(Value::as_str) == Some("link")));
     if !linked_here {
         return Ok(json!({}));
     }
-    Err(error("mail.no_room_of_its_own", "the mailbox lies outside the room tree, where its room cannot be checked", json!({ "id": id, "hint": "give the room of the mailbox a parent in the room tree first (link base:Room.parent), then link the mailbox" })))
+    Err(error("mail.no_room_of_its_own", "the mailbox is gone or lies outside the room tree, where its room cannot be checked", json!({ "id": id, "hint": "create mailboxes with createMailbox below a room of the room tree, and link a mailbox only while its room lies in the tree" })))
 }
 
 /// `checkMailboxRoom` (hook, phase `commit` on creating a mailbox and on a link at its end `room`,
@@ -235,8 +237,9 @@ fn unseen(params: &Value, id: &str) -> Result<Value, String> {
 /// to its own room, however the link was made (the kernel lets whoever writes the mailbox link it
 /// to any room they can read). On the end state of the order, as carrier `system`: the mailbox lies
 /// in the room it points to, and that room passes the checks of `linkMailboxRoom`. Otherwise the
-/// whole order is refused (`mail.no_room_of_its_own`, `mail.room_shared`). A mailbox that is gone
-/// or points to no room passes. The identity that started the order must read the mailbox
+/// whole order is refused (`mail.no_room_of_its_own`, `mail.room_shared`). A mailbox that points
+/// to no room passes, and so does one `system` cannot read (gone, or outside the room tree) unless
+/// the order linked it at `room`. The identity that started the order must read the mailbox
 /// (`mail.not_a_mailbox` otherwise); called as an operation, it answers only about such a mailbox,
 /// though its errors may name the room or another mailbox involved.
 ///

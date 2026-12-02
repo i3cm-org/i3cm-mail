@@ -158,16 +158,16 @@ any room they can read, and its readers would then read that room. So at the end
 that creates a mailbox or links one at `room`, the module checks the end state as `system`. The
 mailbox must lie in the room it points to, and that room must pass the checks of
 `linkMailboxRoom`. Otherwise the whole order is refused, mostly with `mail.no_room_of_its_own` or
-`mail.room_shared`. A mailbox in a room outside the room tree (a room without `parent`, or below
-one) cannot be checked, so an order that links it at `room` is refused; hang its room into the
-tree first. Hanging a room into the tree runs no check, so unlink a mailbox there that points to
-another room before. In a tenant with more than 5000 mailboxes the check cannot finish, and such
-orders, `createMailbox` included, fail with `mail.too_many_mailboxes`. Whoever starts such an
-order must be able to read the mailbox if it lies in the room tree (`mail.not_a_mailbox`
-otherwise). Attaching `mail:Mailbox` to an existing object is refused with `mail.no_attach`,
-since that object's age says nothing about
-its room. The check is also the operation `checkMailboxRoom {id}`; it answers only about a mailbox
-the caller can read, though its errors may name the room or another mailbox involved.
+`mail.room_shared`. A mailbox in a room outside the room tree (a room without `parent`, or below a
+room without `parent`) cannot be checked, so an order that links it at `room` is refused, and so is
+`createMailbox` below such a room. Hanging a room into the tree runs no check: before doing so,
+unlink any mailbox in it that points to another room. In a tenant with more than 5000 mailboxes the
+check cannot finish, and such orders, `createMailbox` included, fail with `mail.too_many_mailboxes`.
+Whoever starts such an order must be able to read the mailbox if it lies in the room tree
+(`mail.not_a_mailbox` otherwise). Attaching `mail:Mailbox` to an existing object is refused with
+`mail.no_attach`, since that object's age says nothing about its room. The check is also the
+operation `checkMailboxRoom {id}`; it answers only about a mailbox the caller can read, though its
+errors may name the room or another mailbox involved.
 
 **Reply:** `to` is `replyTo` of the mail, else `from`; addresses that do not fit a header line are
 left out and reported in `warnings` as `{"error_id": "mail.address_dropped", "params":

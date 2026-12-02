@@ -1018,7 +1018,7 @@ fn check_mailbox_room_passes_the_own_room_and_no_link() {
     // as createMailbox and linkMailboxRoom leave it; the caller reads the mailbox but not the room
     check_mailbox_room(&hook_host(&["r1"]), &json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "room" })).unwrap();
     check_mailbox_room(&hook_host(&[]), &json!({ "phase": "commit", "on": "create", "id": "mb1" })).unwrap();
-    // gone by the end of the order (the carrier reads every mailbox, so not found means gone)
+    // gone by the end of the order, and not linked in it
     check_mailbox_room(&hook_host(&["r1"]), &json!({ "id": "gone" })).unwrap();
     // not a mailbox
     let h = hook_host(&["r1"]);
@@ -1093,6 +1093,24 @@ fn check_mailbox_room_refuses_a_link_outside_the_room_tree() {
     // only created there, gone, or asked as an operation: passes
     check_mailbox_room(&h, &json!({ "phase": "commit", "on": "create", "id": "mb1", "triggers": [{ "on": "create" }] })).unwrap();
     check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    check_mailbox_room(&h, &json!({ "phase": "commit", "on": "update", "id": "mb1", "triggers": [{ "on": "update" }, { "on": "create" }] })).unwrap();
+}
+
+#[test]
+fn check_mailbox_room_refuses_on_other_kernel_errors() {
+    // only "not found" counts as unseen; any other error of the carrier's read refuses the order
+    let h = hook_host(&["r1"]);
+    struct Failing(Fake);
+    impl Host for Failing {
+        fn get(&self, id: &str) -> Result<Value, String> { self.0.get(id) }
+        fn query(&self, t: &str, f: &Value) -> Result<Value, String> { self.0.query(t, f) }
+        fn order(&self, o: &Value) -> Result<Value, String> { self.0.order(o) }
+        fn order_as_system(&self, o: &Value) -> Result<Value, String> { self.0.order_as_system(o) }
+        fn get_as_system(&self, _: &str) -> Result<Value, String> { Err(error("kernel.internal", "database unavailable", json!({}))) }
+        fn may(&self, i: &str, a: &str) -> Result<bool, String> { self.0.may(i, a) }
+    }
+    let f = Failing(h);
+    assert_eq!(err_id(&check_mailbox_room(&f, &json!({ "phase": "commit", "on": "create", "id": "mb1" })).unwrap_err()), "kernel.internal");
 }
 
 #[test]
