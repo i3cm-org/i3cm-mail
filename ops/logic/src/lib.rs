@@ -99,6 +99,10 @@ pub trait Host {
     fn put_upload(&self, _data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
         Err(no_uploads())
     }
+    /// `put_upload` as the carrier `system`, for bytes an order of the carrier assigns.
+    fn put_upload_as_system(&self, data: &[u8], media_type: &str, filename: &str) -> Result<String, String> {
+        self.put_upload(data, media_type, filename)
+    }
     /// The content of an object the caller can read (its bytes).
     fn content(&self, id: &str) -> Result<Vec<u8>, String> {
         Err(error("mail.bad_params", "this host cannot read contents", json!({ "id": id, "hint": "run the operation in the kernel" })))

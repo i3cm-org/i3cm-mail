@@ -182,7 +182,8 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
     ops.push(json!({ "op": "link", "reference": LINK_DEPOSIT, "from": "d", "to": id }));
     let mut content = json!({ "op": "content", "id": "d", "mediaType": "message/rfc822", "filename": "draft.eml" });
     if host.uploads() {
-        content["upload"] = json!(host.put_upload(&eml, "message/rfc822", "draft.eml")?);
+        // the carrier's order assigns it, so it must be the carrier's upload
+        content["upload"] = json!(host.put_upload_as_system(&eml, "message/rfc822", "draft.eml")?);
     } else {
         content["base64"] = json!(B64.encode(&eml));
     }
@@ -203,7 +204,9 @@ fn person(host: &dyn Host) -> Result<Option<String>, String> {
     let me = host.me()?;
     // the carrier reads accounts (profile `keeper`); an error here is the kernel's, not "no person"
     let view = host.get_as_system(&me)?;
-    let is_person = view.get("parts").and_then(Value::as_array).is_some_and(|ps| ps.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("base:PersonAccount")));
+    // the kernel lists parts only for types the reader may read; `types` names the explicit ones too
+    let named = |key: &str| view.get(key).and_then(Value::as_array).is_some_and(|ps| ps.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("base:PersonAccount")));
+    let is_person = named("parts") || named("types");
     Ok(is_person.then_some(me))
 }
 

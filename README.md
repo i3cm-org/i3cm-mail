@@ -498,9 +498,9 @@ only mails in `needsArchivePdf`);
 `tnefReader` (for the TNEF worker: reads mailboxes, mails and attachments, writes only attachments
 in `tnefOpen`);
 `depositor` (for the depositing drone: reads mailboxes and deposits, not mails or attachments,
-writes only deposits in `needsDeposit`, writes no mailbox);
+writes only deposits in `needsDeposit`, writes no mailbox; its create right on deposits only marks it for `draftsFolderFound`);
 the carrier `system` (profile `keeper`) creates mailbox rooms and points mailboxes to them, records the drone's reports,
-stores archive PDFs and the parts of TNEF attachments, writes deposits, and reads accounts to see
+stores archive PDFs and the parts of TNEF attachments, writes deposits, and reads accounts (`base:Carrier`, `base:PersonAccount`) to see
 whether the caller of `confirmDeposit` is a person. The rights on mails and mailboxes,
 except those of `mailboxReader`, are given for the module room `mail`: create mailbox rooms below it.
 

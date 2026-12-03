@@ -109,7 +109,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail" },
     // `confirmDeposit` reads the caller's account to see whether it is a person's
-    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["base:Carrier", "base:PersonAccount"], room: "root" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];

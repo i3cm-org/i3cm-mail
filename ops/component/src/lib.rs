@@ -40,6 +40,10 @@ impl mail_logic::Host for Kernel<'_> {
         self.0.put_upload(data)
     }
 
+    fn put_upload_as_system(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
+        self.0.impersonate("mail:system")?.put_upload(data)
+    }
+
     fn content(&self, id: &str) -> Result<Vec<u8>, String> {
         self.0.content(id)
     }
