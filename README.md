@@ -60,8 +60,9 @@ reads the mail as `system`):
 | `depositPreview` | `id` (a draft) | `{"mail", "deposit", "mailbox", "server", "account", "access", "folder", "from", "replyTo", "to", "cc", "bcc", "subject", "attachments" ([{name, size, mediaType}]), "size", "messageId", "fingerprint"}`: the draft frozen as its deposit, and what a person must see before confirming |
 | `confirmDeposit` | `id` (the draft), `fingerprint` | `{"mail", "deposit", "depositStatus", "confirmedBy", "confirmedAt"}`; only for accounts of persons |
 | `deposit` | `id` (the draft), `fingerprint` | `{"mail", "deposit", "depositStatus"}` (`queued`) |
-| `depositJob` | `id` (a queued deposit) | `{"eml", "target", "mailbox", "depositId", "messageId", "flags"}`: the frozen message (base64) and where it goes; reads only |
+| `depositJob` | `id` (a queued deposit) | `{"eml", "target", "mailbox", "depositId", "messageId", "flags", "fingerprint"}`: the frozen message (base64) and where it goes; reads only |
 | `deposited` | `id` (the deposit), `status` (`deposited`, `retry` or `failed`), `folder`, `uid`?, `uidValidity`?, `error`? (`{class, code}`), `retryAfter`? (seconds), `at`? (RFC 3339) | `{"deposit", "depositStatus", "depositAttempts", "folderMismatch"}` |
+| `checkDeposit` | `id` (a deposit) | `{}`; runs as a hook before every create or update of a `mail:Deposit` (only the module writes deposits) and at the end of every order that links or unlinks a deposit at `mail` (`mail.deposit_fixed`) |
 | `draftsFolderFound` | `mailbox` (id), `name`, `uidValidity` | `{"mailbox", "draftsFolderName", "draftsUidValidity", "draftsResolvedAt"}` |
 
 **Sending:** the module writes and queues mails; a sending drone sends them over SMTP and reports
@@ -409,7 +410,7 @@ nothing.
   it) and adds `X-I3cm-Deposit-Id` (a value without meaning; the drone finds the draft again by it
   after a crash; it goes to the recipients when the draft is sent). It stores the message with its
   target as the mail's `mail:Deposit` (`preview`), replacing one that is not queued or deposited
-  (`mail.deposit_busy` otherwise: make a new draft). The target is the mailbox, its `server`,
+  (`mail.deposit_busy` otherwise: make a new draft). The target is the draft (`mail`), the mailbox, its `server`,
   `account`, `access`, `credentialRef`, the drafts folder and its UIDVALIDITY as the drone recorded
   them, and the flags (`["\\Draft"]`), as JSON with sorted keys. The `fingerprint` is
   `sha256:` and the hex SHA-256 over the length of the message in bytes, a colon, the message and
@@ -433,17 +434,24 @@ nothing.
   day; from the 8th report it fails) or `failed`. A `folder` or `uidValidity` other than the
   target's makes it `failed` with `{class: "target", code: "mail.folder_mismatch"}`. Of `error` only
   `class` and `code` are kept (letters, digits, `.`, `_` and `-`, at most 100 characters each);
-  server texts are never stored. A report needs write at the queued deposit (profile `depositor`).
+  server texts are never stored. A report of `deposited` needs `uidValidity` (`uid` when the server
+  gave one). A report needs write at the queued deposit (profile `depositor`). `depositJob` and
+  `deposit` check that the stored message and target still give the fingerprint
+  (`mail.preview_stale` otherwise), since the drone's write right reaches a queued deposit.
 - The drone finds the drafts folder of a mailbox (`draftsFolder`, else the folder marked
   `\Drafts`) when it first connects (filter `mailboxesWithoutDraftsFolder`) and records it with
-  `draftsFolderFound`. To let it look again (the folder was renamed or recreated), clear
+  `draftsFolderFound` (the caller must read the mailbox and may create deposits in its room,
+  profile `depositor`; reporting the same folder again changes nothing). To let it look again (the folder was renamed or recreated), clear
   `draftsFolderName`; open previews then need a new one.
-- All writes to deposits go through these operations as the carrier `system`; no other profile
-  writes `mail:Deposit` except the drone's report on a queued one, so a confirmation cannot be
-  written by hand. Clerks may delete a deposit, which cancels it. Whoever may write a mailbox
-  (`mailboxAdmin`, and the drone while no folder is recorded) can change its target fields; a
-  change makes open previews stale, and the drone checks the folder it appends to against the
-  target.
+- All writes to deposits go through these operations as the carrier `system`. The hook
+  `checkDeposit` refuses any other create or update of a `mail:Deposit` (`mail.deposit_fixed`): the
+  drone's write right on a queued deposit only authorises `deposited`. A deposit is linked only to
+  the draft its target names, and unlinked only when the deposit or the draft is deleted, so a
+  confirmation cannot be written by hand or carried over to another draft. Every write expects
+  the version the module read (`mail.kernel_too_old` from a kernel that reports none). Clerks may delete a deposit, which cancels it. Whoever may write a mailbox
+  (`mailboxAdmin`) can change its target fields; a change makes open previews stale, and the drone
+  checks the folder it appends to against the target. The drone's `create` right on deposits only
+  marks it for `draftsFolderFound`; a deposit it made itself would be its own work list.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
@@ -460,14 +468,14 @@ caller of `addTnefParts` or `failTnef` may not write the TNEF attachment), `mail
 update of the unpacking state by a caller who may not write the mail), `mail.attachment_fixed`
 (an attachment unlinked from its mail), `mail.no_drafts_folder`, `mail.deposit_busy`,
 `mail.human_required`, `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`,
-`mail.not_depositor` (the caller of `deposited` or `draftsFolderFound` may not write the deposit or
-mailbox), `mail.folder_mismatch` (`draftsFolderFound` with another folder than `draftsFolder`), `mail.kernel_too_old` (the kernel cannot do what the operation needs),
+`mail.not_depositor` (the caller of `deposited` or `draftsFolderFound` is not the depositing drone),
+`mail.deposit_fixed` (a deposit written or relinked outside the module's operations), `mail.folder_mismatch` (`draftsFolderFound` with another folder than `draftsFolder`), `mail.kernel_too_old` (the kernel cannot do what the operation needs),
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
 `mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed`, `mail.room_shared`, `mail.deposit_busy`, `mail.preview_stale`, `mail.not_confirmed` and `mail.not_deposit_queued`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
 `mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin`, `mail.not_tnef_worker` and `mail.not_depositor`, 422 for `mail.too_large`,
-`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.human_required` and `mail.folder_mismatch`, 400 otherwise (also for
+`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.human_required`, `mail.folder_mismatch` and `mail.deposit_fixed`, 400 otherwise (also for
 `mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
 `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that
 `storeArchivePdf` reports `upload.not_found` of its carrier order as `mail.kernel_too_old` while the
@@ -490,9 +498,10 @@ only mails in `needsArchivePdf`);
 `tnefReader` (for the TNEF worker: reads mailboxes, mails and attachments, writes only attachments
 in `tnefOpen`);
 `depositor` (for the depositing drone: reads mailboxes and deposits, not mails or attachments,
-writes only deposits in `needsDeposit` and mailboxes in `mailboxesWithoutDraftsFolder`);
+writes only deposits in `needsDeposit`, writes no mailbox);
 the carrier `system` (profile `keeper`) creates mailbox rooms and points mailboxes to them, records the drone's reports,
-stores archive PDFs and the parts of TNEF attachments, and writes deposits. The rights on mails and mailboxes,
+stores archive PDFs and the parts of TNEF attachments, writes deposits, and reads accounts to see
+whether the caller of `confirmDeposit` is a person. The rights on mails and mailboxes,
 except those of `mailboxReader`, are given for the module room `mail`: create mailbox rooms below it.
 
 ## Views

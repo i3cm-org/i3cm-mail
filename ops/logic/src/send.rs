@@ -369,7 +369,10 @@ pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
         s.push_str(&header("References", &refs.join(" ")));
     }
     for (name, value) in m.extra {
-        s.push_str(&header(name, &clean::line(value)));
+        // a header name is a token (RFC 5322 2.2); anything else is left out
+        if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            s.push_str(&header(name, &clean::line(value)));
+        }
     }
     s.push_str("MIME-Version: 1.0\r\n");
     if m.files.is_empty() {

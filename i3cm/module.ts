@@ -78,14 +78,16 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["write"], types: ["mail:MailAttachment"], room: "mail", when: "@tnefOpen" } ] },
   /**
    * For the drone that deposits drafts in the drafts folder of a mailbox: reads deposits and
-   * mailboxes (not mails or attachments: a deposit holds the finished message), writes a queued
-   * deposit (`deposited`) and a mailbox whose drafts folder is not known yet (`draftsFolderFound`).
+   * mailboxes (not mails or attachments: a deposit holds the finished message) and writes a queued
+   * deposit (`deposited`). It writes no mailbox: `draftsFolderFound` records the folder as the
+   * carrier and knows the drone by its `create` right on deposits, which nothing else uses (deposits
+   * are created by the carrier); a write right on mailboxes would let it name itself a reader.
    */
   { name: "depositor",
-    selfService: "the depositing drone ends the queue entry of a draft it deposited and records the drafts folder of a mailbox once; that it then may no longer write them is intended", rights: [
+    selfService: "the depositing drone ends the queue entry of a draft it deposited; that it then may no longer write it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Deposit"], room: "mail" },
     { sign: "+", art: ["write"], types: ["mail:Deposit"], room: "mail", when: "@needsDeposit" },
-    { sign: "+", art: ["write"], types: ["mail:Mailbox"], room: "mail", when: "@mailboxesWithoutDraftsFolder" } ] },
+    { sign: "+", art: ["create"], types: ["mail:Deposit"], room: "mail" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
    * points the mailbox to it (also for `linkMailboxRoom`);
@@ -105,7 +107,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" },
     // the room checks see every mailbox in the room tree, also outside the module room
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" },
-    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail" } ] },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail" },
+    // `confirmDeposit` reads the caller's account to see whether it is a person's
+    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
@@ -249,6 +253,7 @@ export const operations: OperationDef[] = [
   { name: "depositJob" },
   { name: "deposited", impersonates: ["system"] },
   { name: "draftsFolderFound", impersonates: ["system"] },
+  { name: "checkDeposit", impersonates: ["system"] },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -261,4 +266,9 @@ export const hooks: HookDef[] = [
   { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "commit", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "link", end: "fromTnef", phase: "commit", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "unlink", end: "fromTnef", phase: "commit", op: "checkAttachment" },
+  // only the module writes deposits, and a deposit stays with the mail it was made for
+  { type: "mail:Deposit", on: "create", phase: "before", op: "checkDeposit" },
+  { type: "mail:Deposit", on: "update", phase: "before", op: "checkDeposit" },
+  { type: "mail:Deposit", on: "link", end: "mail", phase: "commit", op: "checkDeposit" },
+  { type: "mail:Deposit", on: "unlink", end: "mail", phase: "commit", op: "checkDeposit" },
 ];

@@ -56,6 +56,10 @@ impl mail_logic::Host for Kernel<'_> {
         Ok(self.0.me())
     }
 
+    fn is_system(&self) -> Result<bool, String> {
+        Ok(self.0.me() == self.0.impersonate("mail:system")?.me())
+    }
+
     fn rooms(&self) -> Result<Value, String> {
         parse(self.0.rooms()?)
     }
@@ -103,7 +107,8 @@ impl Guest for Mail {
             "depositJob" => mail_logic::deposit_job(&host, &params).map(|v| v.to_string()),
             "deposited" => mail_logic::deposited(&host, &params).map(|v| v.to_string()),
             "draftsFolderFound" => mail_logic::drafts_folder_found(&host, &params).map(|v| v.to_string()),
-            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef, checkAttachment, depositPreview, confirmDeposit, deposit, depositJob, deposited and draftsFolderFound" }))),
+            "checkDeposit" => mail_logic::check_deposit(&host, &params).map(|v| v.to_string()),
+            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef, checkAttachment, depositPreview, confirmDeposit, deposit, depositJob, deposited, draftsFolderFound and checkDeposit" }))),
         }
     }
 }

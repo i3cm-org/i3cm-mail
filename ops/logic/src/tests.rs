@@ -52,6 +52,8 @@ struct Fake {
     uploads_gone: bool,
     /// the caller's account
     me: String,
+    /// whether the caller is the module's carrier
+    system: bool,
 }
 
 impl Fake {
@@ -75,6 +77,7 @@ impl Fake {
             fail_system_order: None,
             uploads_gone: false,
             me: "acct-person".into(),
+            system: false,
         }
     }
 
@@ -221,6 +224,10 @@ impl Host for Fake {
 
     fn me(&self) -> Result<String, String> {
         Ok(self.me.clone())
+    }
+
+    fn is_system(&self) -> Result<bool, String> {
+        Ok(self.system)
     }
 
     fn now(&self) -> chrono::DateTime<Utc> {
@@ -2522,9 +2529,13 @@ fn sys_ops(h: &Fake) -> Vec<Value> {
 }
 
 /// The draft d1 with deposit dep1 in the given state, made from a real preview.
-fn with_deposit(h: &Fake, status: &str) -> (String, String) {
+fn with_deposit(h: &mut Fake, status: &str) -> (String, String) {
     let out = deposit_preview(h, &json!({ "id": "d1" })).unwrap();
     let ops = sys_ops(h);
+    // the frozen message as the kernel stores it, readable as the deposit's content
+    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d").unwrap().clone();
+    let eml = h.upload(c["upload"].as_str().unwrap()).unwrap();
+    h.contents.push(("dep1".into(), eml));
     let a = create(&ops, "d")["types"][DEPOSIT].clone();
     let fp = out["fingerprint"].as_str().unwrap().to_string();
     let mut a = a.as_object().unwrap().clone();
@@ -2552,7 +2563,7 @@ fn preview_freezes_the_message_with_bcc_and_the_target() {
     assert_eq!(d["depositStatus"], "preview");
     assert_eq!(d["access"], "imap-password", "no access means a password over IMAP");
     let target = d["target"].as_str().unwrap();
-    assert_eq!(target, r#"{"access":"imap-password","account":"office@example.org","credentialRef":"office","flags":["\\Draft"],"folder":"Entwürfe","mailbox":"mb1","server":"imap.example.org","uidValidity":17}"#);
+    assert_eq!(target, r#"{"access":"imap-password","account":"office@example.org","credentialRef":"office","flags":["\\Draft"],"folder":"Entwürfe","mail":"d1","mailbox":"mb1","server":"imap.example.org","uidValidity":17}"#);
     let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d").unwrap();
     let eml = h.upload(c["upload"].as_str().unwrap()).unwrap();
     let text = String::from_utf8(eml.clone()).unwrap();
@@ -2587,14 +2598,15 @@ fn preview_needs_a_known_drafts_folder_and_a_writable_draft() {
 
 #[test]
 fn a_new_preview_replaces_one_not_yet_queued() {
-    let h = deposit_host();
-    with_deposit(&h, "confirmed");
+    let mut h = deposit_host();
+    with_deposit(&mut h, "confirmed");
     deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
     let ops = sys_ops(&h);
     assert_eq!(ops[0], json!({ "op": "delete", "id": "dep1" }));
+    assert_eq!(h.system_orders.borrow()[0]["expectVersions"]["dep1"], 5, "deleted only as read");
     for st in ["queued", "deposited"] {
-        let h = deposit_host();
-        with_deposit(&h, st);
+        let mut h = deposit_host();
+        with_deposit(&mut h, st);
         assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.deposit_busy");
     }
 }
@@ -2602,11 +2614,12 @@ fn a_new_preview_replaces_one_not_yet_queued() {
 #[test]
 fn only_a_person_confirms_and_only_the_previewed_fingerprint() {
     let mut h = deposit_host();
-    let (fp, _) = with_deposit(&h, "preview");
+    let (fp, _) = with_deposit(&mut h, "preview");
     h.me = "acct-agent".into();
     assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.human_required");
+    // an account the carrier cannot read: the kernel's error, not "no person"
     h.me = "acct-unknown".into();
-    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.human_required");
+    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "object.not_found");
     h.me = "acct-person".into();
     assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": "sha256:00" })).unwrap_err()), "mail.preview_stale");
     assert!(h.system_orders.borrow().is_empty());
@@ -2621,21 +2634,27 @@ fn only_a_person_confirms_and_only_the_previewed_fingerprint() {
 
 #[test]
 fn deposit_needs_the_confirmation_and_an_unchanged_mailbox() {
-    let h = deposit_host();
-    let (fp, _) = with_deposit(&h, "preview");
+    let mut h = deposit_host();
+    let (fp, _) = with_deposit(&mut h, "preview");
     assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.not_confirmed");
-    let h = deposit_host();
-    with_deposit(&h, "confirmed");
+    let mut h = deposit_host();
+    with_deposit(&mut h, "confirmed");
     assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": "sha256:00" })).unwrap_err()), "mail.preview_stale");
     for (k, v) in [("server", json!("imap.other.org")), ("account", json!("x@example.org")), ("access", json!("davmail")), ("draftsFolderName", json!("Drafts")), ("credentialRef", json!("other"))] {
-        let h = deposit_host();
-        let (fp, _) = with_deposit(&h, "confirmed");
+        let mut h = deposit_host();
+        let (fp, _) = with_deposit(&mut h, "confirmed");
         h.views.borrow_mut()[0].1["parts"][0]["attributes"][k] = v;
         assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.preview_stale", "{k}");
     }
+    // a message changed behind the module's back is not queued
+    let mut h = deposit_host();
+    let (fp, _) = with_deposit(&mut h, "confirmed");
+    h.contents.retain(|(i, _)| i != "dep1");
+    h.contents.push(("dep1".into(), b"other".to_vec()));
+    assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.preview_stale");
     // the drone recording the folder again (same name and UIDVALIDITY) leaves the confirmation valid
-    let h = deposit_host();
-    let (fp, _) = with_deposit(&h, "confirmed");
+    let mut h = deposit_host();
+    let (fp, _) = with_deposit(&mut h, "confirmed");
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["draftsResolvedAt"] = json!("2026-12-04T08:00:00Z");
     h.views.borrow_mut()[0].1["_version"] = json!(9);
     let out = deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap();
@@ -2646,22 +2665,27 @@ fn deposit_needs_the_confirmation_and_an_unchanged_mailbox() {
 }
 
 fn queued_deposit_host() -> Fake {
-    let h = deposit_host();
-    with_deposit(&h, "queued");
+    let mut h = deposit_host();
+    with_deposit(&mut h, "queued");
     h
 }
 
 #[test]
 fn deposit_job_hands_the_frozen_message_to_the_drone() {
     let mut h = queued_deposit_host();
-    h.contents.push(("dep1".into(), b"frozen".to_vec()));
     let job = deposit_job(&h, &json!({ "id": "dep1" })).unwrap();
-    assert_eq!(job["eml"], B64.encode(b"frozen"));
+    let eml = B64.decode(job["eml"].as_str().unwrap()).unwrap();
+    assert!(String::from_utf8(eml).unwrap().contains("Bcc: dave@example.com"));
+    assert_eq!(job["fingerprint"].as_str().unwrap().len(), 71);
     assert_eq!(job["target"]["folder"], "Entwürfe");
     assert_eq!(job["mailbox"], "mb1");
     assert_eq!(job["flags"], json!(["\\Draft"]));
-    let h2 = deposit_host();
-    with_deposit(&h2, "confirmed");
+    // a message changed behind the module's back no longer gives the fingerprint
+    h.contents.retain(|(i, _)| i != "dep1");
+    h.contents.push(("dep1".into(), b"other".to_vec()));
+    assert_eq!(err_id(&deposit_job(&h, &json!({ "id": "dep1" })).unwrap_err()), "mail.preview_stale");
+    let mut h2 = deposit_host();
+    with_deposit(&mut h2, "confirmed");
     assert_eq!(err_id(&deposit_job(&h2, &json!({ "id": "dep1" })).unwrap_err()), "mail.not_deposit_queued");
 }
 
@@ -2674,7 +2698,7 @@ fn deposited_records_the_report() {
     assert_eq!(u["uid"], 42);
     assert_eq!(u["depositedAt"], "2026-11-29T18:00:00Z");
     // another folder, or another UIDVALIDITY: failed, whatever the drone says
-    for p in [json!({ "id": "dep1", "status": "deposited", "folder": "Drafts" }), json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 18 })] {
+    for p in [json!({ "id": "dep1", "status": "deposited", "folder": "Drafts", "uidValidity": 17 }), json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 18 })] {
         let h = queued_deposit_host();
         let out = deposited(&h, &p).unwrap();
         assert_eq!(out["depositStatus"], "failed");
@@ -2715,13 +2739,14 @@ fn deposited_retry_waits_and_gives_up() {
 fn deposited_only_for_the_depositor_and_queued() {
     let mut h = queued_deposit_host();
     h.grants.push(("dep1".into(), "write@mail:Deposit".into(), false));
-    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe" })).unwrap_err()), "mail.not_depositor");
+    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 })).unwrap_err()), "mail.not_depositor");
     h.grants.clear();
     assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "maybe", "folder": "Entwürfe" })).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited" })).unwrap_err()), "mail.bad_params");
-    let h = deposit_host();
-    with_deposit(&h, "deposited");
-    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe" })).unwrap_err()), "mail.not_deposit_queued");
+    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uidValidity": 17 })).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe" })).unwrap_err()), "mail.bad_params", "uidValidity needed");
+    let mut h = deposit_host();
+    with_deposit(&mut h, "deposited");
+    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 })).unwrap_err()), "mail.not_deposit_queued");
 }
 
 #[test]
@@ -2732,6 +2757,14 @@ fn the_drone_records_the_drafts_folder() {
     let o = h.system_orders.borrow()[0].clone();
     assert_eq!(o["expectVersions"]["mb1"], 3);
     assert_eq!(o["ops"][0]["types"][MAILBOX]["draftsUidValidity"], 99);
+    // the same folder again: nothing written
+    let h = deposit_host();
+    let out = drafts_folder_found(&h, &json!({ "mailbox": "mb1", "name": "Entwürfe", "uidValidity": 17 })).unwrap();
+    assert_eq!(out["unchanged"], true);
+    assert!(h.system_orders.borrow().is_empty());
+    let mut h = deposit_host();
+    h.grants.push(("mb1".into(), "create@mail:Deposit".into(), false));
+    assert_eq!(err_id(&drafts_folder_found(&h, &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 })).unwrap_err()), "mail.not_depositor", "known by its create right on deposits");
     let h = deposit_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["draftsFolder"] = json!("Entwürfe");
     assert_eq!(err_id(&drafts_folder_found(&h, &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 })).unwrap_err()), "mail.folder_mismatch");
@@ -2739,4 +2772,50 @@ fn the_drone_records_the_drafts_folder() {
     h.may = false;
     assert_eq!(err_id(&drafts_folder_found(&h, &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 })).unwrap_err()), "mail.not_depositor");
     assert_eq!(err_id(&drafts_folder_found(&deposit_host(), &json!({ "mailbox": "mb1", "name": "Drafts" })).unwrap_err()), "mail.bad_params");
+}
+
+
+#[test]
+fn only_the_module_writes_deposits() {
+    let mut h = deposit_host();
+    with_deposit(&mut h, "queued");
+    let before = json!({ "id": "dep1", "phase": "before", "on": "update" });
+    assert_eq!(err_id(&check_deposit(&h, &before).unwrap_err()), "mail.deposit_fixed");
+    assert_eq!(err_id(&check_deposit(&h, &json!({ "id": "dep1", "phase": "before", "on": "create" })).unwrap_err()), "mail.deposit_fixed");
+    h.system = true;
+    assert!(check_deposit(&h, &before).is_ok());
+    // linked only to the mail its target names, unlinked only when one end is gone
+    let link = |other: &str| json!({ "id": "dep1", "phase": "commit", "triggers": [ { "on": "link", "end": "mail", "other": other } ] });
+    assert!(check_deposit(&h, &link("d1")).is_ok());
+    assert_eq!(err_id(&check_deposit(&h, &link("d2")).unwrap_err()), "mail.deposit_fixed");
+    let unlink = json!({ "id": "dep1", "phase": "commit", "triggers": [ { "on": "unlink", "end": "mail", "other": "d1" } ] });
+    assert_eq!(err_id(&check_deposit(&h, &unlink).unwrap_err()), "mail.deposit_fixed");
+    h.system_hidden.push("d1".into());
+    assert!(check_deposit(&h, &unlink).is_ok(), "the mail is gone");
+    h.system_hidden.push("dep1".into());
+    assert!(check_deposit(&h, &link("d2")).is_ok(), "the deposit is gone");
+}
+
+#[test]
+fn a_deposit_moved_to_another_draft_is_stale_there() {
+    let mut h = deposit_host();
+    let (fp, _) = with_deposit(&mut h, "preview");
+    // the deposit made for d1 now hangs at d2 (a draft of the same mailbox)
+    let mut v = draft_view("draft");
+    v["id"] = json!("d2");
+    v["references"]["deposit"] = json!(["dep1"]);
+    add_view(&h, "d2", v);
+    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d2", "fingerprint": fp })).unwrap_err()), "mail.preview_stale");
+}
+
+#[test]
+fn header_injection_is_not_possible_on_the_deposit_path() {
+    let eml = crate::send::build_eml(&crate::send::Outgoing { bcc: &["dave@example.com\r\nX-Evil: 1".into(), "eve@example.com".into()], extra: &[("X-Ok".into(), "a\r\nX-Evil: 2".into()), ("Bad Name:".into(), "x".into())],
+        from: "office@example.org", from_name: None, reply_to: &[], to: &[], cc: &[], subject: "s", date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "b", files: &[] });
+    let text = String::from_utf8(eml).unwrap();
+    assert!(!text.contains("\r\nX-Evil"), "{text}");
+    assert!(text.contains("Bcc: eve@example.com\r\n"));
+    assert!(text.contains("To: undisclosed-recipients:;\r\n"), "only Bcc: the To header says so");
+    assert!(!text.contains("Bad Name"));
 }
