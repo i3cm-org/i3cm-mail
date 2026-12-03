@@ -470,17 +470,19 @@ ops/
   wit/module.wit       the kernel's WIT world (a copy; its first line names the kernel tag)
 ```
 
-Check against the kernel with its type compiler (`$KERNEL` is the checkout of the kernel):
+Check against the kernel with its type compiler (`$KERNEL` is a checkout of the kernel at a release
+tag). The kernel ships the type sources of `dms` in `deploy/modules/src/dms`; mail needs no checkout
+of the dms repository to check or pack:
 
 ```sh
-node $KERNEL/tools/typecat/typecat.mjs check $KERNEL/types --module <path>/i3cm-dms --module .
+node $KERNEL/tools/typecat/typecat.mjs check $KERNEL/types --module $KERNEL/deploy/modules/src/dms --module .
 ```
 
 Build and test the code, then pack (without signature for development instances):
 
 ```sh
 cd ops && cargo test -p mail-logic && cargo build --release --target wasm32-wasip2 && cd ..
-node $KERNEL/tools/typecat/pack.mjs $KERNEL/types . --module <path>/i3cm-dms \
+node $KERNEL/tools/typecat/pack.mjs $KERNEL/types . --module $KERNEL/deploy/modules/src/dms \
      --wasm ops/target/wasm32-wasip2/release/mail_ops.wasm --version <version> --out dist
 ```
 
