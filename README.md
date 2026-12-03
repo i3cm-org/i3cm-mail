@@ -467,7 +467,7 @@ ops/
   logic/               reading messages and building orders (plain Rust, tested on the host);
                        uses the crate i3cm-mdplain (pinned git revision) to cut mdplain from md
   component/           WebAssembly component (world i3cm:module@0.6.6)
-  wit/module.wit       the kernel's WIT world
+  wit/module.wit       the kernel's WIT world (a copy; its first line names the kernel tag)
 ```
 
 Check against the kernel with its type compiler (`$KERNEL` is the checkout of the kernel):
