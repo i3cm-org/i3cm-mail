@@ -11,6 +11,11 @@ import { Document } from "@i3cm/dms";
  * server; `smtpAccount` and `smtpCredentialRef` default to `account` and `credentialRef`, and
  * `smtpAccount` (or `account`) is the address mails are sent from. With `appendSent` the sending
  * drone also stores each sent message in the IMAP folder of sent mails.
+ *
+ * For depositing drafts: `access` says how the mailbox is reached (`imap-password` when missing);
+ * `draftsFolder` names the drafts folder when the server's `\Drafts` folder is not the one to use.
+ * `draftsFolderName`, `draftsUidValidity` and `draftsResolvedAt` record the folder the depositing
+ * drone found (`draftsFolderFound`); clear `draftsFolderName` to let it look again.
  */
 @ns("mail")
 export class Mailbox {
@@ -24,6 +29,11 @@ export class Mailbox {
   smtpAccount?: string;
   smtpCredentialRef?: string;
   appendSent?: boolean;
+  access?: Enum<"imap-password" | "imap-oauth" | "graph" | "davmail">;
+  draftsFolder?: string;
+  draftsFolderName?: string;
+  draftsUidValidity?: Int;
+  draftsResolvedAt?: DateTime;
   readers!: Ref<Carrier, "readableMailboxes">[];
   /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;
@@ -151,4 +161,38 @@ export class ArchivePdf {
   pages?: Int;
   fromSha256?: string;
   warnings?: string[];
+}
+
+/**
+ * A draft frozen for the drafts folder of its mailbox: the message as it will lie there (with
+ * `Bcc` and `X-I3cm-Deposit-Id`) is the content; `target` the canonical JSON of where it goes
+ * (mailbox, `server`, `account`, `access`, `credentialRef`, `folder`, `uidValidity`, `flags`);
+ * `fingerprint` the sha256 over both. `depositPreview` makes it (`preview`), a person confirms it
+ * (`confirmDeposit`: `confirmed`, `confirmedBy` the account id, `confirmedAt`), `deposit` queues it
+ * (`queued`), and the depositing drone reports `deposited` (with `uid`, `uidValidity`, `folder`,
+ * `depositedAt`) or `failed`; `retryAfter` after a `retry` report, `depositAttempts` the reports so
+ * far, `depositError` the last `{class, code}`. Part of its mail and in its room, at most one per
+ * mail; written only by the module (no profile but the carrier's writes it, the drone through
+ * `deposited`).
+ */
+@ns("mail") @hasContent("message/rfc822")
+export class Deposit {
+  @partOf mail!: Ref<Mail, "deposit", "0..1">;
+  depositStatus!: Enum<"preview" | "confirmed" | "queued" | "deposited" | "failed">;
+  fingerprint!: string;
+  target!: string;
+  access!: Enum<"imap-password" | "imap-oauth" | "graph" | "davmail">;
+  depositId!: string;
+  messageId!: string;
+  previewAt?: DateTime;
+  confirmedBy?: string;
+  confirmedAt?: DateTime;
+  queuedAt?: DateTime;
+  depositAttempts?: Int;
+  retryAfter?: DateTime;
+  depositError?: string;
+  folder?: string;
+  uid?: Int;
+  uidValidity?: Int;
+  @indexed depositedAt?: DateTime;
 }

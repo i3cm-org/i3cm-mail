@@ -52,6 +52,10 @@ impl mail_logic::Host for Kernel<'_> {
         self.0.may(id, art)
     }
 
+    fn me(&self) -> Result<String, String> {
+        Ok(self.0.me())
+    }
+
     fn rooms(&self) -> Result<Value, String> {
         parse(self.0.rooms()?)
     }
@@ -93,7 +97,13 @@ impl Guest for Mail {
             "addTnefParts" => mail_logic::add_tnef_parts(&host, &params).map(|v| v.to_string()),
             "failTnef" => mail_logic::fail_tnef(&host, &params).map(|v| v.to_string()),
             "checkAttachment" => mail_logic::check_attachment(&host, &params).map(|v| v.to_string()),
-            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef and checkAttachment" }))),
+            "depositPreview" => mail_logic::deposit_preview(&host, &params).map(|v| v.to_string()),
+            "confirmDeposit" => mail_logic::confirm_deposit(&host, &params).map(|v| v.to_string()),
+            "deposit" => mail_logic::deposit(&host, &params).map(|v| v.to_string()),
+            "depositJob" => mail_logic::deposit_job(&host, &params).map(|v| v.to_string()),
+            "deposited" => mail_logic::deposited(&host, &params).map(|v| v.to_string()),
+            "draftsFolderFound" => mail_logic::drafts_folder_found(&host, &params).map(|v| v.to_string()),
+            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef, checkAttachment, depositPreview, confirmDeposit, deposit, depositJob, deposited and draftsFolderFound" }))),
         }
     }
 }

@@ -12,12 +12,16 @@
 //! * `draft`, `send`, `sendJob` and `sent` prepare a mail for sending, queue it as a finished
 //!   message, hand it to the sending drone and record what the drone reports; the module itself
 //!   never sends.
+//! * `depositPreview`, `confirmDeposit`, `deposit`, `depositJob`, `deposited` and
+//!   `draftsFolderFound` put a draft, confirmed by a person, into the drafts folder of its mailbox
+//!   through a drone; the module itself never talks IMAP.
 //!
 //! Errors are JSON strings made by `error`, with an HTTP `status`; errors of the kernel are passed
 //! on unchanged.
 
 pub mod archive;
 pub mod clean;
+pub mod deposit;
 pub mod hash;
 pub mod html;
 pub mod import;
@@ -35,6 +39,7 @@ pub use reply::{reply, reply_subject};
 pub use send::{compose, draft, send, send_job, sent};
 pub use archive::{archive_job, fail_archive_pdf, store_archive_pdf};
 pub use tnef::{add_tnef_parts, check_attachment, fail_tnef, tnef_job};
+pub use deposit::{confirm_deposit, deposit, deposit_job, deposit_preview, deposited, drafts_folder_found};
 
 pub const MAIL: &str = "mail:Mail";
 pub const ATTACHMENT: &str = "mail:MailAttachment";
@@ -42,6 +47,7 @@ pub const MAILBOX: &str = "mail:Mailbox";
 pub const DOCUMENT: &str = "dms:Document";
 pub const ROOM: &str = "base:Room";
 pub const ARCHIVE: &str = "mail:ArchivePdf";
+pub const DEPOSIT: &str = "mail:Deposit";
 
 pub const LINK_ATTACHMENT: &str = "mail:MailAttachment.mail";
 pub const LINK_CARRIER: &str = "mail:Mail.carrier";
@@ -52,6 +58,7 @@ pub const LINK_DUPLICATE: &str = "dms:Document.duplicateOf";
 pub const LINK_PARENT: &str = "base:Room.parent";
 pub const LINK_ARCHIVE: &str = "mail:ArchivePdf.mail";
 pub const LINK_FROM_TNEF: &str = "mail:MailAttachment.fromTnef";
+pub const LINK_DEPOSIT: &str = "mail:Deposit.mail";
 
 pub const TEXT_TXT: &str = "dms:txt";
 pub const TEXT_HTML: &str = "dms:html";
@@ -104,6 +111,10 @@ pub trait Host {
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// The caller's account (the identity the operation runs in).
+    fn me(&self) -> Result<String, String> {
+        Err(error("mail.bad_params", "this host does not name the caller", json!({ "hint": "run the operation in the kernel" })))
+    }
     /// The current time.
     fn now(&self) -> chrono::DateTime<chrono::Utc> {
         chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
@@ -122,9 +133,9 @@ fn no_uploads() -> String {
 /// well-formed but cannot be processed 422, everything else 400 (the kernel passes on no other).
 pub fn status(id: &str) -> u16 {
     match id {
-        "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" => 409,
-        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" | "mail.not_tnef_worker" => 404,
-        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" | "mail.no_attach" | "mail.not_tnef" | "mail.tnef_fields" | "mail.attachment_fixed" => 422,
+        "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" | "mail.deposit_busy" | "mail.preview_stale" | "mail.not_confirmed" | "mail.not_deposit_queued" => 409,
+        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" | "mail.not_tnef_worker" | "mail.not_depositor" => 404,
+        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" | "mail.no_attach" | "mail.not_tnef" | "mail.tnef_fields" | "mail.attachment_fixed" | "mail.no_drafts_folder" | "mail.human_required" | "mail.folder_mismatch" => 422,
         _ => 400,
     }
 }

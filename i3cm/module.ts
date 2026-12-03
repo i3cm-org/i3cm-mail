@@ -13,7 +13,7 @@ export const rooms: string[] = ["mail"];
 export const profiles: ProfileDef[] = [
   /** Reads all mailboxes, mails and attachments below the module room. */
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit"], room: "mail" } ] },
   /**
    * Reads what lies in the room of a mailbox that names the account or one of its groups in
    * `readers`: the mailbox, its mails, attachments and archive PDFs, and objects of other modules
@@ -35,7 +35,9 @@ export const profiles: ProfileDef[] = [
     // the archive PDF comes from the worker: a clerk has no right of its own to create or write it,
     // only to delete it and to move it with its mail (the write right on a mail still reaches its
     // archive PDF through @inheritsRights)
-    { sign: "+", art: ["delete", "place", "remove"], types: ["mail:ArchivePdf"], room: "mail" } ] },
+    { sign: "+", art: ["delete", "place", "remove"], types: ["mail:ArchivePdf"], room: "mail" },
+    // a deposit is made, confirmed and queued only through the operations; deleting one cancels it
+    { sign: "+", art: ["delete"], types: ["mail:Deposit"], room: "mail" } ] },
   /** Manages mailboxes and names their readers; may call `createMailbox` and `linkMailboxRoom`. */
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
@@ -75,6 +77,16 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
     { sign: "+", art: ["write"], types: ["mail:MailAttachment"], room: "mail", when: "@tnefOpen" } ] },
   /**
+   * For the drone that deposits drafts in the drafts folder of a mailbox: reads deposits and
+   * mailboxes (not mails or attachments: a deposit holds the finished message), writes a queued
+   * deposit (`deposited`) and a mailbox whose drafts folder is not known yet (`draftsFolderFound`).
+   */
+  { name: "depositor",
+    selfService: "the depositing drone ends the queue entry of a draft it deposited and records the drafts folder of a mailbox once; that it then may no longer write them is intended", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Deposit"], room: "mail" },
+    { sign: "+", art: ["write"], types: ["mail:Deposit"], room: "mail", when: "@needsDeposit" },
+    { sign: "+", art: ["write"], types: ["mail:Mailbox"], room: "mail", when: "@mailboxesWithoutDraftsFolder" } ] },
+  /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
    * points the mailbox to it (also for `linkMailboxRoom`);
    * records the sending drone's report on a mail (`sent`); stores and replaces archive PDFs and
@@ -92,7 +104,8 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["read", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" },
     // the room checks see every mailbox in the room tree, also outside the module room
-    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
@@ -125,6 +138,17 @@ export const filters: Record<string, FilterDef> = {
   needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or _content.mediaType = 'application/x-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },
   tnefOpen: { type: "mail:MailAttachment", where: "@needsTnef and (mail.sendStatus.empty() or mail.sendStatus = 'sent')" },
   readyForTnef: { type: "mail:MailAttachment", where: "@tnefOpen and (tnefRetryAfter.empty() or tnefRetryAfter <= now())" },
+  /**
+   * The work list of the depositing drone. `needsDeposit`: deposits queued by `deposit`; it serves
+   * events and is the condition of the `depositor` write right. `readyToDeposit`: those whose wait
+   * after a `retry` is over (polled, taken by lock); `readyToDepositImap` only those reached over
+   * IMAP (`imap-password`, `imap-oauth`, `davmail`). `mailboxesWithoutDraftsFolder`: IMAP mailboxes
+   * whose drafts folder the drone has not recorded yet.
+   */
+  needsDeposit: { type: "mail:Deposit", where: "depositStatus = 'queued'" },
+  readyToDeposit: { type: "mail:Deposit", where: "@needsDeposit and (retryAfter.empty() or retryAfter <= now())" },
+  readyToDepositImap: { type: "mail:Deposit", where: "@readyToDeposit and (access = 'imap-password' or access = 'imap-oauth' or access = 'davmail')" },
+  mailboxesWithoutDraftsFolder: { type: "mail:Mailbox", where: "draftsFolderName.empty() and (access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail')" },
 };
 
 /**
@@ -219,6 +243,12 @@ export const operations: OperationDef[] = [
   { name: "addTnefParts", impersonates: ["system"] },
   { name: "failTnef", impersonates: ["system"] },
   { name: "checkAttachment", impersonates: ["system"] },
+  { name: "depositPreview", impersonates: ["system"] },
+  { name: "confirmDeposit", impersonates: ["system"] },
+  { name: "deposit", impersonates: ["system"] },
+  { name: "depositJob" },
+  { name: "deposited", impersonates: ["system"] },
+  { name: "draftsFolderFound", impersonates: ["system"] },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */

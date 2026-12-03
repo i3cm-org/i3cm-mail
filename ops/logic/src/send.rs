@@ -233,6 +233,8 @@ pub struct Outgoing<'a> {
     pub reply_to: &'a [String],
     pub to: &'a [String],
     pub cc: &'a [String],
+    /// written as a `Bcc` header only for a draft deposited in the mailbox (never for sending)
+    pub bcc: &'a [String],
     pub subject: &'a str,
     pub date: DateTime<Utc>,
     pub message_id: &'a str,
@@ -240,6 +242,8 @@ pub struct Outgoing<'a> {
     pub references: &'a [String],
     pub body: &'a str,
     pub files: &'a [File],
+    /// further header lines `(name, value)` after `References`
+    pub extra: &'a [(String, String)],
 }
 
 /// Lines of at most 76 characters of base64, CRLF-terminated.
@@ -325,8 +329,9 @@ fn media_type(m: &str) -> String {
 }
 
 /// The final message as RFC 822 bytes: the body as `text/plain`, with files as `multipart/mixed`.
-/// Addresses and ids that do not fit a header are left out. Bcc never goes into the message; the
-/// drone takes the envelope recipients from the mail's attributes.
+/// Addresses and ids that do not fit a header are left out. A message to send carries no Bcc (empty
+/// `bcc`); the drone takes the envelope recipients from the mail's attributes. A draft deposited in
+/// the mailbox keeps its Bcc, so that the person sending it later sees it.
 pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
     let mut s = String::new();
     match m.from_name.and_then(display_name) {
@@ -348,6 +353,10 @@ pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
     if !cc.is_empty() {
         s.push_str(&header("Cc", &cc.join(", ")));
     }
+    let bcc: Vec<&str> = m.bcc.iter().filter(|a| address_ok(a)).map(String::as_str).collect();
+    if !bcc.is_empty() {
+        s.push_str(&header("Bcc", &bcc.join(", ")));
+    }
     let subject: String = clean::line(m.subject).split(' ').map(|w| clean::cut_bytes(w, MAX_WORD)).collect::<Vec<_>>().join(" ");
     s.push_str(&header("Subject", &encoded_words(&subject)));
     s.push_str(&format!("Date: {}\r\n", m.date.to_rfc2822()));
@@ -358,6 +367,9 @@ pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
     let refs: Vec<String> = m.references.iter().filter(|r| id_ok(r)).map(|r| format!("<{r}>")).collect();
     if !refs.is_empty() {
         s.push_str(&header("References", &refs.join(" ")));
+    }
+    for (name, value) in m.extra {
+        s.push_str(&header(name, &clean::line(value)));
     }
     s.push_str("MIME-Version: 1.0\r\n");
     if m.files.is_empty() {
@@ -386,22 +398,37 @@ pub fn message_id(id: &str, now: DateTime<Utc>, from: &str) -> String {
     format!("i3cm.{}@{domain}", &h[..24])
 }
 
-/// `send {id}`: builds the final message of a draft (or of a mail whose sending failed), stores it
-/// as the mail's content and queues it, in the caller's identity (it needs `write` at the mail).
-/// Any other `sendStatus` gives `mail.not_a_draft`. The body is the `md` text (empty without one),
-/// the files are the attachments of the mail. Returns `{mail, messageId, contentHash, sendStatus}`.
-pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = id_param(params, "give the id of a draft")?;
-    let view = host.get(&id)?;
-    let attrs = part(&view, MAIL).ok_or_else(|| error("mail.not_a_mail", "the object is not a mail", json!({ "id": id, "hint": "give the id of a mail:Mail" })))?;
-    let status = attr_str(attrs, "sendStatus");
-    if !matches!(status.as_deref(), Some("draft" | "failed")) {
-        return Err(error("mail.not_a_draft", "only a draft or a mail whose sending failed can be sent", json!({ "id": id, "sendStatus": status, "hint": "make a new draft" })));
+/// What a message built from a draft consists of, read in the caller's identity.
+pub(crate) struct Prepared {
+    pub from: String,
+    pub from_name: Option<String>,
+    pub reply_to: Vec<String>,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    pub files: Vec<File>,
+    pub references: Vec<String>,
+    pub in_reply_to: Option<String>,
+}
+
+impl Prepared {
+    /// The message bytes; with `with_bcc` the `Bcc` header is written (a draft for the mailbox).
+    pub fn build(&self, now: DateTime<Utc>, mid: &str, with_bcc: bool, extra: &[(String, String)]) -> Vec<u8> {
+        let bcc: &[String] = if with_bcc { &self.bcc } else { &[] };
+        build_eml(&Outgoing { from: &self.from, from_name: self.from_name.as_deref(), reply_to: &self.reply_to, to: &self.to, cc: &self.cc, bcc, subject: &self.subject, date: now, message_id: mid, in_reply_to: self.in_reply_to.as_deref(), references: &self.references, body: &self.body, files: &self.files, extra })
     }
-    let mb = refs(&view, "mailbox").into_iter().next().ok_or_else(|| error("mail.no_sender", "the draft belongs to no mailbox", json!({ "id": id, "hint": "link the draft to the mailbox to send from" })))?;
+}
+
+/// Reads what the message of a draft is made of (mailbox and sender, recipients checked again,
+/// subject, body, attachments), as `send` and `depositPreview` need it.
+pub(crate) fn prepare(host: &dyn Host, id: &str, view: &Value, attrs: &Map<String, Value>) -> Result<Prepared, String> {
+    let id = id.to_string();
+    let mb = refs(view, "mailbox").into_iter().next().ok_or_else(|| error("mail.no_sender", "the draft belongs to no mailbox", json!({ "id": id, "hint": "link the draft to the mailbox to send from" })))?;
     let (mb_attrs, _) = mailbox(host, &mb)?;
     let from = sender_of(&mb_attrs).ok_or_else(|| no_sender(&mb))?;
-    let doc = part(&view, crate::DOCUMENT);
+    let doc = part(view, crate::DOCUMENT);
     let get = |k: &str| attr_str(attrs, k).or_else(|| doc.and_then(|d| attr_str(d, k)));
     let (to, cc, bcc) = (attr_list(attrs, "to"), attr_list(attrs, "cc"), attr_list(attrs, "bcc"));
     // the attributes may have been edited since `draft`: check them as `draft` does
@@ -428,7 +455,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if view.get("referencesTruncated").and_then(Value::as_array).is_some_and(|t| t.iter().any(|x| x.as_str() == Some("attachments"))) {
         return Err(error("mail.too_many_parts", "the draft has more attachments than one message takes", json!({ "id": id, "limit": MAX_ATTACHMENTS, "hint": "send fewer files, or links" })));
     }
-    let attachments = refs(&view, "attachments");
+    let attachments = refs(view, "attachments");
     if attachments.len() > MAX_ATTACHMENTS {
         return Err(error("mail.too_many_parts", "the draft has more attachments than one message takes", json!({ "id": id, "limit": MAX_ATTACHMENTS, "hint": "send fewer files, or links" })));
     }
@@ -456,14 +483,31 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let reply_to = attr_list(attrs, "replyTo");
     // `sender` holds the address when the draft had no display name; an address is no name
     let from_name = get("sender").filter(|n| !address_ok(n));
-    let now = host.now();
-    let mid = message_id(&id, now, &from);
     let references = attr_list(attrs, "references");
     let in_reply_to = attr_str(attrs, "inReplyTo");
-    let eml = build_eml(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &body, files: &files });
+    Ok(Prepared { from, from_name, reply_to, to, cc, bcc, subject, body, files, references, in_reply_to })
+}
+
+/// `send {id}`: builds the final message of a draft (or of a mail whose sending failed), stores it
+/// as the mail's content and queues it, in the caller's identity (it needs `write` at the mail).
+/// Any other `sendStatus` gives `mail.not_a_draft`. The body is the `md` text (empty without one),
+/// the files are the attachments of the mail. Returns `{mail, messageId, contentHash, sendStatus}`.
+pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = id_param(params, "give the id of a draft")?;
+    let view = host.get(&id)?;
+    let attrs = part(&view, MAIL).ok_or_else(|| error("mail.not_a_mail", "the object is not a mail", json!({ "id": id, "hint": "give the id of a mail:Mail" })))?;
+    let status = attr_str(attrs, "sendStatus");
+    if !matches!(status.as_deref(), Some("draft" | "failed")) {
+        return Err(error("mail.not_a_draft", "only a draft or a mail whose sending failed can be sent", json!({ "id": id, "sendStatus": status, "hint": "make a new draft" })));
+    }
+    let p = prepare(host, &id, &view, attrs)?;
+    let now = host.now();
+    let mid = message_id(&id, now, &p.from);
+    let eml = p.build(now, &mid, false, &[]);
     if eml.len() > MAX_ORIGINAL {
         return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
     }
+    let (to, cc, bcc) = (&p.to, &p.cc, &p.bcc);
 
     // Read the message as an import would, so a later import of the sent copy finds the same key.
     let parsed = parse::parse(&eml, Some(now))?;
@@ -474,7 +518,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if !bcc.is_empty() {
         extra.insert("bcc".into(), json!(bcc));
     }
-    extra.insert("recipients".into(), json!(envelope(&to, &cc, &bcc)));
+    extra.insert("recipients".into(), json!(envelope(to, cc, bcc)));
     // a new message starts a new sending: what earlier reports wrote does not apply to it
     extra.insert("sendAttempts".into(), json!(0));
     for k in ["retryAfter", "sendError", "smtpResponse"] {
@@ -690,7 +734,7 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // in nanoseconds keeps messages that differ only in Bcc apart.
     let seed = format!("{mb}|{}|{}|{}", to.iter().chain(&cc).cloned().collect::<Vec<_>>().join(","), subject, crate::hash::sha256_hex(markdown.as_bytes()));
     let mid = message_id(&seed, now, &from);
-    let eml = build_eml(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files });
+    let eml = build_eml(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files, bcc: &[], extra: &[] });
     if eml.len() > MAX_ORIGINAL {
         return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
     }
