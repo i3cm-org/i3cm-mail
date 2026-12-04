@@ -1,4 +1,4 @@
-import { ns, hasContent, partOf, inheritsRights, indexed, uniqueIn, Ref, DateTime, Enum, Int } from "@i3cm/lib";
+import { ns, hasContent, partOf, inheritsRights, indexed, unique, uniqueIn, Ref, DateTime, Enum, Int } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
@@ -38,7 +38,7 @@ export class Mailbox {
   draftsFolderName?: string;
   draftsUidValidity?: Int;
   draftsResolvedAt?: DateTime;
-  @indexed connection?: string;
+  @unique @indexed connection?: string;
   readers!: Ref<Carrier, "readableMailboxes">[];
   /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;

@@ -13,6 +13,8 @@ use crate::{Host, LINK_MAILBOX_ROOM, LINK_PARENT, LINK_READERS, MAILBOX, ROOM, c
 
 /// Most readers named when a mailbox is created.
 pub const MAX_READERS: usize = 200;
+/// The `server` of a mailbox reached through a mailbox connection.
+pub const SERVER_CONNECTION: &str = "postzugang";
 
 fn str_param(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())
@@ -121,9 +123,11 @@ fn room_for(host: &dyn Host, mailbox: &str, name: &str, parent: &str) -> Result<
 /// (the caller must be allowed to create deposits in the mailbox's room, profile `depositor`). As
 /// carrier `system`: the mailbox (`access` `davmail`, `server` `postzugang`, `account` and `name`
 /// the connection's address, `connection` its id) and its room below the module room `mail`; the
-/// account that created the connection (`createdById`, or `ownerId` of older connections, else the
-/// reference `createdBy` or `owner`) becomes its reader. At most one mailbox per connection: an existing one is returned with `created: false`.
-/// Returns `{mailbox, room?, created}`.
+/// account that created the connection (`createdById`, or `ownerId`, else the reference
+/// `createdBy` or `owner`) becomes its reader. At most one mailbox per connection: an existing one
+/// is returned with `created: false`. A mailbox of the same address whose connection the caller no
+/// longer reads (removed) is taken over (`connection` set, the creator added as reader, `adopted`).
+/// Returns `{mailbox, room?, created, adopted?, reader?}` (`reader` null when no creator was found).
 pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let conn = required(params, "connection", "give the id of the mailbox connection")?;
     let module_room = host.rooms()?.get("mail").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "hint": "run the operation in a kernel that names the module rooms" })))?;
@@ -141,14 +145,48 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
         if !host.may(&existing, "create@mail:Deposit")? {
             return Err(not_depositor());
         }
+        // only the carrier sets `connection` (hook), but the mailbox must still fit the connection
+        let ev = host.get_as_system(&existing)?;
+        let ea = part(&ev, MAILBOX).cloned().unwrap_or_default();
+        let fits = ea.get("server").and_then(Value::as_str) == Some(SERVER_CONNECTION)
+            && ea.get("access").and_then(Value::as_str) == Some("davmail")
+            && ea.get("account").and_then(Value::as_str).map(str::to_lowercase).as_deref() == Some(address.as_str());
+        if !fits {
+            return Err(error("mail.connection_mismatch", "the mailbox of the connection does not fit it", json!({ "connection": conn, "mailbox": existing, "hint": "let an administrator check the mailbox's server, access and account" })));
+        }
         return Ok(json!({ "mailbox": existing, "created": false }));
     }
     // the account id as a plain attribute: a drone that reads no accounts does not see the reference
     let creator = ["createdById", "ownerId"].iter().find_map(|k| a.get(*k).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())).or_else(|| {
         ["createdBy", "owner"].iter().find_map(|end| view.get("references").and_then(|r| r.get(*end)).and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).map(String::from))
-    });
+    })
+    // only an account the carrier finds (it reads accounts); anything else names no reader
+    .filter(|c| host.get_as_system(c).is_ok());
+    // the mailbox of an earlier connection to the same address, removed since (the caller no longer
+    // reads it): it is taken over, so the mails stay in one place
+    let (found, _) = items(&host.query_as_system(MAILBOX, &json!({ "server": SERVER_CONNECTION, "account": address }))?);
+    for m in found {
+        let Some(id) = m.get("id").and_then(Value::as_str) else { continue };
+        let mv = host.get_as_system(id)?;
+        let Some(ma) = part(&mv, MAILBOX) else { continue };
+        let Some(old) = ma.get("connection").and_then(Value::as_str) else { continue };
+        if ma.get("access").and_then(Value::as_str) != Some("davmail") || host.get(old).is_ok_and(|v| part(&v, crate::deposit::CONNECTION).is_some()) {
+            continue;
+        }
+        let version = mv.get("_version").and_then(Value::as_i64).ok_or_else(|| error("mail.kernel_too_old", "the kernel did not report the version of an object", json!({ "hint": "run the module on a kernel that reports _version" })))?;
+        let mut ops = vec![json!({ "op": "update", "id": id, "types": { MAILBOX: { "connection": conn } } })];
+        let readers: Vec<&str> = mv.get("references").and_then(|r| r.get("readers")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        if let Some(c) = creator.as_deref().filter(|c| !readers.contains(c)) {
+            ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": id, "to": c }));
+        }
+        host.order_as_system(&json!({ "ops": ops, "expectVersions": { id: version } }))?;
+        if !host.may(id, "create@mail:Deposit")? {
+            return Err(not_depositor());
+        }
+        return Ok(json!({ "mailbox": id, "created": false, "adopted": true }));
+    }
     let mut ops = vec![json!({ "op": "create", "ref": "mb", "room": module_room, "types": { MAILBOX: {
-        "name": address, "server": "postzugang", "account": address, "access": "davmail", "connection": conn,
+        "name": address, "server": SERVER_CONNECTION, "account": address, "access": "davmail", "connection": conn,
     } } })];
     if let Some(c) = &creator {
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": c }));
@@ -160,7 +198,7 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
     if !host.may(&room, "create@mail:Deposit")? {
         return Err(not_depositor());
     }
-    Ok(json!({ "mailbox": mailbox, "room": room, "created": true }))
+    Ok(json!({ "mailbox": mailbox, "room": room, "created": true, "reader": creator }))
 }
 
 /// Longest time between a mailbox and its room when `createMailbox` made both. Both come from one
@@ -337,10 +375,18 @@ fn unseen(params: &Value, id: &str) -> Result<Value, String> {
 ///
 /// In phase `before` of `create` it refuses attaching `mail:Mailbox` to an existing object
 /// (`mail.no_attach`): that object keeps its own creation time and could pass as made with a room.
+/// In phase `before` of `create` and `update` it refuses setting `connection` by anyone but the
+/// carrier `system` (`mail.connection_fixed`): only `createConnectionMailbox` binds a mailbox to a
+/// mailbox connection.
 pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) == Some("before") {
         if params.get("op").and_then(|o| o.get("op")).and_then(Value::as_str) == Some("attach") {
             return Err(error("mail.no_attach", "a mailbox cannot be attached to an existing object", json!({ "hint": "create a new mailbox with createMailbox" })));
+        }
+        // a mailbox hung on someone else's connection would take its imports and drafts
+        let sets_connection = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAILBOX)).and_then(Value::as_object).is_some_and(|m| m.contains_key("connection"));
+        if sets_connection && !host.is_system()? {
+            return Err(error("mail.connection_fixed", "the connection of a mailbox is set only by the module", json!({ "id": params.get("id"), "hint": "let the depositing drone call createConnectionMailbox" })));
         }
         return Ok(json!({}));
     }

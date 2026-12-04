@@ -236,7 +236,9 @@ export const filters: Record<string, FilterDef> = {
  *   must be readable for the caller, `verbunden` and have an address; as carrier `system` the
  *   mailbox (`access` `davmail`, `server` `postzugang`, `account` the address, `connection`) and its
  *   room below the module room, its creator as reader; at most one per connection
- *   (`{mailbox, created: false}` for an existing one).
+ *   (`{mailbox, created: false}` for an existing one); a mailbox of the same address whose
+ *   connection the caller no longer reads is taken over (`adopted: true`); `connection` at a
+ *   mailbox is written only by the carrier (`checkMailboxRoom`, `mail.connection_fixed`).
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */
@@ -272,6 +274,8 @@ export const operations: OperationDef[] = [
 export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "create", phase: "before", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "create", phase: "commit", op: "checkMailboxRoom" },
+  // only the module binds a mailbox to a mailbox connection
+  { type: "mail:Mailbox", on: "update", phase: "before", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "link", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },

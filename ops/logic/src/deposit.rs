@@ -129,7 +129,7 @@ pub fn connection(host: &dyn Host, id: &str, mailbox: &str, mb: &Map<String, Val
     if address.is_empty() || address != account {
         return Err(error("mail.connection_mismatch", "the mailbox connection is signed in to another account", json!({ "connection": id, "mailbox": mailbox, "hint": "use the mailbox made for this connection" })));
     }
-    let generation = a.get("generation").and_then(Value::as_i64).ok_or_else(gone)?;
+    let generation = a.get("generation").and_then(Value::as_i64).ok_or_else(|| error("mail.connection_not_ready", "the mailbox connection has no generation", json!({ "connection": id, "hint": "sign in to the connection, then ask for a new preview" })))?;
     Ok(Conn { generation, address })
 }
 
@@ -270,6 +270,7 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
         "mail": id, "deposit": dep, "mailbox": mb, "server": tgt["server"], "account": tgt["account"], "access": tgt["access"],
         "folder": tgt["folder"], "from": p.from, "replyTo": p.reply_to, "to": p.to, "cc": p.cc, "bcc": p.bcc, "subject": p.subject,
         "attachments": files, "size": eml.len(), "messageId": mid, "fingerprint": fp,
+        "connection": tgt.get("connection"), "generation": tgt.get("generation"), "address": tgt.get("address"),
     }))
 }
 

@@ -168,8 +168,10 @@ impl Host for Fake {
             Some(a) => self.mailboxes.iter().position(|m| m["id"] == a).map_or(self.mailboxes.len(), |i| i + 1),
             None => 0,
         };
-        let page: Vec<Value> = self.mailboxes.iter().skip(start).take(limit).cloned().collect();
-        let next = if start + limit < self.mailboxes.len() { page.last().map(|m| m["id"].clone()) } else { None };
+        // attribute values in the filter pick the mailboxes that name them at the top level
+        let picked: Vec<Value> = self.mailboxes.iter().filter(|m| ["connection", "server", "account"].iter().all(|k| filter.get(*k).is_none_or(|v| m.get(*k) == Some(v)))).cloned().collect();
+        let page: Vec<Value> = picked.iter().skip(start).take(limit).cloned().collect();
+        let next = if start + limit < picked.len() { page.last().map(|m| m["id"].clone()) } else { None };
         Ok(json!({ "items": page, "next": next }))
     }
 
@@ -2878,6 +2880,7 @@ fn preview_over_a_connection_freezes_connection_generation_and_address() {
     assert!(t.get("credentialRef").is_none());
     assert!(t.get("owner").is_none());
     assert_eq!(out["access"], "davmail");
+    assert_eq!((out["connection"].clone(), out["generation"].clone(), out["address"].clone()), (json!("conn1"), json!(3), json!("pia@example.org")), "shown to the person");
     // unreadable, not connected, another account, or credentials beside the connection
     let mut h = connection_host();
     h.hidden.push("conn1".into());
@@ -2986,6 +2989,9 @@ fn connection_mailbox_host() -> Fake {
     h.may = true;
     h.me = "acct-drone".into();
     add_view(&h, "conn1", conn_view("verbunden", "Pia@Example.org", 1));
+    for acct in ["acct-person", "acct-old"] {
+        add_view(&h, acct, json!({ "id": acct, "parts": [ { "type": "base:PersonAccount", "attributes": {} } ] }));
+    }
     h
 }
 
@@ -2993,7 +2999,7 @@ fn connection_mailbox_host() -> Fake {
 fn create_connection_mailbox_makes_one_mailbox_per_connection() {
     let h = connection_mailbox_host();
     let out = create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
-    assert_eq!(out, json!({ "mailbox": "id-mb", "room": "id-r", "created": true }));
+    assert_eq!(out, json!({ "mailbox": "id-mb", "room": "id-r", "created": true, "reader": "acct-person" }));
     assert!(h.orders.borrow().is_empty(), "written only as the carrier");
     let ops = sys_ops(&h);
     let mb = create(&ops, "mb");
@@ -3015,11 +3021,22 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
     }
     assert!(ops.iter().any(|o| o["op"] == "move" && o["id"] == "id-mb" && o["room"] == "r"));
     assert!(h.queries.borrow().iter().any(|(t, f)| t == "system:mail:Mailbox" && f == &json!({ "connection": "conn1" })));
+    // a creator id that names no account names no reader
+    let h2 = connection_mailbox_host();
+    let mut v = conn_view("verbunden", "pia@example.org", 1);
+    v["parts"][0]["attributes"]["createdById"] = json!("no-such-account");
+    set_conn(&h2, v);
+    create_connection_mailbox(&h2, &json!({ "connection": "conn1" })).unwrap();
+    assert!(!sys_ops(&h2).iter().any(|o| o["reference"] == LINK_READERS));
     // an existing one is returned
     let mut h = connection_mailbox_host();
-    h.mailboxes.push(json!({ "id": "mb7" }));
+    h.mailboxes.push(json!({ "id": "mb7", "connection": "conn1" }));
+    add_view(&h, "mb7", json!({ "id": "mb7", "parts": [ { "type": MAILBOX, "attributes": { "server": "postzugang", "access": "davmail", "account": "pia@example.org", "connection": "conn1" } } ] }));
     assert_eq!(create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap(), json!({ "mailbox": "mb7", "created": false }));
     assert!(h.system_orders.borrow().is_empty());
+    // one that does not fit the connection (another account) is not handed out
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "mb7").unwrap().1["parts"][0]["attributes"]["account"] = json!("eve@example.org");
+    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.connection_mismatch");
     h.grants.push(("mb7".into(), "create@mail:Deposit".into(), false));
     assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.not_depositor", "no id for others");
 }
@@ -3041,4 +3058,47 @@ fn create_connection_mailbox_only_for_the_drone_and_a_connected_connection() {
     let h = connection_mailbox_host();
     assert_eq!(err_id(&create_connection_mailbox(&h, &json!({})).unwrap_err()), "mail.bad_params");
     assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn create_connection_mailbox_takes_over_the_mailbox_of_a_removed_connection() {
+    let old_box = |connection: &str| json!({ "id": "mb9", "_version": 4, "room": "r9", "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": connection } } ], "references": { "readers": ["acct-old"] } });
+    let mut h = connection_mailbox_host();
+    h.mailboxes.push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
+    add_view(&h, "mb9", old_box("conn0"));
+    let out = create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
+    assert_eq!(out, json!({ "mailbox": "mb9", "created": false, "adopted": true }));
+    let o = h.system_orders.borrow()[0].clone();
+    assert_eq!(o["expectVersions"]["mb9"], 4);
+    assert_eq!(o["ops"][0]["types"][MAILBOX], json!({ "connection": "conn1" }));
+    assert_eq!(o["ops"][1]["to"], "acct-person", "the new creator reads it too");
+    assert_eq!(h.system_orders.borrow().len(), 1, "no new mailbox");
+    // only for the drone
+    let mut h2 = connection_mailbox_host();
+    h2.mailboxes.push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
+    add_view(&h2, "mb9", old_box("conn0"));
+    h2.grants.push(("mb9".into(), "create@mail:Deposit".into(), false));
+    assert_eq!(err_id(&create_connection_mailbox(&h2, &json!({ "connection": "conn1" })).unwrap_err()), "mail.not_depositor");
+    // a mailbox whose connection is still there is not taken
+    h.system_orders.borrow_mut().clear();
+    h.mailboxes.retain(|m| m["id"] != "mb9");
+    h.mailboxes.push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
+    h.views.borrow_mut().retain(|(i, _)| i != "mb9");
+    add_view(&h, "mb9", old_box("conn2"));
+    add_view(&h, "conn2", conn_view("getrennt", "pia@example.org", 1));
+    assert_eq!(create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap()["created"], true);
+}
+
+#[test]
+fn only_the_carrier_sets_the_connection_of_a_mailbox() {
+    let mut h = Fake::new();
+    for op in ["create", "update"] {
+        let p = json!({ "phase": "before", "on": op, "type": MAILBOX, "id": "mb1", "op": { "op": op, "id": "mb1", "types": { MAILBOX: { "connection": "conn1" } } } });
+        assert_eq!(err_id(&check_mailbox_room(&h, &p).unwrap_err()), "mail.connection_fixed", "{op}");
+    }
+    let other = json!({ "phase": "before", "on": "update", "type": MAILBOX, "id": "mb1", "op": { "op": "update", "id": "mb1", "types": { MAILBOX: { "name": "x" } } } });
+    check_mailbox_room(&h, &other).unwrap();
+    h.system = true;
+    let p = json!({ "phase": "before", "on": "update", "type": MAILBOX, "id": "mb1", "op": { "op": "update", "id": "mb1", "types": { MAILBOX: { "connection": "conn1" } } } });
+    check_mailbox_room(&h, &p).unwrap();
 }
