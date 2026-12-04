@@ -435,7 +435,8 @@ nothing.
   target's makes it `failed` with `{class: "target", code: "mail.folder_mismatch"}`, and clears the
   folder recorded at the mailbox (if it is still the frozen one), so the drone resolves it again
   (`mailboxesWithoutDraftsFolder`) before new previews. `retry` and `failed` may come without
-  `folder` (a job the drone could not read). Of `error` only
+  `folder` (a job the drone could not read). A drone that finds the folder changed reports `failed`
+  with the `folder` and `uidValidity` it saw: the module compares data, not the error code. Of `error` only
   `class` and `code` are kept (letters, digits, `.`, `_` and `-`, at most 100 characters each);
   server texts are never stored. A report of `deposited` needs `uidValidity` (`uid` when the server
   gave one). A report needs write at the queued deposit (profile `depositor`). `depositJob` and
