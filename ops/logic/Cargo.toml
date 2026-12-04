@@ -15,4 +15,4 @@ htmd = "0.6"
 sha2 = "0.10"
 unicode-normalization = "0.1"
 # md -> mdplain, the kernel's text renditions; pinned until the crate is released (no serde, no HTML for WASM)
-i3cm-text = { git = "https://github.com/i3cm-org/i3cm-base.git", rev = "933a87a", default-features = false }
+i3cm-text = { git = "https://github.com/i3cm-org/i3cm-base.git", rev = "f01fbb336d81f1221a0f63387d938abcc8465b1c", default-features = false }

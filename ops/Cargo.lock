@@ -206,9 +206,10 @@ dependencies = [
 [[package]]
 name = "i3cm-text"
 version = "0.11.2"
-source = "git+https://github.com/i3cm-org/i3cm-base.git?rev=933a87a#933a87ab8da2b5f45d621062f6f12c9f39dafc9a"
+source = "git+https://github.com/i3cm-org/i3cm-base.git?rev=f01fbb336d81f1221a0f63387d938abcc8465b1c#f01fbb336d81f1221a0f63387d938abcc8465b1c"
 dependencies = [
  "html2text",
+ "html5ever 0.35.0",
  "pulldown-cmark",
 ]
 
