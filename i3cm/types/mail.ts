@@ -16,6 +16,10 @@ import { Document } from "@i3cm/dms";
  * `draftsFolder` names the drafts folder when the server's `\Drafts` folder is not the one to use.
  * `draftsFolderName`, `draftsUidValidity` and `draftsResolvedAt` record the folder the depositing
  * drone found (`draftsFolderFound`); clear `draftsFolderName` to let it look again.
+ *
+ * `connection` is the id of a mailbox connection (a sign-in held by the drone that reaches the
+ * mailbox, `access` `davmail`, no `credentialRef`); `createConnectionMailbox` sets it. The module
+ * reads the connection in the caller's identity and needs no module of it.
  */
 @ns("mail")
 export class Mailbox {
@@ -34,6 +38,7 @@ export class Mailbox {
   draftsFolderName?: string;
   draftsUidValidity?: Int;
   draftsResolvedAt?: DateTime;
+  @indexed connection?: string;
   readers!: Ref<Carrier, "readableMailboxes">[];
   /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;
@@ -166,12 +171,13 @@ export class ArchivePdf {
 /**
  * A draft frozen for the drafts folder of its mailbox: the message as it will lie there (with
  * `Bcc` and `X-I3cm-Deposit-Id`) is the content; `target` the canonical JSON of where it goes
- * (mailbox, `server`, `account`, `access`, `credentialRef`, `folder`, `uidValidity`, `flags`);
+ * (mailbox, `server`, `account`, `access`, `credentialRef`, `folder`, `uidValidity`, `flags`; over a
+ * mailbox connection `connection`, `generation` and `address` instead of `credentialRef`);
  * `fingerprint` the sha256 over both. `depositPreview` makes it (`preview`), a person confirms it
  * (`confirmDeposit`: `confirmed`, `confirmedBy` the account id, `confirmedAt`), `deposit` queues it
  * (`queued`), and the depositing drone reports `deposited` (with `uid`, `uidValidity`, `folder`,
  * `depositedAt`) or `failed`; `retryAfter` after a `retry` report, `depositAttempts` the reports so
- * far, `depositError` the last `{class, code}`. Part of its mail and in its room, at most one per
+ * far, `depositError` the last `{class, code}`, `pendingSince` the first `retry` of class `pending`. Part of its mail and in its room, at most one per
  * mail; written only by the module (no profile but the carrier's writes it, the drone through
  * `deposited`).
  */
@@ -190,6 +196,7 @@ export class Deposit {
   queuedAt?: DateTime;
   depositAttempts?: Int;
   retryAfter?: DateTime;
+  pendingSince?: DateTime;
   depositError?: string;
   folder?: string;
   uid?: Int;

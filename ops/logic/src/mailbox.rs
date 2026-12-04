@@ -67,9 +67,7 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     }
 
     // In the caller's identity first: the mailbox in the parent room (needs `create` on
-    // `mail:Mailbox`) with its readers. Then as carrier `system`, in one order: the room, its parent,
-    // and the move of the mailbox into it. (A room created in one order call is not yet known to a
-    // later order call of the same operation, so the room is not created first.)
+    // `mail:Mailbox`) with its readers. Then as carrier `system` its room (`room_for`).
     let mut attrs = Map::new();
     attrs.insert("name".into(), json!(name));
     attrs.insert("server".into(), json!(server));
@@ -96,16 +94,73 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     for r in &readers {
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": r }));
     }
-    let mailbox = host.order(&Value::Array(ops))?.get("mb").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the mailbox", json!({ "hint": "report this to the operator of the instance" })))?;
+    let mailbox = created_mailbox(&host.order(&Value::Array(ops))?)?;
+    let room = room_for(host, &mailbox, &name, &parent)?;
+    Ok(json!({ "mailbox": mailbox, "room": room }))
+}
 
+fn created_mailbox(result: &Value) -> Result<String, String> {
+    result.get("mb").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the mailbox", json!({ "hint": "report this to the operator of the instance" })))
+}
+
+/// As carrier `system`, in one order: the room of a new mailbox below `parent`, and the move of the
+/// mailbox into it. (A room created in one order call is not yet known to a later order call of
+/// the same operation, so the room is not created first.)
+fn room_for(host: &dyn Host, mailbox: &str, name: &str, parent: &str) -> Result<String, String> {
     let room_ops = json!([
         { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
         { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
         { "op": "move", "id": mailbox, "room": "r" },
         { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": "r" },
     ]);
-    let room = host.order_as_system(&room_ops)?.get("r").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room", json!({ "hint": "report this to the operator of the instance" })))?;
-    Ok(json!({ "mailbox": mailbox, "room": room }))
+    host.order_as_system(&room_ops)?.get("r").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room", json!({ "hint": "report this to the operator of the instance" })))
+}
+
+/// `createConnectionMailbox {connection}`: the mailbox of a mailbox connection (`postzugang:Connection`,
+/// read in the caller's identity: readable, `verbunden`, with an address), for the depositing drone
+/// (the caller must be allowed to create deposits in the mailbox's room, profile `depositor`). As
+/// carrier `system`: the mailbox (`access` `davmail`, `server` `postzugang`, `account` and `name`
+/// the connection's address, `connection` its id) and its room below the module room `mail`; the
+/// account that created the connection (`createdById`, or `ownerId` of older connections, else the
+/// reference `createdBy` or `owner`) becomes its reader. At most one mailbox per connection: an existing one is returned with `created: false`.
+/// Returns `{mailbox, room?, created}`.
+pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let conn = required(params, "connection", "give the id of the mailbox connection")?;
+    let module_room = host.rooms()?.get("mail").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "hint": "run the operation in a kernel that names the module rooms" })))?;
+    let not_depositor = || error("mail.not_depositor", "only the depositing drone makes the mailbox of a connection", json!({ "connection": conn, "hint": "call it as the drone with the profile depositor" }));
+    let gone = || error("mail.connection_unavailable", "the mailbox connection cannot be read", json!({ "connection": conn, "hint": "give the id of a connection you can read" }));
+    let view = host.get(&conn).map_err(|_| gone())?;
+    let a = part(&view, crate::deposit::CONNECTION).ok_or_else(gone)?;
+    let status = a.get("status").and_then(Value::as_str);
+    if status != Some("verbunden") {
+        return Err(error("mail.connection_not_ready", "the mailbox connection is not connected", json!({ "connection": conn, "status": status, "hint": "call it after the first sign-in" })));
+    }
+    let address = a.get("address").and_then(Value::as_str).map(clean::line).map(|s| s.to_lowercase()).filter(|s| !s.is_empty()).ok_or_else(|| error("mail.connection_not_ready", "the mailbox connection has no address yet", json!({ "connection": conn, "hint": "call it after the first sign-in" })))?;
+    // as the carrier: a mailbox of the connection the caller cannot see still counts
+    if let Some(existing) = first_id(&host.query_as_system(MAILBOX, &json!({ "connection": conn }))?) {
+        if !host.may(&existing, "create@mail:Deposit")? {
+            return Err(not_depositor());
+        }
+        return Ok(json!({ "mailbox": existing, "created": false }));
+    }
+    // the account id as a plain attribute: a drone that reads no accounts does not see the reference
+    let creator = ["createdById", "ownerId"].iter().find_map(|k| a.get(*k).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())).or_else(|| {
+        ["createdBy", "owner"].iter().find_map(|end| view.get("references").and_then(|r| r.get(*end)).and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).map(String::from))
+    });
+    let mut ops = vec![json!({ "op": "create", "ref": "mb", "room": module_room, "types": { MAILBOX: {
+        "name": address, "server": "postzugang", "account": address, "access": "davmail", "connection": conn,
+    } } })];
+    if let Some(c) = &creator {
+        ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": c }));
+    }
+    let mailbox = created_mailbox(&host.order_as_system(&Value::Array(ops))?)?;
+    let room = room_for(host, &mailbox, &address, &module_room)?;
+    // asked at the new room: the module room's own room object lies in the root room, which the
+    // drone does not read, so `may` there answers no; an error undoes the whole operation
+    if !host.may(&room, "create@mail:Deposit")? {
+        return Err(not_depositor());
+    }
+    Ok(json!({ "mailbox": mailbox, "room": room, "created": true }))
 }
 
 /// Longest time between a mailbox and its room when `createMailbox` made both. Both come from one

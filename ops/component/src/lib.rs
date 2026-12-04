@@ -111,8 +111,9 @@ impl Guest for Mail {
             "depositJob" => mail_logic::deposit_job(&host, &params).map(|v| v.to_string()),
             "deposited" => mail_logic::deposited(&host, &params).map(|v| v.to_string()),
             "draftsFolderFound" => mail_logic::drafts_folder_found(&host, &params).map(|v| v.to_string()),
+            "createConnectionMailbox" => mail_logic::create_connection_mailbox(&host, &params).map(|v| v.to_string()),
             "checkDeposit" => mail_logic::check_deposit(&host, &params).map(|v| v.to_string()),
-            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef, checkAttachment, depositPreview, confirmDeposit, deposit, depositJob, deposited, draftsFolderFound and checkDeposit" }))),
+            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef, checkAttachment, depositPreview, confirmDeposit, deposit, depositJob, deposited, draftsFolderFound, checkDeposit and createConnectionMailbox" }))),
         }
     }
 }

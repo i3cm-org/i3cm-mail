@@ -86,6 +86,9 @@ export const profiles: ProfileDef[] = [
   { name: "depositor",
     selfService: "the depositing drone ends the queue entry of a draft it deposited; that it then may no longer write it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Deposit"], room: "mail" },
+    // the rooms of the mailboxes (named as they are): `createConnectionMailbox` asks at the new
+    // mailbox's room whether the caller may create deposits, and an unreadable room answers no
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["write"], types: ["mail:Deposit"], room: "mail", when: "@needsDeposit" },
     { sign: "+", art: ["create"], types: ["mail:Deposit"], room: "mail" } ] },
   /**
@@ -104,7 +107,8 @@ export const profiles: ProfileDef[] = [
     // write: for kernels that require write at both ends to link a room (linkMailboxRoom)
     { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
-    { sign: "+", art: ["read", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" },
+    // create: the mailbox of a mailbox connection (createConnectionMailbox)
+    { sign: "+", art: ["read", "create", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" },
     // the room checks see every mailbox in the room tree, also outside the module room
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail" },
@@ -227,6 +231,13 @@ export const filters: Record<string, FilterDef> = {
  * - `failTnef {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
  *   failed try of the unpacking worker like `failArchivePdf`.
  *
+ * - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection for the
+ *   depositing drone (it must be allowed to create deposits in the mailbox's room): the connection
+ *   must be readable for the caller, `verbunden` and have an address; as carrier `system` the
+ *   mailbox (`access` `davmail`, `server` `postzugang`, `account` the address, `connection`) and its
+ *   room below the module room, its creator as reader; at most one per connection
+ *   (`{mailbox, created: false}` for an existing one).
+ *
  * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */
 export const operations: OperationDef[] = [
@@ -253,6 +264,7 @@ export const operations: OperationDef[] = [
   { name: "depositJob" },
   { name: "deposited", impersonates: ["system"] },
   { name: "draftsFolderFound", impersonates: ["system"] },
+  { name: "createConnectionMailbox", impersonates: ["system"] },
   { name: "checkDeposit", impersonates: ["system"] },
 ];
 

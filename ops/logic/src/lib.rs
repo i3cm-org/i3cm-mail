@@ -14,7 +14,8 @@
 //!   never sends.
 //! * `depositPreview`, `confirmDeposit`, `deposit`, `depositJob`, `deposited` and
 //!   `draftsFolderFound` put a draft, confirmed by a person, into the drafts folder of its mailbox
-//!   through a drone; the module itself never talks IMAP.
+//!   through a drone; the module itself never talks IMAP. `createConnectionMailbox` makes the
+//!   mailbox of a mailbox connection for the drone that reaches it.
 //!
 //! Errors are JSON strings made by `error`, with an HTTP `status`; errors of the kernel are passed
 //! on unchanged.
@@ -34,7 +35,7 @@ pub mod tnef;
 use serde_json::{Value, json};
 
 pub use import::import;
-pub use mailbox::{check_mailbox_room, create_mailbox, link_mailbox_room};
+pub use mailbox::{check_mailbox_room, create_connection_mailbox, create_mailbox, link_mailbox_room};
 pub use reply::{reply, reply_subject};
 pub use send::{compose, draft, send, send_job, sent};
 pub use archive::{archive_job, fail_archive_pdf, store_archive_pdf};
@@ -142,9 +143,9 @@ fn no_uploads() -> String {
 /// well-formed but cannot be processed 422, everything else 400 (the kernel passes on no other).
 pub fn status(id: &str) -> u16 {
     match id {
-        "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" | "mail.deposit_busy" | "mail.preview_stale" | "mail.not_confirmed" | "mail.not_deposit_queued" => 409,
-        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" | "mail.not_tnef_worker" | "mail.not_depositor" => 404,
-        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" | "mail.no_attach" | "mail.not_tnef" | "mail.tnef_fields" | "mail.attachment_fixed" | "mail.no_drafts_folder" | "mail.human_required" | "mail.folder_mismatch" | "mail.deposit_fixed" => 422,
+        "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" | "mail.deposit_busy" | "mail.preview_stale" | "mail.not_confirmed" | "mail.not_deposit_queued" | "mail.connection_not_ready" => 409,
+        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" | "mail.not_tnef_worker" | "mail.not_depositor" | "mail.connection_unavailable" => 404,
+        "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" | "mail.no_attach" | "mail.not_tnef" | "mail.tnef_fields" | "mail.attachment_fixed" | "mail.no_drafts_folder" | "mail.human_required" | "mail.folder_mismatch" | "mail.deposit_fixed" | "mail.connection_mismatch" | "mail.mailbox_access" => 422,
         _ => 400,
     }
 }

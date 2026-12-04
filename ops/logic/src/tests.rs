@@ -2540,6 +2540,11 @@ fn with_deposit(h: &mut Fake, status: &str) -> (String, String) {
     let fp = out["fingerprint"].as_str().unwrap().to_string();
     let mut a = a.as_object().unwrap().clone();
     a.insert("depositStatus".into(), json!(status));
+    if status != "preview" {
+        a.insert("confirmedBy".into(), json!("acct-person"));
+        // as the kernel gives it back
+        a.insert("confirmedAt".into(), json!("2026-11-29T17:00:00+00:00"));
+    }
     add_view(h, "dep1", json!({ "id": "dep1", "_version": 5, "parts": [ { "type": DEPOSIT, "attributes": a } ] }));
     // the draft now points to its deposit
     let mut v = draft_view("draft");
@@ -2843,4 +2848,197 @@ fn retry_and_failed_need_no_folder() {
     assert_eq!(h.system_orders.borrow().len(), before + 1, "no mailbox change");
     let out = deposited(&h, &json!({ "id": "dep1", "status": "failed" })).unwrap();
     assert_eq!(out["depositStatus"], "failed");
+}
+
+// ---- deposit over a mailbox connection (postzugang) ----
+
+fn conn_view(status: &str, address: &str, generation: i64) -> Value {
+    json!({ "id": "conn1", "parts": [ { "type": "postzugang:Connection", "attributes": { "status": status, "address": address, "generation": generation, "createdById": "acct-person" } } ], "references": {} })
+}
+
+fn connection_host() -> Fake {
+    let h = deposit_host();
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1", "draftsFolderName": "Entwürfe", "draftsUidValidity": 17 } } ] });
+    add_view(&h, "conn1", conn_view("verbunden", "Pia@Example.org", 3));
+    h
+}
+
+fn set_conn(h: &Fake, v: Value) {
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "conn1").unwrap().1 = v;
+}
+
+#[test]
+fn preview_over_a_connection_freezes_connection_generation_and_address() {
+    let h = connection_host();
+    let out = deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
+    let t: Value = serde_json::from_str(create(&sys_ops(&h), "d")["types"][DEPOSIT]["target"].as_str().unwrap()).unwrap();
+    assert_eq!(t["connection"], "conn1");
+    assert_eq!(t["generation"], 3);
+    assert_eq!(t["address"], "pia@example.org");
+    assert!(t.get("credentialRef").is_none());
+    assert!(t.get("owner").is_none());
+    assert_eq!(out["access"], "davmail");
+    // unreadable, not connected, another account, or credentials beside the connection
+    let mut h = connection_host();
+    h.hidden.push("conn1".into());
+    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.connection_unavailable");
+    let h = connection_host();
+    set_conn(&h, conn_view("abgelaufen", "pia@example.org", 3));
+    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.connection_not_ready");
+    let h = connection_host();
+    set_conn(&h, conn_view("verbunden", "other@example.org", 3));
+    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.connection_mismatch");
+    let h = connection_host();
+    set_conn(&h, conn_view("verbunden", "", 3));
+    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.connection_mismatch");
+    let h = connection_host();
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["credentialRef"] = json!("office");
+    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.mailbox_access");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn confirming_over_a_connection_needs_it_readable_and_unchanged() {
+    let mut h = connection_host();
+    let (fp, _) = with_deposit(&mut h, "preview");
+    h.hidden.push("conn1".into());
+    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.connection_unavailable");
+    h.hidden.clear();
+    set_conn(&h, conn_view("verbunden", "pia@example.org", 4));
+    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.preview_stale", "signed in again since the preview");
+    set_conn(&h, conn_view("verbunden", "pia@example.org", 3));
+    assert!(h.system_orders.borrow().is_empty());
+    let out = confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap();
+    assert_eq!(out["confirmedBy"], "acct-person");
+}
+
+#[test]
+fn deposit_over_a_connection_and_the_job_for_the_drone() {
+    let mut h = connection_host();
+    let (fp, _) = with_deposit(&mut h, "confirmed");
+    // an agent queues it without reading the connection
+    h.hidden.push("conn1".into());
+    assert_eq!(deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap()["depositStatus"], "queued");
+    let h = {
+        let mut h = connection_host();
+        with_deposit(&mut h, "queued");
+        h
+    };
+    let job = deposit_job(&h, &json!({ "id": "dep1" })).unwrap();
+    assert_eq!(job["target"]["connection"], "conn1");
+    assert_eq!(job["target"]["generation"], 3);
+    assert_eq!(job["confirmedBy"], "acct-person");
+    assert_eq!(job["confirmedAt"], "2026-11-29T17:00:00Z");
+}
+
+#[test]
+fn a_confirmation_older_than_seven_days_is_stale() {
+    let mut h = deposit_host();
+    let (fp, _) = with_deposit(&mut h, "confirmed");
+    let set = |h: &Fake, v: Value| h.views.borrow_mut().iter_mut().find(|(i, _)| i == "dep1").unwrap().1["parts"][0]["attributes"]["confirmedAt"] = v;
+    set(&h, json!("2026-11-22T17:59:00Z"));
+    assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.preview_stale");
+    set(&h, Value::Null);
+    assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.preview_stale", "no time, no confirmation");
+    set(&h, json!("2026-11-22T18:00:00Z"));
+    assert_eq!(deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap()["depositStatus"], "queued");
+    assert!(h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT].as_object().unwrap().contains_key("pendingSince"), "cleared on queueing");
+}
+
+#[test]
+fn a_pending_drone_uses_up_no_attempts_for_thirty_minutes() {
+    let pending = json!({ "id": "dep1", "status": "retry", "error": { "class": "pending", "code": "pz.not_yet_injected" }, "retryAfter": 60 });
+    let h = queued_deposit_host();
+    let out = deposited(&h, &pending).unwrap();
+    assert_eq!(out["depositStatus"], "queued");
+    assert_eq!(out["depositAttempts"], 0);
+    let u = h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT].clone();
+    assert_eq!(u["pendingSince"], "2026-11-29T18:00:00Z");
+    assert_eq!(u["retryAfter"], "2026-11-29T18:01:00Z");
+    // even after seven attempts, while the first pending report is less than 30 minutes old
+    let h = queued_deposit_host();
+    {
+        let mut v = h.views.borrow_mut();
+        let a = &mut v.iter_mut().find(|(i, _)| i == "dep1").unwrap().1["parts"][0]["attributes"];
+        a["depositAttempts"] = json!(7);
+        a["pendingSince"] = json!("2026-11-29T17:30:00Z");
+    }
+    let out = deposited(&h, &pending).unwrap();
+    assert_eq!((out["depositStatus"].clone(), out["depositAttempts"].clone()), (json!("queued"), json!(7)));
+    assert!(h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT].get("pendingSince").is_none(), "the first time is kept");
+    // later it counts again
+    let h = queued_deposit_host();
+    {
+        let mut v = h.views.borrow_mut();
+        let a = &mut v.iter_mut().find(|(i, _)| i == "dep1").unwrap().1["parts"][0]["attributes"];
+        a["depositAttempts"] = json!(7);
+        a["pendingSince"] = json!("2026-11-29T17:29:00Z");
+    }
+    assert_eq!(deposited(&h, &pending).unwrap()["depositStatus"], "failed");
+    // a failed report of class pending is failed
+    let h = queued_deposit_host();
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "failed", "error": { "class": "pending", "code": "x" } })).unwrap();
+    assert_eq!(out["depositStatus"], "failed");
+}
+
+fn connection_mailbox_host() -> Fake {
+    let mut h = Fake::with_uploads(&[]);
+    h.may = true;
+    h.me = "acct-drone".into();
+    add_view(&h, "conn1", conn_view("verbunden", "Pia@Example.org", 1));
+    h
+}
+
+#[test]
+fn create_connection_mailbox_makes_one_mailbox_per_connection() {
+    let h = connection_mailbox_host();
+    let out = create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
+    assert_eq!(out, json!({ "mailbox": "id-mb", "room": "id-r", "created": true }));
+    assert!(h.orders.borrow().is_empty(), "written only as the carrier");
+    let ops = sys_ops(&h);
+    let mb = create(&ops, "mb");
+    assert_eq!(mb["room"], "room-mail");
+    assert_eq!(mb["types"][MAILBOX], json!({ "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1" }));
+    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_READERS && o["to"] == "acct-person"));
+    // older connections: ownerId, or the reference when the caller reads accounts
+    for (attr, refs) in [(json!({ "ownerId": "acct-old" }), json!({})), (json!({}), json!({ "owner": ["acct-old"] }))] {
+        let h = connection_mailbox_host();
+        let mut v = conn_view("verbunden", "pia@example.org", 1);
+        v["parts"][0]["attributes"].as_object_mut().unwrap().remove("createdById");
+        for (k, x) in attr.as_object().unwrap() {
+            v["parts"][0]["attributes"][k] = x.clone();
+        }
+        v["references"] = refs;
+        set_conn(&h, v);
+        create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
+        assert!(sys_ops(&h).iter().any(|o| o["reference"] == LINK_READERS && o["to"] == "acct-old"));
+    }
+    assert!(ops.iter().any(|o| o["op"] == "move" && o["id"] == "id-mb" && o["room"] == "r"));
+    assert!(h.queries.borrow().iter().any(|(t, f)| t == "system:mail:Mailbox" && f == &json!({ "connection": "conn1" })));
+    // an existing one is returned
+    let mut h = connection_mailbox_host();
+    h.mailboxes.push(json!({ "id": "mb7" }));
+    assert_eq!(create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap(), json!({ "mailbox": "mb7", "created": false }));
+    assert!(h.system_orders.borrow().is_empty());
+    h.grants.push(("mb7".into(), "create@mail:Deposit".into(), false));
+    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.not_depositor", "no id for others");
+}
+
+#[test]
+fn create_connection_mailbox_only_for_the_drone_and_a_connected_connection() {
+    let mut h = connection_mailbox_host();
+    h.grants.push(("id-r".into(), "create@mail:Deposit".into(), false));
+    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.not_depositor");
+    let mut h = connection_mailbox_host();
+    h.hidden.push("conn1".into());
+    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.connection_unavailable");
+    let h = connection_mailbox_host();
+    set_conn(&h, conn_view("anmeldung", "pia@example.org", 1));
+    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.connection_not_ready");
+    let h = connection_mailbox_host();
+    set_conn(&h, conn_view("verbunden", " ", 1));
+    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.connection_not_ready");
+    let h = connection_mailbox_host();
+    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({})).unwrap_err()), "mail.bad_params");
+    assert!(h.system_orders.borrow().is_empty());
 }
