@@ -292,7 +292,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let mut new_body = false;
     if let Some(md) = &md {
         let md = clean::cut_bytes(md, MAX_BODY).to_string();
-        let plain = clean::text(&i3cm_mdplain::to_mdplain(&md));
+        let plain = clean::text(&i3cm_text::to_mdplain(&md));
         new_body = match host.text(&id, TEXT_MD) {
             Ok(old) => old != md,
             Err(e) if matches!(crate::mailbox::error_id(&e).as_deref(), Some("text.none" | "object.not_found")) => true,

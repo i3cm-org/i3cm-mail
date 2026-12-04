@@ -380,7 +380,7 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
         },
         None => txt.clone(),
     };
-    let mdplain = md.as_deref().map(i3cm_mdplain::to_mdplain).map(|s| clean::text(&s));
+    let mdplain = md.as_deref().map(i3cm_text::to_mdplain).map(|s| clean::text(&s));
 
     let referenced: Vec<String> = html_body.as_deref().map(referenced_cids).unwrap_or_default();
     let mut attachments = Vec::with_capacity(raw_attachments.len());

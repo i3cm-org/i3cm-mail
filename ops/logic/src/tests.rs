@@ -2819,3 +2819,28 @@ fn header_injection_is_not_possible_on_the_deposit_path() {
     assert!(text.contains("To: undisclosed-recipients:;\r\n"), "only Bcc: the To header says so");
     assert!(!text.contains("Bad Name"));
 }
+
+
+#[test]
+fn a_folder_mismatch_forgets_the_drafts_folder() {
+    let h = queued_deposit_host();
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uid": 3, "uidValidity": 99 })).unwrap();
+    assert_eq!(out["folderMismatch"], true);
+    let orders = h.system_orders.borrow();
+    let last = orders.last().unwrap();
+    assert_eq!(last["ops"][0]["id"], "mb1");
+    assert_eq!(last["ops"][0]["types"]["mail:Mailbox"]["draftsFolderName"], Value::Null);
+    assert!(last["expectVersions"]["mb1"].is_i64());
+}
+
+#[test]
+fn retry_and_failed_need_no_folder() {
+    let h = queued_deposit_host();
+    let before = h.system_orders.borrow().len();
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "retry", "error": { "class": "job", "code": "unreadable" } })).unwrap();
+    assert_eq!(out["depositStatus"], "queued");
+    assert_eq!(out["folderMismatch"], false);
+    assert_eq!(h.system_orders.borrow().len(), before + 1, "no mailbox change");
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "failed" })).unwrap();
+    assert_eq!(out["depositStatus"], "failed");
+}

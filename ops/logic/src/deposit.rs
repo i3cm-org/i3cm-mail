@@ -338,7 +338,11 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
         Some(s @ ("deposited" | "retry" | "failed")) => s.to_string(),
         _ => return Err(bad("status", "status must be deposited, retry or failed", "report deposited, retry (trying again later) or failed (giving up)")),
     };
-    let folder = str_param(params, "folder").ok_or_else(|| bad("folder", "folder is required", "give the folder the draft was appended to (or was to be)"))?;
+    // a retry or failure may come before the drone knew the folder (an unreadable job, no login)
+    let folder = str_param(params, "folder");
+    if status == "deposited" && folder.is_none() {
+        return Err(bad("folder", "a deposited draft needs folder", "give the folder the draft was appended to"));
+    }
     let at = match str_param(params, "at") {
         None => host.now(),
         Some(s) => DateTime::parse_from_rfc3339(&s).map_err(|_| bad("at", "at is not an RFC 3339 time", "for example 2026-12-03T19:00:00Z"))?.with_timezone(&Utc),
@@ -354,11 +358,13 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Err(error("mail.not_depositor", "the deposit is not queued for you", json!({ "id": id, "hint": "take deposits from the filter readyToDeposit, as the depositing drone" })));
     }
     let target: Value = attr_str(&a, "target").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let mismatch = target["folder"].as_str() != Some(folder.as_str()) || uid_validity.is_some_and(|u| target["uidValidity"].as_i64().is_some_and(|t| t != u));
+    let mismatch = folder.as_deref().is_some_and(|f| target["folder"].as_str() != Some(f)) || uid_validity.is_some_and(|u| target["uidValidity"].as_i64().is_some_and(|t| t != u));
     let attempts = a.get("depositAttempts").and_then(Value::as_u64).unwrap_or(0) + 1;
     let mut u = Map::new();
     u.insert("depositAttempts".into(), json!(attempts));
-    u.insert("folder".into(), json!(clean::cut_bytes(&folder, 500)));
+    if let Some(f) = &folder {
+        u.insert("folder".into(), json!(clean::cut_bytes(f, 500)));
+    }
     let err = params.get("error").and_then(|e| Some(json!({ "class": word(e.get("class"))?, "code": word(e.get("code"))? })));
     // where the message may lie, also when the report fails it (for cleaning up)
     if let Some(uid) = params.get("uid").and_then(Value::as_i64) {
@@ -395,8 +401,27 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     }
     system_update(host, &id, &view, u)?;
+    if mismatch {
+        forget_drafts_folder(host, &target)?;
+    }
     let shown = if new_status == "retry" { "queued" } else { new_status.as_str() };
     Ok(json!({ "deposit": id, "depositStatus": shown, "depositAttempts": attempts, "folderMismatch": mismatch }))
+}
+
+/// After a folder mismatch the folder recorded at the mailbox is stale (renamed, or recreated with a
+/// new UIDVALIDITY): it is cleared, if it is still the one the deposit was frozen with, so the
+/// mailbox is back in `mailboxesWithoutDraftsFolder` and new previews wait for the drone.
+fn forget_drafts_folder(host: &dyn Host, target: &Value) -> Result<(), String> {
+    let Some(mb) = target["mailbox"].as_str() else { return Ok(()) };
+    let Ok(view) = host.get_as_system(mb) else { return Ok(()) };
+    let Some(attrs) = part(&view, MAILBOX) else { return Ok(()) };
+    if attr_str(attrs, "draftsFolderName").as_deref() != target["folder"].as_str() || attrs.get("draftsUidValidity").and_then(Value::as_i64) != target["uidValidity"].as_i64() {
+        return Ok(());
+    }
+    let u = json!({ "draftsFolderName": null, "draftsUidValidity": null, "draftsResolvedAt": null });
+    let ops = json!([{ "op": "update", "id": mb, "types": { MAILBOX: u } }]);
+    host.order_as_system(&json!({ "ops": ops, "expectVersions": { mb: need_version(&view)? } }))?;
+    Ok(())
 }
 
 /// `draftsFolderFound {mailbox, name, uidValidity}`: the drone records the drafts folder it found in

@@ -60,8 +60,8 @@ reads the mail as `system`):
 | `depositPreview` | `id` (a draft) | `{"mail", "deposit", "mailbox", "server", "account", "access", "folder", "from", "replyTo", "to", "cc", "bcc", "subject", "attachments" ([{name, size, mediaType}]), "size", "messageId", "fingerprint"}`: the draft frozen as its deposit, and what a person must see before confirming |
 | `confirmDeposit` | `id` (the draft), `fingerprint` | `{"mail", "deposit", "depositStatus", "confirmedBy", "confirmedAt"}`; only for accounts of persons |
 | `deposit` | `id` (the draft), `fingerprint` | `{"mail", "deposit", "depositStatus"}` (`queued`) |
-| `depositJob` | `id` (a queued deposit) | `{"eml", "target", "mailbox", "depositId", "messageId", "flags", "fingerprint"}`: the frozen message (base64) and where it goes; reads only |
-| `deposited` | `id` (the deposit), `status` (`deposited`, `retry` or `failed`), `folder`, `uid`?, `uidValidity`?, `error`? (`{class, code}`), `retryAfter`? (seconds), `at`? (RFC 3339) | `{"deposit", "depositStatus", "depositAttempts", "folderMismatch"}` |
+| `depositJob` | `id` (a queued deposit) | `{"eml", "target", "mailbox", "depositId", "messageId", "flags", "fingerprint"}`: the frozen message (base64) and where it goes; reads only. Anyone who reads the queued deposit may call it (the drone, also a tenant administrator); the message holds `Bcc` |
+| `deposited` | `id` (the deposit), `status` (`deposited`, `retry` or `failed`), `folder` (required for `deposited`), `uid`?, `uidValidity`?, `error`? (`{class, code}`), `retryAfter`? (seconds), `at`? (RFC 3339) | `{"deposit", "depositStatus", "depositAttempts", "folderMismatch"}` |
 | `checkDeposit` | `id` (a deposit) | `{}`; runs as a hook before every create or update of a `mail:Deposit` (only the module writes deposits) and at the end of every order that links or unlinks a deposit at `mail` (`mail.deposit_fixed`) |
 | `draftsFolderFound` | `mailbox` (id), `name`, `uidValidity` | `{"mailbox", "draftsFolderName", "draftsUidValidity", "draftsResolvedAt"}` |
 
@@ -432,7 +432,10 @@ nothing.
   `deposited` (with `uid` and `uidValidity` from `APPENDUID`), `retry` (queued again after 1, 5, 15,
   then 60 minutes, or after the drone's `retryAfter` in seconds when that is longer, at most a
   day; from the 8th report it fails) or `failed`. A `folder` or `uidValidity` other than the
-  target's makes it `failed` with `{class: "target", code: "mail.folder_mismatch"}`. Of `error` only
+  target's makes it `failed` with `{class: "target", code: "mail.folder_mismatch"}`, and clears the
+  folder recorded at the mailbox (if it is still the frozen one), so the drone resolves it again
+  (`mailboxesWithoutDraftsFolder`) before new previews. `retry` and `failed` may come without
+  `folder` (a job the drone could not read). Of `error` only
   `class` and `code` are kept (letters, digits, `.`, `_` and `-`, at most 100 characters each);
   server texts are never stored. A report of `deposited` needs `uidValidity` (`uid` when the server
   gave one). A report needs write at the queued deposit (profile `depositor`). `depositJob` and
@@ -537,7 +540,7 @@ i3cm/
   ui/mail.html         templates for the UI frame
 ops/
   logic/               reading messages and building orders (plain Rust, tested on the host);
-                       uses the crate i3cm-mdplain (pinned git revision) to cut mdplain from md
+                       uses the kernel's crate i3cm-text (pinned git revision) to cut mdplain from md
   component/           WebAssembly component (world i3cm:module@0.6.6)
   wit/module.wit       the kernel's WIT world (a copy; its first line names the kernel tag)
 ```

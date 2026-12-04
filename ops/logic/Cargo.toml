@@ -14,5 +14,5 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 htmd = "0.6"
 sha2 = "0.10"
 unicode-normalization = "0.1"
-# md -> mdplain, shared with the drones; pinned until the crate is released
-i3cm-mdplain = { git = "ssh://git@github.com/i3cm-org/i3cm-drones.git", rev = "b22500b8b1e5", default-features = false }
+# md -> mdplain, the kernel's text renditions; pinned until the crate is released (no serde, no HTML for WASM)
+i3cm-text = { git = "https://github.com/i3cm-org/i3cm-base.git", rev = "933a87a", default-features = false }
