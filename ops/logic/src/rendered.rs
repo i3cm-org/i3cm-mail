@@ -307,7 +307,10 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
             Ok(_) => {}
         }
     }
-    // 3. one order of the carrier for all new mails; a refusal of the kernel fails the call
+    // 3. one order of the carrier for all new mails; a refusal of the kernel fails the call. The
+    // first of them take the free places of the send window, the others wait queued
+    let new = built.iter().enumerate().filter(|(i, b)| b.is_ok() && results[*i].is_none()).count();
+    let mut free = if new > 0 { crate::window::places(host, &mb, crate::window::size(&mb_attrs), new)? } else { 0 };
     let mut ops = Vec::new();
     let mut refs = Vec::new();
     for (i, b) in built.iter().enumerate() {
@@ -316,7 +319,11 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
             continue;
         }
         let r = format!("m{i}");
-        ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: ready.attrs } }));
+        let mut attrs = ready.attrs.clone();
+        attrs.insert("queueMailbox".into(), json!(mb));
+        attrs.insert("inWindow".into(), json!(free > 0));
+        free = free.saturating_sub(1);
+        ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: attrs } }));
         ops.push(json!({ "op": "link", "reference": LINK_MAILBOX, "from": r, "to": mb }));
         let mut content = json!({ "op": "content", "id": r, "mediaType": "message/rfc822", "filename": "mail.eml" });
         if host.uploads() {

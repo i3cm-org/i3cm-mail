@@ -40,6 +40,7 @@ pub mod rendered;
 pub mod reply;
 pub mod send;
 pub mod tnef;
+pub mod window;
 
 use serde_json::{Value, json};
 

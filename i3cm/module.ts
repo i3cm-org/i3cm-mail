@@ -129,13 +129,15 @@ export const profiles: ProfileDef[] = [
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
 
 /**
- * The work list of the sending drone. `needsSend`: mails queued by `send`; it serves events and is
+ * The work list of the sending drone. `needsSend`: mails queued by `send` or `sendRendered` that are
+ * in the send window of their mailbox (`inWindow`; mails queued before the window have none and
+ * count as in it); it serves events and is
  * the condition of the `dispatcher` write right. `readyToSend`: those of them whose wait after a
  * `retry` is over; the drone takes mails by lock from it (it uses `now()`, so it serves no events
  * and is polled).
  */
 export const filters: Record<string, FilterDef> = {
-  needsSend: { type: "mail:Mail", where: "sendStatus = 'queued'" },
+  needsSend: { type: "mail:Mail", where: "sendStatus = 'queued' and (inWindow.empty() or inWindow = true)" },
   readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now())" },
   /**
    * The work list of the archiving worker: received or sent mails with their original (the key

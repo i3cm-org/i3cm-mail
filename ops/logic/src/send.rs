@@ -627,7 +627,11 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     }
     host.order(&Value::Array(ops))?;
-    Ok(json!({ "mail": id, "messageId": mid, "contentHash": key, "sendStatus": "queued", "warnings": built.warnings }))
+    let in_window = match refs(&view, "mailbox").into_iter().next() {
+        Some(mb) => crate::window::enter(host, &id, &mb)?,
+        None => true,
+    };
+    Ok(json!({ "mail": id, "messageId": mid, "contentHash": key, "sendStatus": "queued", "inWindow": in_window, "warnings": built.warnings }))
 }
 
 /// `send` of a mail queued by `sendRendered` whose sending failed: the stored message is queued
@@ -649,7 +653,11 @@ fn resend_rendered(host: &dyn Host, id: &str, view: &Value, attrs: &Map<String, 
         a.insert(k.into(), Value::Null);
     }
     host.order(&json!([{ "op": "update", "id": id, "types": { MAIL: a } }]))?;
-    Ok(json!({ "mail": id, "messageId": attr_str(attrs, "messageId"), "contentHash": attr_str(attrs, "contentHash"), "sendStatus": "queued", "warnings": [] }))
+    let in_window = match refs(view, "mailbox").into_iter().next() {
+        Some(mb) => crate::window::enter(host, id, &mb)?,
+        None => true,
+    };
+    Ok(json!({ "mail": id, "messageId": attr_str(attrs, "messageId"), "contentHash": attr_str(attrs, "contentHash"), "sendStatus": "queued", "inWindow": in_window, "warnings": [] }))
 }
 
 /// `sent {id, status, error?, smtpResponse?, at?}`: what the sending drone reports. `sent` and
@@ -709,7 +717,24 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(r) = params.get("smtpResponse").and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty()) {
         a.insert("smtpResponse".into(), json!(clean::cut_bytes(&r, 2000)));
     }
+    // every report takes the mail out of the send window; the oldest waiting mails of its mailbox
+    // (a retried one among them) take the free places
+    let mb = refs(&view, "mailbox").into_iter().next().or_else(|| attr_str(attrs, "queueMailbox"));
+    let mut promoted = Vec::new();
+    if let Some(mb) = &mb {
+        a.insert("inWindow".into(), json!(false));
+        a.insert("queueMailbox".into(), json!(mb));
+        let candidate = (status == "retry").then(|| (id.clone(), attr_str(attrs, "queuedAt").unwrap_or_default()));
+        promoted = crate::window::promote(host, mb, crate::window::size_of(host, mb), &id, candidate)?;
+    }
+    // the reported mail itself when it re-enters at once
+    let back = promoted.iter().any(|o| o["id"] == json!(id));
+    if back {
+        a.insert("inWindow".into(), json!(true));
+        promoted.retain(|o| o["id"] != json!(id));
+    }
     let mut list = vec![json!({ "op": "update", "id": id, "types": { MAIL: a } })];
+    list.extend(promoted);
     // once sent, the mail no longer points to its letterhead (its name stays in letterheadName); a
     // failed one keeps it, so that sending it again builds it in the same frame
     if status == "sent" && host.get_as_system(&id).is_ok_and(|v| !refs(&v, "letterhead").is_empty()) {

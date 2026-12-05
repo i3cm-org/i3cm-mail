@@ -22,7 +22,9 @@ import { Document } from "@i3cm/dms";
  * reads the connection in the caller's identity and needs no module of it.
  *
  * `sendRate` is how many mails per minute the sending drone sends from the mailbox (a whole number
- * from 1 to 600, else `mail.bad_send_rate`; 30 when missing); `sendJob` passes it on.
+ * from 1 to 600, else `mail.bad_send_rate`; 30 when missing); `sendJob` passes it on. `sendWindow`
+ * is how many of its queued mails the drone sees at once (from 1 to 1000, else
+ * `mail.bad_send_window`; 10 when missing): the others wait queued, oldest first.
  */
 @ns("mail")
 export class Mailbox {
@@ -43,6 +45,7 @@ export class Mailbox {
   draftsResolvedAt?: DateTime;
   @unique @indexed connection?: string;
   sendRate?: Int;
+  sendWindow?: Int;
   readers!: Ref<Carrier, "readableMailboxes">[];
   /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;
@@ -169,6 +172,12 @@ export class Mail extends Document {
   /** Set by `sendRendered`: the stored message is sent as it is, never rebuilt from `md`. Written
    * only by the module. */
   prerendered?: boolean;
+  /** A queued mail is in the send window of its mailbox (`true`) or waits for a place (`false`);
+   * missing at mails queued before the window, which count as in it. Written only by the module. */
+  inWindow?: boolean;
+  /** The id of the mailbox a queued mail waits in, so that the window can be counted by a query.
+   * Written only by the module. */
+  @indexed queueMailbox?: string;
 }
 
 /**

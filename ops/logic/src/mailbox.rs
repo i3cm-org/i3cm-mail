@@ -395,6 +395,12 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
         {
             return Err(error("mail.bad_send_rate", "sendRate must be a whole number of mails per minute, from 1 to 600", json!({ "id": params.get("id"), "sendRate": r, "hint": "for example 30; leave it out for the default of 30" })));
         }
+        let window = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAILBOX)).and_then(|m| m.get("sendWindow")).filter(|v| !v.is_null());
+        if let Some(w) = window
+            && w.as_i64().is_none_or(|n| !(1..=1000).contains(&n))
+        {
+            return Err(error("mail.bad_send_window", "sendWindow must be a whole number of mails, from 1 to 1000", json!({ "id": params.get("id"), "sendWindow": w, "hint": "for example 10; leave it out for the default of 10" })));
+        }
         return Ok(json!({}));
     }
     let id = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "the kernel calls this hook with the id of the mailbox" })))?;

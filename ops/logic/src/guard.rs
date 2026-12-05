@@ -1,5 +1,5 @@
 //! `checkMail`: hook on mails. Before every create and update, attributes only the module writes
-//! (those of `sendRendered`) are refused unless the order is the module's own, written as its
+//! (those of `sendRendered` and of the send window) are refused unless the order is the module's own, written as its
 //! carrier (`mail.module_only`). At the end of an order that links a letterhead to a mail, the mail
 //! must be a draft (`mail.not_a_draft`): a letterhead frames only what is still to be built.
 
@@ -9,7 +9,7 @@ use crate::import::part;
 use crate::{Host, MAIL, error};
 
 /// Attributes of a mail written only by the module, as its carrier.
-pub const MODULE_ONLY: [&str; 3] = ["campaign", "campaignKey", "prerendered"];
+pub const MODULE_ONLY: [&str; 5] = ["campaign", "campaignKey", "prerendered", "inWindow", "queueMailbox"];
 
 pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").cloned().unwrap_or(Value::Null);

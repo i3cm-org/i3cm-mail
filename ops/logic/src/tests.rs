@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{TimeZone, Utc};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::hash::{KeyInput, PartKey, mail_key};
 use crate::parse::{MAX_EMBEDDED, MAX_OBJECTS, parse};
@@ -3778,4 +3778,120 @@ fn send_rate_is_at_most_600() {
     let hook = |v: Value| json!({ "phase": "before", "id": "mb1", "op": { "op": "update", "types": { MAILBOX: { "sendRate": v } } } });
     assert!(check_mailbox_room(&h, &hook(json!(600))).is_ok());
     assert_eq!(err_id(&check_mailbox_room(&h, &hook(json!(601))).unwrap_err()), "mail.bad_send_rate");
+}
+
+/// `n` mails of mb1 in the window, as a query of the carrier answers them.
+fn window_of(n: usize) -> Value {
+    json!((0..n).map(|i| json!({ "id": format!("w{i}"), "attributes": { "sendStatus": "queued", "inWindow": true } })).collect::<Vec<_>>())
+}
+
+fn plain_draft() -> Value {
+    let mut d = draft_view("draft");
+    d["references"] = json!({ "mailbox": ["mb1"] });
+    d
+}
+
+const IN_WINDOW: &str = "inWindow = true and queueMailbox = 'mb1'";
+const WAITING: &str = "inWindow = false and queueMailbox = 'mb1'";
+
+fn window_update(h: &Fake, id: &str) -> Option<Value> {
+    sys_ops(h).into_iter().rev().find(|o| o["op"] == "update" && o["id"] == id && o["types"][MAIL].get("inWindow").is_some()).map(|o| o["types"][MAIL].clone())
+}
+
+#[test]
+fn a_sent_mail_enters_the_window_while_there_is_a_place() {
+    // default 10: nine in the window, the tenth enters
+    let h = sending_host();
+    add_view(&h, "d1", plain_draft());
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
+    let out = send(&h, &json!({ "id": "d1" })).unwrap();
+    assert_eq!(out["inWindow"], true);
+    let w = window_update(&h, "d1").unwrap();
+    assert_eq!(w, json!({ "inWindow": true, "queueMailbox": "mb1" }));
+    assert!(h.queries.borrow().iter().any(|(t, f)| t == &format!("system:{MAIL}") && f["where"].as_str().unwrap().contains("sendStatus = 'queued'")));
+    // the window full: it waits queued
+    let h = sending_host();
+    add_view(&h, "d1", plain_draft());
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(10)));
+    let out = send(&h, &json!({ "id": "d1" })).unwrap();
+    assert_eq!(out["inWindow"], false);
+    assert_eq!(out["sendStatus"], "queued");
+    assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], false);
+    // a window of 2 set at the mailbox
+    let h = sending_host();
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(2);
+    add_view(&h, "d1", plain_draft());
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(2)));
+    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], false);
+}
+
+#[test]
+fn send_rendered_fills_the_window_and_lets_the_rest_wait() {
+    let h = rendering_host();
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
+    send_rendered(&h, &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com"), rendered_item("b@example.com")] })).unwrap();
+    let ops = sys_ops(&h);
+    assert_eq!(create(&ops, "m0")["types"][MAIL]["inWindow"], true);
+    assert_eq!(create(&ops, "m1")["types"][MAIL]["inWindow"], false);
+    assert_eq!(create(&ops, "m1")["types"][MAIL]["queueMailbox"], "mb1");
+}
+
+#[test]
+fn a_report_frees_the_place_for_the_oldest_waiting_mail() {
+    let h = queued_host(true);
+    let mut full = window_of(9);
+    full.as_array_mut().unwrap().push(json!({ "id": "d1", "attributes": { "inWindow": true } }));
+    h.found.borrow_mut().push((IN_WINDOW.into(), full));
+    h.found.borrow_mut().push((WAITING.into(), json!([
+        { "id": "late", "attributes": { "queuedAt": "2026-11-29T10:00:00Z", "inWindow": false } },
+        { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z", "inWindow": false } } ])));
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], false, "the reported mail leaves");
+    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true, "the oldest waiting enters");
+    assert!(window_update(&h, "late").is_none());
+    assert_eq!(h.system_orders.borrow().len(), 1, "one order");
+    // a failed report frees the place as well
+    let h = queued_host(true);
+    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
+    sent(&h, &json!({ "id": "d1", "status": "failed", "error": "550" })).unwrap();
+    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
+}
+
+#[test]
+fn a_retried_mail_leaves_the_window_and_waits_its_turn() {
+    // older than every waiting mail: it re-enters at once
+    let h = queued_host(true);
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["queuedAt"] = json!("2026-11-29T08:00:00Z");
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
+    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
+    sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
+    assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], true);
+    assert!(window_update(&h, "early").is_none());
+    // younger: the waiting mail goes first, the retried one waits
+    let h = queued_host(true);
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["queuedAt"] = json!("2026-11-29T11:00:00Z");
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
+    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
+    let out = sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
+    assert_eq!(out["sendStatus"], "queued");
+    let d = window_update(&h, "d1").unwrap();
+    assert_eq!(d["inWindow"], false);
+    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
+}
+
+#[test]
+fn send_window_is_a_whole_number_from_1_to_1000_and_written_only_by_the_module() {
+    let h = Fake::new();
+    let hook = |v: Value| json!({ "phase": "before", "id": "mb1", "op": { "op": "update", "types": { MAILBOX: { "sendWindow": v } } } });
+    for ok in [json!(1), json!(1000), Value::Null] {
+        assert!(check_mailbox_room(&h, &hook(ok.clone())).is_ok(), "{ok}");
+    }
+    for bad in [json!(0), json!(1001), json!(2.5), json!("10")] {
+        assert_eq!(err_id(&check_mailbox_room(&h, &hook(bad.clone())).unwrap_err()), "mail.bad_send_window", "{bad}");
+    }
+    assert_eq!(crate::window::size(&Map::new()), 10);
+    for k in ["inWindow", "queueMailbox"] {
+        let p = json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { k: true } } } });
+        assert_eq!(err_id(&check_mail(&h, &p).unwrap_err()), "mail.module_only", "{k}");
+    }
 }
