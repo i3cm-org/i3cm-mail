@@ -89,7 +89,7 @@ reads the mail as `system`):
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus", "inWindow", "warnings"}` (`sendStatus` is `queued`, `inWindow` whether it is in the send window or waits, `warnings` those of the builder): the final message stored and queued |
 | `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`; `headers` at most 5) | `{"results"}`: one `{"id", "messageId"}` (the queued mail), `{"id", "messageId", "existing": true, "sendStatus"}` (the key was queued before) or `{"error"}` per item, in order (see Mailings) |
-| `cancelCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"cancelled", "more"}`: queued mails of the campaign from the mailbox cancelled (at most 100 per call; repeat while `more`; see Mailings) |
+| `cancelCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"cancelled", "more"}`: queued mails of the campaign from the mailbox cancelled (at most 50 per call; repeat while `more`; see Mailings) |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "sendRate", "copy"?}`: the stored message (base64), the envelope recipients (`recipients` as `send` fixed them), the mailbox to send from, its mails per minute (default 30); `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
 | `archiveJob` | `id` (a mail) | `{"worker": "archive-pdf", "task": {}, "inputs": [{"name": "eml", "object", "sha256"}]}`: the job of the archiving worker; reads only |
@@ -176,9 +176,13 @@ back, the module itself never connects to a server.
     freed by deleting a mail of the window is filled by the next of these in that mailbox: any
     sending in the mailbox repairs the window.
   - "Oldest" is by `queuedAt`. The kernel's queries are ordered by id, so the module narrows: one
-    page (500) of waiting mails gives a cut-off, the `n`-th oldest `queuedAt` in it, and the mails
-    queued before it are read again until they fit in one page (at most 8 rounds; past that the
+    page (100) of waiting mails gives a cut-off, the `n`-th oldest `queuedAt` in it, and the mails
+    queued before it are read again until they fit in one page (at most 4 rounds; past that the
     oldest of the last page are taken). Reads stay bounded however many mails wait.
+  - Every object an operation reads or writes costs time, and an operation must end within its
+    time limit. So one fill moves at most 10 waiting mails into the window; a window enlarged by
+    much fills over the following events in the mailbox, and mails queued meanwhile wait behind
+    the ones still waiting.
   - It is a soft limit: the count is not locked, so orders at the same moment may put a few more
     mails into the window than it holds.
   - So one large mailing cannot fill the drone's work list, and the mails of other mailboxes go on.
@@ -344,8 +348,9 @@ failures.
 - `cancelCampaign {mailbox, campaign}` stops a campaign: its mails from the mailbox that are still
   `queued` become `cancelled`. The caller must be the mailing's `dispatcher` (read in the caller's
   identity; the mailing's status does not matter; else `mail.not_campaign_dispatcher`) and may
-  create mails beside the mailbox (as for `sendRendered`). One call cancels at most 100 mails, the
-  ones in the send window first, and answers `{"cancelled", "more"}`: the caller repeats until
+  create mails beside the mailbox (as for `sendRendered`). One call writes at most 50 mails (the
+  cancelled ones and the waiting mails moving into freed places, so that the call ends well within the
+  time limit of an operation), the ones in the send window first, and answers `{"cancelled", "more"}`: the caller repeats until
   `more` is `false`. The write expects the versions the query read: a mail changed
   meanwhile (reported, retried) fails the call with `version.changed`; repeat it. Cancelled mails leave the send window (waiting mails of other
   campaigns, or of none, take their places; none of the cancelled campaign), are not sent again

@@ -19,8 +19,10 @@
 //! The kernel's queries are ordered by id, not by `queuedAt`, so the oldest waiting mails are found
 //! by narrowing: one page of waiting mails gives a cut-off (the `n`-th oldest `queuedAt` in it), and
 //! the mails queued before the cut-off are read again until they fit in one page. Ids are random,
-//! so one page is a sample and the first narrowing nearly always fits; reads stay bounded however
-//! many mails wait.
+//! so one page is a sample and each narrowing shrinks the rest by about the page size over the
+//! number sought; reads stay bounded (pages of 100, at most four narrowings) however many mails
+//! wait. One fill moves at most ten mails in: every object read or written costs time in the
+//! operation.
 //!
 //! `queueMailbox` (the id of the mailbox, an attribute of the mail so that a query can pick the
 //! mails of one mailbox) and `inWindow` are written only by the module, as its carrier. Mails
@@ -39,10 +41,17 @@ pub const DEFAULT_SEND_WINDOW: i64 = 10;
 /// Pages read when counting the occupied places (500 each): a window holds at most 1000, so three
 /// pages show whether it is full also with some legacy or concurrent extra mails.
 const COUNT_PAGES: usize = 3;
-/// Waiting mails read per query when filling places: one page.
-const WAITING_READ: usize = 500;
+/// Waiting mails read per query when filling places. Every object read costs time in the
+/// operation, so the page is small; narrowing finds the oldest ones anyway.
+const WAITING_READ: usize = 100;
 /// Narrowing rounds when more mails wait than one page holds.
-const NARROW_ROUNDS: usize = 8;
+const NARROW_ROUNDS: usize = 4;
+/// Oldest waiting mails looked at when filling places: the places to fill and some that may be
+/// passed over (parked ones), at most half a page so that narrowing shrinks quickly.
+const CANDIDATES_MAX: usize = WAITING_READ / 2;
+/// Waiting mails moved into the window by one fill: every write costs time in the operation, so a
+/// window enlarged by much fills over the following events in the mailbox.
+pub const PROMOTE_MAX: usize = 10;
 
 /// The window of a mailbox (its attributes).
 pub fn size(mailbox: &Map<String, Value>) -> i64 {
@@ -122,9 +131,13 @@ fn waiting_page(host: &dyn Host, where_: &str, leaving: &[&str]) -> Result<(Vec<
 }
 
 /// The `n` oldest waiting mails of a mailbox by `queuedAt` (ties in any order).
-pub fn oldest_waiting(host: &dyn Host, mailbox: &str, n: usize, leaving: &[&str]) -> Result<Vec<Waiting>, String> {
+/// Mails of `skip_campaign` are left out by the query, so a large cancelled campaign is not read.
+pub fn oldest_waiting(host: &dyn Host, mailbox: &str, n: usize, leaving: &[&str], skip_campaign: Option<&str>) -> Result<Vec<Waiting>, String> {
     let mb = mailbox_literal(mailbox)?;
-    let base = format!("sendStatus = 'queued' and inWindow = false and queueMailbox = '{mb}'");
+    let mut base = format!("sendStatus = 'queued' and inWindow = false and queueMailbox = '{mb}'");
+    if let Some(c) = skip_campaign.filter(|c| literal_ok(c)) {
+        base.push_str(&format!(" and (campaign.empty() or campaign != '{c}')"));
+    }
     let (mut best, mut all) = waiting_page(host, &base, leaving)?;
     // more than one page waits: everything older than the n-th oldest seen must be read
     let mut rounds = 0;
@@ -169,22 +182,25 @@ pub struct Fill {
 }
 
 /// Fills the free places of a mailbox's window: first with the oldest waiting mails (one waiting
-/// for its `retryAfter` only while fewer than `park_cap` are parked; none of `skip_campaign`), then
-/// with `new` mails entering the queue now. `leaving` are mails of the order that no longer occupy
-/// a place (a reported mail, the mail being queued again, cancelled mails), whatever the store
-/// still says.
+/// for its `retryAfter` only while fewer than `park_cap` are parked; none of `skip_campaign`; at
+/// most `PROMOTE_MAX`), then with `new` mails entering the queue now (none when the waiting mails
+/// were cut at `PROMOTE_MAX`: they stay ahead). `leaving` are mails of the order that no longer
+/// occupy a place (a reported mail, the mail being queued again, cancelled mails), whatever the
+/// store still says.
 pub fn fill(host: &dyn Host, mailbox: &str, window: i64, leaving: &[&str], new: usize, skip_campaign: Option<&str>) -> Result<Fill, String> {
     let used = occupied(host, mailbox)?.into_iter().filter(|i| !leaving.contains(&i.as_str())).count() as i64;
     let mut free = usize::try_from((window - used).max(0)).unwrap_or(0);
     let cap = park_cap(window);
     let mut parked_now = parked(host, mailbox)?.into_iter().filter(|i| !leaving.contains(&i.as_str())).count();
     let mut promoted = Vec::new();
+    let mut cut = false;
     if free > 0 {
         let now = crate::send::stamp(host.now());
-        // read more than the free places: some may be passed over
-        let n = free + usize::try_from(window).unwrap_or(0);
-        for (_, id, retry_after, campaign) in oldest_waiting(host, mailbox, n, leaving)? {
-            if promoted.len() == free {
+        let want = free.min(PROMOTE_MAX);
+        // read more than the places to fill: parked ones may be passed over
+        let n = (want + cap).min(CANDIDATES_MAX);
+        for (_, id, retry_after, campaign) in oldest_waiting(host, mailbox, n, leaving, skip_campaign)? {
+            if promoted.len() == want {
                 break;
             }
             if skip_campaign.is_some_and(|c| c == campaign) {
@@ -198,9 +214,11 @@ pub fn fill(host: &dyn Host, mailbox: &str, window: i64, leaving: &[&str], new: 
             }
             promoted.push(json!({ "op": "update", "id": id, "types": { MAIL: { "inWindow": true } } }));
         }
+        cut = promoted.len() == PROMOTE_MAX && free > PROMOTE_MAX;
         free -= promoted.len();
     }
-    Ok(Fill { promoted, entering: free.min(new), may_park: parked_now < cap })
+    let entering = if cut { 0 } else { free.min(new) };
+    Ok(Fill { promoted, entering, may_park: parked_now < cap })
 }
 
 /// A mail of `mailbox` that has just entered the queue: waiting mails first, then it, take the

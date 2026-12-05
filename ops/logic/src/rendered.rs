@@ -440,11 +440,13 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     Ok(json!({ "results": results.into_iter().map(|r| r.unwrap_or(Value::Null)).collect::<Vec<_>>() }))
 }
 
-/// Mails `cancelCampaign` cancels in one call; the caller repeats while `more` is true.
-pub const CANCEL_CHUNK: usize = 100;
+/// Writes of one `cancelCampaign` call (cancelled mails and the waiting mails moving into the freed
+/// places): every write costs time in the operation, and the operation must end in time. The
+/// caller repeats while `more` is true.
+pub const CANCEL_CHUNK: usize = 50;
 
 /// `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from a mailbox become
-/// `cancelled`, at most 100 per call (`more` says whether queued ones remain: call again). The
+/// `cancelled`, at most 50 per call (fewer when waiting mails move into freed places) (`more` says whether queued ones remain: call again). The
 /// caller must be the mailing's `dispatcher` (read in the caller's identity, whatever its status;
 /// else `mail.not_campaign_dispatcher`) and may create mails beside the mailbox (as for
 /// `sendRendered`, else `mail.not_sender`). Cancelled mails leave the send window; waiting mails
@@ -466,11 +468,13 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         return Err(not_dispatcher());
     }
     // the mails the drone may take first (in the window), then the waiting ones
+    // (in-window mails leave room for the waiting mails moving into their places)
     let base = format!("campaign = '{campaign}' and queueMailbox = '{mb}' and sendStatus = 'queued'");
     let mut found: Vec<(String, Option<i64>)> = Vec::new();
     let mut more = false;
-    for w in [format!("{base} and inWindow = true"), format!("{base} and (inWindow.empty() or inWindow = false)")] {
-        let room_left = CANCEL_CHUNK - found.len();
+    let in_window_max = CANCEL_CHUNK - crate::window::PROMOTE_MAX;
+    for (w, max) in [(format!("{base} and inWindow = true"), in_window_max), (format!("{base} and (inWindow.empty() or inWindow = false)"), CANCEL_CHUNK)] {
+        let room_left = max.saturating_sub(found.len());
         if room_left == 0 {
             more = true;
             break;
@@ -486,6 +490,21 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     // the write expects the versions the query read: a mail changed since (reported, retried)
     // fails the call with `version.changed`, and the caller repeats it. No further read per mail:
     // within the order the query is the current state
+    if found.is_empty() {
+        return Ok(json!({ "cancelled": 0, "more": more }));
+    }
+    // the cancelled mails free their places (whatever the store still says); waiting mails of other
+    // campaigns, or of none, take them
+    let leaving: Vec<String> = found.iter().map(|(id, _)| id.clone()).collect();
+    let leaving: Vec<&str> = leaving.iter().map(String::as_str).collect();
+    let fill = crate::window::fill(host, &mb, crate::window::size(&mb_attrs), &leaving, 0, Some(&campaign))?;
+    // the writes stay within the chunk: waiting mails of the campaign (last in the list) are left
+    // for the next call
+    let keep = CANCEL_CHUNK - fill.promoted.len();
+    if found.len() > keep {
+        found.truncate(keep);
+        more = true;
+    }
     let mut ids: Vec<String> = Vec::new();
     let mut versions = Map::new();
     for (id, v) in found {
@@ -494,13 +513,6 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         }
         ids.push(id);
     }
-    if ids.is_empty() {
-        return Ok(json!({ "cancelled": 0, "more": more }));
-    }
-    // the cancelled mails free their places (whatever the store still says); waiting mails of other
-    // campaigns, or of none, take them
-    let leaving: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let fill = crate::window::fill(host, &mb, crate::window::size(&mb_attrs), &leaving, 0, Some(&campaign))?;
     let mut ops: Vec<Value> = ids.iter().map(|id| json!({ "op": "update", "id": id, "types": { MAIL: { "sendStatus": "cancelled" } } })).collect();
     ops.extend(fill.promoted);
     if versions.is_empty() {

@@ -3967,7 +3967,58 @@ fn waiting_mails_are_read_one_page_at_most() {
     let q = h.queries.borrow();
     let waiting: Vec<_> = q.iter().filter(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING))).collect();
     assert_eq!(waiting.len(), 1);
-    assert_eq!(waiting[0].1["limit"], 500);
+    assert_eq!(waiting[0].1["limit"], 100);
+}
+
+fn waiting_mails(n: usize) -> Value {
+    json!((0..n).map(|i| json!({ "id": format!("v{i:02}"), "attributes": { "queuedAt": format!("2026-11-29T09:{i:02}:00Z") } })).collect::<Vec<_>>())
+}
+
+#[test]
+fn one_fill_moves_at_most_ten_mails_in_and_new_mails_stay_behind() {
+    // the window grows from 10 to 100 while 30 mails wait: ten move in, the oldest
+    let h = sending_host();
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(100);
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(10)));
+    h.found.borrow_mut().push((WAITING.into(), waiting_mails(30)));
+    fill_window(&h, &json!({ "phase": "after", "id": "mb1", "op": { "op": "update", "types": { MAILBOX: { "sendWindow": 100 } } } })).unwrap();
+    let moved: Vec<String> = sys_ops(&h).iter().filter(|o| o["types"][MAIL]["inWindow"] == true).map(|o| o["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(moved, (0..10).map(|i| format!("v{i:02}")).collect::<Vec<_>>());
+    // a mail queued meanwhile waits behind the ones still waiting
+    let h = sending_host();
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(100);
+    add_view(&h, "d1", plain_draft());
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(10)));
+    h.found.borrow_mut().push((WAITING.into(), waiting_mails(30)));
+    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], false);
+    // with fewer waiting than places, it enters after them
+    let h = sending_host();
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(100);
+    add_view(&h, "d1", plain_draft());
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(10)));
+    h.found.borrow_mut().push((WAITING.into(), waiting_mails(5)));
+    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], true);
+}
+
+#[test]
+fn a_cancel_call_writes_at_most_fifty_objects() {
+    // three in the window and 47 waiting of the campaign; three other mails take the places
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    let ids = |p: &str, n: usize, v: bool| json!((0..n).map(|i| json!({ "id": format!("{p}{i:02}"), "_version": 1, "attributes": { "inWindow": v } })).collect::<Vec<_>>());
+    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and inWindow = true"), ids("c", 3, true)));
+    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and (inWindow.empty()"), ids("q", 47, false)));
+    h.found.borrow_mut().push((IN_WINDOW.into(), json!([ { "id": "c00" }, { "id": "c01" }, { "id": "c02" } ])));
+    h.found.borrow_mut().push((WAITING.into(), waiting_mails(3)));
+    let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
+    assert_eq!(out, json!({ "cancelled": 47, "more": true }));
+    let ops = sys_ops(&h);
+    assert_eq!(ops.len(), 50, "47 cancelled, 3 moved in");
+    for c in ["c00", "c01", "c02", "q00", "q43"] {
+        assert!(ops.iter().any(|o| o["id"] == c && o["types"][MAIL]["sendStatus"] == "cancelled"), "{c}");
+    }
+    assert!(!ops.iter().any(|o| o["id"] == "q44"), "left for the next call");
+    assert_eq!(h.system_orders.borrow().last().unwrap()["expectVersions"].as_object().unwrap().len(), 47);
 }
 
 #[test]
@@ -4198,8 +4249,10 @@ fn cancel_campaign_cancels_the_queued_mails_in_chunks() {
     let first = q.iter().rposition(|(_, f)| f["where"].as_str().is_some_and(|w| w.starts_with(CAMPAIGN_QUEUED) && w.ends_with("inWindow = true"))).unwrap();
     let second = q.iter().rposition(|(_, f)| f["where"].as_str().is_some_and(|w| w.starts_with(CAMPAIGN_QUEUED) && w.contains("inWindow = false"))).unwrap();
     assert!(first < second, "the window first");
-    assert_eq!(q[first].1["limit"], 100);
-    assert_eq!(q[second].1["limit"], 99);
+    assert_eq!(q[first].1["limit"], 40, "room for the mails moving in");
+    assert_eq!(q[second].1["limit"], 49);
+    // the waiting mails looked at for the freed places leave the cancelled campaign out
+    assert!(q.iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING) && w.contains("(campaign.empty() or campaign != 'c1')"))));
     drop(q);
     assert_eq!(err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c'1" })).unwrap_err()), "mail.bad_params");
 }
