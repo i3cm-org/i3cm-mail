@@ -208,7 +208,8 @@ fn mailbox_by_id(host: &dyn Host, mb: &str) -> Result<(String, Map<String, Value
 /// `depositPreview {id}`: the message of the draft `id` as it would lie in the drafts folder (with
 /// `Bcc` and `X-I3cm-Deposit-Id`) and the target, frozen as the mail's deposit (`preview`). A new
 /// preview replaces one that is not queued or deposited. Needs `write` at the draft. Returns what a
-/// confirming account has to see, and the `fingerprint` that binds the confirmation.
+/// confirming account has to see (with `letterheadName`, the letterhead the draft is framed by, and
+/// the builder's `warnings`), and the `fingerprint` that binds the confirmation.
 pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the draft) is required", "give the id of a draft"))?;
     let view = writable_draft(host, &id)?;
@@ -232,7 +233,9 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
     let mid = crate::send::message_id(&id, now, &p.from);
     // a value without meaning: it travels with the draft to the recipients once it is sent
     let deposit_id = crate::hash::sha256_hex(format!("deposit|{id}|{}", now.to_rfc3339_opts(SecondsFormat::Nanos, true)).as_bytes())[..32].to_string();
-    let eml = p.build(now, &mid, true, &[(DEPOSIT_HEADER.to_string(), deposit_id.clone())]);
+    let built = p.build(now, &mid, true, &[(DEPOSIT_HEADER.to_string(), deposit_id.clone())])?;
+    let eml = built.eml;
+    let letterhead = p.frame.as_ref().map(|f| f.name.clone());
     if eml.len() > crate::import::MAX_ORIGINAL {
         return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": crate::import::MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
     }
@@ -246,6 +249,9 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
     a.insert("depositId".into(), json!(deposit_id));
     a.insert("messageId".into(), json!(mid));
     a.insert("previewAt".into(), json!(stamp(now)));
+    if let Some(l) = &letterhead {
+        a.insert("letterheadName".into(), json!(l));
+    }
     let mut ops = Vec::new();
     let mut expect = Map::new();
     if let Some((d, v)) = &old {
@@ -265,12 +271,13 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
     ops.push(content);
     let created = if expect.is_empty() { host.order_as_system(&Value::Array(ops))? } else { host.order_as_system(&json!({ "ops": ops, "expectVersions": expect }))? };
     let dep = created.get("d").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": "d", "hint": "report this to the operator of the instance" })))?;
-    let files: Vec<Value> = p.files.iter().map(|f| json!({ "name": f.name, "size": f.data.len(), "mediaType": f.media_type })).collect();
+    let files: Vec<Value> = p.files.iter().map(|f| json!({ "name": f.name, "size": f.data.len(), "mediaType": f.media_type.clone().unwrap_or_else(|| i3cm_text::compose::media_type_for(&f.name).to_string()) })).collect();
     Ok(json!({
         "mail": id, "deposit": dep, "mailbox": mb, "server": tgt["server"], "account": tgt["account"], "access": tgt["access"],
         "folder": tgt["folder"], "from": p.from, "replyTo": p.reply_to, "to": p.to, "cc": p.cc, "bcc": p.bcc, "subject": p.subject,
         "attachments": files, "size": eml.len(), "messageId": mid, "fingerprint": fp,
         "connection": tgt.get("connection"), "generation": tgt.get("generation"), "address": tgt.get("address"),
+        "letterheadName": letterhead, "warnings": built.warnings,
     }))
 }
 

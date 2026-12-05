@@ -1,7 +1,7 @@
 //! Forwarding: `forward` makes a new draft from a mail. On top the new text, below the original as
 //! a quote with its header, and the attachments of the original as references to the same objects
-//! (`forwarded`), not copies; with `asAttachment` the original itself goes along as
-//! `message/rfc822`. The draft is then sent (`send`) or deposited (`depositPreview`) like any other.
+//! (`forwarded`), not copies; with `asAttachment` the original itself goes along as a file
+//! `<subject>.eml`. Images of the quoted original become their alternative text. The draft is then sent (`send`) or deposited (`depositPreview`) like any other.
 
 use std::collections::HashMap;
 
@@ -70,6 +70,45 @@ pub fn escape_markdown(text: &str) -> String {
     out
 }
 
+/// Markdown with every image replaced by its alternative text (escaped, so it shows as written): a
+/// quoted original then never names an image the message cannot carry, whatever the images are
+/// built as.
+pub fn images_as_text(md: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    let mut out = String::with_capacity(md.len());
+    let mut copied = 0;
+    let mut depth = 0usize;
+    let mut span = 0..0;
+    let mut alt = String::new();
+    for (event, range) in Parser::new_ext(md, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Image { .. }) => {
+                if depth == 0 {
+                    span = range;
+                    alt.clear();
+                }
+                depth += 1;
+            }
+            Event::End(TagEnd::Image) if depth > 0 => {
+                depth -= 1;
+                if depth == 0 && span.start >= copied && span.end <= md.len() {
+                    out.push_str(&md[copied..span.start]);
+                    out.push_str(&escape_markdown(alt.trim()));
+                    copied = span.end;
+                }
+            }
+            Event::Text(t) | Event::Code(t) if depth > 0 => alt.push_str(&t),
+            Event::SoftBreak | Event::HardBreak if depth > 0 => alt.push(' '),
+            _ => {}
+        }
+    }
+    out.push_str(&md[copied..]);
+    out
+}
+
 /// The text of a mail as Markdown: its `md` text, else its plain text escaped, else nothing.
 fn original_markdown(host: &dyn Host, id: &str, view: &Value) -> Result<String, String> {
     let has = |t: &str| view.get("texts").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x.as_str() == Some(t)));
@@ -126,7 +165,7 @@ fn quote_header(view: &Value) -> String {
 /// mailbox). `mailbox` defaults to the mailbox of the original. Without `asAttachment` the text is
 /// the new text, then the original quoted below its header, and `forwarded` names the attachments of
 /// the original (not the inline ones); with `asAttachment` the text is only the new text and
-/// `forwarded` names the original mail, sent as `message/rfc822`. Returns `{mail, forwarded}`.
+/// `forwarded` names the original mail, sent as the file `<subject>.eml`. Returns `{mail, forwarded}`.
 pub fn forward(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| bad("id", "id (the mail) is required", "give the id of the mail to forward"))?;
     let view = host.get(id)?;
@@ -157,7 +196,7 @@ pub fn forward(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         (new_text, vec![id.to_string()])
     } else {
-        let original = original_markdown(host, id, &view)?;
+        let original = images_as_text(&original_markdown(host, id, &view)?);
         let original = original.trim_end();
         let quoted: String = if original.is_empty() { String::new() } else { original.split('\n').map(|l| if l.is_empty() { ">".to_string() } else { format!("> {l}") }).collect::<Vec<_>>().join("\n") };
         let mut md = String::new();
@@ -190,7 +229,7 @@ pub fn forward(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 files.push(a.to_string());
             }
         }
-        // mails attached to the original (stored as its nested mails) go along as message/rfc822
+        // mails attached to the original (stored as its nested mails) go along as files `<subject>.eml`
         if view.get("referencesTruncated").and_then(Value::as_array).is_some_and(|t| t.iter().any(|x| x.as_str() == Some("embedded"))) {
             return Err(too_many());
         }

@@ -7,7 +7,11 @@
 //! * `createMailbox` creates a room for a mailbox and the mailbox in it.
 //! * `reply` returns a reply draft for a mail; it reads only. `forward` stores a draft forwarding a
 //!   mail, with its attachments (or the mail itself) referenced, not copied.
-//! * `compose` builds a finished message without storing it.
+//! * `compose` builds a finished message without storing it. Every message the module writes is
+//!   built in one place (`send::build_message`, on `i3cm_text::compose`): the Markdown text becomes
+//!   a text and an HTML part, optionally framed by a letterhead (`mail:Letterhead`, checked by the
+//!   hook `checkLetterhead`).
+//! * `sendRendered` queues mails rendered elsewhere (a mailing), one per item, for the sending drone.
 //! * `archiveJob`, `storeArchivePdf` and `failArchivePdf` hand a mail to the archiving worker and
 //!   store its PDF/A copy as `mail:ArchivePdf`, part of the mail.
 //! * `draft`, `send`, `sendJob` and `sent` prepare a mail for sending, queue it as a finished
@@ -28,8 +32,10 @@ pub mod forward;
 pub mod hash;
 pub mod html;
 pub mod import;
+pub mod letterhead;
 pub mod mailbox;
 pub mod parse;
+pub mod rendered;
 pub mod reply;
 pub mod send;
 pub mod tnef;
@@ -41,6 +47,8 @@ pub use mailbox::{check_mailbox_room, create_connection_mailbox, create_mailbox,
 pub use forward::{check_forwarded, forward};
 pub use reply::{reply, reply_subject};
 pub use send::{compose, draft, send, send_job, sent};
+pub use rendered::send_rendered;
+pub use letterhead::check_letterhead;
 pub use archive::{archive_job, fail_archive_pdf, store_archive_pdf};
 pub use tnef::{add_tnef_parts, check_attachment, fail_tnef, tnef_job};
 pub use deposit::{check_deposit, confirm_deposit, deposit, deposit_job, deposit_preview, deposited, drafts_folder_found};
@@ -52,6 +60,8 @@ pub const DOCUMENT: &str = "dms:Document";
 pub const ROOM: &str = "base:Room";
 pub const ARCHIVE: &str = "mail:ArchivePdf";
 pub const DEPOSIT: &str = "mail:Deposit";
+pub const LETTERHEAD: &str = "mail:Letterhead";
+pub const LETTERHEAD_FILE: &str = "mail:LetterheadFile";
 
 pub const LINK_ATTACHMENT: &str = "mail:MailAttachment.mail";
 pub const LINK_CARRIER: &str = "mail:Mail.carrier";
@@ -63,6 +73,7 @@ pub const LINK_PARENT: &str = "base:Room.parent";
 pub const LINK_ARCHIVE: &str = "mail:ArchivePdf.mail";
 pub const LINK_FROM_TNEF: &str = "mail:MailAttachment.fromTnef";
 pub const LINK_DEPOSIT: &str = "mail:Deposit.mail";
+pub const LINK_LETTERHEAD: &str = "mail:Mail.letterhead";
 
 pub const TEXT_TXT: &str = "dms:txt";
 pub const TEXT_HTML: &str = "dms:html";
@@ -143,12 +154,14 @@ fn no_uploads() -> String {
 }
 
 /// The HTTP status of an error of this module: conflicts 409, missing objects 404, input that is
-/// well-formed but cannot be processed 422, everything else 400 (the kernel passes on no other).
+/// well-formed but cannot be processed 422, a campaign not released to the caller 403, everything
+/// else 400 (kernels that pass on no 403 answer it with 400).
 pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" | "mail.deposit_busy" | "mail.preview_stale" | "mail.not_confirmed" | "mail.not_deposit_queued" | "mail.connection_not_ready" => 409,
         "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" | "mail.not_tnef_worker" | "mail.not_depositor" | "mail.connection_unavailable" | "mail.forward_unreadable" => 404,
         "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" | "mail.no_attach" | "mail.not_tnef" | "mail.tnef_fields" | "mail.attachment_fixed" | "mail.no_drafts_folder" | "mail.folder_mismatch" | "mail.deposit_fixed" | "mail.connection_mismatch" | "mail.mailbox_access" | "mail.connection_fixed" => 422,
+        "mail.campaign_not_released" => 403,
         _ => 400,
     }
 }

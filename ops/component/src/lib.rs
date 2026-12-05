@@ -99,6 +99,8 @@ impl Guest for Mail {
             "checkForwarded" => mail_logic::check_forwarded(&host, &params).map(|v| v.to_string()),
             "send" => mail_logic::send(&host, &params).map(|v| v.to_string()),
             "sendJob" => mail_logic::send_job(&host, &params).map(|v| v.to_string()),
+            "sendRendered" => mail_logic::send_rendered(&host, &params).map(|v| v.to_string()),
+            "checkLetterhead" => mail_logic::check_letterhead(&host, &params).map(|v| v.to_string()),
             "sent" => mail_logic::sent(&host, &params).map(|v| v.to_string()),
             "archiveJob" => mail_logic::archive_job(&host, &params).map(|v| v.to_string()),
             "storeArchivePdf" => mail_logic::store_archive_pdf(&host, &params).map(|v| v.to_string()),

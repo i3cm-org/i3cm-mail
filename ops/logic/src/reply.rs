@@ -1,15 +1,21 @@
 //! `reply {id}`: a reply draft for a mail; nothing is written or sent. It goes to `replyTo`, else to
 //! `from`; the body starts with the line that names date and sender, the text of the mail is not
-//! quoted; the draft has no `From` and no `Date`. Every value that goes into a
-//! header line is cleaned again here, because it may have been changed through the API after the
-//! import.
+//! quoted. The draft is built like every message of the module (`send::build_message`): `From` is
+//! the sender address of the mail's mailbox (else the first address the mail was sent to), `Date`
+//! and `Message-ID` are those of the moment. Every value that goes into a header line is cleaned
+//! again here, because it may have been changed through the API after the import.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Map, Value, json};
 
+use crate::forward::escape_markdown;
 use crate::import::part;
-use crate::{Host, MAIL, clean, error};
+use crate::send::{Outgoing, build_message, message_id};
+use crate::{Host, MAIL, MAILBOX, clean, error};
+
+/// `From` of a reply draft when neither the mailbox nor the mail names an address of the sender.
+pub const NO_SENDER: &str = "unknown@i3cm.invalid";
 
 /// Subject of a reply: `Re: ` once (a subject that starts with `re:` in any case stays as it is).
 pub fn reply_subject(subject: &str) -> String {
@@ -30,51 +36,6 @@ pub(crate) fn address_ok(a: &str) -> bool {
 
 pub(crate) fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_graphic() && c != '<' && c != '>')
-}
-
-/// A header value as RFC 2047 encoded words of at most 75 characters each, folded onto
-/// continuation lines; ASCII values stay as they are.
-pub(crate) fn encoded_words(value: &str) -> String {
-    if value.is_ascii() {
-        return value.to_string();
-    }
-    // "=?UTF-8?B?" + "?=" is 12 characters; 63 characters of base64 carry 45 bytes, cut at characters
-    let mut words = Vec::new();
-    let mut chunk = String::new();
-    for c in value.chars() {
-        if chunk.len() + c.len_utf8() > 45 {
-            words.push(format!("=?UTF-8?B?{}?=", B64.encode(chunk.as_bytes())));
-            chunk.clear();
-        }
-        chunk.push(c);
-    }
-    if !chunk.is_empty() {
-        words.push(format!("=?UTF-8?B?{}?=", B64.encode(chunk.as_bytes())));
-    }
-    words.join("\r\n ")
-}
-
-/// A reply draft as RFC 822 text. Every value is checked again here (the function is public):
-/// addresses and ids that do not fit a header are left out, the subject is one line, a non-ASCII
-/// subject is encoded per RFC 2047.
-pub fn reply_eml(to: &[String], subject: &str, in_reply_to: Option<&str>, references: &[String], body: &str) -> String {
-    let to: Vec<&String> = to.iter().filter(|a| address_ok(a)).collect();
-    let subj = encoded_words(&clean::line(subject));
-    let mut s = String::new();
-    if !to.is_empty() {
-        s.push_str(&format!("To: {}\r\n", to.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")));
-    }
-    s.push_str(&format!("Subject: {subj}\r\n"));
-    if let Some(id) = in_reply_to.filter(|i| id_ok(i)) {
-        s.push_str(&format!("In-Reply-To: <{id}>\r\n"));
-    }
-    let refs: Vec<String> = references.iter().filter(|r| id_ok(r)).map(|r| format!("<{r}>")).collect();
-    if !refs.is_empty() {
-        s.push_str(&format!("References: {}\r\n", refs.join(" ")));
-    }
-    s.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
-    s.push_str(&clean::text(body).replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n"));
-    s
 }
 
 fn text(attrs: &Map<String, Value>, key: &str) -> Option<String> {
@@ -119,7 +80,32 @@ pub fn reply(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let when = get("sentAt").or_else(|| get("receivedAt")).unwrap_or_default();
     let who = get("sender").or_else(|| get("from")).unwrap_or_default();
-    let body = format!("\n\nOn {when}, {who} wrote:\n");
-    let eml = reply_eml(&to, &subject, mid.as_deref(), &references, &body);
-    Ok(json!({ "to": to, "subject": subject, "inReplyTo": mid, "references": references, "markdown": body, "eml": B64.encode(eml.as_bytes()), "warnings": warnings }))
+    // the names are text, not Markdown of their own
+    let body = format!("\n\nOn {}, {} wrote:\n", escape_markdown(&when), escape_markdown(&who));
+    // the address that answers: the mailbox's sender, else the one the mail was sent to
+    let mailbox = view.get("references").and_then(|r| r.get("mailbox")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).and_then(|m| host.get(m).ok());
+    let own = mailbox.as_ref().and_then(|v| part(v, MAILBOX)).and_then(|m| text(m, "smtpAccount").filter(|a| address_ok(a)).or_else(|| text(m, "account").filter(|a| address_ok(a))));
+    let from = own.or_else(|| texts(attrs, "to").into_iter().chain(texts(attrs, "cc")).find(|a| address_ok(a))).unwrap_or_else(|| NO_SENDER.to_string());
+    let now = host.now();
+    let new_id = message_id(&format!("reply|{id}"), now, &from);
+    let built = build_message(&Outgoing {
+        from: &from,
+        from_name: None,
+        reply_to: &[],
+        to: &to,
+        cc: &[],
+        bcc: &[],
+        write_bcc: false,
+        subject: &subject,
+        date: now,
+        message_id: &new_id,
+        in_reply_to: mid.as_deref(),
+        references: &references,
+        body: &body,
+        files: &[],
+        extra: &[],
+        frame: None,
+    })?;
+    let eml = built.eml;
+    Ok(json!({ "to": to, "subject": subject, "inReplyTo": mid, "references": references, "markdown": body, "eml": B64.encode(&eml), "warnings": warnings }))
 }

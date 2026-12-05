@@ -11,8 +11,9 @@ use serde_json::{Map, Value, json};
 
 use crate::import::{MAX_ORIGINAL, mail_attributes, part};
 use crate::parse;
-use crate::reply::{address_ok, encoded_words, id_ok};
-use crate::{ATTACHMENT, Host, LINK_ATTACHMENT, LINK_MAILBOX, MAIL, MAILBOX, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error};
+use crate::reply::{address_ok, id_ok};
+use i3cm_text::compose::{self, Address, Body, Format, Images, Message};
+use crate::{ATTACHMENT, Host, LETTERHEAD, LETTERHEAD_FILE, LINK_ATTACHMENT, LINK_LETTERHEAD, LINK_MAILBOX, MAIL, MAILBOX, TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error};
 
 /// Most addresses in `to`, `cc` and `bcc` together.
 pub const MAX_RECIPIENTS: usize = 100;
@@ -33,15 +34,15 @@ pub fn retry_wait(attempts: u64) -> chrono::Duration {
 const FOLDER_DRAFTS: &str = "Drafts";
 const FOLDER_SENT: &str = "Sent";
 
-fn stamp(t: DateTime<Utc>) -> String {
+pub(crate) fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-fn bad(param: &str, description: &str, hint: &str) -> String {
+pub(crate) fn bad(param: &str, description: &str, hint: &str) -> String {
     error("mail.bad_params", description, json!({ "param": param, "hint": hint }))
 }
 
-fn str_param(params: &Value, key: &str) -> Option<String> {
+pub(crate) fn str_param(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())
 }
 
@@ -63,7 +64,7 @@ fn refs(view: &Value, end: &str) -> Vec<String> {
 
 /// Addresses of one parameter, each once: each must fit a header (`mail.bad_params` names the first
 /// that does not).
-fn addresses(params: &Value, key: &str) -> Result<Vec<String>, String> {
+pub(crate) fn addresses(params: &Value, key: &str) -> Result<Vec<String>, String> {
     let Some(v) = params.get(key) else { return Ok(Vec::new()) };
     let list = v.as_array().ok_or_else(|| bad(key, &format!("{key} must be a list of addresses"), "for example [\"anna@example.org\"]"))?;
     let mut out: Vec<String> = Vec::new();
@@ -81,7 +82,7 @@ fn addresses(params: &Value, key: &str) -> Result<Vec<String>, String> {
 
 /// The envelope recipients: `to`, `cc`, `bcc` that fit a header, each address once (compared
 /// without case, as `recipients` of an import).
-fn envelope(to: &[String], cc: &[String], bcc: &[String]) -> Vec<String> {
+pub(crate) fn envelope(to: &[String], cc: &[String], bcc: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for a in to.iter().chain(cc).chain(bcc) {
         if address_ok(a) && !out.iter().any(|x| x.eq_ignore_ascii_case(a)) {
@@ -91,37 +92,20 @@ fn envelope(to: &[String], cc: &[String], bcc: &[String]) -> Vec<String> {
     out
 }
 
-/// A display name for `From`: as it is when it is plain ASCII words, quoted when it holds other
-/// ASCII characters, as encoded words otherwise.
-fn display_name(name: &str) -> Option<String> {
-    let n = clean::line(name);
-    let n = n.trim();
-    if n.is_empty() {
-        return None;
-    }
-    if !n.is_ascii() {
-        return Some(encoded_words(n));
-    }
-    if n.chars().all(|c| c.is_ascii_alphanumeric() || " !#$%&'*+-/=?^_`{|}~".contains(c)) {
-        return Some(n.to_string());
-    }
-    Some(format!("\"{}\"", n.replace('\\', "\\\\").replace('"', "\\\"")))
-}
-
 /// The address a mailbox sends from: `smtpAccount`, else `account`, if it is an address.
-fn sender_of(mailbox: &Map<String, Value>) -> Option<String> {
+pub(crate) fn sender_of(mailbox: &Map<String, Value>) -> Option<String> {
     attr_str(mailbox, "smtpAccount").or_else(|| attr_str(mailbox, "account")).filter(|a| address_ok(a))
 }
 
 /// A mailbox the caller can read: its attributes and its room.
-fn mailbox(host: &dyn Host, id: &str) -> Result<(Map<String, Value>, String), String> {
+pub(crate) fn mailbox(host: &dyn Host, id: &str) -> Result<(Map<String, Value>, String), String> {
     let view = host.get(id).map_err(|_| error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "id": id, "hint": "give the id of a mailbox you can read" })))?;
     let attrs = part(&view, MAILBOX).cloned().ok_or_else(|| error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "id": id, "hint": "give the id of a mail:Mailbox" })))?;
     let room = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.not_a_mailbox", "the mailbox has no room", json!({ "id": id, "hint": "give the id of a mailbox whose room you can read" })))?;
     Ok((attrs, room))
 }
 
-fn no_sender(mailbox: &str) -> String {
+pub(crate) fn no_sender(mailbox: &str) -> String {
     error("mail.no_sender", "the mailbox has no address to send from", json!({ "id": mailbox, "hint": "set smtpAccount (or account) of the mailbox to an address" }))
 }
 
@@ -223,11 +207,15 @@ pub(crate) fn draft_with(host: &dyn Host, params: &Value, more: Map<String, Valu
     Ok(json!({ "mail": id("m")?, "attachments": refs_out.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()? }))
 }
 
-/// A file of an attachment for the message.
-pub struct File {
+/// A file of an attachment for the message: name, media type (from the name when `None`) and bytes.
+pub use i3cm_text::compose::Attachment as File;
+
+/// A letterhead resolved for building: its name, the frame, and its files by the names the frame
+/// uses for them.
+pub struct Frame {
     pub name: String,
-    pub media_type: String,
-    pub data: Vec<u8>,
+    pub letterhead: compose::Letterhead,
+    pub assets: compose::Assets,
 }
 
 /// What goes into the message.
@@ -239,187 +227,97 @@ pub struct Outgoing<'a> {
     pub reply_to: &'a [String],
     pub to: &'a [String],
     pub cc: &'a [String],
-    /// written as a `Bcc` header only for a draft deposited in the mailbox (never for sending)
     pub bcc: &'a [String],
+    /// whether `Bcc` is written: only for a draft deposited in the mailbox (never for sending)
+    pub write_bcc: bool,
     pub subject: &'a str,
     pub date: DateTime<Utc>,
     pub message_id: &'a str,
     pub in_reply_to: Option<&'a str>,
     pub references: &'a [String],
+    /// the text as Markdown, taken literally (no placeholders)
     pub body: &'a str,
     pub files: &'a [File],
-    /// further header lines `(name, value)` after `References`
+    /// further header lines `(name, value)`
     pub extra: &'a [(String, String)],
+    /// the letterhead the body is put into
+    pub frame: Option<&'a Frame>,
 }
 
-/// Lines of at most 76 characters of base64, CRLF-terminated.
-fn base64_lines(data: &[u8]) -> String {
-    let enc = B64.encode(data);
-    let mut s = String::with_capacity(enc.len() + enc.len() / 38);
-    for chunk in enc.as_bytes().chunks(76) {
-        s.push_str(std::str::from_utf8(chunk).unwrap_or_default());
-        s.push_str("\r\n");
-    }
-    s
+/// A built message and the warnings of the builder (what it removed from the HTML, and the like).
+pub struct Built {
+    pub eml: Vec<u8>,
+    pub warnings: Vec<String>,
 }
 
-/// The text part: 7bit when it is short-lined ASCII, base64 otherwise.
-fn text_part(body: &str) -> String {
-    let crlf = clean::text(body).replace("\r\n", "\n").replace('\r', "\n").replace('\n', "\r\n");
-    let plain = crlf.is_ascii() && crlf.split("\r\n").all(|l| l.len() <= 998);
-    if plain {
-        format!("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{crlf}\r\n")
-    } else {
-        format!("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}", base64_lines(crlf.as_bytes()))
-    }
+/// A message id as the builder takes it: `left@right` of printable ASCII, at most 254 characters.
+fn message_id_ok(id: &str) -> bool {
+    id_ok(id) && id.len() <= 254 && id.contains('@') && !id.starts_with('@') && !id.ends_with('@')
 }
 
-/// `filename` parameter: quoted ASCII, else RFC 2231 (`filename*=UTF-8''…`).
-fn filename_param(name: &str) -> String {
-    if name.is_ascii() && name.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
-        format!("filename=\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
-        format!("filename*=UTF-8''{enc}")
+/// An error of the builder: `mail.remote_image` for a remote reference while images are embedded
+/// (with a letterhead), `mail.compose_failed` for anything else.
+pub(crate) fn compose_error(e: compose::Error, embedding: bool) -> String {
+    if embedding && e.0.contains("remote reference") {
+        return error("mail.remote_image", &e.0, json!({ "hint": "with a letterhead, add the image as a file of the letterhead, or remove it" }));
     }
+    error("mail.compose_failed", &e.0, json!({ "hint": "correct the text, the letterhead or the field named" }))
 }
 
-/// Longest header line written before folding, and the longest unbroken run of a subject.
-const FOLD_AT: usize = 78;
-const MAX_WORD: usize = 900;
-
-/// A header line `Name: value` folded before spaces so that lines stay short (RFC 5322 2.2.3);
-/// values that are folded already (encoded words) are taken as they are.
-fn header(name: &str, value: &str) -> String {
-    let line = format!("{name}: {value}");
-    if line.contains("\r\n") || line.len() <= FOLD_AT {
-        return format!("{line}\r\n");
-    }
-    let mut out = String::new();
-    let mut len = 0;
-    for (i, word) in line.split(' ').enumerate() {
-        if i > 0 {
-            if len + 1 + word.len() > FOLD_AT && len > 0 {
-                out.push_str("\r\n");
-                len = 0;
-            }
-            out.push(' ');
-            len += 1;
+/// The one place every message of the module is built: the Markdown body (with the letterhead, if
+/// any) becomes the text and HTML parts, and those with the headers and files the message.
+/// Addresses and ids that do not fit a header are left out, header values are cleaned. Without a
+/// letterhead images stay links (an `<img>` then needs an absolute URL); with one they are
+/// embedded from the letterhead's files, and a remote image is `mail.remote_image`. A body without
+/// text and letterhead gives a plain text part as before.
+pub fn build_message(m: &Outgoing<'_>) -> Result<Built, String> {
+    let source = clean::text(m.body);
+    let mut body = if source.trim().is_empty() && m.frame.is_none() { Body::new(Format::Txt, "") } else { Body::new(Format::Md, &source) };
+    body.placeholders = false;
+    let none = compose::Assets::default();
+    let assets = match m.frame {
+        Some(f) => {
+            body.letterhead = Some(f.letterhead.clone());
+            body.images = Images::Embed;
+            &f.assets
         }
-        out.push_str(word);
-        len += word.len();
-    }
-    out.push_str("\r\n");
-    out
-}
-
-/// A media type that fits `Content-Type` of a base64 part: `type/subtype` of token characters, with
-/// only a `charset` parameter kept for `text/*`; `message/*` and `multipart/*` (which must not be
-/// base64, RFC 2045 6.4) and anything else become `application/octet-stream`.
-fn media_type(m: &str) -> String {
-    let token = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b));
-    let mut parts = m.split(';');
-    let base = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
-    let ok = match base.split_once('/') {
-        Some((t, st)) => token(t) && token(st) && t != "message" && t != "multipart",
-        None => false,
+        None => {
+            body.images = Images::Link;
+            &none
+        }
     };
-    if !ok {
-        return "application/octet-stream".into();
-    }
-    let charset = parts.filter_map(|p| p.split_once('=')).find(|(k, _)| k.trim().eq_ignore_ascii_case("charset")).map(|(_, v)| v.trim().trim_matches('"').to_string()).filter(|v| token(v));
-    match charset {
-        Some(c) if base.starts_with("text/") => format!("{base}; charset={c}"),
-        _ => base,
-    }
+    let embedding = m.frame.is_some();
+    let parts = compose::render(&body, &Value::Null, assets).map_err(|e| compose_error(e, embedding))?;
+    let rendered = Rendered { parts, files: m.files };
+    let eml = assemble(m, &rendered)?;
+    Ok(Built { eml, warnings: rendered.parts.warnings })
 }
 
-/// The final message as RFC 822 bytes: the body as `text/plain`, with files as `multipart/mixed`.
-/// Addresses and ids that do not fit a header are left out. A message to send carries no Bcc (empty
-/// `bcc`); the drone takes the envelope recipients from the mail's attributes. A draft deposited in
-/// the mailbox keeps its Bcc, so that the person sending it later sees it.
-pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
-    let mut s = String::new();
-    match m.from_name.and_then(display_name) {
-        Some(n) => s.push_str(&header("From", &format!("{n} <{}>", m.from))),
-        None => s.push_str(&header("From", m.from)),
-    }
-    let reply_to: Vec<&str> = m.reply_to.iter().filter(|a| address_ok(a)).map(String::as_str).collect();
-    if !reply_to.is_empty() {
-        s.push_str(&header("Reply-To", &reply_to.join(", ")));
-    }
-    let to: Vec<&str> = m.to.iter().filter(|a| address_ok(a)).map(String::as_str).collect();
-    let cc: Vec<&str> = m.cc.iter().filter(|a| address_ok(a)).map(String::as_str).collect();
-    if !to.is_empty() {
-        s.push_str(&header("To", &to.join(", ")));
-    } else if cc.is_empty() {
-        // only Bcc recipients: say so instead of leaving the header out
-        s.push_str("To: undisclosed-recipients:;\r\n");
-    }
-    if !cc.is_empty() {
-        s.push_str(&header("Cc", &cc.join(", ")));
-    }
-    let bcc: Vec<&str> = m.bcc.iter().filter(|a| address_ok(a)).map(String::as_str).collect();
-    if !bcc.is_empty() {
-        s.push_str(&header("Bcc", &bcc.join(", ")));
-    }
-    let subject: String = clean::line(m.subject).split(' ').map(|w| clean::cut_bytes(w, MAX_WORD)).collect::<Vec<_>>().join(" ");
-    s.push_str(&header("Subject", &encoded_words(&subject)));
-    s.push_str(&format!("Date: {}\r\n", m.date.to_rfc2822()));
-    s.push_str(&format!("Message-ID: <{}>\r\n", m.message_id));
-    if let Some(id) = m.in_reply_to.filter(|i| id_ok(i)) {
-        s.push_str(&format!("In-Reply-To: <{id}>\r\n"));
-    }
-    let refs: Vec<String> = m.references.iter().filter(|r| id_ok(r)).map(|r| format!("<{r}>")).collect();
-    if !refs.is_empty() {
-        s.push_str(&header("References", &refs.join(" ")));
-    }
-    for (name, value) in m.extra {
-        // a header name is a token (RFC 5322 2.2); anything else is left out
-        if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            s.push_str(&header(name, &clean::line(value)));
-        }
-    }
-    s.push_str("MIME-Version: 1.0\r\n");
-    if m.files.is_empty() {
-        s.push_str(&text_part(m.body));
-        return s.into_bytes();
-    }
-    let boundary = format!("=_i3cm_{}", &crate::hash::sha256_hex(m.message_id.as_bytes())[..32]);
-    s.push_str(&format!("Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n"));
-    s.push_str(&format!("--{boundary}\r\n"));
-    s.push_str(&text_part(m.body));
-    for f in m.files {
-        if f.media_type == "message/rfc822" && rfc822_fits(&f.data, &boundary) {
-            // a mail goes along unchanged; message/rfc822 must not be base64 (RFC 2045 6.4)
-            let cte = "7bit";
-            s.push_str(&format!("--{boundary}\r\n"));
-            s.push_str(&format!("Content-Type: message/rfc822\r\nContent-Disposition: attachment; {}\r\nContent-Transfer-Encoding: {cte}\r\n\r\n", filename_param(&f.name)));
-            s.push_str(&String::from_utf8_lossy(&f.data));
-            if !f.data.ends_with(b"\r\n") {
-                s.push_str("\r\n");
-            }
-            continue;
-        }
-        let media = media_type(&clean::line(&f.media_type));
-        s.push_str(&format!("--{boundary}\r\n"));
-        s.push_str(&format!("Content-Type: {media}\r\nContent-Disposition: attachment; {}\r\nContent-Transfer-Encoding: base64\r\n\r\n", filename_param(&f.name)));
-        s.push_str(&base64_lines(&f.data));
-    }
-    s.push_str(&format!("--{boundary}--\r\n"));
-    s.into_bytes()
+/// Parts made elsewhere (by `render`, or given to `sendRendered`) and the files to attach.
+pub(crate) struct Rendered<'a> {
+    pub parts: compose::Parts,
+    pub files: &'a [File],
 }
 
-/// Whether a mail can go as a `message/rfc822` part unchanged (`7bit`): ASCII, lines ending in CRLF
-/// and at most 998 bytes, no control characters but tabs, and no line that the boundary would end.
-/// Otherwise it goes as a file (`application/octet-stream`, base64), so that no relay needs 8BITMIME.
-fn rfc822_fits(data: &[u8], boundary: &str) -> bool {
-    if !data.is_ascii() {
-        return false;
-    }
-    let Ok(text) = std::str::from_utf8(data) else { return false };
-    let mark = format!("--{boundary}");
-    !text.is_empty() && text.split("\r\n").all(|l| l.len() <= 998 && !l.chars().any(|c| c.is_control() && c != '\t') && !l.starts_with(&mark))
+/// The message from its headers and rendered parts.
+pub(crate) fn assemble(m: &Outgoing<'_>, r: &Rendered<'_>) -> Result<Vec<u8>, String> {
+    let addrs = |l: &[String]| l.iter().map(|a| clean::line(a)).filter(|a| address_ok(a)).map(Address::new).collect::<Vec<_>>();
+    let name = m.from_name.map(clean::line).map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    let from = match name {
+        Some(n) => Address::named(n, m.from),
+        None => Address::new(m.from),
+    };
+    let mut msg = Message::new(from, clean::line(m.subject), m.date.timestamp(), m.message_id);
+    msg.reply_to = addrs(m.reply_to);
+    msg.to = addrs(m.to);
+    msg.cc = addrs(m.cc);
+    msg.bcc = addrs(m.bcc);
+    msg.write_bcc = m.write_bcc;
+    msg.in_reply_to = m.in_reply_to.map(clean::line).filter(|i| message_id_ok(i));
+    msg.references = m.references.iter().map(|r| clean::line(r)).filter(|r| message_id_ok(r)).collect();
+    // a header name is a token (RFC 5322 2.2); anything else is left out
+    msg.headers = m.extra.iter().filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).map(|(n, v)| (n.clone(), clean::line(v))).collect();
+    compose::build(&msg, &r.parts, r.files).map_err(|e| compose_error(e, false))
 }
 
 /// A new Message-ID (without angle brackets): a hash of `id` (the mail's id; for `compose` the
@@ -443,14 +341,76 @@ pub(crate) struct Prepared {
     pub files: Vec<File>,
     pub references: Vec<String>,
     pub in_reply_to: Option<String>,
+    /// the letterhead of the draft, resolved
+    pub frame: Option<Frame>,
 }
 
 impl Prepared {
-    /// The message bytes; with `with_bcc` the `Bcc` header is written (a draft for the mailbox).
-    pub fn build(&self, now: DateTime<Utc>, mid: &str, with_bcc: bool, extra: &[(String, String)]) -> Vec<u8> {
-        let bcc: &[String] = if with_bcc { &self.bcc } else { &[] };
-        build_eml(&Outgoing { from: &self.from, from_name: self.from_name.as_deref(), reply_to: &self.reply_to, to: &self.to, cc: &self.cc, bcc, subject: &self.subject, date: now, message_id: mid, in_reply_to: self.in_reply_to.as_deref(), references: &self.references, body: &self.body, files: &self.files, extra })
+    /// The message; with `with_bcc` the `Bcc` header is written (a draft for the mailbox).
+    pub fn build(&self, now: DateTime<Utc>, mid: &str, with_bcc: bool, extra: &[(String, String)]) -> Result<Built, String> {
+        build_message(&Outgoing {
+            from: &self.from,
+            from_name: self.from_name.as_deref(),
+            reply_to: &self.reply_to,
+            to: &self.to,
+            cc: &self.cc,
+            bcc: &self.bcc,
+            write_bcc: with_bcc,
+            subject: &self.subject,
+            date: now,
+            message_id: mid,
+            in_reply_to: self.in_reply_to.as_deref(),
+            references: &self.references,
+            body: &self.body,
+            files: &self.files,
+            extra,
+            frame: self.frame.as_ref(),
+        })
     }
+}
+
+fn bad_letterhead(id: &str, description: &str) -> String {
+    error("mail.bad_letterhead", description, json!({ "letterhead": id, "hint": "correct the letterhead: layout html with {{ content }}, files it names" }))
+}
+
+/// Most files of one letterhead.
+pub const MAX_LETTERHEAD_FILES: usize = 100;
+
+/// The letterhead a draft points to (`letterhead`), read in the caller's identity with its files.
+/// `mail.bad_letterhead` when it cannot be read or its frame is not usable.
+pub(crate) fn letterhead_of(host: &dyn Host, view: &Value) -> Result<Option<Frame>, String> {
+    let Some(id) = refs(view, "letterhead").into_iter().next() else { return Ok(None) };
+    let lv = host.get(&id).map_err(|_| bad_letterhead(&id, "the letterhead of the draft cannot be read"))?;
+    let a = part(&lv, LETTERHEAD).ok_or_else(|| bad_letterhead(&id, "the letterhead of the draft is not a letterhead"))?;
+    let name = attr_str(a, "name").unwrap_or_default();
+    let html = a.get("html").and_then(Value::as_str).unwrap_or_default();
+    let txt = a.get("txt").and_then(Value::as_str).filter(|t| !t.trim().is_empty());
+    crate::letterhead::check_frame(html, txt).map_err(|e| bad_letterhead(&id, &e))?;
+    let letterhead = compose::Letterhead::new(html, txt).map_err(|e| bad_letterhead(&id, &e.0))?;
+    let files = refs(&lv, "files");
+    let truncated = lv.get("referencesTruncated").and_then(Value::as_array).is_some_and(|t| t.iter().any(|x| x.as_str() == Some("files")));
+    if truncated || files.len() > MAX_LETTERHEAD_FILES {
+        return Err(bad_letterhead(&id, "the letterhead has more files than one message takes"));
+    }
+    let mut assets = compose::Assets::default();
+    let mut size = 0;
+    for f in files {
+        let fv = host.get(&f).map_err(|_| bad_letterhead(&id, "a file of the letterhead cannot be read"))?;
+        let Some(fa) = part(&fv, LETTERHEAD_FILE) else { continue };
+        let c = fv.get("content").filter(|c| c.is_object());
+        let Some(n) = attr_str(fa, "name").or_else(|| c.and_then(|c| c.get("filename")).and_then(Value::as_str).map(String::from)) else { continue };
+        if c.is_none() {
+            continue;
+        }
+        let media = c.and_then(|c| c.get("mediaType")).and_then(Value::as_str).map(String::from);
+        let data = host.content(&f).map_err(too_large)?;
+        size += data.len();
+        if size > MAX_ORIGINAL {
+            return Err(error("mail.too_large", "the files of the letterhead are larger than module code can write", json!({ "letterhead": id, "limit": MAX_ORIGINAL, "hint": "use smaller images" })));
+        }
+        assets.insert(n, data, media);
+    }
+    Ok(Some(Frame { name, letterhead, assets }))
 }
 
 /// Reads what the message of a draft is made of (mailbox and sender, recipients checked again,
@@ -506,7 +466,7 @@ pub(crate) fn prepare(host: &dyn Host, id: &str, view: &Value, attrs: &Map<Strin
         if size > MAX_ORIGINAL {
             return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "hint": "send large files as links" })));
         }
-        files.push(File { name, media_type, data });
+        files.push(File { name, media_type: Some(media_type), data });
     }
     let forwarded = attr_list(attrs, "forwarded");
     if files.len() + forwarded.len() > MAX_ATTACHMENTS {
@@ -529,11 +489,13 @@ pub(crate) fn prepare(host: &dyn Host, id: &str, view: &Value, attrs: &Map<Strin
     let from_name = get("sender").filter(|n| !address_ok(n));
     let references = attr_list(attrs, "references");
     let in_reply_to = attr_str(attrs, "inReplyTo");
-    Ok(Prepared { from, from_name, reply_to, to, cc, bcc, subject, body, files, references, in_reply_to })
+    let frame = letterhead_of(host, view)?;
+    Ok(Prepared { from, from_name, reply_to, to, cc, bcc, subject, body, files, references, in_reply_to, frame })
 }
 
 /// A forwarded object (`forwarded` of a draft) as a file, read in the caller's identity: a mail with
-/// its original goes as `message/rfc822`, any other document (an attachment of a mail, a document
+/// its original goes as a file `<subject>.eml` (`application/octet-stream`, so that no relay needs to
+/// read it as a message part), any other document (an attachment of a mail, a document
 /// of `dms`) with its file. `mail.forward_unreadable` when the caller cannot read it or it holds no
 /// file.
 fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
@@ -545,14 +507,14 @@ fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
     if part(&v, MAIL).is_some() {
         let title = doc.and_then(|d| attr_str(d, "title")).or_else(|| part(&v, MAIL).and_then(|m| attr_str(m, "subject")));
         let name = title.and_then(|t| clean::filename(&format!("{}.eml", t.replace(['/', '\\'], "-").trim_end_matches(['.', ' '])))).unwrap_or_else(|| format!("forwarded-{n}.eml"));
-        return Ok(File { name, media_type: "message/rfc822".into(), data });
+        return Ok(File { name, media_type: Some("application/octet-stream".into()), data });
     }
     if doc.is_none() {
         return Err(gone());
     }
     let media_type = c.get("mediaType").and_then(Value::as_str).unwrap_or("application/octet-stream").to_string();
     let name = c.get("filename").and_then(Value::as_str).and_then(clean::filename).unwrap_or_else(|| format!("attachment-{n}.{}", clean::extension(&media_type)));
-    Ok(File { name, media_type, data })
+    Ok(File { name, media_type: Some(media_type), data })
 }
 
 /// `send {id}`: builds the final message of a draft (or of a mail whose sending failed), stores it
@@ -570,7 +532,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let p = prepare(host, &id, &view, attrs)?;
     let now = host.now();
     let mid = message_id(&id, now, &p.from);
-    let eml = p.build(now, &mid, false, &[]);
+    let eml = p.build(now, &mid, false, &[])?.eml;
     if eml.len() > MAX_ORIGINAL {
         return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
     }
@@ -591,11 +553,16 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     for k in ["retryAfter", "sendError", "smtpResponse"] {
         extra.insert(k.into(), Value::Null);
     }
+    // the letterhead the message was built with, by name: the sent mail no longer points to it
+    extra.insert("letterheadName".into(), p.frame.as_ref().map(|f| json!(f.name)).unwrap_or(Value::Null));
     let mut new_attrs = mail_attributes(&parsed.mail, &extra);
     // `sentAt` is set when the drone reports the mail as sent, not when it is queued
     new_attrs.remove("sentAt");
     let key = parsed.mail.key.clone();
     let mut ops = vec![json!({ "op": "update", "id": id, "types": { MAIL: new_attrs } })];
+    if !refs(&view, "letterhead").is_empty() {
+        ops.push(json!({ "op": "unlink", "id": id, "end": "letterhead", "reference": LINK_LETTERHEAD }));
+    }
     let mut content = json!({ "op": "content", "id": id, "mediaType": "message/rfc822", "filename": "mail.eml" });
     if host.uploads() {
         content["upload"] = json!(host.put_upload(&eml, "message/rfc822", "mail.eml")?);
@@ -604,7 +571,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     ops.push(content);
     let has = |t: &str| view.get("texts").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x.as_str() == Some(t)));
-    for (t, v) in [(TEXT_TXT, &parsed.mail.txt), (TEXT_MDPLAIN, &parsed.mail.mdplain)] {
+    for (t, v) in [(TEXT_TXT, &parsed.mail.txt), (TEXT_HTML, &parsed.mail.html), (TEXT_MDPLAIN, &parsed.mail.mdplain)] {
         match v {
             Some(c) => ops.push(json!({ "op": "text", "id": id, "textType": t, "content": c })),
             // texts of an earlier message would describe a body that is no longer sent
@@ -684,8 +651,12 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     Ok(json!({ "mail": id, "sendStatus": new_status, "sendAttempts": attempts }))
 }
 
+/// Mails per minute a mailbox sends when it names no `sendRate`.
+pub const DEFAULT_SEND_RATE: i64 = 30;
+
 /// `sendJob {id}`: what the sending drone needs for one queued mail: the message as stored
-/// (`eml`, base64), the envelope recipients (`rcpt`: `recipients` as fixed by `send`, each once;
+/// (`eml`, base64; built by `send`, or by `sendRendered` when it was queued), `sendRate` (mails
+/// per minute of the mailbox, default 30, for the drone to keep), the envelope recipients (`rcpt`: `recipients` as fixed by `send`, each once;
 /// `to`, `cc` and `bcc` for mails queued without it), the mailbox to send from, `messageId`, and `copy` when the mailbox wants sent mails
 /// stored in its IMAP sent folder. It reads only, in the caller's identity.
 pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -705,7 +676,8 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Err(error("mail.no_recipient", "the mail has no recipient", json!({ "id": id, "hint": "report it as failed" })));
     }
     let eml = host.content(&id)?;
-    let mut out = json!({ "eml": B64.encode(&eml), "rcpt": rcpt, "mailbox": mb, "messageId": attr_str(attrs, "messageId") });
+    let rate = mb_attrs.get("sendRate").and_then(Value::as_i64).filter(|r| *r >= 1).unwrap_or(DEFAULT_SEND_RATE);
+    let mut out = json!({ "eml": B64.encode(&eml), "rcpt": rcpt, "mailbox": mb, "messageId": attr_str(attrs, "messageId"), "sendRate": rate });
     if mb_attrs.get("appendSent").and_then(Value::as_bool) == Some(true) {
         out["copy"] = json!({ "mailbox": mb, "append": true });
     }
@@ -713,7 +685,7 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
 }
 
 /// The kernel's refusal to hand module code a content above its limit, as `mail.too_large`.
-fn too_large(e: String) -> String {
+pub(crate) fn too_large(e: String) -> String {
     let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
     if kernel.get("error_id").and_then(Value::as_str) == Some("module.content_too_large") {
         error("mail.too_large", "an attachment is larger than module code can read", json!({ "limit": MAX_ORIGINAL, "hint": "send large files as links" }))
@@ -774,14 +746,14 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 let c = view.get("content").filter(|c| c.is_object()).ok_or_else(|| error("mail.no_content", "an attachment has no content", json!({ "document": d, "hint": "attach objects with a file" })))?;
                 let name = a.get("filename").and_then(Value::as_str).or_else(|| c.get("filename").and_then(Value::as_str)).and_then(clean::filename).unwrap_or_else(|| format!("attachment-{}", i + 1));
                 let media_type = c.get("mediaType").and_then(Value::as_str).unwrap_or("application/octet-stream").to_string();
-                File { name, media_type, data: host.content(d).map_err(too_large)? }
+                File { name, media_type: Some(media_type), data: host.content(d).map_err(too_large)? }
             }
             (None, Some(u)) => {
                 let media = a.get("mediaType").and_then(Value::as_str).map(clean::line).filter(|s| s.contains('/'))
                     .ok_or_else(|| bad("attachments", "an uploaded attachment needs mediaType", "for example {\"upload\": \"…\", \"filename\": \"offer.pdf\", \"mediaType\": \"application/pdf\"}"))?;
                 let name = a.get("filename").and_then(Value::as_str).and_then(clean::filename).unwrap_or_else(|| format!("attachment-{}.{}", i + 1, clean::extension(&media)));
                 let data = host.upload(u).map_err(too_large)?;
-                File { name, media_type: media, data }
+                File { name, media_type: Some(media), data }
             }
             _ => return Err(bad("attachments", "every attachment needs either document or upload", "give {\"document\": \"<id>\"} or {\"upload\": \"…\", \"mediaType\": \"…\"}")),
         };
@@ -801,7 +773,7 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // in nanoseconds keeps messages that differ only in Bcc apart.
     let seed = format!("{mb}|{}|{}|{}", to.iter().chain(&cc).cloned().collect::<Vec<_>>().join(","), subject, crate::hash::sha256_hex(markdown.as_bytes()));
     let mid = message_id(&seed, now, &from);
-    let eml = build_eml(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files, bcc: &[], extra: &[] });
+    let eml = build_message(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, bcc: &[], write_bcc: false, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files, extra: &[], frame: None })?.eml;
     if eml.len() > MAX_ORIGINAL {
         return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
     }
