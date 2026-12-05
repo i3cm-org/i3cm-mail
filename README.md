@@ -77,7 +77,7 @@ reads the mail as `system`):
 | `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
 | `checkAttachment` | `id` (an attachment) | `{}`; runs as a hook before every update of a `mail:MailAttachment` (`mail.tnef_fields`) and at the end of every order that links or unlinks TNEF parts (`mail.tnef_fields`) or unlinks an attachment from its mail (`mail.attachment_fixed`) |
 | `checkForwarded` | as a hook | `{}`; runs before every create and update of a `mail:Mail` that writes `forwarded` (see Forwarding) |
-| `fillWindow` | as a hook | `{}`; runs after every update of a `mail:Mailbox` that writes `sendWindow`, and when a mail of the send window is deleted: the oldest waiting mails take the free places (see Send window) |
+| `fillWindow` | as a hook | `{}`; runs after every update of a `mail:Mailbox` that writes `sendWindow`: the oldest waiting mails take the free places (see Send window) |
 | `checkMail` | as a hook | `{}`; runs before every create and update of a `mail:Mail` (`campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and `queueMailbox` only from the module: `mail.module_only`; a value written back unchanged passes) and at the end of every order that links a letterhead to a mail (only a draft: `mail.not_a_draft`) |
 | `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox, or links one to a room or unlinks it, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`); before every create and update it refuses a `sendRate` outside 1 to 600 or not a whole number (`mail.bad_send_rate`) |
 | `checkLetterhead` | as a hook | `{}`; runs before every create and update of a `mail:Letterhead` (see Letterheads) |
@@ -151,22 +151,25 @@ back, the module itself never connects to a server.
   `cc`, `bcc`, each address once), `from` is the sender address; `contentHash` is the key an import of the message
   would get.
 - **Send window:** of the queued mails of a mailbox at most `sendWindow` (from 1 to 1000, default
-  10; else `mail.bad_send_window` when the mailbox is written) occupy its window (`inWindow`); only
-  mails in the window are in the filters of the drone, the others wait queued with `inWindow`
-  `false`. A mail waiting after a `retry` keeps `inWindow` (it stays in the filters and waits for
-  `retryAfter` as before) but occupies no place while it waits.
-  - The window is filled whenever something happens in the mailbox, the oldest waiting mails
-    first: when mails are queued (`send`, `sendRendered`: waiting mails first, then the new ones;
-    `send` returns `inWindow`), when the drone reports one (`sent`: a sent or failed mail leaves the
-    window), when the mailbox's `sendWindow` is written, and when a mail of the window is deleted
-    (hook `fillWindow`). So any sending in the mailbox also repairs a window that was left short.
-  - "Oldest" is approximate: the kernel's queries are ordered by id, so the module reads one page
-    (500) of waiting mails and takes the oldest of them by `queuedAt`; reads stay bounded however
-    many mails wait. Ids grow with the time of creation, so this is the order of queueing as long as
-    mails are queued about when they are created, as those of a mailing are.
+  10; else `mail.bad_send_window` when the mailbox is written) are in its window (`inWindow`);
+  only those are in the filters of the drone, the others wait queued with `inWindow` `false`.
+  Every mail in the window occupies a place, also one waiting for its `retryAfter`.
+  - Every report of the drone (`sent`: sent, failed or retry) takes the mail out of the window. A
+    retried mail goes to the back of the queue (`queuedAt` becomes the time of the report;
+    `retryAfter` and `sendAttempts` stay), so during an outage the window never grows and a mail to
+    an unreachable domain rotates instead of blocking the others. Moved in again before its
+    `retryAfter`, it waits in `needsSend` until it is due.
+  - The window is filled, the oldest waiting mails first, whenever mails are queued (`send`,
+    `sendRendered`: waiting mails first, then the new ones; `send` returns `inWindow`), when the
+    drone reports one, and when the mailbox's `sendWindow` is written (hook `fillWindow`). A place
+    freed by deleting a mail of the window is filled by the next of these in that mailbox: any
+    sending in the mailbox repairs the window.
+  - "Oldest" is by `queuedAt`. The kernel's queries are ordered by id, so the module narrows: one
+    page (500) of waiting mails gives a cut-off, the `n`-th oldest `queuedAt` in it, and the mails
+    queued before it are read again until they fit in one page (at most 8 rounds; past that the
+    oldest of the last page are taken). Reads stay bounded however many mails wait.
   - It is a soft limit: the count is not locked, so orders at the same moment may put a few more
-    mails into the window than it holds, and a mail whose retry wait ends occupies its place again
-    even when the window was filled meanwhile.
+    mails into the window than it holds.
   - So one large mailing cannot fill the drone's work list, and the mails of other mailboxes go on.
     The drone needs no change: it still follows `needsSend` and `readyToSend`, and a mail moved
     into the window raises the same event as a newly queued one.
@@ -298,7 +301,9 @@ identity, as for `compose`) go with every item. At most 50 items (`mail.too_many
   as it is, or give a new key to send changed data. `campaignSlot` (`<campaign>|<key>`) is unique
   in the room, so of two calls at the same moment with the same key the later one fails
   (`mail.duplicate`, or the kernel's `integrity.not_unique`); calling again then gives `existing`.
-  Each message is uploaded as soon as it is built, so a call holds handles, not 50 messages.
+  Each message is uploaded as soon as it is built, so a call holds handles, not 50 messages. When
+  the call then fails, those uploads are not used and stay until the kernel cleans up unused
+  uploads.
 - With `campaign` (the id of a mailing) the mailing is read in the caller's identity. The contract
   with the mailing module: an object of type `massmail:Mailing` with the string attribute `status`
   and the string attribute `dispatcher` holding the account id of the account that sends it. It must

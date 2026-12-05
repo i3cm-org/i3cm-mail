@@ -727,9 +727,11 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = refs(&view, "mailbox").into_iter().next().or_else(|| attr_str(attrs, "queueMailbox"));
     let mut promoted = Vec::new();
     if let Some(mb) = &mb {
-        // a retried mail keeps its place in the filters but occupies none while it waits
-        if status != "retry" {
-            a.insert("inWindow".into(), json!(false));
+        // every report takes the mail out of the window; a retried one goes to the back of the
+        // queue, so an unreachable domain rotates instead of holding places
+        a.insert("inWindow".into(), json!(false));
+        if status == "retry" {
+            a.insert("queuedAt".into(), json!(stamp(host.now())));
         }
         a.insert("queueMailbox".into(), json!(mb));
         promoted = crate::window::fill(host, mb, crate::window::size_of(host, mb), &[id.as_str()], 0)?.promoted;

@@ -232,8 +232,8 @@ export const filters: Record<string, FilterDef> = {
  * - `checkMail` (hook): `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and
  *   `queueMailbox` of a mail are written only by the module (`mail.module_only`; a value written
  *   back unchanged passes), and only a draft gets a letterhead (`mail.not_a_draft`);
- * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, or a mail of the send window
- *   is deleted, the oldest waiting mails of the mailbox take the free places;
+ * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
+ *   mailbox take the free places;
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
  *   (the stored message as base64, the envelope recipients as `send` fixed them, the mails per
  *   minute of the mailbox (default 30), `copy` when the mailbox has `appendSent`);
@@ -327,9 +327,8 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "create", phase: "commit", op: "checkMailboxRoom" },
   // only the module binds a mailbox to a mailbox connection
   { type: "mail:Mailbox", on: "update", phase: "before", op: "checkMailboxRoom" },
-  // a changed sendWindow, or a deleted mail of the window, fills the window again
+  // a changed sendWindow fills the window again
   { type: "mail:Mailbox", on: "update", phase: "after", op: "fillWindow" },
-  { filter: "@needsSend", on: "leave", op: "fillWindow" },
   { type: "mail:Mailbox", on: "link", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mail", on: "create", phase: "before", op: "checkForwarded" },

@@ -3,7 +3,7 @@
 //! carrier (`mail.module_only`). At the end of an order that links a letterhead to a mail, the mail
 //! must be a draft (`mail.not_a_draft`): a letterhead frames only what is still to be built.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::import::part;
 use crate::{Host, MAIL, error};
@@ -22,7 +22,11 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 return Ok(json!({}));
             }
             // a value written back unchanged passes (a client saving the whole object)
-            let stored = id.as_str().and_then(|i| host.get_as_system(i).ok()).and_then(|v| part(&v, MAIL).cloned()).unwrap_or_default();
+            // a create has nothing stored; an update whose object cannot be read fails with that
+            let stored = match id.as_str().filter(|_| params.get("op").and_then(|o| o.get("op")).and_then(Value::as_str) != Some("create")) {
+                Some(i) => part(&host.get_as_system(i)?, MAIL).cloned().unwrap_or_default(),
+                None => Map::new(),
+            };
             if let Some(k) = MODULE_ONLY.iter().find(|k| m.get(**k).is_some_and(|v| v != stored.get(**k).unwrap_or(&Value::Null))) {
                 return Err(error("mail.module_only", "this attribute of a mail is written only by the module", json!({ "id": id, "attribute": k, "hint": "queue rendered mails with sendRendered; leave this attribute as it is" })));
             }

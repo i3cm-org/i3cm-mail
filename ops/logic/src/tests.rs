@@ -171,7 +171,8 @@ impl Host for Fake {
         if type_ == MAIL {
             let w = filter["where"].as_str().unwrap_or_default();
             let items = self.found.borrow().iter().find(|(k, _)| w.contains(k.as_str())).map(|(_, v)| v.clone()).unwrap_or(json!([]));
-            return Ok(json!({ "items": items, "next": null }));
+            // an object is a whole page, with its `next`
+            return Ok(if items.is_object() { items } else { json!({ "items": items, "next": null }) });
         }
         // mailboxes in pages of `limit`, `after` the id of the last one of the page before
         let limit = filter["limit"].as_u64().unwrap_or(100) as usize;
@@ -3745,6 +3746,10 @@ fn only_the_module_writes_campaign_fields_and_only_drafts_get_a_letterhead() {
     // written back unchanged (a client saving the whole object): passes
     assert!(check_mail(&h, &json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "campaign": "c1", "prerendered": true, "inWindow": false, "campaignKey": null, "title": "x" } } } })).is_ok());
     assert_eq!(err_id(&check_mail(&h, &json!({ "phase": "before", "op": { "op": "create", "types": { MAIL: { "prerendered": true } } } })).unwrap_err()), "mail.module_only");
+    // a stored value that cannot be read fails the hook with that error
+    h.system_hidden.push("m1".into());
+    assert_eq!(err_id(&check_mail(&h, &json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "campaign": "c1" } } } })).unwrap_err()), "object.not_found");
+    h.system_hidden.clear();
     assert!(check_mail(&h, &json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "title": "x" } } } })).is_ok());
     h.system = true;
     assert!(check_mail(&h, &json!({ "phase": "before", "op": { "op": "create", "types": { MAIL: { "campaign": "c1", "prerendered": true } } } })).is_ok());
@@ -3882,19 +3887,42 @@ fn a_report_frees_the_place_for_the_oldest_waiting_mail() {
 }
 
 #[test]
-fn a_retried_mail_keeps_its_place_in_the_filters_but_occupies_none_while_it_waits() {
+fn a_retried_mail_goes_to_the_back_of_the_queue_and_the_window_never_grows() {
+    // an outage: the window is full (d1 among the ten), d1 is retried
     let h = queued_host(true);
-    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
-    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
+    let mut full = window_of(9);
+    full.as_array_mut().unwrap().push(json!({ "id": "d1", "attributes": { "inWindow": true } }));
+    h.found.borrow_mut().push((IN_WINDOW.into(), full));
+    h.found.borrow_mut().push((WAITING.into(), json!([
+        { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } },
+        { "id": "later", "attributes": { "queuedAt": "2026-11-29T09:30:00Z" } } ])));
     let out = sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
     assert_eq!(out["sendStatus"], "queued");
     let ops = sys_ops(&h);
     let d = &ops.iter().find(|o| o["op"] == "update" && o["id"] == "d1").unwrap()["types"][MAIL];
-    assert!(d.get("inWindow").is_none(), "keeps inWindow: {d}");
+    assert_eq!(d["inWindow"], false, "out of the window");
+    assert_eq!(d["queuedAt"], "2026-11-29T18:00:00Z", "at the back of the queue: {d}");
     assert!(d["retryAfter"].is_string());
-    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true, "its place goes to a waiting mail");
-    // the count leaves out mails waiting after a retry
-    assert!(h.queries.borrow().iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(IN_WINDOW) && w.contains("(retryAfter.empty() or retryAfter <= now())"))));
+    let moved_in: Vec<_> = ops.iter().filter(|o| o["op"] == "update" && o["types"][MAIL]["inWindow"] == true).collect();
+    assert_eq!(moved_in.len(), 1, "one out, one in: the window stays at ten");
+    assert_eq!(moved_in[0]["id"], "early");
+    // every mail of the window counts, also one waiting for its retry
+    assert!(h.queries.borrow().iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(IN_WINDOW) && !w.contains("retryAfter"))));
+}
+
+#[test]
+fn the_oldest_waiting_mails_are_found_beyond_one_page() {
+    // more than one page waits (next is set): one place is free, the cut-off is the oldest of the
+    // page, and the mails queued before it are read again
+    let h = queued_host(true);
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
+    h.found.borrow_mut().push(("queuedAt < '2026-11-29T10:00:00Z'".into(), json!([ { "id": "oldest", "attributes": { "queuedAt": "2026-11-29T08:00:00Z" } } ])));
+    h.found.borrow_mut().push((WAITING.into(), json!({ "items": [
+        { "id": "b", "attributes": { "queuedAt": "2026-11-29T11:00:00Z" } },
+        { "id": "a", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } } ], "next": "b" })));
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    assert_eq!(window_update(&h, "oldest").unwrap()["inWindow"], true, "the oldest, beyond the first page");
+    assert!(window_update(&h, "a").is_none() && window_update(&h, "b").is_none());
 }
 
 #[test]
@@ -3927,20 +3955,12 @@ fn queueing_fills_waiting_places_first_and_hooks_repair_the_window() {
     let g = sending_host();
     fill_window(&g, &json!({ "phase": "after", "id": "mb1", "op": { "op": "update", "types": { MAILBOX: { "name": "x" } } } })).unwrap();
     assert!(g.system_orders.borrow().is_empty());
-    // a deleted mail of the window frees its place
-    let h = sending_host();
-    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
-    fill_window(&h, &json!({ "phase": "after", "on": "leave", "filter": "needsSend", "id": "q1", "deleted": true, "old": { "id": "q1", "parts": [ { "type": MAIL, "attributes": { "queueMailbox": "mb1" } } ] } })).unwrap();
-    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
-    // leaving the filter otherwise (sent) is handled by `sent` itself
-    let g = sending_host();
-    fill_window(&g, &json!({ "phase": "after", "on": "leave", "filter": "needsSend", "id": "q1" })).unwrap();
-    assert!(g.system_orders.borrow().is_empty());
 }
 
 #[test]
 fn waiting_mails_are_read_one_page_at_most() {
     let h = queued_host(true);
+    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "w", "attributes": { "queuedAt": "2026-11-29T08:00:00Z" } } ])));
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
     let q = h.queries.borrow();
     let waiting: Vec<_> = q.iter().filter(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING))).collect();
@@ -4010,8 +4030,22 @@ fn send_window_is_a_whole_number_from_1_to_1000_and_written_only_by_the_module()
         assert_eq!(err_id(&check_mailbox_room(&h, &hook(bad.clone())).unwrap_err()), "mail.bad_send_window", "{bad}");
     }
     assert_eq!(crate::window::size(&Map::new()), 10);
+    add_view(&h, "m1", json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": {} } ] }));
     for k in ["inWindow", "queueMailbox"] {
         let p = json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { k: true } } } });
         assert_eq!(err_id(&check_mail(&h, &p).unwrap_err()), "mail.module_only", "{k}");
     }
+}
+
+#[test]
+fn too_many_parts_is_a_limit_with_status_400() {
+    let h = rendering_host();
+    let docs: Vec<String> = (0..51).map(|i| format!("doc{i}")).collect();
+    let e = send_rendered(&h, &json!({ "mailbox": "mb1", "attachments": docs, "items": [rendered_item("a@example.com")] })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.too_many_parts");
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 400);
+    let mut item = rendered_item("bob@example.com");
+    item["parts"]["images"] = json!((0..101).map(|i| json!({ "cid": format!("c{i}"), "filename": "a.png", "mediaType": "image/png", "data": PNG_1X1 })).collect::<Vec<_>>());
+    let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [item] })).unwrap();
+    assert_eq!(out["results"][0]["error"]["status"], 400);
 }

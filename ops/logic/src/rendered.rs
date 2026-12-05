@@ -199,6 +199,8 @@ fn slot(campaign: Option<&str>, key: &str) -> String {
 }
 
 /// The mail with this slot queued from the mailbox before, read as the carrier: `(id, sendStatus)`.
+/// `campaignSlot` is unique per room and looked up per mailbox; a mailbox has a room of its own
+/// (checked when it is written), so both are the same set of mails.
 fn existing(host: &dyn Host, mailbox: &str, room: &str, slot: &str) -> Result<Option<(String, Value)>, String> {
     if !literal_ok(mailbox) {
         return Ok(None);
