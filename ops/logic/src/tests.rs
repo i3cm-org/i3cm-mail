@@ -3196,11 +3196,18 @@ fn forward_as_attachment_sends_the_original_as_rfc822() {
     let ops = h.ops();
     let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d1").unwrap();
     let text = String::from_utf8(h.upload(c["upload"].as_str().unwrap()).unwrap()).unwrap();
-    assert!(text.contains("Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename=\"Offer.eml\"\r\n"), "{text}");
-    // read back: the original is a file of the sent one, with its bytes unchanged
+    assert!(text.contains("Content-Type: message/rfc822\r\nContent-Transfer-Encoding: 7bit\r\nContent-Disposition: attachment;\r\n filename=\"Offer.eml\"\r\n"), "{text}");
+    // read back: the original is a message part of the sent one
     let parsed = crate::parse::parse(text.as_bytes(), None).unwrap();
-    assert!(parsed.mail.embedded.is_empty(), "not a message part");
-    assert!(parsed.mail.attachments.iter().any(|a| a.name == "Offer.eml"));
+    assert_eq!(parsed.mail.embedded.len(), 1, "a message part");
+    // an original that is not 7bit goes as a file in base64
+    let raw = b"From: a@example.org\r\nSubject: x\r\n\r\nGr\xc3\xbc\xc3\x9fe\r\n".to_vec();
+    let eml = crate::send::build_message(&crate::send::Outgoing { write_bcc: false, frame: None, bcc: &[], extra: &[],
+        from: "office@example.org", from_name: None, reply_to: &[], to: &["bob@example.com".into()], cc: &[], subject: "s", date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "b",
+        files: &[crate::send::File { name: "Offer.eml".into(), media_type: Some("message/rfc822".into()), data: raw }] }).unwrap().eml;
+    let t8 = String::from_utf8(eml).unwrap();
+    assert!(t8.contains("Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n"), "{t8}");
     assert!(text.contains("filename=\"offer.pdf\""), "{text}");
 }
 
@@ -3402,7 +3409,7 @@ fn a_letterhead_frames_the_message_and_embeds_its_files() {
     send(&h, &json!({ "id": "d1" })).unwrap();
     let text = stored(&h, "d1");
     assert!(text.contains("Content-Type: multipart/related;"), "{text}");
-    assert!(text.contains("Content-ID: <img1>"), "{text}");
+    assert!(text.contains("Content-ID: <img1.") && text.contains("@example.org>"), "content ids unique per mail: {text}");
     let parsed = crate::parse::parse(text.as_bytes(), None).unwrap();
     let html = parsed.mail.html.clone().unwrap();
     assert!(html.contains("cid:img1") && html.contains("<strong>Bob</strong>"), "{html}");
@@ -3737,6 +3744,7 @@ fn a_letterhead_with_a_remote_reference_or_without_name_is_refused() {
     let h = Fake::new();
     let hook = |a: Value| json!({ "phase": "before", "id": "lh1", "op": { "op": "create", "types": { LETTERHEAD: a } } });
     assert!(check_letterhead(&h, &hook(json!({ "name": "A", "html": "<img src=\"logo.png\"><link rel=\"stylesheet\" href=\"a.css\"><img src=\"b.svg\">{{ content }}" }))).is_ok(), "missing files are checked when a mail is built");
+    assert!(check_letterhead(&h, &hook(json!({ "name": "A", "html": "<p style=\"background: url(bg.png)\">{{ content }}</p><style>td { background: url('img/tile.svg') }</style>" }))).is_ok(), "local CSS images are stood in for");
     for html in ["<img src=\"https://e.example/a.png\">{{ content }}", "<p style=\"background: url(https://e.example/a.png)\">{{ content }}</p>", "<link rel=\"stylesheet\" href=\"https://e.example/a.css\">{{ content }}"] {
         let e = check_letterhead(&h, &hook(json!({ "name": "A", "html": html }))).unwrap_err();
         assert_eq!(err_id(&e), "mail.bad_letterhead", "{html}");

@@ -39,8 +39,10 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 - `In-Reply-To` and `References` ids without `@` are left out of new messages.
 - The bytes of a deposited draft differ from 0.11, so fingerprints of earlier previews no longer
   match: ask for a new preview.
-- A forwarded mail goes as the file `<subject>.eml` (`application/octet-stream`), not as a
-  `message/rfc822` part.
+- A forwarded mail goes as `<subject>.eml`: a `message/rfc822` part in 7bit when the original is
+  ASCII with short lines, else `application/octet-stream` in base64 (so do attached `.eml` files).
+- The content ids of embedded images are unique per mail (`img1.<seed>@<domain>`), no longer
+  `img1`, `img2`, ….
 - Deleting a letterhead unlinks the drafts that use it; they are then built without a frame. A
   later change of a letterhead does not invalidate a deposit preview made before (the frozen
   message stays as previewed).
@@ -207,10 +209,11 @@ alternative text, so a quote never names an image the message cannot carry. A fo
 `In-Reply-To`). At least one of `to`, `cc` and `bcc` is needed, as for `draft`.
 - When the draft is sent or deposited, each object in `forwarded` is read in the identity of the
   account that calls `send` or `depositPreview` (`mail.forward_unreadable` when it cannot be read or
-  holds no file): a mail goes along unchanged as a file named after its subject with `.eml`
-  (`application/octet-stream`, base64; a message part `message/rfc822` is not written); any other
-  document goes with its file. A file of type `message/rfc822` attached to a draft otherwise goes
-  as `application/octet-stream` too.
+  holds no file): a mail goes along unchanged as a file named after its subject with `.eml`, of
+  type `message/rfc822`; any other document goes with its file. The builder writes a
+  `message/rfc822` file (or one named `.eml`) as a message part in 7bit when it is ASCII with
+  short lines, as RFC 2046 wants it, else as `application/octet-stream` in base64, so that no relay
+  has to re-encode it.
 - The objects are read when the message is built, not copied at `forward`: an object changed or
   deleted meanwhile goes as it is then, or gives `mail.forward_unreadable`.
 - `forwarded` can be edited like other attributes of a draft, but every write of it is checked in
@@ -226,9 +229,11 @@ line break. The result is `multipart/alternative` with a text part and an HTML p
 `multipart/related` inside when the HTML has images, and `multipart/mixed` around it with
 attachments. Without a letterhead images stay links: an image needs an absolute `http(s)` URL,
 else the build fails (`mail.compose_failed`). With a letterhead images are embedded as `cid:` parts
-from the letterhead's files, and a remote image is `mail.remote_image`. Any other refusal of the
+from the letterhead's files (also local images in CSS `url()`), with content ids unique per mail
+(`img1.<seed>@<domain>`), and a remote reference is `mail.remote_image`. Any other refusal of the
 builder (for example an image of an unsupported type) is `mail.compose_failed` with the builder's
-text as `description`. What the builder removed from the HTML or would warn an author about comes
+text as `description` and its kind (`Missing`, `Template`, `Content`, `Asset`, `Limit`, `Field`)
+in `params.kind`. What the builder removed from the HTML or would warn an author about comes
 back from `depositPreview` as `warnings` (strings). The module still makes `Message-ID` and `Date`,
 and cleans addresses and header values before building; `Bcc` is written only into a deposited
 draft, and `X-I3cm-Deposit-Id` is a header of its own.

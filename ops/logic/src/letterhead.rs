@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value, json};
 
-use i3cm_text::compose::{self, Assets, Body, Format, Images, Letterhead};
+use i3cm_text::compose::{self, Assets, Body, ErrorKind, Format, Images, Letterhead};
 
 use crate::import::part;
 use crate::{Host, LETTERHEAD, error};
@@ -19,10 +19,10 @@ fn bad(id: Option<&Value>, description: &str) -> String {
 /// parse as templates, they ask for no value but `content` (a mail has no data to fill them), and
 /// the frame renders with its images embedded: no remote image, stylesheet or CSS reference.
 pub fn check_frame(html: &str, txt: Option<&str>) -> Result<(), String> {
-    let lh = Letterhead::new(html, txt).map_err(|e| e.0)?;
+    let lh = Letterhead::new(html, txt).map_err(|e| e.message)?;
     let mut body = Body::new(Format::Md, "");
     body.letterhead = Some(lh);
-    let names = body.fields().map_err(|e| e.0)?;
+    let names = body.fields().map_err(|e| e.message)?;
     if !names.is_empty() {
         return Err(format!("the letterhead asks for values a mail does not give: {}", names.join(", ")));
     }
@@ -49,18 +49,28 @@ fn probe(mut body: Body) -> Result<(), String> {
     for _ in 0..256 {
         let e = match compose::render(&body, &Value::Null, &assets) {
             Ok(_) => return Ok(()),
-            Err(e) => e.0,
+            Err(e) => e,
         };
-        if let Some(name) = e.strip_prefix("image ").and_then(|r| r.strip_suffix(": is not among the assets")) {
+        // only a missing file is stood in for; a remote reference, or anything else, refuses
+        let missing = e.kind == ErrorKind::Asset && e.message.ends_with("is not among the assets");
+        let image = |name: &str, assets: &mut Assets| {
             if name.to_ascii_lowercase().ends_with(".svg") {
                 assets.insert(name, SVG_1X1.as_bytes().to_vec(), Some("image/svg+xml".into()));
             } else {
                 assets.insert(name, PNG_1X1.to_vec(), Some("image/png".into()));
             }
-        } else if let Some(name) = e.strip_prefix("stylesheet ").and_then(|r| r.strip_suffix(" is not among the assets")) {
+        };
+        let m = e.message.as_str();
+        if !missing {
+            return Err(e.message);
+        } else if let Some(name) = m.rfind("CSS url(").and_then(|i| m[i + 8..].strip_suffix("): is not among the assets")) {
+            image(name, &mut assets);
+        } else if let Some(name) = m.strip_prefix("image ").and_then(|r| r.strip_suffix(": is not among the assets")) {
+            image(name, &mut assets);
+        } else if let Some(name) = m.strip_prefix("stylesheet ").and_then(|r| r.strip_suffix(" is not among the assets")) {
             assets.insert(name, Vec::new(), Some("text/css".into()));
         } else {
-            return Err(e);
+            return Err(e.message);
         }
     }
     Err("the letterhead names too many files".into())

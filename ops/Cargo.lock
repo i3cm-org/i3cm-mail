@@ -501,7 +501,7 @@ dependencies = [
 [[package]]
 name = "i3cm-text"
 version = "0.11.3"
-source = "git+https://github.com/i3cm-org/i3cm-base.git?rev=835af387142a82d3dd34c3b49d9a17ae9d08bc9d#835af387142a82d3dd34c3b49d9a17ae9d08bc9d"
+source = "git+https://github.com/i3cm-org/i3cm-base.git?rev=551c4a60a96b8936540c513189735f232715f5ea#551c4a60a96b8936540c513189735f232715f5ea"
 dependencies = [
  "css-inline",
  "htmd",

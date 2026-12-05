@@ -286,10 +286,11 @@ fn message_id_ok(id: &str) -> bool {
 /// An error of the builder: `mail.remote_image` for a remote reference while images are embedded
 /// (with a letterhead), `mail.compose_failed` for anything else.
 pub(crate) fn compose_error(e: compose::Error, embedding: bool) -> String {
-    if embedding && e.0.contains("remote reference") {
-        return error("mail.remote_image", &e.0, json!({ "hint": "with a letterhead, add the image as a file of the letterhead, or remove it" }));
+    // an asset error names a remote reference only in its text; the kind narrows it to assets
+    if embedding && e.kind == compose::ErrorKind::Asset && e.message.contains("remote reference") {
+        return error("mail.remote_image", &e.message, json!({ "hint": "with a letterhead, add the image as a file of the letterhead, or remove it" }));
     }
-    error("mail.compose_failed", &e.0, json!({ "hint": "correct the text, the letterhead or the field named" }))
+    error("mail.compose_failed", &e.message, json!({ "kind": format!("{:?}", e.kind), "hint": "correct the text, the letterhead or the field named" }))
 }
 
 /// The one place every message of the module is built: the Markdown body (with the letterhead, if
@@ -429,7 +430,7 @@ pub(crate) fn letterhead_of(host: &dyn Host, mail: &str, view: &Value) -> Result
     let html = a.get("html").and_then(Value::as_str).unwrap_or_default();
     let txt = a.get("txt").and_then(Value::as_str).filter(|t| !t.trim().is_empty());
     crate::letterhead::check_frame(html, txt).map_err(|e| bad_letterhead(&id, &e))?;
-    let letterhead = compose::Letterhead::new(html, txt).map_err(|e| bad_letterhead(&id, &e.0))?;
+    let letterhead = compose::Letterhead::new(html, txt).map_err(|e| bad_letterhead(&id, &e.message))?;
     let files = refs(&lv, "files");
     let truncated = lv.get("referencesTruncated").and_then(Value::as_array).is_some_and(|t| t.iter().any(|x| x.as_str() == Some("files")));
     if truncated || files.len() > MAX_LETTERHEAD_FILES {
@@ -540,8 +541,8 @@ pub(crate) fn prepare(host: &dyn Host, id: &str, view: &Value, attrs: &Map<Strin
 }
 
 /// A forwarded object (`forwarded` of a draft) as a file, read in the caller's identity: a mail with
-/// its original goes as a file `<subject>.eml` (`application/octet-stream`, so that no relay needs to
-/// read it as a message part), any other document (an attachment of a mail, a document
+/// its original goes as a file `<subject>.eml` (`message/rfc822`: the builder writes it as a 7bit
+/// message part when it fits, else as `application/octet-stream` in base64), any other document (an attachment of a mail, a document
 /// of `dms`) with its file. `mail.forward_unreadable` when the caller cannot read it or it holds no
 /// file.
 fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
@@ -553,7 +554,7 @@ fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
     if part(&v, MAIL).is_some() {
         let title = doc.and_then(|d| attr_str(d, "title")).or_else(|| part(&v, MAIL).and_then(|m| attr_str(m, "subject")));
         let name = title.and_then(|t| clean::filename(&format!("{}.eml", t.replace(['/', '\\'], "-").trim_end_matches(['.', ' '])))).unwrap_or_else(|| format!("forwarded-{n}.eml"));
-        return Ok(File { name, media_type: Some("application/octet-stream".into()), data });
+        return Ok(File { name, media_type: Some("message/rfc822".into()), data });
     }
     if doc.is_none() {
         return Err(gone());

@@ -16,6 +16,6 @@ sha2 = "0.10"
 unicode-normalization = "0.1"
 # md -> mdplain, the kernel's text renditions, and building every message (`compose`); pinned until
 # the crate is released
-i3cm-text = { git = "https://github.com/i3cm-org/i3cm-base.git", rev = "835af387142a82d3dd34c3b49d9a17ae9d08bc9d", default-features = false, features = ["compose"] }
+i3cm-text = { git = "https://github.com/i3cm-org/i3cm-base.git", rev = "551c4a60a96b8936540c513189735f232715f5ea", default-features = false, features = ["compose"] }
 # reading Markdown to replace the images of a quoted original by their alternative text
 pulldown-cmark = { version = "0.13", default-features = false }
