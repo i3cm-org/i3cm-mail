@@ -37,15 +37,20 @@ export const profiles: ProfileDef[] = [
     // archive PDF through @inheritsRights)
     { sign: "+", art: ["delete", "place", "remove"], types: ["mail:ArchivePdf"], room: "mail" },
     // a deposit is made, confirmed and queued only through the operations; deleting one cancels it
-    { sign: "+", art: ["delete"], types: ["mail:Deposit"], room: "mail" } ] },
+    { sign: "+", art: ["delete"], types: ["mail:Deposit"], room: "mail" },
+    // letterheads frame the drafts a clerk sends or deposits
+    { sign: "+", art: ["read"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
   /** Manages mailboxes and names their readers; may call `createMailbox` and `linkMailboxRoom`. */
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
-  /** For modules that only send from a mailbox (`compose`): reads mailboxes, nothing else. */
+  /** For modules that only send from a mailbox (`compose`, `sendRendered`): reads mailboxes and letterheads, nothing else. */
   { name: "mailboxUser", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "mail" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
+  /** Writes letterheads and their files (`checkLetterhead` checks each frame). */
+  { name: "letterheadEditor", rights: [
+    { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
   /**
    * For the sending drone: reads mailboxes, mails and attachments, and may write only mails queued for sending
    * (filter `needsSend`), which is what `sent` asks before it records the drone's report.
@@ -181,9 +186,10 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail.no_room_of_its_own`, `mail.room_shared`), however the link was made; a mailbox outside
  *   the room tree (where `system` cannot read it) may not be linked at all, nor may a mailbox be
  *   linked to a room whose room object `system` cannot read; attaching
- *   `mail:Mailbox` to an existing object is refused (`mail.no_attach`);
+ *   `mail:Mailbox` to an existing object is refused (`mail.no_attach`); before a mailbox is
+ *   created or updated, a `sendRate` below 1 or not a whole number is refused (`mail.bad_send_rate`);
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
- *   body, RFC 822 text, warnings); it writes nothing;
+ *   body, RFC 822 text from the sender address of the mail's mailbox, warnings); it writes nothing;
  * - `compose {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, inReplyTo?, references?, attachments?}`
  *   builds a finished message as `send` does and stores nothing: `{eml, rcpt, from, messageId,
  *   contentHash}`; attachments are `{document}` (an object with content the caller may read) or
@@ -193,15 +199,28 @@ export const filters: Record<string, FilterDef> = {
  *   from upload handles `[{upload, filename?, mediaType}]`; it needs the rights of `importer`;
  * - `forward {id, to?, cc?, bcc?, mailbox?, subjectPrefix?, additionalText?, asAttachment?}` makes a
  *   draft forwarding a mail: new text, the original quoted below its header, its attachments named
- *   in `forwarded` (the same objects); with `asAttachment` the original itself goes along as
- *   `message/rfc822`; it needs the rights `draft` needs; `checkForwarded` (hook) lets the writer
+ *   in `forwarded` (the same objects), images of the original quoted as their alternative text;
+ *   with `asAttachment` the original itself goes along as the file `<subject>.eml`; it needs the
+ *   rights `draft` needs; `checkForwarded` (hook) lets the writer
  *   of `forwarded` name only objects with a file that it reads;
  * - `send {id}` builds the final RFC 822 message of a draft (or of a mail whose sending failed),
  *   stores it as the content with its key, texts and a new Message-ID and queues it (`queued`,
  *   folder `Sent`, `recipients` fixed as the envelope, earlier sending state cleared); Bcc stays
- *   out of the message; it needs the rights of `clerk`;
- * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, copy?}`
- *   (the stored message as base64, the envelope recipients as `send` fixed them, `copy` when the mailbox has `appendSent`);
+ *   out of the message; a draft's `letterhead` frames the message, its name is kept in
+ *   `letterheadName` and the reference removed; it needs the rights of `clerk`;
+ * - every message is built in one place: the `md` text as Markdown becomes a text and an HTML part
+ *   (`multipart/alternative`); without a letterhead images stay links, with one they are embedded
+ *   from its files and a remote image is `mail.remote_image`; any other refusal of the builder is
+ *   `mail.compose_failed`; `checkLetterhead` (hook) refuses a letterhead whose frame cannot be used
+ *   (`mail.bad_letterhead`);
+ * - `sendRendered {mailbox, replyTo?, fromName?, headers?, campaign?, attachments?, items}` queues
+ *   up to 50 mails rendered elsewhere (`items: [{to, cc?, bcc?, subject, parts: {text, html?,
+ *   images?}}]`) in the room of the mailbox, one result per item (`{id}` or `{error}`); with
+ *   `campaign` the mailing (read as carrier `system`) must be approved with the caller as its
+ *   dispatcher (`mail.campaign_not_released`); it needs the rights of `clerk`;
+ * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
+ *   (the stored message as base64, the envelope recipients as `send` fixed them, the mails per
+ *   minute of the mailbox (default 30), `copy` when the mailbox has `appendSent`);
  *   it reads only;
  * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent` or `done`, `failed`, or
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the caller may write
@@ -260,6 +279,8 @@ export const operations: OperationDef[] = [
   { name: "checkForwarded" },
   { name: "send" },
   { name: "sendJob" },
+  // reads the mailing of a campaign as the carrier
+  { name: "sendRendered", impersonates: ["system"] },
   { name: "sent", impersonates: ["system"] },
   { name: "archiveJob" },
   { name: "storeArchivePdf", impersonates: ["system"] },
@@ -276,6 +297,7 @@ export const operations: OperationDef[] = [
   { name: "draftsFolderFound", impersonates: ["system"] },
   { name: "createConnectionMailbox", impersonates: ["system"] },
   { name: "checkDeposit", impersonates: ["system"] },
+  { name: "checkLetterhead" },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -288,6 +310,9 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mail", on: "create", phase: "before", op: "checkForwarded" },
   { type: "mail:Mail", on: "update", phase: "before", op: "checkForwarded" },
+  // a letterhead must be able to frame a mail
+  { type: "mail:Letterhead", on: "create", phase: "before", op: "checkLetterhead" },
+  { type: "mail:Letterhead", on: "update", phase: "before", op: "checkLetterhead" },
   { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "commit", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "link", end: "fromTnef", phase: "commit", op: "checkAttachment" },

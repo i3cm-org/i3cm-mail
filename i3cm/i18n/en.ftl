@@ -14,6 +14,10 @@ mail-Mail-sendStatus-sent = Sent
 mail-Mail-sendStatus-failed = Failed
 mail-Mailbox-smtpSecurity-tls = TLS
 mail-Mailbox-smtpSecurity-starttls = STARTTLS
+mail-Letterhead-name = { $name }
+mail-Letterhead-description = Letterhead for mails
+mail-LetterheadFile-name = { $name }
+mail-LetterheadFile-description = File of a letterhead
 
 ## Aspect mailbox
 mail-mailbox--label-_name = Mailbox

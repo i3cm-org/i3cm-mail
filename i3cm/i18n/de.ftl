@@ -14,6 +14,10 @@ mail-Mail-sendStatus-sent = Gesendet
 mail-Mail-sendStatus-failed = Fehlgeschlagen
 mail-Mailbox-smtpSecurity-tls = TLS
 mail-Mailbox-smtpSecurity-starttls = STARTTLS
+mail-Letterhead-name = { $name }
+mail-Letterhead-description = Briefpapier für Mails
+mail-LetterheadFile-name = { $name }
+mail-LetterheadFile-description = Datei eines Briefpapiers
 
 ## Sicht mailbox
 mail-mailbox--label-_name = Mail-Ablage

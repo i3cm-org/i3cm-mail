@@ -20,6 +20,9 @@ import { Document } from "@i3cm/dms";
  * `connection` is the id of a mailbox connection (a sign-in held by the drone that reaches the
  * mailbox, `access` `davmail`, no `credentialRef`); `createConnectionMailbox` sets it. The module
  * reads the connection in the caller's identity and needs no module of it.
+ *
+ * `sendRate` is how many mails per minute the sending drone sends from the mailbox (a whole number
+ * of at least 1, else `mail.bad_send_rate`; 30 when missing); `sendJob` passes it on.
  */
 @ns("mail")
 export class Mailbox {
@@ -39,9 +42,39 @@ export class Mailbox {
   draftsUidValidity?: Int;
   draftsResolvedAt?: DateTime;
   @unique @indexed connection?: string;
+  sendRate?: Int;
   readers!: Ref<Carrier, "readableMailboxes">[];
   /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;
+}
+
+/**
+ * A letterhead: the frame a mail's text is put into when the message is built. `html` is the frame
+ * of the HTML part, a template with `{{ content }}` where the text goes; `txt`, when given, the
+ * frame of the text part (also with `{{ content }}`; without it the text part is the text alone).
+ * A frame takes no other values. Images, stylesheets and fonts the frame names are its files
+ * (`mail:LetterheadFile`), looked up by their `name`; they are embedded in the message, and a
+ * remote reference is refused (`mail.remote_image`). The hook `checkLetterhead` refuses a frame
+ * that could not be used (`mail.bad_letterhead`). Written with the profile `letterheadEditor`;
+ * `clerk` and `mailboxUser` read letterheads.
+ */
+@ns("mail")
+export class Letterhead {
+  @indexed name!: string;
+  html!: string;
+  txt?: string;
+  description?: string;
+}
+
+/**
+ * A file of a letterhead (an image, a stylesheet or a font): the content is the file, `name` the
+ * name the frame uses for it (for example `logo.png` or `css/site.css`). Part of its letterhead and
+ * read and written with the rights on it.
+ */
+@ns("mail") @hasContent()
+export class LetterheadFile {
+  @partOf @inheritsRights letterhead!: Ref<Letterhead, "files">;
+  name!: string;
 }
 
 /**
@@ -64,7 +97,11 @@ export class Mailbox {
  * A mail written here starts as a draft (`draft`): folder `Drafts`, `from` the sender address of
  * its mailbox, `sender` its display name (else the address), the text in `md`, no content and no `contentHash`. `send` builds the
  * message, stores it as the content with its header data and key, and queues the mail (folder
- * `Sent`); `sentAt` is set once the drone has reported it as sent.
+ * `Sent`); `sentAt` is set once the drone has reported it as sent. The text is Markdown; the message
+ * has a text and an HTML part. A draft may point to a `letterhead` that frames it; `send` builds the
+ * message in it, records its name in `letterheadName` and removes the reference. `sendRendered`
+ * queues mails rendered elsewhere directly (no draft); `campaign` then names the mailing they
+ * belong to.
  *
  * A received or sent mail with its original gets an archive PDF (`archivePdf`), made by an archiving
  * worker; `archivePdfAt`, `archiveTries`, `archiveError` and `archiveRetryAfter` record that work.
@@ -112,8 +149,15 @@ export class Mail extends Document {
   @partOf carrier?: Ref<Mail, "embedded">;
   /** At a draft made by `forward`: ids of objects sent along as files, read in the sender's
    * identity when the message is built: attachments of the forwarded mail (the same objects, not
-   * copies), or the forwarded mail itself as `message/rfc822`. */
+   * copies), or the forwarded mail itself as the file `<subject>.eml`. */
   forwarded?: string[];
+  /** At a draft: the letterhead the message is built in. `send` removes it. */
+  letterhead?: Ref<Letterhead, "mails">;
+  /** The name of the letterhead the message was built in, written by `send`. */
+  letterheadName?: string;
+  /** The id of the mailing a mail queued by `sendRendered` belongs to (an id, not a reference: the
+   * mailing module is optional). */
+  @indexed campaign?: string;
 }
 
 /**
@@ -206,4 +250,6 @@ export class Deposit {
   uid?: Int;
   uidValidity?: Int;
   @indexed depositedAt?: DateTime;
+  /** The name of the letterhead the deposited message was built in. */
+  letterheadName?: string;
 }
