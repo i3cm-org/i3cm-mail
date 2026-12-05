@@ -37,10 +37,17 @@ fn b64_len(n: usize) -> usize {
     n.div_ceil(3) * 4
 }
 
-/// The bytes an image's `data` stands for (base64 as sent; the exact decoding comes later).
+/// The bytes an image's `data` stands for: base64 as sent, without whitespace, padded or not (the
+/// exact decoding comes later).
 fn decoded_len(data: &str) -> usize {
-    let d = data.trim();
-    (d.len() / 4 * 3).saturating_sub(d.bytes().rev().take_while(|b| *b == b'=').count())
+    let chars: Vec<u8> = data.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let pad = chars.iter().rev().take_while(|b| **b == b'=').count();
+    ((chars.len() - pad) * 3) / 4
+}
+
+#[cfg(test)]
+pub(crate) fn item_size_for_test(item: &Value) -> usize {
+    item_size(item, &[])
 }
 
 /// The size of an item: the base64 lengths of its `html` and `text` (UTF-8 bytes), of each image
@@ -56,9 +63,8 @@ fn item_size(item: &Value, attachments: &[usize]) -> usize {
 
 /// Most items of one call.
 pub const MAX_ITEMS: usize = 50;
-/// Most further headers of one item, and of one message (call and item together).
+/// Most further headers of one item (so one message has at most 25).
 pub const MAX_ITEM_HEADERS: usize = 5;
-pub const MAX_MESSAGE_HEADERS: usize = 25;
 /// Most further headers of one call.
 pub const MAX_HEADERS: usize = 20;
 /// Most inline images of one item.
@@ -157,6 +163,10 @@ fn header_list(h: Option<&Value>, max: usize, param: &str) -> Result<Vec<(String
         if n.eq_ignore_ascii_case(DEPOSIT_HEADER) {
             return Err(error("mail.bad_params", &format!("header {n}: written by the module itself"), json!({ "param": param, "header": n, "hint": hint })));
         }
+        // a line break or other control character is refused, never folded into the value
+        if v.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(error("mail.bad_params", &format!("header {n}: the value has a line break or control character"), json!({ "param": param, "header": n, "hint": "give the value on one line" })));
+        }
         let v = clean::line(v);
         check_header(n, &v).map_err(|e| {
             // name the list the header stood in
@@ -201,12 +211,10 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
     // Bcc stays out of the seed (see `compose`); the number of the item keeps items of one call apart
     let seed = format!("rendered|{}|{}|{n}|{}|{}|{subject}", c.mailbox, c.campaign.unwrap_or_default(), key.as_deref().unwrap_or_default(), to.iter().chain(&cc).cloned().collect::<Vec<_>>().join(","));
     let mid = message_id(&seed, now, c.from);
-    // the item's own headers after those of the call
-    let mut extra_headers = c.headers.to_vec();
-    extra_headers.extend(header_list(item.get("headers"), MAX_ITEM_HEADERS, "items[].headers")?);
-    if extra_headers.len() > MAX_MESSAGE_HEADERS {
-        return Err(error("mail.bad_params", "more headers than one message takes", json!({ "param": "items[].headers", "limit": MAX_MESSAGE_HEADERS, "hint": "send fewer headers" })));
-    }
+    // the item's own headers after those of the call; one of the same name replaces the call's
+    let own = header_list(item.get("headers"), MAX_ITEM_HEADERS, "items[].headers")?;
+    let mut extra_headers: Vec<(String, String)> = c.headers.iter().filter(|(n, _)| !own.iter().any(|(o, _)| o.eq_ignore_ascii_case(n))).cloned().collect();
+    extra_headers.extend(own);
     let out = Outgoing {
         from: c.from,
         from_name: c.from_name,
@@ -400,7 +408,7 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     // one order of the carrier for all new mails; a refusal of the kernel fails the call. Waiting
     // mails of the mailbox take free places of the send window first, then the new mails in order
-    let fill = crate::window::fill(host, &mb, crate::window::size(&mb_attrs), &[], pending.len())?;
+    let fill = crate::window::fill(host, &mb, crate::window::size(&mb_attrs), &[], pending.len(), None)?;
     let mut ops = fill.promoted;
     let mut refs = Vec::new();
     for (k, (n, mut attrs, content, texts)) in pending.into_iter().enumerate() {
@@ -433,14 +441,14 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
 }
 
 /// Mails `cancelCampaign` cancels in one call; the caller repeats while `more` is true.
-pub const CANCEL_CHUNK: usize = 200;
+pub const CANCEL_CHUNK: usize = 100;
 
 /// `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from a mailbox become
-/// `cancelled`, at most 200 per call (`more` says whether queued ones remain: call again). The
+/// `cancelled`, at most 100 per call (`more` says whether queued ones remain: call again). The
 /// caller must be the mailing's `dispatcher` (read in the caller's identity, whatever its status;
 /// else `mail.not_campaign_dispatcher`) and may create mails beside the mailbox (as for
 /// `sendRendered`, else `mail.not_sender`). Cancelled mails leave the send window; waiting mails
-/// take the places. Returns `{cancelled, more}`.
+/// of other campaigns take the places. Mails in the window go first. Returns `{cancelled, more}`.
 pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = str_param(params, "mailbox").ok_or_else(|| bad("mailbox", "mailbox is required", "give the id of the mailbox the campaign is sent from"))?;
     let campaign = str_param(params, "campaign").map(|c| c.trim().to_string()).filter(|c| literal_ok(c)).ok_or_else(|| bad("campaign", "campaign must be the id of a mailing", "give the id of the mailing"))?;
@@ -457,18 +465,48 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     if part(&view, MAILING).and_then(|a| a.get("dispatcher")).and_then(Value::as_str) != Some(me.as_str()) {
         return Err(not_dispatcher());
     }
-    let w = format!("campaign = '{campaign}' and queueMailbox = '{mb}' and sendStatus = 'queued'");
-    let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": CANCEL_CHUNK }))?;
-    let ids: Vec<String> = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default().iter().filter_map(|i| i.get("id").and_then(Value::as_str).map(String::from)).collect();
-    let more = page.get("next").and_then(Value::as_str).is_some();
-    if ids.is_empty() {
-        return Ok(json!({ "cancelled": 0, "more": false }));
+    // the mails the drone may take first (in the window), then the waiting ones
+    let base = format!("campaign = '{campaign}' and queueMailbox = '{mb}' and sendStatus = 'queued'");
+    let mut found: Vec<(String, Option<i64>)> = Vec::new();
+    let mut more = false;
+    for w in [format!("{base} and inWindow = true"), format!("{base} and (inWindow.empty() or inWindow = false)")] {
+        let room_left = CANCEL_CHUNK - found.len();
+        if room_left == 0 {
+            more = true;
+            break;
+        }
+        let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": room_left }))?;
+        for i in page.get("items").and_then(Value::as_array).cloned().unwrap_or_default() {
+            if let Some(id) = i.get("id").and_then(Value::as_str) {
+                found.push((id.to_string(), i.get("_version").and_then(Value::as_i64)));
+            }
+        }
+        more |= page.get("next").and_then(Value::as_str).is_some();
     }
-    // the cancelled mails free their places (whatever the store still says); waiting mails take them
+    // the write expects the versions the query read: a mail changed since (reported, retried)
+    // fails the call with `version.changed`, and the caller repeats it. No further read per mail:
+    // within the order the query is the current state
+    let mut ids: Vec<String> = Vec::new();
+    let mut versions = Map::new();
+    for (id, v) in found {
+        if let Some(v) = v {
+            versions.insert(id.clone(), json!(v));
+        }
+        ids.push(id);
+    }
+    if ids.is_empty() {
+        return Ok(json!({ "cancelled": 0, "more": more }));
+    }
+    // the cancelled mails free their places (whatever the store still says); waiting mails of other
+    // campaigns, or of none, take them
     let leaving: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let fill = crate::window::fill(host, &mb, crate::window::size(&mb_attrs), &leaving, 0)?;
+    let fill = crate::window::fill(host, &mb, crate::window::size(&mb_attrs), &leaving, 0, Some(&campaign))?;
     let mut ops: Vec<Value> = ids.iter().map(|id| json!({ "op": "update", "id": id, "types": { MAIL: { "sendStatus": "cancelled" } } })).collect();
     ops.extend(fill.promoted);
-    host.order_as_system(&Value::Array(ops))?;
+    if versions.is_empty() {
+        host.order_as_system(&Value::Array(ops))?;
+    } else {
+        host.order_as_system(&json!({ "ops": ops, "expectVersions": versions }))?;
+    }
     Ok(json!({ "cancelled": ids.len(), "more": more }))
 }

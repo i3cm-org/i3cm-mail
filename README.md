@@ -86,8 +86,8 @@ reads the mail as `system`):
 | `forward` | `id` (a mail), `to`?, `cc`?, `bcc`? (as for `draft`, at least one), `mailbox`? (default the mailbox of the mail), `subjectPrefix`? (default `Fwd: `), `additionalText`? (`{md}`, `{txt}` or `{html}`), `asAttachment`? (default false) | `{"mail", "forwarded"}`: a new draft forwarding the mail |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus", "inWindow", "warnings"}` (`sendStatus` is `queued`, `inWindow` whether it is in the send window or waits, `warnings` those of the builder): the final message stored and queued |
-| `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`; `headers` at most 5) | `{"results"}`: one `{"id", "messageId"}` (the queued mail), `{"id", "messageId", "existing": true, "sendStatus"}` (the key was queued before)
-| `cancelCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"cancelled", "more"}`: queued mails of the campaign from the mailbox cancelled (at most 200 per call; repeat while `more`; see Mailings) | or `{"error"}` per item, in order (see Mailings) |
+| `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`; `headers` at most 5) | `{"results"}`: one `{"id", "messageId"}` (the queued mail), `{"id", "messageId", "existing": true, "sendStatus"}` (the key was queued before) or `{"error"}` per item, in order (see Mailings) |
+| `cancelCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"cancelled", "more"}`: queued mails of the campaign from the mailbox cancelled (at most 100 per call; repeat while `more`; see Mailings) |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "sendRate", "copy"?}`: the stored message (base64), the envelope recipients (`recipients` as `send` fixed them), the mailbox to send from, its mails per minute (default 30); `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
 | `archiveJob` | `id` (a mail) | `{"worker": "archive-pdf", "task": {}, "inputs": [{"name": "eml", "object", "sha256"}]}`: the job of the archiving worker; reads only |
@@ -154,16 +154,23 @@ back, the module itself never connects to a server.
 - **Send window:** of the queued mails of a mailbox at most `sendWindow` (from 1 to 1000, default
   10; else `mail.bad_send_window` when the mailbox is written) are in its window (`inWindow`);
   only those are in the filters of the drone, the others wait queued with `inWindow` `false`.
-  Every mail in the window occupies a place, also one waiting for its `retryAfter`.
+  Every mail in the window occupies a place, also one waiting for its `retryAfter`, so the window
+  never holds more than `sendWindow` mails.
   - Every report of the drone (`sent`: sent, failed or retry) takes the mail out of the window. A
     retried mail goes to the back of the queue (`queuedAt` becomes the time of the report;
-    `retryAfter` and `sendAttempts` stay), so during an outage the window never grows and a mail to
-    an unreachable domain rotates instead of blocking the others. In the same report it takes a
-    place still free after the waiting mails (in a quiet mailbox at once); in the window before its
-    `retryAfter`, it waits in `needsSend` until it is due.
+    `retryAfter` and `sendAttempts` stay), so a mail to an unreachable domain rotates instead of
+    blocking the others.
+  - A mail may wait for its `retryAfter` inside the window ("parked", in `needsSend` until it is
+    due) only while fewer than half the window (at least one) is parked in that mailbox: then a
+    retried mail takes a place still free after the waiting mails at once (in a quiet mailbox it
+    is back in the same report), and a waiting mail whose `retryAfter` lies ahead is moved in.
+    Otherwise it waits outside. So retried mails hold at most half the places and fresh mails still
+    get in; with a window of 1 its one place may be parked, and that mailbox then waits up to the
+    retry wait. Parked mails are reported again when due, and every report fills the window.
   - The window is filled, the oldest waiting mails first, whenever mails are queued (`send`,
     `sendRendered`: waiting mails first, then the new ones; `send` returns `inWindow`), when the
-    drone reports one, and when the mailbox's `sendWindow` is written (hook `fillWindow`). A place
+    drone reports one, when a campaign is cancelled, and when the mailbox's `sendWindow` is
+    written (hook `fillWindow`). A place
     freed by deleting a mail of the window is filled by the next of these in that mailbox: any
     sending in the mailbox repairs the window.
   - "Oldest" is by `queuedAt`. The kernel's queries are ordered by id, so the module narrows: one
@@ -287,17 +294,20 @@ Each item has recipients (as for `draft`, at least one, at most 100; Bcc goes in
 not into the message), a `subject` and `parts`: `text` (required), `html`? and `images`? (at most
 100; `cid` as the HTML names it, `filename`, `mediaType`, `data` as base64; images need `html`).
 `headers` (at most 20, for example `List-Unsubscribe`; names of letters, digits and `-`, not the
-ones the builder writes, not `Content-…`, not `X-I3cm-Deposit-Id`, values of one line, else
+ones the builder writes, not `Content-…`, not `X-I3cm-Deposit-Id`, values of one line (a line break or other control character is refused, never folded), else
 `mail.bad_params` naming the header) and the documents in `attachments` (read in the caller's
 identity, as for `compose`) go with every item. An item may bring up to 5 headers of its own
 (`items[].headers`, for example its own `List-Unsubscribe`; the same rules), written after those of
-the call; one message takes at most 25. A wrong header of an item is an error of that item. Each
+the call; an item header replaces a call header of the same name (case-insensitive), so one
+message takes at most 25. A wrong header of an item is an error of that item. Each
 result names the `messageId` of the mail, also for a key queued before. At most 50 items per call, and limits of size checked
 before anything is built. The size of an item is the sum of the base64 lengths `4 × ceil(n / 3)`
 of its `html` and its `text` (`n` their UTF-8 bytes), of each of its images (`n` the decoded
 bytes) and of each attachment of the call (`n` its bytes); headers do not count. An item larger
 than 2 097 152 is an error of that item only (`mail.item_too_large`); when the items not larger
-than that are together larger than 2 097 152, the whole call fails with `mail.too_many_items`. Callers send
+than that are together larger than 2 097 152, the whole call fails with `mail.too_many_items`.
+Attachments count once per item: 50 items with one attachment of 100 KB come to 50 × 136 536 =
+6.8 MB, too much for one call; send such mailings in batches of about 10 items, or link the file. Callers send
 batches of at most 50 items and 2 MB; on a timeout or a kernel error they repeat the same batch
 with the same keys (keys already queued come back as `existing`), and halve the batch after two
 failures.
@@ -313,7 +323,8 @@ failures.
   repeated call safe: a mail of the same campaign (or of none) with the same key from the same
   mailbox is not queued again; its id comes back with `"existing": true` and its `sendStatus`,
   whatever that is. A key whose mail `failed` stays taken: call `send` on that id to send it again
-  as it is, or give a new key to send changed data. `campaignSlot` (`<campaign>|<key>`) is unique
+  as it is, or give a new key to send changed data. A key whose mail was `cancelled` also comes
+  back as `existing` (with `sendStatus` `cancelled`) and cannot be queued again: give a new key. `campaignSlot` (`<campaign>|<key>`) is unique
   in the room, so of two calls at the same moment with the same key the later one fails
   (`mail.duplicate`, or the kernel's `integrity.not_unique`); calling again then gives `existing`.
   Each message is uploaded as soon as it is built, so a call holds handles, not 50 messages. When
@@ -328,12 +339,16 @@ failures.
 - `cancelCampaign {mailbox, campaign}` stops a campaign: its mails from the mailbox that are still
   `queued` become `cancelled`. The caller must be the mailing's `dispatcher` (read in the caller's
   identity; the mailing's status does not matter; else `mail.not_campaign_dispatcher`) and may
-  create mails beside the mailbox (as for `sendRendered`). One call cancels at most 200 mails and
-  answers `{"cancelled", "more"}`: the caller repeats until `more` is `false`. Cancelled mails leave
-  the send window (waiting mails take their places), are not sent again (`send` gives
-  `mail.not_a_draft`, `sendJob` `mail.not_queued`) and get no archive PDF. A mail the drone had
-  already taken may still go out: its `sent` report is recorded; any other report on it is
-  `mail.not_queued`. Only the module sets `cancelled` (`mail.module_only`).
+  create mails beside the mailbox (as for `sendRendered`). One call cancels at most 100 mails, the
+  ones in the send window first, and answers `{"cancelled", "more"}`: the caller repeats until
+  `more` is `false`. The write expects the versions the query read: a mail changed
+  meanwhile (reported, retried) fails the call with `version.changed`; repeat it. Cancelled mails leave the send window (waiting mails of other
+  campaigns, or of none, take their places; none of the cancelled campaign), are not sent again
+  (`send` gives `mail.not_a_draft`, `sendJob` `mail.not_queued`) and get no archive PDF. Up to
+  `sendWindow` mails the drone had already taken (those cancelled while in the window) may still
+  go out: their `sent` report is recorded; any other report on them, and any report on a mail
+  cancelled while it waited, is `mail.not_queued`. Only the module sets or ends
+  `cancelled` (`mail.module_only`).
 
 **Import:** give either `mailbox` or `room`, and either `upload` or `base64`, not both. With
 `mailbox` the mail goes to the room of the mailbox and points to it; with `room` it has no mailbox.

@@ -690,7 +690,8 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let current = attr_str(attrs, "sendStatus");
     // a mail cancelled while the drone held it: only that it went out is recorded (it did); a
     // failure or retry of it is not, it stays cancelled
-    let went_out_cancelled = current.as_deref() == Some("cancelled") && status == "sent";
+    // only one that was in the window when cancelled can have been handed to the drone
+    let went_out_cancelled = current.as_deref() == Some("cancelled") && status == "sent" && attrs.get("inWindow").and_then(Value::as_bool) == Some(true);
     if current.as_deref() != Some("queued") && !went_out_cancelled {
         return Err(error("mail.not_queued", "the mail is not queued for sending", json!({ "id": id, "sendStatus": current, "hint": "nothing to report: it was reported already, cancelled or never queued" })));
     }
@@ -739,10 +740,11 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         a.insert("queueMailbox".into(), json!(mb));
         // a retried mail takes part as the newest of the queue: after the waiting mails, it takes
-        // a place still free (in a quiet mailbox at once) and waits for retryAfter in the filter
+        // a place still free (in a quiet mailbox at once) and waits for retryAfter in the filter,
+        // as long as fewer than half the window is parked so
         let retry = usize::from(status == "retry");
-        let f = crate::window::fill(host, mb, crate::window::size_of(host, mb), &[id.as_str()], retry)?;
-        if retry == 1 && f.entering == 1 {
+        let f = crate::window::fill(host, mb, crate::window::size_of(host, mb), &[id.as_str()], retry, None)?;
+        if retry == 1 && f.entering == 1 && f.may_park {
             a.insert("inWindow".into(), json!(true));
         }
         promoted = f.promoted;

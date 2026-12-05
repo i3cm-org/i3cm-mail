@@ -1,16 +1,20 @@
 //! The send window of a mailbox: of its queued mails at most `sendWindow` (default 10) are
 //! `inWindow` and so stand in the filters of the sending drone; the others wait queued (`inWindow`
 //! `false`) until a place is free. Every mail in the window occupies a place, also one that waits
-//! for its `retryAfter`. A `retry` report takes the mail out of the window and puts it at the back
-//! of the queue (`queuedAt` now), so an unreachable domain rotates instead of blocking, and the
-//! window never holds more than `sendWindow` mails (a soft limit: the count is not locked, so
-//! orders at the same moment may put a few more in). A mail moved in whose `retryAfter` lies ahead
-//! waits in the filter `needsSend` until it is due.
+//! for its `retryAfter`; the window never holds more than `sendWindow` mails (a soft limit: the
+//! count is not locked, so orders at the same moment may put a few more in).
+//!
+//! A `retry` report takes the mail out of the window and puts it at the back of the queue
+//! (`queuedAt` now). It may wait for its `retryAfter` inside the window ("parked") only while fewer
+//! than half the window (at least one) is parked in that mailbox; otherwise it waits outside, and a
+//! waiting mail whose `retryAfter` lies ahead is moved in only under the same rule. So an
+//! unreachable domain rotates and holds at most half the places, and fresh mails still get in. With
+//! a window of 1 the one place may be parked: that mailbox then waits up to the retry wait.
 //!
 //! The window is filled again (oldest waiting mails first) whenever something happens in the
-//! mailbox: a mail is queued (`send`, `sendRendered`), the drone reports one (`sent`), or the
-//! mailbox's `sendWindow` is written (hook `fillWindow`). A place freed by deleting a mail is filled
-//! by the next of these in that mailbox.
+//! mailbox: a mail is queued (`send`, `sendRendered`), the drone reports one (`sent`), a campaign
+//! is cancelled (`cancelCampaign`), or the mailbox's `sendWindow` is written (hook `fillWindow`). A
+//! place freed by deleting a mail is filled by the next of these in that mailbox.
 //!
 //! The kernel's queries are ordered by id, not by `queuedAt`, so the oldest waiting mails are found
 //! by narrowing: one page of waiting mails gives a cut-off (the `n`-th oldest `queuedAt` in it), and
@@ -92,10 +96,14 @@ pub fn occupied(host: &dyn Host, mailbox: &str) -> Result<Vec<String>, String> {
 }
 
 /// One page of a query as `(queuedAt, id)` without the `leaving` mails, and whether it is all.
-fn waiting_page(host: &dyn Host, where_: &str, leaving: &[&str]) -> Result<(Vec<(String, String)>, bool), String> {
+/// A waiting mail: `queuedAt`, id, `retryAfter` and `campaign` (empty when missing).
+type Waiting = (String, String, String, String);
+
+/// One page of a query, without the `leaving` mails, oldest first; and whether it is all.
+fn waiting_page(host: &dyn Host, where_: &str, leaving: &[&str]) -> Result<(Vec<Waiting>, bool), String> {
     let page = host.query_as_system(MAIL, &json!({ "where": where_, "limit": WAITING_READ }))?;
     let all = page.get("next").and_then(Value::as_str).is_none();
-    let mut out: Vec<(String, String)> = page
+    let mut out: Vec<Waiting> = page
         .get("items")
         .and_then(Value::as_array)
         .cloned()
@@ -104,16 +112,17 @@ fn waiting_page(host: &dyn Host, where_: &str, leaving: &[&str]) -> Result<(Vec<
         .filter_map(|i| {
             let id = i.get("id").and_then(Value::as_str)?;
             let a = part(i, MAIL).or_else(|| i.get("attributes").and_then(Value::as_object));
-            Some((a.and_then(|a| a.get("queuedAt")).and_then(Value::as_str).unwrap_or_default().to_string(), id.to_string()))
+            let s = |k: &str| a.and_then(|a| a.get(k)).and_then(Value::as_str).unwrap_or_default().to_string();
+            Some((s("queuedAt"), id.to_string(), s("retryAfter"), s("campaign")))
         })
-        .filter(|(_, id)| !leaving.contains(&id.as_str()))
+        .filter(|w| !leaving.contains(&w.1.as_str()))
         .collect();
     out.sort();
     Ok((out, all))
 }
 
 /// The `n` oldest waiting mails of a mailbox by `queuedAt` (ties in any order).
-pub fn oldest_waiting(host: &dyn Host, mailbox: &str, n: usize, leaving: &[&str]) -> Result<Vec<String>, String> {
+pub fn oldest_waiting(host: &dyn Host, mailbox: &str, n: usize, leaving: &[&str]) -> Result<Vec<Waiting>, String> {
     let mb = mailbox_literal(mailbox)?;
     let base = format!("sendStatus = 'queued' and inWindow = false and queueMailbox = '{mb}'");
     let (mut best, mut all) = waiting_page(host, &base, leaving)?;
@@ -128,44 +137,77 @@ pub fn oldest_waiting(host: &dyn Host, mailbox: &str, n: usize, leaving: &[&str]
         let (older, complete) = waiting_page(host, &format!("{base} and queuedAt < '{cut}'"), leaving)?;
         if complete {
             // all mails older than the cut-off, and the ties at it from the page before
-            let ties: Vec<_> = best.into_iter().filter(|(t, _)| *t == cut).collect();
+            let ties: Vec<_> = best.into_iter().filter(|w| w.0 == cut).collect();
             best = older.into_iter().chain(ties).collect();
             all = true;
         } else {
             best = older;
         }
     }
-    Ok(best.into_iter().take(n).map(|(_, id)| id).collect())
+    Ok(best.into_iter().take(n).collect())
+}
+
+/// How many mails of a mailbox may wait for their `retryAfter` inside the window: half of it, at
+/// least one.
+pub fn park_cap(window: i64) -> usize {
+    usize::try_from(window / 2).unwrap_or(0).max(1)
+}
+
+/// Ids of the mails parked in the window of a mailbox: queued, in it, waiting for `retryAfter`.
+pub fn parked(host: &dyn Host, mailbox: &str) -> Result<Vec<String>, String> {
+    let mb = mailbox_literal(mailbox)?;
+    let w = format!("sendStatus = 'queued' and inWindow = true and queueMailbox = '{mb}' and retryAfter > now()");
+    Ok(query(host, &w, 500, COUNT_PAGES)?.into_iter().map(|(id, _)| id).collect())
 }
 
 /// What filling the window gives: updates moving waiting mails in (to be written as the carrier),
-/// and how many of the mails entering the queue now get a place.
+/// how many of the mails entering the queue now get a place, and whether one more mail may park.
 pub struct Fill {
     pub promoted: Vec<Value>,
     pub entering: usize,
+    pub may_park: bool,
 }
 
-/// Fills the free places of a mailbox's window: first with the oldest waiting mails, then with
-/// `new` mails entering the queue now. `leaving` are mails of the order that no longer occupy a
-/// place (a reported mail, the mail being queued again), whatever the store still says.
-pub fn fill(host: &dyn Host, mailbox: &str, window: i64, leaving: &[&str], new: usize) -> Result<Fill, String> {
+/// Fills the free places of a mailbox's window: first with the oldest waiting mails (one waiting
+/// for its `retryAfter` only while fewer than `park_cap` are parked; none of `skip_campaign`), then
+/// with `new` mails entering the queue now. `leaving` are mails of the order that no longer occupy
+/// a place (a reported mail, the mail being queued again, cancelled mails), whatever the store
+/// still says.
+pub fn fill(host: &dyn Host, mailbox: &str, window: i64, leaving: &[&str], new: usize, skip_campaign: Option<&str>) -> Result<Fill, String> {
     let used = occupied(host, mailbox)?.into_iter().filter(|i| !leaving.contains(&i.as_str())).count() as i64;
     let mut free = usize::try_from((window - used).max(0)).unwrap_or(0);
+    let cap = park_cap(window);
+    let mut parked_now = parked(host, mailbox)?.into_iter().filter(|i| !leaving.contains(&i.as_str())).count();
     let mut promoted = Vec::new();
     if free > 0 {
-        for id in oldest_waiting(host, mailbox, free, leaving)? {
+        let now = crate::send::stamp(host.now());
+        // read more than the free places: some may be passed over
+        let n = free + usize::try_from(window).unwrap_or(0);
+        for (_, id, retry_after, campaign) in oldest_waiting(host, mailbox, n, leaving)? {
+            if promoted.len() == free {
+                break;
+            }
+            if skip_campaign.is_some_and(|c| c == campaign) {
+                continue;
+            }
+            if !retry_after.is_empty() && retry_after > now {
+                if parked_now >= cap {
+                    continue;
+                }
+                parked_now += 1;
+            }
             promoted.push(json!({ "op": "update", "id": id, "types": { MAIL: { "inWindow": true } } }));
         }
         free -= promoted.len();
     }
-    Ok(Fill { promoted, entering: free.min(new) })
+    Ok(Fill { promoted, entering: free.min(new), may_park: parked_now < cap })
 }
 
 /// A mail of `mailbox` that has just entered the queue: waiting mails first, then it, take the
 /// free places. Writes `inWindow` and `queueMailbox` (and the promotions) as the carrier; returns
 /// whether it is in.
 pub fn enter(host: &dyn Host, mail: &str, mailbox: &str) -> Result<bool, String> {
-    let f = fill(host, mailbox, size_of(host, mailbox), &[mail], 1)?;
+    let f = fill(host, mailbox, size_of(host, mailbox), &[mail], 1, None)?;
     let inside = f.entering == 1;
     let mut ops = f.promoted;
     ops.push(json!({ "op": "update", "id": mail, "types": { MAIL: { "inWindow": inside, "queueMailbox": mailbox } } }));
@@ -180,7 +222,7 @@ pub fn fill_window(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let Some(mb) = params.get("id").and_then(Value::as_str).filter(|m| writes && literal_ok(m)) else {
         return Ok(json!({}));
     };
-    let f = fill(host, mb, size_of(host, mb), &[], 0)?;
+    let f = fill(host, mb, size_of(host, mb), &[], 0, None)?;
     if !f.promoted.is_empty() {
         host.order_as_system(&Value::Array(f.promoted))?;
     }

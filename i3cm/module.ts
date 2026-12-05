@@ -235,7 +235,7 @@ export const filters: Record<string, FilterDef> = {
  *   `queueMailbox` of a mail are written only by the module (`mail.module_only`; a value written
  *   back unchanged passes), and only a draft gets a letterhead (`mail.not_a_draft`);
  * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
- *   `cancelled`, 200 per call (`{cancelled, more}`: call again while `more`); the caller must be
+ *   `cancelled`, 100 per call (`{cancelled, more}`: call again while `more`); the caller must be
  *   the mailing's dispatcher and allowed to create mails beside the mailbox;
  * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
  *   mailbox take the free places;
