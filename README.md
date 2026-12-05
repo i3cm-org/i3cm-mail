@@ -19,8 +19,9 @@ From 0.7 it needs kernel 0.11.1 or later: its rights paths know the step `_room`
 every link of a mailbox to a room itself (see Mailboxes); this is a rule of the module and stays in
 force on kernels that check room links as well (0.11.2 and later).
 
-From 0.9 a draft can be put into the drafts folder of its mailbox instead of being sent: a person
-confirms exactly what will lie there, and a depositing drone appends it over IMAP (see Deposit).
+From 0.9 a draft can be put into the drafts folder of its mailbox instead of being sent: an
+account that may write the draft (from 0.11 a person or an agent) confirms exactly what will lie
+there, and a depositing drone appends it over IMAP (see Deposit).
 
 ## Types
 
@@ -57,8 +58,8 @@ reads the mail as `system`):
 | `tnefJob` | `id` (a TNEF attachment) | `{"worker": "tnef", "task": {}, "inputs": [{"name": "tnef", "object", "sha256"}]}`: the job of the TNEF worker; reads only |
 | `addTnefParts` | `id`, `status` (`done`), `sha256` (of the TNEF), `outcome` (`ok`, `partial` or `skipped`), `parts` (at most 100 of `{upload, filename, mediaType?, size?, sha256}`), `body`? (`{md}`, the RTF body), `note`?, `toolVersion`? (ignored) | `{"id", "mail", "parts" (ids of the new attachments), "skipped", "outcome", "bodyToMail", "rearchive", "dropped" (parts over the limit of the mail)}` |
 | `failTnef` | `id`, `status` (`failed` or `retry`), `errorId`?, `description`?, `error`?, `hint`? (ignored) | `{"id", "tnefTries", "waiting"}` |
-| `depositPreview` | `id` (a draft) | `{"mail", "deposit", "mailbox", "server", "account", "access", "folder", "from", "replyTo", "to", "cc", "bcc", "subject", "attachments" ([{name, size, mediaType}]), "size", "messageId", "fingerprint"}`: the draft frozen as its deposit, and what a person must see before confirming |
-| `confirmDeposit` | `id` (the draft), `fingerprint` | `{"mail", "deposit", "depositStatus", "confirmedBy", "confirmedAt"}`; only for accounts of persons |
+| `depositPreview` | `id` (a draft) | `{"mail", "deposit", "mailbox", "server", "account", "access", "folder", "from", "replyTo", "to", "cc", "bcc", "subject", "attachments" ([{name, size, mediaType}]), "size", "messageId", "fingerprint"}`: the draft frozen as its deposit, and what the confirming account must see |
+| `confirmDeposit` | `id` (the draft), `fingerprint` | `{"mail", "deposit", "depositStatus", "confirmedBy", "confirmedAt"}`; for any account that may write the draft (over a connection it must also read the connection) |
 | `deposit` | `id` (the draft), `fingerprint` | `{"mail", "deposit", "depositStatus"}` (`queued`) |
 | `depositJob` | `id` (a queued deposit) | `{"eml", "target", "mailbox", "depositId", "messageId", "flags", "fingerprint"}`: the frozen message (base64) and where it goes; reads only. Anyone who reads the queued deposit may call it (the drone, also a tenant administrator); the message holds `Bcc` |
 | `deposited` | `id` (the deposit), `status` (`deposited`, `retry` or `failed`), `folder` (required for `deposited`), `uid`?, `uidValidity`?, `error`? (`{class, code}`), `retryAfter`? (seconds), `at`? (RFC 3339) | `{"deposit", "depositStatus", "depositAttempts", "folderMismatch"}` |
@@ -422,16 +423,16 @@ nothing.
   (`mail.connection_unavailable`), `status` `verbunden` (`mail.connection_not_ready`), and its
   `address` (case ignored) equal to the mailbox's `account` (`mail.connection_mismatch`). The target
   then names `connection`, the connection's `generation` and `address` instead of `credentialRef`;
-  the preview returns them for the person to see.
+  the preview returns them for the caller to see.
   The module reads the connection as a plain object by id (attributes `status`, `address`,
   `generation`) and needs no module of it.
-- `confirmDeposit` records that a person saw this preview: the caller's account must be a
-  `base:PersonAccount` (`mail.human_required` for agents and drones) that may write the draft, and
-  `fingerprint` must be the preview's (`mail.preview_stale`). Over a connection the person must
-  read it, and it must still be connected with the previewed `generation` (`mail.preview_stale` after
-  a new sign-in). It stores `confirmedBy` and `confirmedAt`. The kernel cannot tell yet whether a person or a program holds the token of a
-  person's account, so an agent given such a token could confirm; the record shows which account
-  did.
+- `confirmDeposit` records which account confirmed this preview: any account that may write the
+  draft (`mail.not_a_mail` otherwise), a person's or an agent's, and `fingerprint` must be the
+  preview's (`mail.preview_stale`). A deposited draft sends nothing: whoever sends it from the mail
+  program is the control, so agents may confirm deposits. Over a connection the caller must read
+  it, and it must still be connected with the previewed `generation` (`mail.preview_stale` after a
+  new sign-in). It stores `confirmedBy` (the account) and `confirmedAt`. Until 0.10 only persons'
+  accounts could confirm (`mail.human_required`, now gone).
 - `deposit` queues the confirmed deposit (`mail.not_confirmed` before), unchanged; an agent that may
   write the draft may call it, without reading the connection. A confirmation older than 7 days is
   stale (`mail.preview_stale`). A queued deposit keeps its confirmation while the drone retries:
@@ -509,7 +510,7 @@ the job), `mail.not_a_pdf`, `mail.not_tnef` (not a TNEF attachment of a mail), `
 caller of `addTnefParts` or `failTnef` may not write the TNEF attachment), `mail.tnef_fields` (an
 update of the unpacking state by a caller who may not write the mail), `mail.attachment_fixed`
 (an attachment unlinked from its mail), `mail.no_drafts_folder`, `mail.deposit_busy`,
-`mail.human_required`, `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`,
+`mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`,
 `mail.not_depositor` (the caller of `deposited`, `draftsFolderFound` or `createConnectionMailbox` is not the depositing drone),
 `mail.connection_unavailable`, `mail.connection_not_ready`, `mail.connection_mismatch`, `mail.mailbox_access`, `mail.connection_fixed`,
 `mail.deposit_fixed` (a deposit written or relinked outside the module's operations), `mail.folder_mismatch` (`draftsFolderFound` with another folder than `draftsFolder`), `mail.kernel_too_old` (the kernel cannot do what the operation needs),
@@ -518,7 +519,7 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
 `mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed`, `mail.room_shared`, `mail.deposit_busy`, `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued` and `mail.connection_not_ready`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
 `mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin`, `mail.not_tnef_worker`, `mail.not_depositor` and `mail.connection_unavailable`, 422 for `mail.too_large`,
-`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.human_required`, `mail.folder_mismatch`, `mail.deposit_fixed`, `mail.connection_mismatch`, `mail.mailbox_access` and `mail.connection_fixed`, 400 otherwise (also for
+`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.folder_mismatch`, `mail.deposit_fixed`, `mail.connection_mismatch`, `mail.mailbox_access` and `mail.connection_fixed`, 400 otherwise (also for
 `mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
 `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that
 `storeArchivePdf` reports `upload.not_found` of its carrier order as `mail.kernel_too_old` while the
@@ -545,8 +546,8 @@ attachments, writes only deposits in `needsDeposit`, writes no mailbox; its crea
 only marks it for `draftsFolderFound` and `createConnectionMailbox`; for importing from a connection
 give it `importer` as well);
 the carrier `system` (profile `keeper`) creates mailbox rooms and points mailboxes to them, creates the mailboxes of connections, records the drone's reports,
-stores archive PDFs and the parts of TNEF attachments, writes deposits, and reads accounts (`base:Carrier`, `base:PersonAccount`) to see
-whether the caller of `confirmDeposit` is a person. The rights on mails and mailboxes,
+stores archive PDFs and the parts of TNEF attachments, writes deposits, and reads accounts (`base:Carrier`, `base:PersonAccount`) to link the creator of a connection
+as reader of its mailbox. The rights on mails and mailboxes,
 except those of `mailboxReader`, are given for the module room `mail`: create mailbox rooms below it.
 
 ## Views

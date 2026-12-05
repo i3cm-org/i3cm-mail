@@ -2619,15 +2619,27 @@ fn a_new_preview_replaces_one_not_yet_queued() {
 }
 
 #[test]
-fn only_a_person_confirms_and_only_the_previewed_fingerprint() {
+fn any_account_writing_the_draft_confirms_only_the_previewed_fingerprint() {
+    // an agent that may write the draft confirms; the record names its account
     let mut h = deposit_host();
     let (fp, _) = with_deposit(&mut h, "preview");
     h.me = "acct-agent".into();
-    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.human_required");
-    // an account the carrier cannot read: the kernel's error, not "no person"
+    let out = confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap();
+    assert_eq!(out["confirmedBy"], "acct-agent");
+    assert_eq!(h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]["confirmedBy"], "acct-agent");
+    // the carrier need not read the caller's account (any account type)
+    let mut h = deposit_host();
+    let (fp, _) = with_deposit(&mut h, "preview");
     h.me = "acct-unknown".into();
-    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "object.not_found");
-    h.me = "acct-person".into();
+    assert_eq!(confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap()["confirmedBy"], "acct-unknown");
+    // an account that may not write the draft does not, person or not
+    let mut h = deposit_host();
+    let (fp, _) = with_deposit(&mut h, "preview");
+    h.grants.push(("d1".into(), "write@mail:Mail".into(), false));
+    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.not_a_mail");
+    assert!(h.system_orders.borrow().is_empty());
+    let mut h = deposit_host();
+    let (fp, _) = with_deposit(&mut h, "preview");
     assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": "sha256:00" })).unwrap_err()), "mail.preview_stale");
     assert!(h.system_orders.borrow().is_empty());
     let out = confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap();
@@ -2902,7 +2914,9 @@ fn preview_over_a_connection_freezes_connection_generation_and_address() {
 
 #[test]
 fn confirming_over_a_connection_needs_it_readable_and_unchanged() {
+    // an agent confirming: the same checks as for a person
     let mut h = connection_host();
+    h.me = "acct-agent".into();
     let (fp, _) = with_deposit(&mut h, "preview");
     h.hidden.push("conn1".into());
     assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.connection_unavailable");
@@ -2912,7 +2926,7 @@ fn confirming_over_a_connection_needs_it_readable_and_unchanged() {
     set_conn(&h, conn_view("verbunden", "pia@example.org", 3));
     assert!(h.system_orders.borrow().is_empty());
     let out = confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap();
-    assert_eq!(out["confirmedBy"], "acct-person");
+    assert_eq!(out["confirmedBy"], "acct-agent");
 }
 
 #[test]

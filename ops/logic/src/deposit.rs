@@ -1,6 +1,6 @@
 //! Depositing a draft in the mailbox: `depositPreview` builds the message of a draft as it will lie
 //! in the drafts folder (with `Bcc`) and freezes it together with its target as `mail:Deposit`;
-//! `confirmDeposit` records that a person confirmed exactly that; `deposit` queues it; a drone takes
+//! `confirmDeposit` records which account confirmed exactly that; `deposit` queues it; a drone takes
 //! it (`depositJob`, filters `readyToDeposit`, `readyToDepositImap`), appends it to the folder over
 //! IMAP and reports with `deposited`. The drone tells the module which drafts folder it found
 //! (`draftsFolderFound`). The module never talks IMAP itself, and a deposited draft sends nothing.
@@ -208,7 +208,7 @@ fn mailbox_by_id(host: &dyn Host, mb: &str) -> Result<(String, Map<String, Value
 /// `depositPreview {id}`: the message of the draft `id` as it would lie in the drafts folder (with
 /// `Bcc` and `X-I3cm-Deposit-Id`) and the target, frozen as the mail's deposit (`preview`). A new
 /// preview replaces one that is not queued or deposited. Needs `write` at the draft. Returns what a
-/// person has to see before confirming, and the `fingerprint` that binds the confirmation.
+/// confirming account has to see, and the `fingerprint` that binds the confirmation.
 pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the draft) is required", "give the id of a draft"))?;
     let view = writable_draft(host, &id)?;
@@ -274,18 +274,6 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
     }))
 }
 
-/// The caller's account, if it is the account of a person (`base:PersonAccount`), read as the
-/// carrier. Agents and drones have other account types.
-fn person(host: &dyn Host) -> Result<Option<String>, String> {
-    let me = host.me()?;
-    // the carrier reads accounts (profile `keeper`); an error here is the kernel's, not "no person"
-    let view = host.get_as_system(&me)?;
-    // the kernel lists parts only for types the reader may read; `types` names the explicit ones too
-    let named = |key: &str| view.get(key).and_then(Value::as_array).is_some_and(|ps| ps.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("base:PersonAccount")));
-    let is_person = named("parts") || named("types");
-    Ok(is_person.then_some(me))
-}
-
 /// The frozen target of a deposit (`null` when unreadable).
 fn frozen_target(a: &Map<String, Value>) -> Value {
     attr_str(a, "target").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
@@ -300,22 +288,20 @@ fn stale(id: &str) -> String {
     error("mail.preview_stale", "the deposit is not the one previewed", json!({ "id": id, "hint": "ask for a new preview (depositPreview) and confirm that" }))
 }
 
-/// `confirmDeposit {id, fingerprint}`: a person confirms the previewed deposit of the draft `id`.
-/// Only accounts of persons (`mail.human_required` for agents and drones), with `write` at the
-/// draft, and only for the fingerprint of the current preview. Records who and when.
+/// `confirmDeposit {id, fingerprint}`: confirms the previewed deposit of the draft `id`. Any account
+/// with `write` at the draft may (a person or an agent: a deposited draft sends nothing), and only
+/// for the fingerprint of the current preview. Records which account and when.
 pub fn confirm_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the draft) is required", "give the id of the draft"))?;
     let fp = str_param(params, "fingerprint").ok_or_else(|| bad("fingerprint", "fingerprint is required", "give the fingerprint the preview returned"))?;
-    let Some(me) = person(host)? else {
-        return Err(error("mail.human_required", "only a person can confirm a deposit", json!({ "id": id, "hint": "let a person confirm it in the user interface" })));
-    };
     writable_draft(host, &id)?;
+    let me = host.me()?;
     let (d, dv) = deposit_of(host, &id)?.ok_or_else(|| stale(&id))?;
     let a = deposit_attrs(&dv);
     if !matches!(attr_str(&a, "depositStatus").as_deref(), Some("preview" | "confirmed")) || attr_str(&a, "fingerprint").as_deref() != Some(fp.as_str()) || target_mail(&a).as_deref() != Some(id.as_str()) {
         return Err(stale(&id));
     }
-    // over a connection: the person must read it, and it must still be the one previewed
+    // over a connection: the caller must read it, and it must still be the one previewed
     let frozen = frozen_target(&a);
     if let Some(c) = frozen.get("connection").and_then(Value::as_str) {
         let mb = frozen["mailbox"].as_str().unwrap_or_default();
@@ -347,7 +333,7 @@ pub fn deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let status = attr_str(&a, "depositStatus");
     if status.as_deref() != Some("confirmed") {
-        return Err(error("mail.not_confirmed", "the deposit is not confirmed", json!({ "id": id, "depositStatus": status, "hint": "let a person confirm the preview (confirmDeposit) first" })));
+        return Err(error("mail.not_confirmed", "the deposit is not confirmed", json!({ "id": id, "depositStatus": status, "hint": "confirm the preview (confirmDeposit) first" })));
     }
     let confirmed_at = time_attr(&a, "confirmedAt");
     if confirmed_at.is_none_or(|t| host.now() - t > chrono::Duration::days(CONFIRMATION_DAYS)) {

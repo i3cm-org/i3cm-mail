@@ -112,7 +112,7 @@ export const profiles: ProfileDef[] = [
     // the room checks see every mailbox in the room tree, also outside the module room
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail" },
-    // `confirmDeposit` reads the caller's account to see whether it is a person's
+    // `createConnectionMailbox` reads the creator's account before making it a reader
     { sign: "+", art: ["read"], types: ["base:Carrier", "base:PersonAccount"], room: "root" } ] },
 ];
 

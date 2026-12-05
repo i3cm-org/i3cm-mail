@@ -173,8 +173,8 @@ export class ArchivePdf {
  * `Bcc` and `X-I3cm-Deposit-Id`) is the content; `target` the canonical JSON of where it goes
  * (mailbox, `server`, `account`, `access`, `credentialRef`, `folder`, `uidValidity`, `flags`; over a
  * mailbox connection `connection`, `generation` and `address` instead of `credentialRef`);
- * `fingerprint` the sha256 over both. `depositPreview` makes it (`preview`), a person confirms it
- * (`confirmDeposit`: `confirmed`, `confirmedBy` the account id, `confirmedAt`), `deposit` queues it
+ * `fingerprint` the sha256 over both. `depositPreview` makes it (`preview`), an account that
+ * may write the draft confirms it (`confirmDeposit`: `confirmed`, `confirmedBy` the account id, `confirmedAt`), `deposit` queues it
  * (`queued`), and the depositing drone reports `deposited` (with `uid`, `uidValidity`, `folder`,
  * `depositedAt`) or `failed`; `retryAfter` after a `retry` report, `depositAttempts` the reports so
  * far, `depositError` the last `{class, code}`, `pendingSince` the first `retry` of class `pending`. Part of its mail and in its room, at most one per
