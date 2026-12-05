@@ -86,7 +86,7 @@ reads the mail as `system`):
 | `forward` | `id` (a mail), `to`?, `cc`?, `bcc`? (as for `draft`, at least one), `mailbox`? (default the mailbox of the mail), `subjectPrefix`? (default `Fwd: `), `additionalText`? (`{md}`, `{txt}` or `{html}`), `asAttachment`? (default false) | `{"mail", "forwarded"}`: a new draft forwarding the mail |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus", "inWindow", "warnings"}` (`sendStatus` is `queued`, `inWindow` whether it is in the send window or waits, `warnings` those of the builder): the final message stored and queued |
-| `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`) | `{"results"}`: one `{"id"}` (the queued mail), `{"id", "existing": true, "sendStatus"}` (the key was queued before) or `{"error"}` per item, in order (see Mailings) |
+| `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`; `headers` at most 5) | `{"results"}`: one `{"id", "messageId"}` (the queued mail), `{"id", "messageId", "existing": true, "sendStatus"}` (the key was queued before) or `{"error"}` per item, in order (see Mailings) |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "sendRate", "copy"?}`: the stored message (base64), the envelope recipients (`recipients` as `send` fixed them), the mailbox to send from, its mails per minute (default 30); `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
 | `archiveJob` | `id` (a mail) | `{"worker": "archive-pdf", "task": {}, "inputs": [{"name": "eml", "object", "sha256"}]}`: the job of the archiving worker; reads only |
@@ -286,7 +286,10 @@ not into the message), a `subject` and `parts`: `text` (required), `html`? and `
 `headers` (at most 20, for example `List-Unsubscribe`; names of letters, digits and `-`, not the
 ones the builder writes, not `Content-…`, not `X-I3cm-Deposit-Id`, values of one line, else
 `mail.bad_params` naming the header) and the documents in `attachments` (read in the caller's
-identity, as for `compose`) go with every item. At most 50 items per call, and limits of size checked
+identity, as for `compose`) go with every item. An item may bring up to 5 headers of its own
+(`items[].headers`, for example its own `List-Unsubscribe`; the same rules), written after those of
+the call; one message takes at most 25. A wrong header of an item is an error of that item. Each
+result names the `messageId` of the mail, also for a key queued before. At most 50 items per call, and limits of size checked
 before anything is built. The size of an item is the sum of the base64 lengths `4 × ceil(n / 3)`
 of its `html` and its `text` (`n` their UTF-8 bytes), of each of its images (`n` the decoded
 bytes) and of each attachment of the call (`n` its bytes); headers do not count. An item larger

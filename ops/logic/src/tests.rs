@@ -3598,11 +3598,13 @@ fn send_rendered_queues_one_mail_per_item() {
             rendered_item("carol@example.com") ] })).unwrap();
     let r = out["results"].as_array().unwrap();
     assert_eq!(r.len(), 7);
-    assert_eq!(r[0], json!({ "id": "id-m0" }));
+    assert_eq!(r[0]["id"], "id-m0");
+    assert_eq!(r[0]["messageId"], create(&sys_ops(&h), "m0")["types"][MAIL]["messageId"]);
+    assert!(r[0]["messageId"].as_str().is_some_and(|m| m.ends_with("@example.org")));
     for (i, why) in [(1, "no subject"), (2, "a bad address"), (3, "not an object"), (4, "images without html"), (5, "bad base64")] {
         assert_eq!(r[i]["error"]["error_id"], "mail.bad_params", "{why}: {}", r[i]);
     }
-    assert_eq!(r[6], json!({ "id": "id-m6" }));
+    assert_eq!(r[6]["id"], "id-m6");
     assert!(h.orders.borrow().is_empty(), "written as the carrier");
     assert_eq!(h.system_orders.borrow().len(), 1, "one order for all mails");
     let ops = sys_ops(&h);
@@ -3702,10 +3704,10 @@ fn send_rendered_limits_items_and_checks_the_campaign() {
     assert_eq!(m["campaignKey"], "row-1");
     assert_eq!(m["campaignSlot"], "c1|row-1", "unique in the room");
     // the same key again: the mail queued before (whatever its state), nothing new
-    h.found.borrow_mut().push(("campaignSlot = 'c1|row-1' and queueMailbox = 'mb1'".into(), json!([ { "id": "other-room", "room": "r9" }, { "id": "mail-9", "room": "r1", "attributes": { "sendStatus": "failed" } } ])));
+    h.found.borrow_mut().push(("campaignSlot = 'c1|row-1' and queueMailbox = 'mb1'".into(), json!([ { "id": "other-room", "room": "r9" }, { "id": "mail-9", "room": "r1", "attributes": { "sendStatus": "failed", "messageId": "i3cm.9@example.org" } } ])));
     let before = h.system_orders.borrow().len();
     let out = send_rendered(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "items": one })).unwrap();
-    assert_eq!(out["results"][0], json!({ "id": "mail-9", "existing": true, "sendStatus": "failed" }));
+    assert_eq!(out["results"][0], json!({ "id": "mail-9", "messageId": "i3cm.9@example.org", "existing": true, "sendStatus": "failed" }));
     assert!(h.queries.borrow().iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains("queueMailbox = 'mb1'") && w.contains("campaignSlot"))), "the mailbox is part of the lookup");
     assert_eq!(h.system_orders.borrow().len(), before, "nothing written");
     // a refusal of the kernel fails the whole call
@@ -4118,4 +4120,32 @@ fn an_item_over_2_mb_fails_alone() {
     // 1 500 000 bytes are 2 000 000 as base64: within it
     let fits = json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "x".repeat(1_500_000) } });
     assert!(send_rendered(&h, &json!({ "mailbox": "mb1", "items": [fits] })).unwrap()["results"][0]["id"].is_string());
+}
+
+#[test]
+fn items_bring_their_own_headers_after_those_of_the_call() {
+    let h = rendering_host();
+    let mut a = rendered_item("a@example.com");
+    a["headers"] = json!([["List-Unsubscribe", "<https://e.example/u/a>"], ["X-Row", "17"]]);
+    let mut too_many = rendered_item("b@example.com");
+    too_many["headers"] = json!((0..6).map(|i| json!([format!("X-H{i}"), "v"])).collect::<Vec<_>>());
+    let mut deposit = rendered_item("c@example.com");
+    deposit["headers"] = json!([["X-I3cm-Deposit-Id", "1"]]);
+    let mut reserved = rendered_item("d@example.com");
+    reserved["headers"] = json!([["From", "x@example.org"]]);
+    let out = send_rendered(&h, &json!({ "mailbox": "mb1", "headers": [["X-Campaign", "c"]], "items": [a, too_many, deposit, reserved] })).unwrap();
+    assert_eq!(out["results"][0]["id"], "id-m0");
+    for i in 1..4 {
+        assert_eq!(out["results"][i]["error"]["error_id"], "mail.bad_params", "{i}");
+        assert_eq!(out["results"][i]["error"]["params"]["param"], "items[].headers", "{i}");
+    }
+    let text = stored_sys(&h, "m0");
+    let call = text.find("X-Campaign: c\r\n").unwrap();
+    let own = text.find("List-Unsubscribe: <https://e.example/u/a>\r\n").unwrap();
+    assert!(call < own && text.contains("X-Row: 17\r\n"), "{text}");
+    // 20 of the call and 5 of the item: 25, the most one message takes
+    let call: Vec<Value> = (0..20).map(|i| json!([format!("X-C{i}"), "v"])).collect();
+    let mut five = rendered_item("e@example.com");
+    five["headers"] = json!((0..5).map(|i| json!([format!("X-I{i}"), "v"])).collect::<Vec<_>>());
+    assert!(send_rendered(&h, &json!({ "mailbox": "mb1", "headers": call, "items": [five] })).unwrap()["results"][0]["id"].is_string());
 }

@@ -56,6 +56,9 @@ fn item_size(item: &Value, attachments: &[usize]) -> usize {
 
 /// Most items of one call.
 pub const MAX_ITEMS: usize = 50;
+/// Most further headers of one item, and of one message (call and item together).
+pub const MAX_ITEM_HEADERS: usize = 5;
+pub const MAX_MESSAGE_HEADERS: usize = 25;
 /// Most further headers of one call.
 pub const MAX_HEADERS: usize = 20;
 /// Most inline images of one item.
@@ -137,6 +140,37 @@ struct Ready {
 /// An item ready to be created: its number, attributes, content (upload handle or base64) and texts.
 type Pending = (usize, Map<String, Value>, Value, Vec<(&'static str, String)>);
 
+/// Headers `[[name, value]]` of the call or of an item: at most `max`, names the builder does not
+/// write itself, not `X-I3cm-Deposit-Id`, values of one line; else `mail.bad_params` naming them.
+fn header_list(h: Option<&Value>, max: usize, param: &str) -> Result<Vec<(String, String)>, String> {
+    let mut headers = Vec::new();
+    let Some(h) = h.filter(|v| !v.is_null()) else { return Ok(headers) };
+    let hint = "give headers as [[\"List-Unsubscribe\", \"<https://example.org/u>\"]]";
+    let list = h.as_array().ok_or_else(|| bad(param, "headers must be a list of [name, value]", hint))?;
+    if list.len() > max {
+        return Err(error("mail.bad_params", "more headers than allowed", json!({ "param": param, "limit": max, "hint": hint })));
+    }
+    for pair in list {
+        let (Some(n), Some(v), 2) = (pair.get(0).and_then(Value::as_str), pair.get(1).and_then(Value::as_str), pair.as_array().map_or(0, Vec::len)) else {
+            return Err(bad(param, "every header is [name, value]", hint));
+        };
+        if n.eq_ignore_ascii_case(DEPOSIT_HEADER) {
+            return Err(error("mail.bad_params", &format!("header {n}: written by the module itself"), json!({ "param": param, "header": n, "hint": hint })));
+        }
+        let v = clean::line(v);
+        check_header(n, &v).map_err(|e| {
+            // name the list the header stood in
+            let mut o: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+            if let Some(p) = o.get_mut("params").and_then(Value::as_object_mut) {
+                p.insert("param".into(), json!(param));
+            }
+            if o.is_null() { e } else { o.to_string() }
+        })?;
+        headers.push((n.to_string(), v));
+    }
+    Ok(headers)
+}
+
 /// The key of an item: required with a campaign, printable ASCII without quotes.
 fn item_key(item: &Value, campaign: Option<&str>) -> Result<Option<String>, String> {
     let hint = "give key as the stable id of the recipient row, for example \"row-17\"";
@@ -167,6 +201,12 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
     // Bcc stays out of the seed (see `compose`); the number of the item keeps items of one call apart
     let seed = format!("rendered|{}|{}|{n}|{}|{}|{subject}", c.mailbox, c.campaign.unwrap_or_default(), key.as_deref().unwrap_or_default(), to.iter().chain(&cc).cloned().collect::<Vec<_>>().join(","));
     let mid = message_id(&seed, now, c.from);
+    // the item's own headers after those of the call
+    let mut extra_headers = c.headers.to_vec();
+    extra_headers.extend(header_list(item.get("headers"), MAX_ITEM_HEADERS, "items[].headers")?);
+    if extra_headers.len() > MAX_MESSAGE_HEADERS {
+        return Err(error("mail.bad_params", "more headers than one message takes", json!({ "param": "items[].headers", "limit": MAX_MESSAGE_HEADERS, "hint": "send fewer headers" })));
+    }
     let out = Outgoing {
         from: c.from,
         from_name: c.from_name,
@@ -182,7 +222,7 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
         references: &[],
         body: "",
         files: c.files,
-        extra: c.headers,
+        extra: &extra_headers,
         frame: None,
     };
     let eml = assemble(&out, &Rendered { parts, files: c.files })?;
@@ -223,10 +263,11 @@ fn slot(campaign: Option<&str>, key: &str) -> String {
     format!("{}|{key}", campaign.unwrap_or_default())
 }
 
-/// The mail with this slot queued from the mailbox before, read as the carrier: `(id, sendStatus)`.
+/// The mail with this slot queued from the mailbox before, read as the carrier: `(id, messageId,
+/// sendStatus)`.
 /// `campaignSlot` is unique per room and looked up per mailbox; a mailbox has a room of its own
 /// (checked when it is written), so both are the same set of mails.
-fn existing(host: &dyn Host, mailbox: &str, room: &str, slot: &str) -> Result<Option<(String, Value)>, String> {
+fn existing(host: &dyn Host, mailbox: &str, room: &str, slot: &str) -> Result<Option<(String, Value, Value)>, String> {
     if !literal_ok(mailbox) {
         return Ok(None);
     }
@@ -236,7 +277,8 @@ fn existing(host: &dyn Host, mailbox: &str, room: &str, slot: &str) -> Result<Op
     Ok(items.iter().find(|i| i.get("room").and_then(Value::as_str).is_none_or(|r| r == room)).and_then(|i| {
         let id = i.get("id").and_then(Value::as_str)?.to_string();
         let a = part(i, MAIL).or_else(|| i.get("attributes").and_then(Value::as_object));
-        Some((id, a.and_then(|a| a.get("sendStatus")).cloned().unwrap_or(Value::Null)))
+        let get = |k: &str| a.and_then(|a| a.get(k)).cloned().unwrap_or(Value::Null);
+        Some((id, get("messageId"), get("sendStatus")))
     }))
 }
 
@@ -274,25 +316,7 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let reply_to = addresses(params, "replyTo")?;
     let from_name = params.get("fromName").and_then(Value::as_str).map(clean::line).filter(|s| !s.trim().is_empty());
-    let mut headers = Vec::new();
-    if let Some(h) = params.get("headers").filter(|v| !v.is_null()) {
-        let hint = "give headers as [[\"List-Unsubscribe\", \"<https://example.org/u>\"]]";
-        let list = h.as_array().ok_or_else(|| bad("headers", "headers must be a list of [name, value]", hint))?;
-        if list.len() > MAX_HEADERS {
-            return Err(error("mail.bad_params", "more headers than one call takes", json!({ "param": "headers", "limit": MAX_HEADERS, "hint": hint })));
-        }
-        for pair in list {
-            let (Some(n), Some(v), 2) = (pair.get(0).and_then(Value::as_str), pair.get(1).and_then(Value::as_str), pair.as_array().map_or(0, Vec::len)) else {
-                return Err(bad("headers", "every header is [name, value]", hint));
-            };
-            if n.eq_ignore_ascii_case(DEPOSIT_HEADER) {
-                return Err(error("mail.bad_params", &format!("header {n}: written by the module itself"), json!({ "param": "headers", "header": n, "hint": hint })));
-            }
-            let v = clean::line(v);
-            check_header(n, &v)?;
-            headers.push((n.to_string(), v));
-        }
-    }
+    let headers = header_list(params.get("headers"), MAX_HEADERS, "headers")?;
     let list = match params.get("attachments") {
         None | Some(Value::Null) => Vec::new(),
         Some(v) => v.as_array().cloned().ok_or_else(|| bad("attachments", "attachments must be a list of document ids", "for example [\"<id>\"]"))?,
@@ -357,8 +381,8 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 results[n] = Some(json!({ "error": serde_json::from_str::<Value>(&e).unwrap_or(Value::String(e)) }));
                 continue;
             }
-            if let Some((id, status)) = existing(host, &mb, &room, &sl)? {
-                results[n] = Some(json!({ "id": id, "existing": true, "sendStatus": status }));
+            if let Some((id, mid, status)) = existing(host, &mb, &room, &sl)? {
+                results[n] = Some(json!({ "id": id, "messageId": mid, "existing": true, "sendStatus": status }));
                 continue;
             }
             attrs.insert("campaignSlot".into(), json!(sl));
@@ -383,6 +407,7 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         let r = format!("m{n}");
         attrs.insert("queueMailbox".into(), json!(mb));
         attrs.insert("inWindow".into(), json!(k < fill.entering));
+        let mid = attrs.get("messageId").cloned().unwrap_or(Value::Null);
         ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: attrs } }));
         ops.push(json!({ "op": "link", "reference": LINK_MAILBOX, "from": r, "to": mb }));
         let mut c = json!({ "op": "content", "id": r, "mediaType": "message/rfc822", "filename": "mail.eml" });
@@ -393,16 +418,16 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         for (t, text) in texts {
             ops.push(json!({ "op": "text", "id": r, "textType": t, "content": text }));
         }
-        refs.push((n, r));
+        refs.push((n, r, mid));
     }
     let created = host.order_as_system(&Value::Array(ops))?;
     // a key queued at the same moment by another call: the order would fail at its end anyway
     if created.get("conflicts").and_then(Value::as_array).is_some_and(|c| !c.is_empty()) {
         return Err(error("mail.duplicate", "a key was queued by another call at the same moment", json!({ "conflicts": created["conflicts"], "hint": "call again: keys queued meanwhile then come back as existing" })));
     }
-    for (n, r) in refs {
+    for (n, r, mid) in refs {
         let id = created.get(&r).and_then(Value::as_str).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": r, "hint": "report this to the operator of the instance" })))?;
-        results[n] = Some(json!({ "id": id }));
+        results[n] = Some(json!({ "id": id, "messageId": mid }));
     }
     Ok(json!({ "results": results.into_iter().map(|r| r.unwrap_or(Value::Null)).collect::<Vec<_>>() }))
 }
