@@ -95,6 +95,8 @@ impl Guest for Mail {
             "reply" => mail_logic::reply(&host, &params).map(|v| v.to_string()),
             "compose" => mail_logic::compose(&host, &params).map(|v| v.to_string()),
             "draft" => mail_logic::draft(&host, &params).map(|v| v.to_string()),
+            "forward" => mail_logic::forward(&host, &params).map(|v| v.to_string()),
+            "checkForwarded" => mail_logic::check_forwarded(&host, &params).map(|v| v.to_string()),
             "send" => mail_logic::send(&host, &params).map(|v| v.to_string()),
             "sendJob" => mail_logic::send_job(&host, &params).map(|v| v.to_string()),
             "sent" => mail_logic::sent(&host, &params).map(|v| v.to_string()),
@@ -113,7 +115,7 @@ impl Guest for Mail {
             "draftsFolderFound" => mail_logic::drafts_folder_found(&host, &params).map(|v| v.to_string()),
             "createConnectionMailbox" => mail_logic::create_connection_mailbox(&host, &params).map(|v| v.to_string()),
             "checkDeposit" => mail_logic::check_deposit(&host, &params).map(|v| v.to_string()),
-            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef, checkAttachment, depositPreview, confirmDeposit, deposit, depositJob, deposited, draftsFolderFound, checkDeposit and createConnectionMailbox" }))),
+            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, forward, checkForwarded, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef, checkAttachment, depositPreview, confirmDeposit, deposit, depositJob, deposited, draftsFolderFound, checkDeposit and createConnectionMailbox" }))),
         }
     }
 }

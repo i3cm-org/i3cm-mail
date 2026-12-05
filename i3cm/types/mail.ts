@@ -110,6 +110,10 @@ export class Mail extends Document {
   /** The server's answer when it took the mail (for example its queue id); a `sent` report clears an earlier one it does not replace. */
   smtpResponse?: string;
   @partOf carrier?: Ref<Mail, "embedded">;
+  /** At a draft made by `forward`: ids of objects sent along as files, read in the sender's
+   * identity when the message is built: attachments of the forwarded mail (the same objects, not
+   * copies), or the forwarded mail itself as `message/rfc822`. */
+  forwarded?: string[];
 }
 
 /**

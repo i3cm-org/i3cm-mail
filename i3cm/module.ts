@@ -191,6 +191,11 @@ export const filters: Record<string, FilterDef> = {
  * - `draft {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, answering?, attachments?}` stores a draft
  *   (`sendStatus` `draft`, folder `Drafts`) in the room of the mailbox, its text as `md`, attachments
  *   from upload handles `[{upload, filename?, mediaType}]`; it needs the rights of `importer`;
+ * - `forward {id, to?, cc?, bcc?, mailbox?, subjectPrefix?, additionalText?, asAttachment?}` makes a
+ *   draft forwarding a mail: new text, the original quoted below its header, its attachments named
+ *   in `forwarded` (the same objects); with `asAttachment` the original itself goes along as
+ *   `message/rfc822`; it needs the rights `draft` needs; `checkForwarded` (hook) lets the writer
+ *   of `forwarded` name only objects with a file that it reads;
  * - `send {id}` builds the final RFC 822 message of a draft (or of a mail whose sending failed),
  *   stores it as the content with its key, texts and a new Message-ID and queues it (`queued`,
  *   folder `Sent`, `recipients` fixed as the envelope, earlier sending state cleared); Bcc stays
@@ -250,6 +255,9 @@ export const operations: OperationDef[] = [
   { name: "reply" },
   { name: "compose" },
   { name: "draft" },
+  { name: "forward" },
+  // runs in the identity of the order: the writer must read what forwarded names
+  { name: "checkForwarded" },
   { name: "send" },
   { name: "sendJob" },
   { name: "sent", impersonates: ["system"] },
@@ -278,6 +286,8 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "update", phase: "before", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "link", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
+  { type: "mail:Mail", on: "create", phase: "before", op: "checkForwarded" },
+  { type: "mail:Mail", on: "update", phase: "before", op: "checkForwarded" },
   { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "commit", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "link", end: "fromTnef", phase: "commit", op: "checkAttachment" },

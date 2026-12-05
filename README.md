@@ -28,7 +28,7 @@ there, and a depositing drone appends it over IMAP (see Deposit).
 | Type | What it is |
 |---|---|
 | `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (default `account` and `credentialRef`; `smtpAccount`, else `account`, is the sender address and must be an address), `appendSent`? (the drone also stores sent mails in the IMAP sent folder), `room`? (its room, set by the module); for depositing drafts `access`? (`imap-password` when missing, `imap-oauth`, `graph`, `davmail`), `draftsFolder`? (the drafts folder to use instead of the server's `\Drafts` folder), and as the depositing drone found it `draftsFolderName`?, `draftsUidValidity`?, `draftsResolvedAt`?. It lives in a room of its own, together with its mails. |
-| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. For the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter`. |
+| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. A draft made by `forward` names in `forwarded` the ids of objects sent along as files (see Forwarding). For the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter`. |
 | `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`; for TNEF (`winmail.dat`) `fromTnef`? (the TNEF attachment a part was unpacked from, other end: `tnefParts`), `tnefDepth`?, and at the TNEF attachment `tnefStatus`?, `tnefAt`?, `tnefTries`?, `tnefError`?, `tnefRetryAfter`?, `tnefFromSha256`?, `tnefNote`?. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
 | `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `mail` (other end: `archivePdf`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Not a `dms:Document`, so document renderers leave it alone. It lives in the room of its mail, is part of it, is deleted with it, and is read and written with the rights on the mail; a mail has at most one (`storeArchivePdf` replaces it). |
 | `mail:Deposit` | A draft frozen for the drafts folder of its mailbox (content `message/rfc822`, the message as it will lie there): `mail` (other end: `deposit`), `depositStatus` (`preview`, `confirmed`, `queued`, `deposited`, `failed`), `fingerprint`, `target` (JSON), `access`, `depositId`, `messageId`, `previewAt`?, `confirmedBy`? (account id), `confirmedAt`?, `queuedAt`?, `depositAttempts`?, `retryAfter`?, `depositError`? (`{class, code}` as JSON), `folder`?, `uid`?, `uidValidity`?, `depositedAt`?. Part of its mail and in its room, at most one per mail; only the module writes it (see Deposit). |
@@ -45,9 +45,11 @@ reads the mail as `system`):
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, default the module room `mail`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `appendSent`? (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room"}`: a room below `parent` and the mailbox in it, pointing to it |
 | `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
 | `checkAttachment` | `id` (an attachment) | `{}`; runs as a hook before every update of a `mail:MailAttachment` (`mail.tnef_fields`) and at the end of every order that links or unlinks TNEF parts (`mail.tnef_fields`) or unlinks an attachment from its mail (`mail.attachment_fixed`) |
+| `checkForwarded` | as a hook | `{}`; runs before every create and update of a `mail:Mail` that writes `forwarded` (see Forwarding) |
 | `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox, or links one to a room or unlinks it, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`) |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (RFC 822, base64); nothing is written or sent |
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`?, `replyTo`?, `fromName`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
+| `forward` | `id` (a mail), `to`?, `cc`?, `bcc`? (as for `draft`, at least one), `mailbox`? (default the mailbox of the mail), `subjectPrefix`? (default `Fwd: `), `additionalText`? (`{md}`, `{txt}` or `{html}`), `asAttachment`? (default false) | `{"mail", "forwarded"}`: a new draft forwarding the mail |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus"}` (`sendStatus` is `queued`): the final message stored and queued |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "copy"?}`: the stored message (base64), the envelope recipients (`recipients` as `send` fixed them), the mailbox to send from; `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
@@ -89,9 +91,9 @@ back, the module itself never connects to a server.
   `draft` checks them, since they may have been edited (`mail.bad_params` with `params.address`,
   `mail.no_recipient`, at most 100). Then the `md` text as `text/plain` (7bit, or base64 when it is not ASCII
   or has a line longer than 998 characters; empty when the mail has no `md`, an error when it cannot
-  be read); every attachment of the mail (at most 50, else `mail.too_many_parts`) as a part of
-  `multipart/mixed`, base64, with its media type (only `charset` kept, for `text/*`; `application/octet-stream` for
-  `message/*`, `multipart/*` and types that are not valid) and file name (repeated names get `_2`, `_3`). Bcc never goes into the message; it stays
+  be read); every attachment of the mail and every object in `forwarded` (together at most 50,
+  else `mail.too_many_parts`) as a part of `multipart/mixed`, base64, with its media type (only `charset` kept, for `text/*`; `application/octet-stream` for
+  `message/*`, `multipart/*` and types that are not valid; a forwarded mail see Forwarding) and file name (repeated names get `_2`, `_3`). Bcc never goes into the message; it stays
   at the mail for the envelope. The message is read like an import and stored as the content with
   its header data, `contentHash`, `txt` and `mdplain`, so a later import of the sent copy into the
   same mailbox is a duplicate; a `txt` or `mdplain` of an earlier message that the new one has
@@ -137,6 +139,38 @@ back, the module itself never connects to a server.
 - Limits: at most 100 addresses in `to`, `cc` and `bcc` together, at most 50 attachments given to
   `draft` or `compose` (`mail.too_many_parts`), and a message of at most 16 MiB
   (`mail.too_large`).
+
+**Forwarding:** `forward` makes a new draft from a mail the caller reads, in the mailbox of that
+mail unless `mailbox` is given (the caller needs the rights `draft` needs). The subject is the
+mail's subject with `subjectPrefix` (at most 20 characters) in front, once: a subject that
+already starts with it (case ignored, followed by `:`, a space or nothing) stays. The text (`md`)
+is `additionalText` (Markdown as given; plain text escaped so that it reads as written once
+rendered; HTML converted to Markdown), then a header block
+(`---------- Forwarded message ----------`, `From`, `Date`, `Subject`, `To`, `Cc` of the mail, as
+written), then the mail's text quoted with `> ` (its `md`, else its `txt` escaped). The draft names
+the attachments of the mail in `forwarded`, the same objects, not copies, and the mails attached to
+it (its nested mails); inline images of the HTML body (with a Content-ID) stay out. At most 50
+(`mail.too_many_parts`); an attachment the caller cannot read gives `mail.forward_unreadable`, one
+without a file `mail.no_content`. With `asAttachment` the text is only `additionalText`, and
+`forwarded` names the mail itself (it needs its original, `mail.no_content` otherwise; the original
+goes unchanged, with a `Bcc` header if it had one). A forward starts no thread (no
+`In-Reply-To`). At least one of `to`, `cc` and `bcc` is needed, as for `draft`.
+- When the draft is sent or deposited, each object in `forwarded` is read in the identity of the
+  account that calls `send` or `depositPreview` (`mail.forward_unreadable` when it cannot be read or
+  holds no file): a mail goes along as `message/rfc822`, unchanged and `7bit` (named after its
+  subject with `.eml`), or as `application/octet-stream`, base64, when it is not ASCII, has lines
+  longer than 998 bytes, lines not ending in CRLF or control characters, or a line the boundary
+  would end; any other document goes with its file. A file of type `message/rfc822` attached to a
+  draft otherwise goes the same way.
+- The objects are read when the message is built, not copied at `forward`: an object changed or
+  deleted meanwhile goes as it is then, or gives `mail.forward_unreadable`.
+- `forwarded` can be edited like other attributes of a draft, but every write of it is checked in
+  the writer's identity (hook `checkForwarded` before every create and update of a mail): the
+  writer must read every object named (`mail.forward_unreadable`), each must hold a file
+  (`mail.no_content`), at most 50 (`mail.too_many_parts`). So nobody can hand a draft objects that
+  only a later sender may read.
+- Until the shared function of i3cm-text renders the Markdown, the `text/plain` part is the `md`
+  text as it is, so escapes show as backslashes.
 
 **Import:** give either `mailbox` or `room`, and either `upload` or `base64`, not both. With
 `mailbox` the mail goes to the room of the mailbox and points to it; with `room` it has no mailbox.
@@ -513,12 +547,13 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`,
 `mail.not_depositor` (the caller of `deposited`, `draftsFolderFound` or `createConnectionMailbox` is not the depositing drone),
 `mail.connection_unavailable`, `mail.connection_not_ready`, `mail.connection_mismatch`, `mail.mailbox_access`, `mail.connection_fixed`,
+`mail.forward_unreadable` (an object in `forwarded` or an attachment to forward that the caller cannot read),
 `mail.deposit_fixed` (a deposit written or relinked outside the module's operations), `mail.folder_mismatch` (`draftsFolderFound` with another folder than `draftsFolder`), `mail.kernel_too_old` (the kernel cannot do what the operation needs),
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
 `mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed`, `mail.room_shared`, `mail.deposit_busy`, `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued` and `mail.connection_not_ready`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
-`mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin`, `mail.not_tnef_worker`, `mail.not_depositor` and `mail.connection_unavailable`, 422 for `mail.too_large`,
+`mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin`, `mail.not_tnef_worker`, `mail.not_depositor`, `mail.connection_unavailable` and `mail.forward_unreadable`, 422 for `mail.too_large`,
 `mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.folder_mismatch`, `mail.deposit_fixed`, `mail.connection_mismatch`, `mail.mailbox_access` and `mail.connection_fixed`, 400 otherwise (also for
 `mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
 `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that

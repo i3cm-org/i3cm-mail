@@ -5,7 +5,8 @@
 //!   texts), its attachments and nested mails; a mail already stored in the same room is refused,
 //!   one stored in another room becomes the original the new mail points to.
 //! * `createMailbox` creates a room for a mailbox and the mailbox in it.
-//! * `reply` returns a reply draft for a mail; it reads only.
+//! * `reply` returns a reply draft for a mail; it reads only. `forward` stores a draft forwarding a
+//!   mail, with its attachments (or the mail itself) referenced, not copied.
 //! * `compose` builds a finished message without storing it.
 //! * `archiveJob`, `storeArchivePdf` and `failArchivePdf` hand a mail to the archiving worker and
 //!   store its PDF/A copy as `mail:ArchivePdf`, part of the mail.
@@ -23,6 +24,7 @@
 pub mod archive;
 pub mod clean;
 pub mod deposit;
+pub mod forward;
 pub mod hash;
 pub mod html;
 pub mod import;
@@ -36,6 +38,7 @@ use serde_json::{Value, json};
 
 pub use import::import;
 pub use mailbox::{check_mailbox_room, create_connection_mailbox, create_mailbox, link_mailbox_room};
+pub use forward::{check_forwarded, forward};
 pub use reply::{reply, reply_subject};
 pub use send::{compose, draft, send, send_job, sent};
 pub use archive::{archive_job, fail_archive_pdf, store_archive_pdf};
@@ -144,7 +147,7 @@ fn no_uploads() -> String {
 pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" | "mail.deposit_busy" | "mail.preview_stale" | "mail.not_confirmed" | "mail.not_deposit_queued" | "mail.connection_not_ready" => 409,
-        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" | "mail.not_tnef_worker" | "mail.not_depositor" | "mail.connection_unavailable" => 404,
+        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" | "mail.not_tnef_worker" | "mail.not_depositor" | "mail.connection_unavailable" | "mail.forward_unreadable" => 404,
         "mail.too_large" | "mail.too_many_parts" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" | "mail.no_attach" | "mail.not_tnef" | "mail.tnef_fields" | "mail.attachment_fixed" | "mail.no_drafts_folder" | "mail.folder_mismatch" | "mail.deposit_fixed" | "mail.connection_mismatch" | "mail.mailbox_access" | "mail.connection_fixed" => 422,
         _ => 400,
     }

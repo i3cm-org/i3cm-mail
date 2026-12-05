@@ -3116,3 +3116,192 @@ fn only_the_carrier_sets_the_connection_of_a_mailbox() {
     let p = json!({ "phase": "before", "on": "update", "type": MAILBOX, "id": "mb1", "op": { "op": "update", "id": "mb1", "types": { MAILBOX: { "connection": "conn1" } } } });
     check_mailbox_room(&h, &p).unwrap();
 }
+
+// ---------------------------------------------------------------- forward
+
+fn forward_host() -> Fake {
+    let h = sending_host();
+    add_view(&h, "o1", json!({ "id": "o1", "room": "r1",
+        "parts": [ { "type": MAIL, "attributes": { "subject": "Offer", "from": "anna@example.org", "to": ["office@example.org"], "cc": ["carol@example.com"], "dateAsWritten": "Thu, 26 Nov 2026 10:00:00 +0100", "messageId": "m-1@example.org" } },
+                   { "type": DOCUMENT, "attributes": { "title": "Offer", "sender": "Anna Beispiel" } } ],
+        "texts": [TEXT_MD],
+        "content": { "filename": "mail.eml", "mediaType": "message/rfc822" },
+        "references": { "mailbox": ["mb1"], "attachments": ["att1", "img1"] } }));
+    add_view(&h, "att1", json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } }, { "type": DOCUMENT, "attributes": { "title": "offer.pdf" } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }));
+    add_view(&h, "img1", json!({ "id": "img1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": true, "contentId": "logo" } } ], "content": { "filename": "logo.png", "mediaType": "image/png" } }));
+    let mut h = h;
+    h.texts.push(("o1".into(), TEXT_MD.into(), "Hello,\n\nthe offer.".into()));
+    h.contents.push(("o1".into(), PLAIN.as_bytes().to_vec()));
+    h
+}
+
+#[test]
+fn forward_quotes_the_original_and_references_its_attachments() {
+    let h = forward_host();
+    let out = forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "txt": "See *below* <now>" } })).unwrap();
+    assert_eq!(out["mail"], "id-m");
+    assert_eq!(out["forwarded"], json!(["att1"]), "the same object, not a copy; inline parts stay out");
+    let ops = h.ops();
+    let m = &create(&ops, "m")["types"][MAIL];
+    assert_eq!(m["subject"], "Fwd: Offer");
+    assert_eq!(m["sendStatus"], "draft");
+    assert_eq!(m["forwarded"], json!(["att1"]));
+    assert_eq!(m["to"], json!(["eve@example.com"]));
+    assert!(m.get("inReplyTo").is_none(), "a forward starts no thread");
+    assert!(!ops.iter().any(|o| o["op"] == "create" && o["ref"] != "m"), "no attachment is copied");
+    let md = text_of(&ops, "m", TEXT_MD).unwrap();
+    assert_eq!(md, "See \\*below\\* \\<now>\n\n---------- Forwarded message ----------\nFrom: Anna Beispiel <anna@example.org>\nDate: Thu, 26 Nov 2026 10:00:00 +0100\nSubject: Offer\nTo: office@example.org\nCc: carol@example.com\n\n> Hello,\n>\n> the offer.");
+}
+
+#[test]
+fn forward_takes_the_prefix_once_and_new_text_as_md_or_html() {
+    let h = forward_host();
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "o1").unwrap().1["parts"][0]["attributes"]["subject"] = json!("FWD: Offer");
+    forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "md": "**Bitte prüfen**" } })).unwrap();
+    let ops = h.ops();
+    assert_eq!(create(&ops, "m")["types"][MAIL]["subject"], "FWD: Offer");
+    assert!(text_of(&ops, "m", TEXT_MD).unwrap().starts_with("**Bitte prüfen**\n\n"));
+    let h = forward_host();
+    forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "subjectPrefix": "WG: ", "additionalText": { "html": "<p>Bitte <b>prüfen</b></p>" } })).unwrap();
+    let ops = h.ops();
+    assert_eq!(create(&ops, "m")["types"][MAIL]["subject"], "WG: Offer");
+    assert!(text_of(&ops, "m", TEXT_MD).unwrap().starts_with("Bitte **prüfen**\n\n"), "{:?}", text_of(&ops, "m", TEXT_MD));
+}
+
+#[test]
+fn forward_as_attachment_sends_the_original_as_rfc822() {
+    let h = forward_host();
+    let out = forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "asAttachment": true, "additionalText": { "md": "FYI" } })).unwrap();
+    assert_eq!(out["forwarded"], json!(["o1"]));
+    let ops = h.ops();
+    assert_eq!(create(&ops, "m")["types"][MAIL]["forwarded"], json!(["o1"]));
+    assert_eq!(text_of(&ops, "m", TEXT_MD).as_deref(), Some("FYI"), "no quote when the original goes along");
+    // sending the draft builds the message with the original as message/rfc822
+    let h = forward_host();
+    add_view(&h, "d1", json!({ "id": "d1", "room": "r1",
+        "parts": [ { "type": MAIL, "attributes": { "subject": "Fwd: Offer", "to": ["eve@example.com"], "sendStatus": "draft", "forwarded": ["o1", "att1"] } } ],
+        "texts": [TEXT_MD], "references": { "mailbox": ["mb1"] } }));
+    send(&h, &json!({ "id": "d1" })).unwrap();
+    let ops = h.ops();
+    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d1").unwrap();
+    let text = String::from_utf8(h.upload(c["upload"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(text.contains("Content-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"Offer.eml\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\nFrom: Anna Beispiel"), "{text}");
+    // read back: the original is an embedded mail of the sent one
+    let parsed = crate::parse::parse(text.as_bytes(), None).unwrap();
+    assert_eq!(parsed.mail.embedded.len(), 1, "the original as an embedded mail");
+    assert!(text.contains("filename=\"offer.pdf\""), "{text}");
+}
+
+#[test]
+fn forward_refuses_bad_input_and_send_an_unreadable_forwarded_object() {
+    let h = forward_host();
+    for (p, e) in [
+        (json!({ "to": ["eve@example.com"] }), "mail.bad_params"),
+        (json!({ "id": "mb1", "to": ["eve@example.com"] }), "mail.not_a_mail"),
+        (json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "md": "a", "txt": "b" } }), "mail.bad_params"),
+        (json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "rtf": "a" } }), "mail.bad_params"),
+        (json!({ "id": "o1", "to": ["eve@example.com"], "asAttachment": "yes" }), "mail.bad_params"),
+        (json!({ "id": "o1" }), "mail.no_recipient"),
+    ] {
+        assert_eq!(err_id(&forward(&h, &p).unwrap_err()), e, "{p}");
+    }
+    // a mail without original cannot go along as an attachment
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "o1").unwrap().1.as_object_mut().unwrap().remove("content");
+    assert_eq!(err_id(&forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "asAttachment": true })).unwrap_err()), "mail.no_content");
+    assert!(h.orders.borrow().is_empty());
+    // the sender must read what the draft forwards when it is sent
+    let mut h = forward_host();
+    add_view(&h, "d1", json!({ "id": "d1", "room": "r1",
+        "parts": [ { "type": MAIL, "attributes": { "subject": "Fwd: Offer", "to": ["eve@example.com"], "sendStatus": "draft", "forwarded": ["att1"] } } ],
+        "texts": [TEXT_MD], "references": { "mailbox": ["mb1"] } }));
+    h.hidden.push("att1".into());
+    assert_eq!(err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.forward_unreadable");
+    assert!(h.orders.borrow().is_empty());
+}
+
+#[test]
+fn escaping_markdown_keeps_plain_text_as_written() {
+    assert_eq!(forward::escape_markdown("# a\n1. b\n- c\n  + d\n> q\n*x* <y> [z](u) a_b"), "\\# a\n1\\. b\n\\- c\n  \\+ d\n\\> q\n\\*x\\* \\<y> \\[z\\](u) a\\_b");
+    assert_eq!(forward::forward_subject("Offer", "Fwd: "), "Fwd: Offer");
+    assert_eq!(forward::forward_subject("fwd: Offer", "Fwd: "), "fwd: Offer");
+    assert_eq!(forward::forward_subject("Offer", ""), "Offer");
+}
+
+#[test]
+fn forward_keeps_files_marked_inline_and_refuses_what_it_cannot_take_whole() {
+    // a file marked inline without a Content-ID is a file; an image of the HTML body is not
+    let h = forward_host();
+    add_view(&h, "f2", json!({ "id": "f2", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": true } } ], "content": { "filename": "scan.pdf", "mediaType": "application/pdf" } }));
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "o1").unwrap().1["references"]["attachments"] = json!(["att1", "img1", "f2"]);
+    assert_eq!(forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap()["forwarded"], json!(["att1", "f2"]));
+    // more attachments than the kernel lists: refused, not cut short
+    let h = forward_host();
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "o1").unwrap().1["referencesTruncated"] = json!(["attachments"]);
+    assert_eq!(err_id(&forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap_err()), "mail.too_many_parts");
+    // an attachment the caller cannot read
+    let mut h = forward_host();
+    h.hidden.push("att1".into());
+    assert_eq!(err_id(&forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap_err()), "mail.forward_unreadable");
+    assert!(h.orders.borrow().is_empty());
+    // a prefix that is too long
+    let h = forward_host();
+    assert_eq!(err_id(&forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "subjectPrefix": "x".repeat(21) })).unwrap_err()), "mail.bad_params");
+}
+
+#[test]
+fn forward_in_another_mailbox_and_a_non_ascii_original_as_a_file() {
+    let h = forward_host();
+    add_view(&h, "mb2", json!({ "id": "mb2", "room": "r2", "parts": [ { "type": MAILBOX, "attributes": { "name": "Sales", "server": "imap.example.org", "account": "sales@example.org" } } ] }));
+    forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "mailbox": "mb2" })).unwrap();
+    let ops = h.ops();
+    assert_eq!(create(&ops, "m")["room"], "r2");
+    assert_eq!(create(&ops, "m")["types"][MAIL]["from"], "sales@example.org");
+    // an original with 8-bit bytes goes as a base64 file, so no relay needs 8BITMIME
+    let mut h = forward_host();
+    h.contents.retain(|(i, _)| i != "o1");
+    h.contents.push(("o1".into(), "Subject: Grüße\r\n\r\nHallo\r\n".as_bytes().to_vec()));
+    add_view(&h, "d1", json!({ "id": "d1", "room": "r1",
+        "parts": [ { "type": MAIL, "attributes": { "subject": "Fwd: Offer", "to": ["eve@example.com"], "sendStatus": "draft", "forwarded": ["o1"] } } ],
+        "texts": [TEXT_MD], "references": { "mailbox": ["mb1"] } }));
+    send(&h, &json!({ "id": "d1" })).unwrap();
+    let ops = h.ops();
+    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d1").unwrap();
+    let text = String::from_utf8(h.upload(c["upload"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(!text.contains("message/rfc822") && text.contains("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"Offer.eml\"\r\nContent-Transfer-Encoding: base64"), "{text}");
+}
+
+#[test]
+fn forward_subject_takes_a_prefix_only_as_a_word() {
+    assert_eq!(forward::forward_subject("Fwdx report", "Fwd"), "FwdFwdx report");
+    assert_eq!(forward::forward_subject("WG: Angebot", "WG"), "WG: Angebot");
+    assert_eq!(forward::forward_subject("Fwd:Offer", "Fwd: "), "Fwd:Offer");
+}
+
+#[test]
+fn forward_takes_attached_mails_along_and_quotes_nothing_without_text() {
+    let h = forward_host();
+    add_view(&h, "e1", json!({ "id": "e1", "parts": [ { "type": MAIL, "attributes": { "subject": "Inner" } } ], "content": { "filename": "inner.eml", "mediaType": "message/rfc822" } }));
+    {
+        let mut v = h.views.borrow_mut();
+        let o = &mut v.iter_mut().find(|(i, _)| i == "o1").unwrap().1;
+        o["references"]["embedded"] = json!(["e1"]);
+        o["texts"] = json!([]);
+    }
+    assert_eq!(forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap()["forwarded"], json!(["att1", "e1"]));
+    let md = text_of(&h.ops(), "m", TEXT_MD).unwrap();
+    assert!(md.ends_with("Cc: carol@example.com"), "no lone quote mark: {md:?}");
+}
+
+#[test]
+fn check_forwarded_lets_the_writer_name_only_what_it_reads() {
+    let hook = |h: &Fake, f: Value| check_forwarded(h, &json!({ "phase": "before", "on": "update", "type": MAIL, "id": "d1", "op": { "op": "update", "id": "d1", "types": { MAIL: { "forwarded": f } } } }));
+    let mut h = forward_host();
+    assert!(hook(&h, json!(["att1", "o1"])).is_ok());
+    assert!(hook(&h, Value::Null).is_ok());
+    assert!(check_forwarded(&h, &json!({ "phase": "before", "on": "update", "op": { "op": "update", "id": "d1", "types": { MAIL: { "subject": "x" } } } })).is_ok(), "other writes pass");
+    assert_eq!(err_id(&hook(&h, json!("att1")).unwrap_err()), "mail.bad_params");
+    assert_eq!(err_id(&hook(&h, json!(["mb1"])).unwrap_err()), "mail.no_content", "a mailbox holds no file");
+    assert_eq!(err_id(&hook(&h, json!(vec!["att1"; 51])).unwrap_err()), "mail.too_many_parts");
+    h.hidden.push("att1".into());
+    assert_eq!(err_id(&hook(&h, json!(["att1"])).unwrap_err()), "mail.forward_unreadable");
+}

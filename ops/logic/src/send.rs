@@ -130,6 +130,11 @@ fn no_sender(mailbox: &str) -> String {
 /// (`[{upload, filename?, mediaType}]`); `answering` is the id of the mail answered, `replyTo` the addresses for `Reply-To`, `fromName` the sender's display name. Returns
 /// `{mail, attachments}`.
 pub fn draft(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    draft_with(host, params, Map::new())
+}
+
+/// `draft` with further attributes of the mail (`forward` adds `forwarded`).
+pub(crate) fn draft_with(host: &dyn Host, params: &Value, more: Map<String, Value>) -> Result<Value, String> {
     let mb = str_param(params, "mailbox").ok_or_else(|| bad("mailbox", "mailbox is required", "give the id of the mailbox to send from"))?;
     let (mb_attrs, room) = mailbox(host, &mb)?;
     let from = sender_of(&mb_attrs).ok_or_else(|| no_sender(&mb))?;
@@ -163,6 +168,7 @@ pub fn draft(host: &dyn Host, params: &Value) -> Result<Value, String> {
     a.insert("receivedAt".into(), json!(stamp(now)));
     a.insert("folder".into(), json!(FOLDER_DRAFTS));
     a.insert("sendStatus".into(), json!("draft"));
+    a.extend(more);
     if let Some(orig) = str_param(params, "answering") {
         let view = host.get(&orig)?;
         let o = part(&view, MAIL).ok_or_else(|| error("mail.not_a_mail", "answering is not a mail", json!({ "id": orig, "hint": "give the id of the mail:Mail answered" })))?;
@@ -384,6 +390,17 @@ pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
     s.push_str(&format!("--{boundary}\r\n"));
     s.push_str(&text_part(m.body));
     for f in m.files {
+        if f.media_type == "message/rfc822" && rfc822_fits(&f.data, &boundary) {
+            // a mail goes along unchanged; message/rfc822 must not be base64 (RFC 2045 6.4)
+            let cte = "7bit";
+            s.push_str(&format!("--{boundary}\r\n"));
+            s.push_str(&format!("Content-Type: message/rfc822\r\nContent-Disposition: attachment; {}\r\nContent-Transfer-Encoding: {cte}\r\n\r\n", filename_param(&f.name)));
+            s.push_str(&String::from_utf8_lossy(&f.data));
+            if !f.data.ends_with(b"\r\n") {
+                s.push_str("\r\n");
+            }
+            continue;
+        }
         let media = media_type(&clean::line(&f.media_type));
         s.push_str(&format!("--{boundary}\r\n"));
         s.push_str(&format!("Content-Type: {media}\r\nContent-Disposition: attachment; {}\r\nContent-Transfer-Encoding: base64\r\n\r\n", filename_param(&f.name)));
@@ -391,6 +408,18 @@ pub fn build_eml(m: &Outgoing<'_>) -> Vec<u8> {
     }
     s.push_str(&format!("--{boundary}--\r\n"));
     s.into_bytes()
+}
+
+/// Whether a mail can go as a `message/rfc822` part unchanged (`7bit`): ASCII, lines ending in CRLF
+/// and at most 998 bytes, no control characters but tabs, and no line that the boundary would end.
+/// Otherwise it goes as a file (`application/octet-stream`, base64), so that no relay needs 8BITMIME.
+fn rfc822_fits(data: &[u8], boundary: &str) -> bool {
+    if !data.is_ascii() {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(data) else { return false };
+    let mark = format!("--{boundary}");
+    !text.is_empty() && text.split("\r\n").all(|l| l.len() <= 998 && !l.chars().any(|c| c.is_control() && c != '\t') && !l.starts_with(&mark))
 }
 
 /// A new Message-ID (without angle brackets): a hash of `id` (the mail's id; for `compose` the
@@ -479,6 +508,18 @@ pub(crate) fn prepare(host: &dyn Host, id: &str, view: &Value, attrs: &Map<Strin
         }
         files.push(File { name, media_type, data });
     }
+    let forwarded = attr_list(attrs, "forwarded");
+    if files.len() + forwarded.len() > MAX_ATTACHMENTS {
+        return Err(error("mail.too_many_parts", "the draft has more attachments than one message takes", json!({ "id": id, "limit": MAX_ATTACHMENTS, "hint": "send fewer files, or links" })));
+    }
+    for f in forwarded {
+        let file = forwarded_file(host, &f, files.len() + 1)?;
+        size += file.data.len() / 3 * 4 + 200;
+        if size > MAX_ORIGINAL {
+            return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "hint": "send large files as links" })));
+        }
+        files.push(file);
+    }
     let names = clean::unique(&files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
     for (f, n) in files.iter_mut().zip(names) {
         f.name = n;
@@ -489,6 +530,29 @@ pub(crate) fn prepare(host: &dyn Host, id: &str, view: &Value, attrs: &Map<Strin
     let references = attr_list(attrs, "references");
     let in_reply_to = attr_str(attrs, "inReplyTo");
     Ok(Prepared { from, from_name, reply_to, to, cc, bcc, subject, body, files, references, in_reply_to })
+}
+
+/// A forwarded object (`forwarded` of a draft) as a file, read in the caller's identity: a mail with
+/// its original goes as `message/rfc822`, any other document (an attachment of a mail, a document
+/// of `dms`) with its file. `mail.forward_unreadable` when the caller cannot read it or it holds no
+/// file.
+fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
+    let gone = || error("mail.forward_unreadable", "a forwarded object cannot be read", json!({ "forwarded": id, "hint": "remove it from forwarded of the draft, or ask for read access" }));
+    let v = host.get(id).map_err(|_| gone())?;
+    let doc = part(&v, crate::DOCUMENT);
+    let c = v.get("content").filter(|c| c.is_object()).ok_or_else(gone)?;
+    let data = host.content(id).map_err(too_large)?;
+    if part(&v, MAIL).is_some() {
+        let title = doc.and_then(|d| attr_str(d, "title")).or_else(|| part(&v, MAIL).and_then(|m| attr_str(m, "subject")));
+        let name = title.and_then(|t| clean::filename(&format!("{}.eml", t.replace(['/', '\\'], "-").trim_end_matches(['.', ' '])))).unwrap_or_else(|| format!("forwarded-{n}.eml"));
+        return Ok(File { name, media_type: "message/rfc822".into(), data });
+    }
+    if doc.is_none() {
+        return Err(gone());
+    }
+    let media_type = c.get("mediaType").and_then(Value::as_str).unwrap_or("application/octet-stream").to_string();
+    let name = c.get("filename").and_then(Value::as_str).and_then(clean::filename).unwrap_or_else(|| format!("attachment-{n}.{}", clean::extension(&media_type)));
+    Ok(File { name, media_type, data })
 }
 
 /// `send {id}`: builds the final message of a draft (or of a mail whose sending failed), stores it
