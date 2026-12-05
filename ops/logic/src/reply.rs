@@ -1,7 +1,7 @@
 //! `reply {id}`: a reply draft for a mail; nothing is written or sent. It goes to `replyTo`, else to
 //! `from`; the body starts with the line that names date and sender, the text of the mail is not
 //! quoted. The draft is built like every message of the module (`send::build_message`): `From` is
-//! the sender address of the mail's mailbox (else the first address the mail was sent to), `Date`
+//! the sender address of the mail's mailbox (else `unknown@i3cm.invalid`, with a warning), `Date`
 //! and `Message-ID` are those of the moment. Every value that goes into a header line is cleaned
 //! again here, because it may have been changed through the API after the import.
 
@@ -14,7 +14,7 @@ use crate::import::part;
 use crate::send::{Outgoing, build_message, message_id};
 use crate::{Host, MAIL, MAILBOX, clean, error};
 
-/// `From` of a reply draft when neither the mailbox nor the mail names an address of the sender.
+/// `From` of a reply draft when the mail's mailbox names no sender address (or cannot be read).
 pub const NO_SENDER: &str = "unknown@i3cm.invalid";
 
 /// Subject of a reply: `Re: ` once (a subject that starts with `re:` in any case stays as it is).
@@ -47,7 +47,8 @@ fn texts(attrs: &Map<String, Value>, key: &str) -> Vec<String> {
 }
 
 /// `reply {id}`: returns `{to, subject, inReplyTo, references, markdown, eml, warnings}`; `eml` is
-/// base64, `warnings` names addresses left out (`mail.address_dropped`).
+/// base64, `warnings` names addresses left out (`mail.address_dropped`) and a `From` that is not
+/// the mailbox's (`mail.no_sender`, `mail.not_a_mailbox`).
 pub fn reply(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let id = id.ok_or_else(|| error("mail.bad_params", "id (the mail) is required", json!({ "param": "id", "hint": "give the id of a mail" })))?;
@@ -82,10 +83,27 @@ pub fn reply(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let who = get("sender").or_else(|| get("from")).unwrap_or_default();
     // the names are text, not Markdown of their own
     let body = format!("\n\nOn {}, {} wrote:\n", escape_markdown(&when), escape_markdown(&who));
-    // the address that answers: the mailbox's sender, else the one the mail was sent to
-    let mailbox = view.get("references").and_then(|r| r.get("mailbox")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).and_then(|m| host.get(m).ok());
-    let own = mailbox.as_ref().and_then(|v| part(v, MAILBOX)).and_then(|m| text(m, "smtpAccount").filter(|a| address_ok(a)).or_else(|| text(m, "account").filter(|a| address_ok(a))));
-    let from = own.or_else(|| texts(attrs, "to").into_iter().chain(texts(attrs, "cc")).find(|a| address_ok(a))).unwrap_or_else(|| NO_SENDER.to_string());
+    // the address that answers: only the sender address of the mail's mailbox, never a guess
+    let mb = view.get("references").and_then(|r| r.get("mailbox")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).map(String::from);
+    let from = match &mb {
+        None => {
+            warnings.push(json!({ "error_id": "mail.no_sender", "params": { "hint": "the mail belongs to no mailbox; set From when sending" } }));
+            NO_SENDER.to_string()
+        }
+        Some(m) => match host.get(m).ok().as_ref().and_then(|v| part(v, MAILBOX).cloned()) {
+            None => {
+                warnings.push(json!({ "error_id": "mail.not_a_mailbox", "params": { "mailbox": m, "hint": "the mailbox of the mail cannot be read; set From when sending" } }));
+                NO_SENDER.to_string()
+            }
+            Some(a) => match text(&a, "smtpAccount").filter(|x| address_ok(x)).or_else(|| text(&a, "account").filter(|x| address_ok(x))) {
+                Some(x) => x,
+                None => {
+                    warnings.push(json!({ "error_id": "mail.no_sender", "params": { "mailbox": m, "hint": "the mailbox has no address to send from" } }));
+                    NO_SENDER.to_string()
+                }
+            },
+        },
+    };
     let now = host.now();
     let new_id = message_id(&format!("reply|{id}"), now, &from);
     let built = build_message(&Outgoing {

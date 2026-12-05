@@ -22,7 +22,7 @@ import { Document } from "@i3cm/dms";
  * reads the connection in the caller's identity and needs no module of it.
  *
  * `sendRate` is how many mails per minute the sending drone sends from the mailbox (a whole number
- * of at least 1, else `mail.bad_send_rate`; 30 when missing); `sendJob` passes it on.
+ * from 1 to 600, else `mail.bad_send_rate`; 30 when missing); `sendJob` passes it on.
  */
 @ns("mail")
 export class Mailbox {
@@ -55,7 +55,9 @@ export class Mailbox {
  * A frame takes no other values. Images, stylesheets and fonts the frame names are its files
  * (`mail:LetterheadFile`), looked up by their `name`; they are embedded in the message, and a
  * remote reference is refused (`mail.remote_image`). The hook `checkLetterhead` refuses a frame
- * that could not be used (`mail.bad_letterhead`). Written with the profile `letterheadEditor`;
+ * that could not be used (`mail.bad_letterhead`): no `name`, no slot, values other than `content`,
+ * or a remote reference. Its editor decides what every mail framed by it shows. Written with the
+ * profile `letterheadEditor`;
  * `clerk` and `mailboxUser` read letterheads.
  */
 @ns("mail")
@@ -68,7 +70,8 @@ export class Letterhead {
 
 /**
  * A file of a letterhead (an image, a stylesheet or a font): the content is the file, `name` the
- * name the frame uses for it (for example `logo.png` or `css/site.css`). Part of its letterhead and
+ * name the frame uses for it (for example `logo.png` or `css/site.css`; two files of one letterhead
+ * with the same name make it unusable). Part of its letterhead and
  * read and written with the rights on it.
  */
 @ns("mail") @hasContent()
@@ -99,9 +102,11 @@ export class LetterheadFile {
  * message, stores it as the content with its header data and key, and queues the mail (folder
  * `Sent`); `sentAt` is set once the drone has reported it as sent. The text is Markdown; the message
  * has a text and an HTML part. A draft may point to a `letterhead` that frames it; `send` builds the
- * message in it, records its name in `letterheadName` and removes the reference. `sendRendered`
- * queues mails rendered elsewhere directly (no draft); `campaign` then names the mailing they
- * belong to.
+ * message in it and records its name in `letterheadName`; the reference goes once the drone reports
+ * the mail sent (a failed mail keeps its frame). `sendRendered` queues mails rendered elsewhere
+ * directly (no draft, `prerendered`); `campaign` then names the mailing they belong to and
+ * `campaignKey` the item. Such mails are never rebuilt, get no copy in the IMAP sent folder and no
+ * archive PDF.
  *
  * A received or sent mail with its original gets an archive PDF (`archivePdf`), made by an archiving
  * worker; `archivePdfAt`, `archiveTries`, `archiveError` and `archiveRetryAfter` record that work.
@@ -151,13 +156,19 @@ export class Mail extends Document {
    * identity when the message is built: attachments of the forwarded mail (the same objects, not
    * copies), or the forwarded mail itself as the file `<subject>.eml`. */
   forwarded?: string[];
-  /** At a draft: the letterhead the message is built in. `send` removes it. */
+  /** At a draft (only there, `checkMail`): the letterhead the message is built in. Removed once the mail is sent; deleting the letterhead unlinks it. */
   letterhead?: Ref<Letterhead, "mails">;
   /** The name of the letterhead the message was built in, written by `send`. */
   letterheadName?: string;
   /** The id of the mailing a mail queued by `sendRendered` belongs to (an id, not a reference: the
-   * mailing module is optional). */
+   * mailing module is optional). Written only by the module. */
   @indexed campaign?: string;
+  /** The `key` of the `sendRendered` item (the recipient row of the mailing): an item with a key
+   * already queued in the room is not queued again. Written only by the module. */
+  @indexed campaignKey?: string;
+  /** Set by `sendRendered`: the stored message is sent as it is, never rebuilt from `md`. Written
+   * only by the module. */
+  prerendered?: boolean;
 }
 
 /**

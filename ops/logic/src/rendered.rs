@@ -1,7 +1,14 @@
 //! `sendRendered`: mails rendered elsewhere (the mails of a mailing), queued for the sending drone
 //! one per item. The parts come finished (HTML, text, inline images); the module adds the headers
-//! of its mailbox, builds each message with the shared builder and stores it as a queued mail, like
-//! `send` does with a draft. `sendJob` hands the stored message to the drone unchanged.
+//! of its mailbox, builds each message with the shared builder and stores it as a queued mail
+//! (`prerendered`), which `sendJob` hands to the drone unchanged and `send` queues again unchanged
+//! after a failure.
+//!
+//! One call is one transaction: every item is checked and built first (an item that fails gives
+//! its error and is left out), then all mails are created in one order of the module's carrier;
+//! a refusal of the kernel fails the whole call. An item with a `key` that a mail of the same
+//! campaign in the mailbox's room already has is not created again: its id comes back with
+//! `existing`.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -9,43 +16,51 @@ use serde_json::{Map, Value, json};
 
 use i3cm_text::compose::{InlineImage, Parts};
 
+use crate::deposit::DEPOSIT_HEADER;
 use crate::import::{MAX_ORIGINAL, mail_attributes, part};
-use crate::send::{File, MAX_ATTACHMENTS, MAX_RECIPIENTS, Outgoing, Rendered, addresses, assemble, bad, envelope, mailbox, message_id, no_sender, sender_of, stamp, str_param, too_large};
+use crate::send::{File, MAX_ATTACHMENTS, MAX_RECIPIENTS, Outgoing, Rendered, addresses, assemble, bad, check_header, envelope, mailbox, message_id, no_sender, sender_of, stamp, str_param, too_large};
 use crate::{Host, LINK_MAILBOX, MAIL, TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error, parse};
+
+/// A value that can stand in a filter literal: printable ASCII without quotes and backslashes, at
+/// most 200 characters.
+pub(crate) fn literal_ok(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 200 && v.chars().all(|c| c.is_ascii_graphic() && c != '\'' && c != '\\')
+}
 
 /// Most items of one call.
 pub const MAX_ITEMS: usize = 50;
-/// The type of a mailing; mail reads it as its carrier and needs no module of it.
+/// Most further headers of one call.
+pub const MAX_HEADERS: usize = 20;
+/// Most inline images of one item.
+pub const MAX_IMAGES: usize = 100;
+/// The type of a mailing; mail reads it in the caller's identity and needs no module of it.
 pub const MAILING: &str = "massmail:Mailing";
 
 fn not_released(campaign: &str) -> String {
     error("mail.campaign_not_released", "the campaign is not released for you to send", json!({ "campaign": campaign, "hint": "send only an approved mailing whose dispatcher you are" }))
 }
 
-/// The account a mailing names as `dispatcher`, as attribute or as reference.
-fn dispatcher(view: &Value) -> Option<String> {
-    let attr = part(view, MAILING).and_then(|a| a.get("dispatcher")).and_then(|d| d.as_str().map(String::from).or_else(|| d.get("id").and_then(Value::as_str).map(String::from)));
-    attr.or_else(|| view.get("references").and_then(|r| r.get("dispatcher")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).map(String::from))
-}
-
-/// A campaign may be sent by the caller: the mailing, read as the carrier (else, on a kernel where
-/// the carrier cannot read it, in the caller's identity), is `approved` and names the caller as
-/// its `dispatcher`. Anything else, also a missing mailing module, is `mail.campaign_not_released`.
-fn check_campaign(host: &dyn Host, campaign: &str) -> Result<(), String> {
-    let view = host.get_as_system(campaign).or_else(|_| host.get(campaign)).map_err(|_| not_released(campaign))?;
+/// A campaign may be sent by the caller: the mailing, read in the caller's identity, has `status`
+/// `approved` and names the caller's account in the string attribute `dispatcher`. Anything else,
+/// also a mailing the caller cannot read or a missing mailing module, is
+/// `mail.campaign_not_released`.
+pub(crate) fn check_campaign(host: &dyn Host, campaign: &str) -> Result<(), String> {
+    let view = host.get(campaign).map_err(|_| not_released(campaign))?;
     let a = part(&view, MAILING).ok_or_else(|| not_released(campaign))?;
     let me = host.me()?;
     let approved = a.get("status").and_then(Value::as_str) == Some("approved");
-    if !approved || dispatcher(&view).as_deref() != Some(me.as_str()) {
+    let dispatcher = a.get("dispatcher").and_then(Value::as_str);
+    if !approved || dispatcher != Some(me.as_str()) {
         return Err(not_released(campaign));
     }
     Ok(())
 }
 
 /// The finished parts of one item: `text` (required), `html`, `images` (`{cid, filename,
-/// mediaType, data}` with `data` base64).
+/// mediaType, data}` with `data` base64, at most 100, only with `html`).
 fn item_parts(p: &Value) -> Result<Parts, String> {
     let hint = "give parts as {\"text\": …, \"html\"?: …, \"images\"?: [{cid, filename, mediaType, data}]}";
+    let p = p.as_object().ok_or_else(|| bad("parts", "parts must be an object", hint))?;
     let text = p.get("text").and_then(Value::as_str).ok_or_else(|| bad("parts", "parts.text is required", hint))?;
     let html = match p.get("html") {
         None | Some(Value::Null) => None,
@@ -55,6 +70,9 @@ fn item_parts(p: &Value) -> Result<Parts, String> {
     let mut images = Vec::new();
     if let Some(list) = p.get("images").filter(|v| !v.is_null()) {
         let list = list.as_array().ok_or_else(|| bad("parts", "parts.images must be a list", hint))?;
+        if list.len() > MAX_IMAGES {
+            return Err(error("mail.too_many_parts", "more images than one mail takes", json!({ "limit": MAX_IMAGES, "hint": "link further images" })));
+        }
         for i in list {
             let s = |k: &str| i.get(k).and_then(Value::as_str).map(String::from);
             let (Some(cid), Some(filename), Some(media_type), Some(data)) = (s("cid"), s("filename"), s("mediaType"), s("data")) else {
@@ -73,7 +91,6 @@ fn item_parts(p: &Value) -> Result<Parts, String> {
 /// What all items share.
 struct Common<'a> {
     mailbox: &'a str,
-    room: &'a str,
     from: &'a str,
     from_name: Option<&'a str>,
     reply_to: &'a [String],
@@ -82,8 +99,31 @@ struct Common<'a> {
     files: &'a [File],
 }
 
-/// One item: built, stored as a queued mail in the mailbox's room. Returns the id of the mail.
-fn send_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result<String, String> {
+/// One item checked and built, ready to be stored.
+struct Ready {
+    key: Option<String>,
+    eml: Vec<u8>,
+    attrs: Map<String, Value>,
+    texts: Vec<(&'static str, String)>,
+}
+
+/// The key of an item: required with a campaign, printable ASCII without quotes.
+fn item_key(item: &Value, campaign: Option<&str>) -> Result<Option<String>, String> {
+    let hint = "give key as the stable id of the recipient row, for example \"row-17\"";
+    match item.get("key") {
+        None | Some(Value::Null) if campaign.is_some() => Err(bad("key", "every item of a campaign needs a key", hint)),
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(k)) if literal_ok(k) => Ok(Some(k.clone())),
+        Some(_) => Err(bad("key", "key must be printable ASCII without quotes or backslashes, at most 200 characters", hint)),
+    }
+}
+
+/// Checks and builds one item.
+fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result<Ready, String> {
+    if !item.is_object() {
+        return Err(bad("items", "every item must be an object", "give {to, subject, parts}"));
+    }
+    let key = item_key(item, c.campaign)?;
     let (to, cc, bcc) = (addresses(item, "to")?, addresses(item, "cc")?, addresses(item, "bcc")?);
     if to.is_empty() && cc.is_empty() && bcc.is_empty() {
         return Err(error("mail.no_recipient", "an item needs at least one recipient", json!({ "param": "to", "hint": "give to, cc or bcc" })));
@@ -95,7 +135,7 @@ fn send_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result<
     let parts = item_parts(item.get("parts").ok_or_else(|| bad("parts", "every item needs parts", "give parts as {\"text\": …, \"html\"?: …}"))?)?;
     let now = host.now();
     // Bcc stays out of the seed (see `compose`); the number of the item keeps items of one call apart
-    let seed = format!("rendered|{}|{}|{n}|{}|{subject}", c.mailbox, c.campaign.unwrap_or_default(), to.iter().chain(&cc).cloned().collect::<Vec<_>>().join(","));
+    let seed = format!("rendered|{}|{}|{n}|{}|{}|{subject}", c.mailbox, c.campaign.unwrap_or_default(), key.as_deref().unwrap_or_default(), to.iter().chain(&cc).cloned().collect::<Vec<_>>().join(","));
     let mid = message_id(&seed, now, c.from);
     let out = Outgoing {
         from: c.from,
@@ -130,39 +170,44 @@ fn send_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result<
     }
     extra.insert("recipients".into(), json!(envelope(&to, &cc, &bcc)));
     extra.insert("sendAttempts".into(), json!(0));
+    extra.insert("prerendered".into(), json!(true));
     if let Some(c) = c.campaign {
         extra.insert("campaign".into(), json!(c));
     }
+    if let Some(k) = &key {
+        extra.insert("campaignKey".into(), json!(k));
+    }
     let mut attrs = mail_attributes(&parsed.mail, &extra);
     attrs.remove("sentAt");
-    let mut ops = vec![
-        json!({ "op": "create", "ref": "m", "room": c.room, "types": { MAIL: attrs } }),
-        json!({ "op": "link", "reference": LINK_MAILBOX, "from": "m", "to": c.mailbox }),
-    ];
-    let mut content = json!({ "op": "content", "id": "m", "mediaType": "message/rfc822", "filename": "mail.eml" });
-    if host.uploads() {
-        content["upload"] = json!(host.put_upload(&eml, "message/rfc822", "mail.eml")?);
-    } else {
-        content["base64"] = json!(B64.encode(&eml));
-    }
-    ops.push(content);
-    for (t, v) in [(TEXT_TXT, &parsed.mail.txt), (TEXT_HTML, &parsed.mail.html), (TEXT_MD, &parsed.mail.md), (TEXT_MDPLAIN, &parsed.mail.mdplain)] {
+    let mut texts = Vec::new();
+    for (t, v) in [(TEXT_TXT, parsed.mail.txt), (TEXT_HTML, parsed.mail.html), (TEXT_MD, parsed.mail.md), (TEXT_MDPLAIN, parsed.mail.mdplain)] {
         if let Some(text) = v {
-            ops.push(json!({ "op": "text", "id": "m", "textType": t, "content": text }));
+            texts.push((t, text));
         }
     }
-    let created = host.order(&Value::Array(ops))?;
-    created.get("m").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": "m", "hint": "report this to the operator of the instance" })))
+    Ok(Ready { key, eml, attrs, texts })
+}
+
+/// The mail of the same campaign (or of none) with this key in the room, read as the carrier.
+fn existing(host: &dyn Host, room: &str, campaign: Option<&str>, key: &str) -> Result<Option<String>, String> {
+    let w = match campaign {
+        Some(c) => format!("campaignKey = '{key}' and campaign = '{c}'"),
+        None => format!("campaignKey = '{key}' and campaign.empty()"),
+    };
+    let found = host.query_as_system(MAIL, &json!({ "where": w, "limit": 500 }))?;
+    let items = found.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(items.iter().find(|i| i.get("room").and_then(Value::as_str) == Some(room)).and_then(|i| i.get("id")).and_then(Value::as_str).map(String::from))
 }
 
 /// `sendRendered {mailbox, replyTo?, fromName?, headers?, campaign?, attachments?, items}`: queues one
-/// mail per item (at most 50) from the mailbox, in the caller's identity (it creates the mails in
-/// the mailbox's room, as `send` needs the rights of `clerk`). An item is `{to, cc?, bcc?, subject,
-/// parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `headers` (`[[name, value]]`)
-/// and `attachments` (ids of documents the caller reads) go with every item. With `campaign` (the id
-/// of a mailing) the mailing must be approved with the caller as its dispatcher
-/// (`mail.campaign_not_released`), and each mail records it in `campaign`. Returns `{results}`, one
-/// per item in order: `{id}` of the queued mail, or `{error}`; a bad item does not stop the others.
+/// mail per item (at most 50) from the mailbox. The caller must read the mailbox and may create
+/// mails in its room (asked explicitly); the mails are then written by the module's carrier. An
+/// item is `{key?, to, cc?, bcc?, subject, parts: {text, html?, images?: [{cid, filename,
+/// mediaType, data}]}}`; `headers` (`[[name, value]]`, at most 20) and `attachments` (ids of
+/// documents the caller reads) go with every item. With `campaign` (the id of a mailing) the
+/// mailing must be approved with the caller as its dispatcher (`mail.campaign_not_released`), each
+/// item needs a `key`, and each mail records both. Returns `{results}`, one per item in order:
+/// `{id}` of the queued mail, `{id, existing: true}` for a key already queued, or `{error}`.
 pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = str_param(params, "mailbox").ok_or_else(|| bad("mailbox", "mailbox is required", "give the id of the mailbox to send from"))?;
     let items = params.get("items").and_then(Value::as_array).ok_or_else(|| bad("items", "items must be a list", "give [{to, subject, parts}]"))?;
@@ -173,10 +218,13 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Err(error("mail.too_many_items", "more items than one call takes", json!({ "limit": MAX_ITEMS, "count": items.len(), "hint": "send the items in calls of at most 50" })));
     }
     let (mb_attrs, room) = mailbox(host, &mb)?;
+    if !host.may(&room, "create@mail:Mail")? {
+        return Err(error("mail.not_sender", "you may not queue mails in this mailbox", json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile clerk)" })));
+    }
     let from = sender_of(&mb_attrs).ok_or_else(|| no_sender(&mb))?;
     let campaign = match params.get("campaign") {
         None | Some(Value::Null) => None,
-        Some(Value::String(c)) if !c.trim().is_empty() => Some(c.trim().to_string()),
+        Some(Value::String(c)) if literal_ok(c.trim()) => Some(c.trim().to_string()),
         Some(_) => return Err(bad("campaign", "campaign must be the id of a mailing", "leave it out to send without a campaign")),
     };
     if let Some(c) = &campaign {
@@ -187,11 +235,20 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut headers = Vec::new();
     if let Some(h) = params.get("headers").filter(|v| !v.is_null()) {
         let hint = "give headers as [[\"List-Unsubscribe\", \"<https://example.org/u>\"]]";
-        for pair in h.as_array().ok_or_else(|| bad("headers", "headers must be a list of [name, value]", hint))? {
+        let list = h.as_array().ok_or_else(|| bad("headers", "headers must be a list of [name, value]", hint))?;
+        if list.len() > MAX_HEADERS {
+            return Err(error("mail.bad_params", "more headers than one call takes", json!({ "param": "headers", "limit": MAX_HEADERS, "hint": hint })));
+        }
+        for pair in list {
             let (Some(n), Some(v), 2) = (pair.get(0).and_then(Value::as_str), pair.get(1).and_then(Value::as_str), pair.as_array().map_or(0, Vec::len)) else {
                 return Err(bad("headers", "every header is [name, value]", hint));
             };
-            headers.push((n.to_string(), v.to_string()));
+            if n.eq_ignore_ascii_case(DEPOSIT_HEADER) {
+                return Err(error("mail.bad_params", &format!("header {n}: written by the module itself"), json!({ "param": "headers", "header": n, "hint": hint })));
+            }
+            let v = clean::line(v);
+            check_header(n, &v)?;
+            headers.push((n.to_string(), v));
         }
     }
     let list = match params.get("attachments") {
@@ -223,14 +280,62 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     for (f, n) in files.iter_mut().zip(names) {
         f.name = n;
     }
-    let common = Common { mailbox: &mb, room: &room, from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, headers: &headers, campaign: campaign.as_deref(), files: &files };
-    let results: Vec<Value> = items
-        .iter()
-        .enumerate()
-        .map(|(n, item)| match send_item(host, &common, n, item) {
-            Ok(id) => json!({ "id": id }),
-            Err(e) => json!({ "error": serde_json::from_str::<Value>(&e).unwrap_or(Value::String(e)) }),
-        })
-        .collect();
-    Ok(json!({ "results": results }))
+    let common = Common { mailbox: &mb, from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, headers: &headers, campaign: campaign.as_deref(), files: &files };
+
+    // 1. check and build every item; a key may stand only once in a call
+    let mut built: Vec<Result<Ready, String>> = Vec::with_capacity(items.len());
+    for (n, item) in items.iter().enumerate() {
+        let mut r = build_item(host, &common, n, item);
+        if let Ok(ready) = &r
+            && let Some(k) = &ready.key
+            && built.iter().any(|b| b.as_ref().is_ok_and(|o| o.key.as_ref() == Some(k)))
+        {
+            r = Err(error("mail.bad_params", "a key stands twice in the call", json!({ "param": "key", "key": k, "hint": "give every recipient row once" })));
+        }
+        built.push(r);
+    }
+    // 2. keys queued before: their mails, not new ones
+    let mut results: Vec<Option<Value>> = vec![None; built.len()];
+    for (i, b) in built.iter().enumerate() {
+        match b {
+            Err(e) => results[i] = Some(json!({ "error": serde_json::from_str::<Value>(e).unwrap_or_else(|_| Value::String(e.clone())) })),
+            Ok(Ready { key: Some(k), .. }) => {
+                if let Some(id) = existing(host, &room, campaign.as_deref(), k)? {
+                    results[i] = Some(json!({ "id": id, "existing": true }));
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+    // 3. one order of the carrier for all new mails; a refusal of the kernel fails the call
+    let mut ops = Vec::new();
+    let mut refs = Vec::new();
+    for (i, b) in built.iter().enumerate() {
+        let Ok(ready) = b else { continue };
+        if results[i].is_some() {
+            continue;
+        }
+        let r = format!("m{i}");
+        ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: ready.attrs } }));
+        ops.push(json!({ "op": "link", "reference": LINK_MAILBOX, "from": r, "to": mb }));
+        let mut content = json!({ "op": "content", "id": r, "mediaType": "message/rfc822", "filename": "mail.eml" });
+        if host.uploads() {
+            content["upload"] = json!(host.put_upload_as_system(&ready.eml, "message/rfc822", "mail.eml")?);
+        } else {
+            content["base64"] = json!(B64.encode(&ready.eml));
+        }
+        ops.push(content);
+        for (t, text) in &ready.texts {
+            ops.push(json!({ "op": "text", "id": r, "textType": t, "content": text }));
+        }
+        refs.push((i, r));
+    }
+    if !refs.is_empty() {
+        let created = host.order_as_system(&Value::Array(ops))?;
+        for (i, r) in refs {
+            let id = created.get(&r).and_then(Value::as_str).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": r, "hint": "report this to the operator of the instance" })))?;
+            results[i] = Some(json!({ "id": id }));
+        }
+    }
+    Ok(json!({ "results": results.into_iter().map(|r| r.unwrap_or(Value::Null)).collect::<Vec<_>>() }))
 }

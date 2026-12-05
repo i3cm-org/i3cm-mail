@@ -388,12 +388,12 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
         if sets_connection && !host.is_system()? {
             return Err(error("mail.connection_fixed", "the connection of a mailbox is set only by the module", json!({ "id": params.get("id"), "hint": "let the depositing drone call createConnectionMailbox" })));
         }
-        // mails per minute: a whole number of at least 1 (null removes it, the default applies)
+        // mails per minute: a whole number from 1 to 600 (null removes it, the default applies)
         let rate = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAILBOX)).and_then(|m| m.get("sendRate")).filter(|v| !v.is_null());
         if let Some(r) = rate
-            && r.as_i64().is_none_or(|n| n < 1)
+            && r.as_i64().is_none_or(|n| !(1..=600).contains(&n))
         {
-            return Err(error("mail.bad_send_rate", "sendRate must be a whole number of mails per minute, at least 1", json!({ "id": params.get("id"), "sendRate": r, "hint": "for example 30; leave it out for the default of 30" })));
+            return Err(error("mail.bad_send_rate", "sendRate must be a whole number of mails per minute, from 1 to 600", json!({ "id": params.get("id"), "sendRate": r, "hint": "for example 30; leave it out for the default of 30" })));
         }
         return Ok(json!({}));
     }

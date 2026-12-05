@@ -45,7 +45,7 @@ export const profiles: ProfileDef[] = [
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
-  /** For modules that only send from a mailbox (`compose`, `sendRendered`): reads mailboxes and letterheads, nothing else. */
+  /** For modules that only build messages from a mailbox (`compose`): reads mailboxes and letterheads, nothing else. */
   { name: "mailboxUser", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
   /** Writes letterheads and their files (`checkLetterhead` checks each frame). */
@@ -104,8 +104,13 @@ export const profiles: ProfileDef[] = [
    */
   { name: "keeper",
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
-    { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail" },
+    // create: the mails of `sendRendered`, after the caller was found to create mails in the room
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail" },
+    // a sent mail no longer points to its letterhead (`sent`); a letterhead referenced by a draft
+    // the caller cannot read is found as the carrier
+    { sign: "+", art: ["read", "write"], types: ["mail:Letterhead"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:LetterheadFile"], room: "mail" },
     // the parts of a TNEF attachment (addTnefParts), its unpacking state, and the RTF body as text of
     // the attachment or the mail (texts and content belong to the document part)
     { sign: "+", art: ["read", "create", "write"], types: ["mail:MailAttachment", "dms:Document"], room: "mail" },
@@ -135,10 +140,10 @@ export const filters: Record<string, FilterDef> = {
   /**
    * The work list of the archiving worker: received or sent mails with their original (the key
    * `contentHash` marks a mail of its own, not one nested in another) that have no archive PDF yet
-   * and fewer than three failed tries. It serves events; `readyToArchive` is the same without
+   * and fewer than three failed tries; not the mails of a mailing (`prerendered`). It serves events; `readyToArchive` is the same without
    * mails still waiting after a `retry`, polled for locks.
    */
-  needsArchivePdf: { type: "mail:Mail", where: "contentHash.exists() and _content.exists() and archivePdfAt.empty() and (sendStatus.empty() or sendStatus = 'sent') and (archiveTries.empty() or archiveTries < 3)" },
+  needsArchivePdf: { type: "mail:Mail", where: "contentHash.exists() and _content.exists() and archivePdfAt.empty() and (sendStatus.empty() or sendStatus = 'sent') and (archiveTries.empty() or archiveTries < 3) and (prerendered.empty() or prerendered = false)" },
   readyToArchive: { type: "mail:Mail", where: "@needsArchivePdf and (archiveRetryAfter.empty() or archiveRetryAfter <= now())" },
   /**
    * TNEF attachments (`winmail.dat`) waiting for the unpacking worker: by media type, or sent as
@@ -206,18 +211,24 @@ export const filters: Record<string, FilterDef> = {
  * - `send {id}` builds the final RFC 822 message of a draft (or of a mail whose sending failed),
  *   stores it as the content with its key, texts and a new Message-ID and queues it (`queued`,
  *   folder `Sent`, `recipients` fixed as the envelope, earlier sending state cleared); Bcc stays
- *   out of the message; a draft's `letterhead` frames the message, its name is kept in
- *   `letterheadName` and the reference removed; it needs the rights of `clerk`;
+ *   out of the message; a draft's `letterhead` frames the message and its name is kept in
+ *   `letterheadName` (the reference goes when the drone reports the mail sent); a failed mail of
+ *   `sendRendered` is queued again unchanged; it returns the builder's `warnings`; it needs the
+ *   rights of `clerk`;
  * - every message is built in one place: the `md` text as Markdown becomes a text and an HTML part
  *   (`multipart/alternative`); without a letterhead images stay links, with one they are embedded
  *   from its files and a remote image is `mail.remote_image`; any other refusal of the builder is
  *   `mail.compose_failed`; `checkLetterhead` (hook) refuses a letterhead whose frame cannot be used
  *   (`mail.bad_letterhead`);
  * - `sendRendered {mailbox, replyTo?, fromName?, headers?, campaign?, attachments?, items}` queues
- *   up to 50 mails rendered elsewhere (`items: [{to, cc?, bcc?, subject, parts: {text, html?,
- *   images?}}]`) in the room of the mailbox, one result per item (`{id}` or `{error}`); with
- *   `campaign` the mailing (read as carrier `system`) must be approved with the caller as its
- *   dispatcher (`mail.campaign_not_released`); it needs the rights of `clerk`;
+ *   up to 50 mails rendered elsewhere (`items: [{key?, to, cc?, bcc?, subject, parts: {text, html?,
+ *   images?}}]`) in the room of the mailbox, one result per item (`{id}`, `{id, existing}` for a
+ *   key queued before, or `{error}` for an item that cannot be built); the caller must be allowed
+ *   to create mails in the mailbox's room, the mails are written as carrier `system` in one order
+ *   (a refusal of the kernel fails the call); with `campaign` the mailing (read in the caller's
+ *   identity) must be approved with the caller as its dispatcher (`mail.campaign_not_released`);
+ * - `checkMail` (hook): `campaign`, `campaignKey` and `prerendered` of a mail are written only by
+ *   the module (`mail.module_only`), and only a draft gets a letterhead (`mail.not_a_draft`);
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
  *   (the stored message as base64, the envelope recipients as `send` fixed them, the mails per
  *   minute of the mailbox (default 30), `copy` when the mailbox has `appendSent`);
@@ -277,9 +288,10 @@ export const operations: OperationDef[] = [
   { name: "forward" },
   // runs in the identity of the order: the writer must read what forwarded names
   { name: "checkForwarded" },
-  { name: "send" },
+  // reads a draft's letterhead reference as the carrier
+  { name: "send", impersonates: ["system"] },
   { name: "sendJob" },
-  // reads the mailing of a campaign as the carrier
+  // writes the mails as the carrier, after its own checks
   { name: "sendRendered", impersonates: ["system"] },
   { name: "sent", impersonates: ["system"] },
   { name: "archiveJob" },
@@ -298,6 +310,8 @@ export const operations: OperationDef[] = [
   { name: "createConnectionMailbox", impersonates: ["system"] },
   { name: "checkDeposit", impersonates: ["system"] },
   { name: "checkLetterhead" },
+  // knows the module's own writes by the carrier
+  { name: "checkMail", impersonates: ["system"] },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -310,6 +324,10 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mail", on: "create", phase: "before", op: "checkForwarded" },
   { type: "mail:Mail", on: "update", phase: "before", op: "checkForwarded" },
+  // attributes only sendRendered writes; a letterhead only for drafts
+  { type: "mail:Mail", on: "create", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "update", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "link", end: "letterhead", phase: "commit", op: "checkMail" },
   // a letterhead must be able to frame a mail
   { type: "mail:Letterhead", on: "create", phase: "before", op: "checkLetterhead" },
   { type: "mail:Letterhead", on: "update", phase: "before", op: "checkLetterhead" },

@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value, json};
 
-use i3cm_text::compose::{Body, Format, Letterhead};
+use i3cm_text::compose::{self, Assets, Body, Format, Images, Letterhead};
 
 use crate::import::part;
 use crate::{Host, LETTERHEAD, error};
@@ -16,7 +16,8 @@ fn bad(id: Option<&Value>, description: &str) -> String {
 }
 
 /// Whether `html` and `txt` make a usable frame: both use `{{ content }}` (`txt` when given), both
-/// parse as templates, and they ask for no value but `content` (a mail has no data to fill them).
+/// parse as templates, they ask for no value but `content` (a mail has no data to fill them), and
+/// the frame renders with its images embedded: no remote image, stylesheet or CSS reference.
 pub fn check_frame(html: &str, txt: Option<&str>) -> Result<(), String> {
     let lh = Letterhead::new(html, txt).map_err(|e| e.0)?;
     let mut body = Body::new(Format::Md, "");
@@ -25,18 +26,56 @@ pub fn check_frame(html: &str, txt: Option<&str>) -> Result<(), String> {
     if !names.is_empty() {
         return Err(format!("the letterhead asks for values a mail does not give: {}", names.join(", ")));
     }
-    Ok(())
+    probe(body)
 }
 
-/// `checkLetterhead`: hook before every create and update of a `mail:Letterhead`. The frame as it
-/// will be after the operation (written values over the stored ones) must pass `check_frame`,
-/// else `mail.bad_letterhead`.
+/// A tiny PNG and SVG standing in for files the frame names but the check does not have.
+const PNG_1X1: [u8; 68] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x04, 0x00, 0x00, 0x00, 0xb5, 0x1c, 0x0c,
+    0x02, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0x60, 0x00, 0x00,
+    0x00, 0x06, 0x00, 0x02, 0x30, 0x81, 0xd0, 0x2f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+    0xae, 0x42, 0x60, 0x82,
+];
+const SVG_1X1: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
+
+/// Renders the frame with empty content and embedded images, standing in for every file it names
+/// that is missing (the files are checked when a mail is built): a remote reference, or any other
+/// refusal of the builder, makes the frame unusable.
+fn probe(mut body: Body) -> Result<(), String> {
+    body.images = Images::Embed;
+    let mut assets = Assets::default();
+    // every round adds one missing file; a frame names at most 100 images and some stylesheets
+    for _ in 0..256 {
+        let e = match compose::render(&body, &Value::Null, &assets) {
+            Ok(_) => return Ok(()),
+            Err(e) => e.0,
+        };
+        if let Some(name) = e.strip_prefix("image ").and_then(|r| r.strip_suffix(": is not among the assets")) {
+            if name.to_ascii_lowercase().ends_with(".svg") {
+                assets.insert(name, SVG_1X1.as_bytes().to_vec(), Some("image/svg+xml".into()));
+            } else {
+                assets.insert(name, PNG_1X1.to_vec(), Some("image/png".into()));
+            }
+        } else if let Some(name) = e.strip_prefix("stylesheet ").and_then(|r| r.strip_suffix(" is not among the assets")) {
+            assets.insert(name, Vec::new(), Some("text/css".into()));
+        } else {
+            return Err(e);
+        }
+    }
+    Err("the letterhead names too many files".into())
+}
+
+/// `checkLetterhead`: hook before every create and update of a `mail:Letterhead`. It needs a
+/// non-empty `name`, and the frame as it will be after the operation (written values over the
+/// stored ones) must pass `check_frame` (no remote references among them), else
+/// `mail.bad_letterhead`.
 pub fn check_letterhead(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let Some(written) = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(LETTERHEAD)).and_then(Value::as_object) else {
         return Ok(json!({}));
     };
     let creating = params.get("op").and_then(|o| o.get("op")).and_then(Value::as_str) == Some("create");
-    if !creating && !written.contains_key("html") && !written.contains_key("txt") {
+    if !creating && !written.contains_key("html") && !written.contains_key("txt") && !written.contains_key("name") {
         return Ok(json!({}));
     }
     let id = params.get("id");
@@ -49,6 +88,9 @@ pub fn check_letterhead(host: &dyn Host, params: &Value) -> Result<Value, String
         Some(v) => v.as_str().map(String::from),
         None => stored.get(k).and_then(Value::as_str).map(String::from),
     };
+    if (creating || written.contains_key("name")) && written.get("name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty()) {
+        return Err(bad(id, "a letterhead needs a name"));
+    }
     let html = value("html").ok_or_else(|| bad(id, "a letterhead needs html"))?;
     let txt = value("txt").filter(|t| !t.trim().is_empty());
     check_frame(&html, txt.as_deref()).map_err(|e| bad(id, &e))?;

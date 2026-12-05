@@ -244,6 +244,34 @@ pub struct Outgoing<'a> {
     pub frame: Option<&'a Frame>,
 }
 
+/// Headers the builder writes itself; a caller's header of that name is refused.
+const OWN_HEADERS: [&str; 14] = ["from", "sender", "reply-to", "to", "cc", "bcc", "subject", "date", "message-id", "in-reply-to", "references", "mime-version", "return-path", "received"];
+
+/// Whether a further header can go into a message: a name of letters, digits and `-` (at most 76),
+/// not one the builder writes itself (nor `Content-…`), a value of one line without control
+/// characters, ASCII unless it is an `X-` header, without words too long to fold. `mail.bad_params`
+/// naming the header otherwise.
+pub(crate) fn check_header(name: &str, value: &str) -> Result<(), String> {
+    let bad = |why: &str| error("mail.bad_params", &format!("header {name}: {why}"), json!({ "param": "headers", "header": name, "hint": "give a name of letters, digits and -, not one the module writes, with a value of one line" }));
+    if name.is_empty() || name.len() > 76 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(bad("not a header name"));
+    }
+    let lower = name.to_ascii_lowercase();
+    if OWN_HEADERS.contains(&lower.as_str()) || lower.starts_with("content-") {
+        return Err(bad("written by the module itself"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(bad("control character"));
+    }
+    if !value.is_ascii() && !lower.starts_with("x-") {
+        return Err(bad("not ASCII"));
+    }
+    if value.split(' ').any(|w| w.len() > 900) || value.contains(&" ".repeat(100)) {
+        return Err(bad("longer than a header line may be"));
+    }
+    Ok(())
+}
+
 /// A built message and the warnings of the builder (what it removed from the HTML, and the like).
 pub struct Built {
     pub eml: Vec<u8>,
@@ -315,8 +343,13 @@ pub(crate) fn assemble(m: &Outgoing<'_>, r: &Rendered<'_>) -> Result<Vec<u8>, St
     msg.write_bcc = m.write_bcc;
     msg.in_reply_to = m.in_reply_to.map(clean::line).filter(|i| message_id_ok(i));
     msg.references = m.references.iter().map(|r| clean::line(r)).filter(|r| message_id_ok(r)).collect();
-    // a header name is a token (RFC 5322 2.2); anything else is left out
-    msg.headers = m.extra.iter().filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).map(|(n, v)| (n.clone(), clean::line(v))).collect();
+    let mut headers = Vec::with_capacity(m.extra.len());
+    for (n, v) in m.extra {
+        let v = clean::line(v);
+        check_header(n, &v)?;
+        headers.push((n.clone(), v));
+    }
+    msg.headers = headers;
     compose::build(&msg, &r.parts, r.files).map_err(|e| compose_error(e, false))
 }
 
@@ -378,8 +411,18 @@ pub const MAX_LETTERHEAD_FILES: usize = 100;
 
 /// The letterhead a draft points to (`letterhead`), read in the caller's identity with its files.
 /// `mail.bad_letterhead` when it cannot be read or its frame is not usable.
-pub(crate) fn letterhead_of(host: &dyn Host, view: &Value) -> Result<Option<Frame>, String> {
-    let Some(id) = refs(view, "letterhead").into_iter().next() else { return Ok(None) };
+pub(crate) fn letterhead_of(host: &dyn Host, mail: &str, view: &Value) -> Result<Option<Frame>, String> {
+    let id = match refs(view, "letterhead").into_iter().next() {
+        Some(id) => id,
+        None => {
+            // the caller's view leaves out a letterhead it cannot read: never build without the frame
+            let all = host.get_as_system(mail)?;
+            return match refs(&all, "letterhead").into_iter().next() {
+                Some(l) => Err(bad_letterhead(&l, "the letterhead of the draft cannot be read")),
+                None => Ok(None),
+            };
+        }
+    };
     let lv = host.get(&id).map_err(|_| bad_letterhead(&id, "the letterhead of the draft cannot be read"))?;
     let a = part(&lv, LETTERHEAD).ok_or_else(|| bad_letterhead(&id, "the letterhead of the draft is not a letterhead"))?;
     let name = attr_str(a, "name").unwrap_or_default();
@@ -403,6 +446,9 @@ pub(crate) fn letterhead_of(host: &dyn Host, view: &Value) -> Result<Option<Fram
             continue;
         }
         let media = c.and_then(|c| c.get("mediaType")).and_then(Value::as_str).map(String::from);
+        if assets.get(&n).is_some() {
+            return Err(bad_letterhead(&id, &format!("two files of the letterhead have the name {}", compose::normalize_name(&n))));
+        }
         let data = host.content(&f).map_err(too_large)?;
         size += data.len();
         if size > MAX_ORIGINAL {
@@ -489,7 +535,7 @@ pub(crate) fn prepare(host: &dyn Host, id: &str, view: &Value, attrs: &Map<Strin
     let from_name = get("sender").filter(|n| !address_ok(n));
     let references = attr_list(attrs, "references");
     let in_reply_to = attr_str(attrs, "inReplyTo");
-    let frame = letterhead_of(host, view)?;
+    let frame = letterhead_of(host, &id, view)?;
     Ok(Prepared { from, from_name, reply_to, to, cc, bcc, subject, body, files, references, in_reply_to, frame })
 }
 
@@ -529,10 +575,14 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if !matches!(status.as_deref(), Some("draft" | "failed")) {
         return Err(error("mail.not_a_draft", "only a draft or a mail whose sending failed can be sent", json!({ "id": id, "sendStatus": status, "hint": "make a new draft" })));
     }
+    if attrs.get("prerendered").and_then(Value::as_bool) == Some(true) {
+        return resend_rendered(host, &id, &view, attrs);
+    }
     let p = prepare(host, &id, &view, attrs)?;
     let now = host.now();
     let mid = message_id(&id, now, &p.from);
-    let eml = p.build(now, &mid, false, &[])?.eml;
+    let built = p.build(now, &mid, false, &[])?;
+    let eml = built.eml;
     if eml.len() > MAX_ORIGINAL {
         return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
     }
@@ -553,16 +603,13 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     for k in ["retryAfter", "sendError", "smtpResponse"] {
         extra.insert(k.into(), Value::Null);
     }
-    // the letterhead the message was built with, by name: the sent mail no longer points to it
+    // the letterhead the message was built with, by name (the reference goes once it is sent)
     extra.insert("letterheadName".into(), p.frame.as_ref().map(|f| json!(f.name)).unwrap_or(Value::Null));
     let mut new_attrs = mail_attributes(&parsed.mail, &extra);
     // `sentAt` is set when the drone reports the mail as sent, not when it is queued
     new_attrs.remove("sentAt");
     let key = parsed.mail.key.clone();
     let mut ops = vec![json!({ "op": "update", "id": id, "types": { MAIL: new_attrs } })];
-    if !refs(&view, "letterhead").is_empty() {
-        ops.push(json!({ "op": "unlink", "id": id, "end": "letterhead", "reference": LINK_LETTERHEAD }));
-    }
     let mut content = json!({ "op": "content", "id": id, "mediaType": "message/rfc822", "filename": "mail.eml" });
     if host.uploads() {
         content["upload"] = json!(host.put_upload(&eml, "message/rfc822", "mail.eml")?);
@@ -580,7 +627,29 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     }
     host.order(&Value::Array(ops))?;
-    Ok(json!({ "mail": id, "messageId": mid, "contentHash": key, "sendStatus": "queued" }))
+    Ok(json!({ "mail": id, "messageId": mid, "contentHash": key, "sendStatus": "queued", "warnings": built.warnings }))
+}
+
+/// `send` of a mail queued by `sendRendered` whose sending failed: the stored message is queued
+/// again unchanged (never rebuilt), after the campaign it belongs to is checked again.
+fn resend_rendered(host: &dyn Host, id: &str, view: &Value, attrs: &Map<String, Value>) -> Result<Value, String> {
+    if let Some(c) = attr_str(attrs, "campaign") {
+        crate::rendered::check_campaign(host, &c)?;
+    }
+    if view.get("content").is_none_or(|c| !c.is_object()) {
+        return Err(error("mail.no_content", "the mail holds no message to send again", json!({ "id": id, "hint": "send the item again with sendRendered" })));
+    }
+    let now = host.now();
+    let mut a = Map::new();
+    a.insert("sendStatus".into(), json!("queued"));
+    a.insert("folder".into(), json!(FOLDER_SENT));
+    a.insert("queuedAt".into(), json!(stamp(now)));
+    a.insert("sendAttempts".into(), json!(0));
+    for k in ["retryAfter", "sendError", "smtpResponse"] {
+        a.insert(k.into(), Value::Null);
+    }
+    host.order(&json!([{ "op": "update", "id": id, "types": { MAIL: a } }]))?;
+    Ok(json!({ "mail": id, "messageId": attr_str(attrs, "messageId"), "contentHash": attr_str(attrs, "contentHash"), "sendStatus": "queued", "warnings": [] }))
 }
 
 /// `sent {id, status, error?, smtpResponse?, at?}`: what the sending drone reports. `sent` and
@@ -640,7 +709,13 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(r) = params.get("smtpResponse").and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty()) {
         a.insert("smtpResponse".into(), json!(clean::cut_bytes(&r, 2000)));
     }
-    let ops = json!([{ "op": "update", "id": id, "types": { MAIL: a } }]);
+    let mut list = vec![json!({ "op": "update", "id": id, "types": { MAIL: a } })];
+    // once sent, the mail no longer points to its letterhead (its name stays in letterheadName); a
+    // failed one keeps it, so that sending it again builds it in the same frame
+    if status == "sent" && host.get_as_system(&id).is_ok_and(|v| !refs(&v, "letterhead").is_empty()) {
+        list.push(json!({ "op": "unlink", "id": id, "end": "letterhead", "reference": LINK_LETTERHEAD }));
+    }
+    let ops = Value::Array(list);
     // two drones holding the same mail (an expired lock) must not both count: the second report
     // finds the mail changed and fails with `version.changed`
     match view.get("_version").and_then(Value::as_i64) {
@@ -678,7 +753,9 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let eml = host.content(&id)?;
     let rate = mb_attrs.get("sendRate").and_then(Value::as_i64).filter(|r| *r >= 1).unwrap_or(DEFAULT_SEND_RATE);
     let mut out = json!({ "eml": B64.encode(&eml), "rcpt": rcpt, "mailbox": mb, "messageId": attr_str(attrs, "messageId"), "sendRate": rate });
-    if mb_attrs.get("appendSent").and_then(Value::as_bool) == Some(true) {
+    // mails of a mailing get no copy in the sent folder
+    let rendered = attrs.get("prerendered").and_then(Value::as_bool) == Some(true);
+    if mb_attrs.get("appendSent").and_then(Value::as_bool) == Some(true) && !rendered {
         out["copy"] = json!({ "mailbox": mb, "append": true });
     }
     Ok(out)
@@ -773,7 +850,7 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // in nanoseconds keeps messages that differ only in Bcc apart.
     let seed = format!("{mb}|{}|{}|{}", to.iter().chain(&cc).cloned().collect::<Vec<_>>().join(","), subject, crate::hash::sha256_hex(markdown.as_bytes()));
     let mid = message_id(&seed, now, &from);
-    let eml = build_message(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, bcc: &[], write_bcc: false, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files, extra: &[], frame: None })?.eml;
+    let eml = build_message(&Outgoing { from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, to: &to, cc: &cc, bcc: &bcc, write_bcc: false, subject: &subject, date: now, message_id: &mid, in_reply_to: in_reply_to.as_deref(), references: &references, body: &markdown, files: &files, extra: &[], frame: None })?.eml;
     if eml.len() > MAX_ORIGINAL {
         return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
     }
