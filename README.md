@@ -157,7 +157,8 @@ back, the module itself never connects to a server.
   - Every report of the drone (`sent`: sent, failed or retry) takes the mail out of the window. A
     retried mail goes to the back of the queue (`queuedAt` becomes the time of the report;
     `retryAfter` and `sendAttempts` stay), so during an outage the window never grows and a mail to
-    an unreachable domain rotates instead of blocking the others. Moved in again before its
+    an unreachable domain rotates instead of blocking the others. In the same report it takes a
+    place still free after the waiting mails (in a quiet mailbox at once); in the window before its
     `retryAfter`, it waits in `needsSend` until it is due.
   - The window is filled, the oldest waiting mails first, whenever mails are queued (`send`,
     `sendRendered`: waiting mails first, then the new ones; `send` returns `inWindow`), when the

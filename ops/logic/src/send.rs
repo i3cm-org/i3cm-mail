@@ -734,7 +734,14 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
             a.insert("queuedAt".into(), json!(stamp(host.now())));
         }
         a.insert("queueMailbox".into(), json!(mb));
-        promoted = crate::window::fill(host, mb, crate::window::size_of(host, mb), &[id.as_str()], 0)?.promoted;
+        // a retried mail takes part as the newest of the queue: after the waiting mails, it takes
+        // a place still free (in a quiet mailbox at once) and waits for retryAfter in the filter
+        let retry = usize::from(status == "retry");
+        let f = crate::window::fill(host, mb, crate::window::size_of(host, mb), &[id.as_str()], retry)?;
+        if retry == 1 && f.entering == 1 {
+            a.insert("inWindow".into(), json!(true));
+        }
+        promoted = f.promoted;
     }
     let mut list = vec![json!({ "op": "update", "id": id, "types": { MAIL: a } })];
     list.extend(promoted);

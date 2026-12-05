@@ -4049,3 +4049,34 @@ fn too_many_parts_is_a_limit_with_status_400() {
     let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [item] })).unwrap();
     assert_eq!(out["results"][0]["error"]["status"], 400);
 }
+
+#[test]
+fn a_retried_mail_in_a_quiet_mailbox_re_enters_at_once() {
+    // the only queued mail of the mailbox, window 10: after the retry it is in the window again
+    let h = queued_host(true);
+    h.found.borrow_mut().push((IN_WINDOW.into(), json!([ { "id": "d1", "attributes": { "inWindow": true } } ])));
+    sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
+    let ops = sys_ops(&h);
+    let d = &ops.iter().find(|o| o["op"] == "update" && o["id"] == "d1").unwrap()["types"][MAIL];
+    assert_eq!(d["inWindow"], true, "{d}");
+    assert!(d["retryAfter"].is_string(), "waits for its retry in the filter");
+    assert_eq!(d["queuedAt"], "2026-11-29T18:00:00Z");
+    // a sent or failed report leaves the window for good
+    let h = queued_host(true);
+    sent(&h, &json!({ "id": "d1", "status": "failed", "error": "550" })).unwrap();
+    assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], false);
+}
+
+#[test]
+fn send_rendered_refuses_an_empty_subject() {
+    let h = rendering_host();
+    let mut a = rendered_item("a@example.com");
+    a["subject"] = json!("");
+    let mut b = rendered_item("b@example.com");
+    b["subject"] = json!("  \t ");
+    let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [a, b] })).unwrap();
+    for i in 0..2 {
+        assert_eq!(out["results"][i]["error"]["error_id"], "mail.bad_params");
+        assert_eq!(out["results"][i]["error"]["params"]["param"], "subject");
+    }
+}

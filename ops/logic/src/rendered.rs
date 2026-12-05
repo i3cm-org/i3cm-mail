@@ -136,7 +136,7 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
     if to.len() + cc.len() + bcc.len() > MAX_RECIPIENTS {
         return Err(error("mail.bad_params", "too many recipients", json!({ "param": "to", "limit": MAX_RECIPIENTS, "hint": "send one item per recipient" })));
     }
-    let subject = item.get("subject").and_then(Value::as_str).map(clean::line).ok_or_else(|| bad("subject", "every item needs a subject", "give subject as a string"))?;
+    let subject = item.get("subject").and_then(Value::as_str).map(clean::line).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad("subject", "every item needs a subject", "give subject as a non-empty string"))?;
     let parts = item_parts(item.get("parts").ok_or_else(|| bad("parts", "every item needs parts", "give parts as {\"text\": …, \"html\"?: …}"))?)?;
     let now = host.now();
     // Bcc stays out of the seed (see `compose`); the number of the item keeps items of one call apart
