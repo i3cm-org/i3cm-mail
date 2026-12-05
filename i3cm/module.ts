@@ -48,7 +48,7 @@ export const profiles: ProfileDef[] = [
   /** For modules that only build messages from a mailbox (`compose`): reads mailboxes and letterheads, nothing else. */
   { name: "mailboxUser", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
-  /** Writes letterheads and their files (`checkLetterhead` checks each frame). */
+  /** Writes letterheads and their files (`checkLetterhead` checks each frame, and refuses SVG files). */
   { name: "letterheadEditor", rights: [
     { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
   /**
@@ -347,6 +347,9 @@ export const hooks: HookDef[] = [
   // a letterhead must be able to frame a mail
   { type: "mail:Letterhead", on: "create", phase: "before", op: "checkLetterhead" },
   { type: "mail:Letterhead", on: "update", phase: "before", op: "checkLetterhead" },
+  // no SVG files: the builder does not rasterize them
+  { type: "mail:LetterheadFile", on: "create", phase: "before", op: "checkLetterhead" },
+  { type: "mail:LetterheadFile", on: "update", phase: "before", op: "checkLetterhead" },
   { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "commit", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "link", end: "fromTnef", phase: "commit", op: "checkAttachment" },

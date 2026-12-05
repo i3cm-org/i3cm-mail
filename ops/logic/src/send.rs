@@ -290,6 +290,10 @@ pub(crate) fn compose_error(e: compose::Error, embedding: bool) -> String {
     if embedding && e.kind == compose::ErrorKind::Asset && e.message.contains("remote reference") {
         return error("mail.remote_image", &e.message, json!({ "hint": "with a letterhead, add the image as a file of the letterhead, or remove it" }));
     }
+    if e.kind == compose::ErrorKind::Asset && e.message.contains("is an SVG image") {
+        let what = e.message.split(": ").next().unwrap_or("an image");
+        return error("mail.compose_failed", &format!("{what}: {}", crate::letterhead::SVG_UNSUPPORTED), json!({ "kind": "Asset", "hint": crate::letterhead::SVG_UNSUPPORTED }));
+    }
     error("mail.compose_failed", &e.message, json!({ "kind": format!("{:?}", e.kind), "hint": "correct the text, the letterhead or the field named" }))
 }
 
@@ -451,6 +455,9 @@ pub(crate) fn letterhead_of(host: &dyn Host, mail: &str, view: &Value) -> Result
             continue;
         }
         let media = c.and_then(|c| c.get("mediaType")).and_then(Value::as_str).map(String::from);
+        if crate::letterhead::is_svg(&n, media.as_deref()) {
+            return Err(bad_letterhead(&id, &format!("file {n}: {}", crate::letterhead::SVG_UNSUPPORTED)));
+        }
         if assets.get(&n).is_some() {
             return Err(bad_letterhead(&id, &format!("two files of the letterhead have the name {}", compose::normalize_name(&n))));
         }

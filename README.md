@@ -35,6 +35,8 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 - A draft without letterhead whose text has a relative or `cid:` image fails to send with
   `mail.compose_failed`; images there must be absolute `http(s)` URLs, or come with a letterhead.
 - An empty draft with attachments has no body part, only the attachments.
+- Letterheads cannot use SVG images (embedded images are PNG, JPEG, GIF or WebP); images in a
+  draft without letterhead stay links as before.
 - `mail.too_many_parts` is now answered with status 400 (a limit), not 422.
 - The `eml` of `reply` is now a complete message with `From`, `Date` and `Message-ID`.
 - `In-Reply-To` and `References` ids without `@` are left out of new messages.
@@ -272,7 +274,10 @@ and must contain `{{ content }}`, where the text goes; `txt`, when given, is the
 part and must contain it too (without it the text part is the text alone). A frame takes no other
 values. Images, stylesheets and fonts the frame (or the text) names are `mail:LetterheadFile`s of
 the letterhead, found by their `name` (`logo.png`, `css/site.css`; `./a.png` and `a.png` are the
-same); stylesheets are inlined, SVG images rasterized to PNG. At most 100 files. The hook
+same); stylesheets are inlined. SVG images are not supported (use PNG or JPEG): a frame or a
+file of a letterhead that uses one is refused (`mail.bad_letterhead`, also for a file named
+`.svg` when it is written), and a draft whose text names one fails with `mail.compose_failed`.
+At most 100 files. The hook
 `checkLetterhead` refuses, before every create and update, a letterhead whose frame cannot be used
 (`mail.bad_letterhead`); `send` and `depositPreview` give the same error when the letterhead of a
 draft cannot be read (also when the caller's view leaves the reference out: the module looks as
@@ -831,11 +836,16 @@ node $KERNEL/tools/typecat/pack.mjs $KERNEL/types . --module $KERNEL/deploy/modu
 ```
 
 The release profile builds for size (`opt-level = "z"`, one codegen unit, LTO, stripped): the
-kernel compiles the component at every start, and the time grows with the code. Building with
-`opt-level = "s"` gave 6.98 MB, with `"z"` and one codegen unit 6.06 MB, and compiling the
-component with the kernel's engine settings took 0.78 s instead of 0.97 s on four threads (2.9 s
-instead of 3.6 s on one). Most of the code is the message builder: rasterizing SVG images (with
-fonts and text shaping for text in them) is about a third of it, templates, HTML parsing and CSS
-inlining most of the rest. `wasm-opt` is not used: it does not take components.
+kernel compiles the component at every start, and the time grows with the code. The message
+builder is used without SVG rasterizing (`i3cm-text` with `compose` only), which takes away more
+than a third of the code. Compiling the component with the kernel's engine settings:
+
+| Build | Size | 24 threads | 4 threads | 1 thread |
+|---|---|---|---|---|
+| `opt-level = "s"`, with SVG | 6.98 MB | 0.31 s | 0.97 s | 3.58 s |
+| `opt-level = "z"`, one codegen unit, with SVG | 6.06 MB | 0.25 s | 0.78 s | 2.91 s |
+| `opt-level = "z"`, one codegen unit, without SVG (now) | 3.89 MB | 0.16 s | 0.46 s | 1.66 s |
+
+`wasm-opt` is not used: it does not take components.
 
 License: Apache-2.0, see [LICENSE](LICENSE).

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use i3cm_text::compose::{self, Assets, Body, ErrorKind, Format, Images, Letterhead};
 
 use crate::import::part;
-use crate::{Host, LETTERHEAD, error};
+use crate::{Host, LETTERHEAD, LETTERHEAD_FILE, error};
 
 fn bad(id: Option<&Value>, description: &str) -> String {
     error("mail.bad_letterhead", description, json!({ "id": id, "hint": "write the frame as HTML with {{ content }} where the text goes; it takes no other values" }))
@@ -29,7 +29,7 @@ pub fn check_frame(html: &str, txt: Option<&str>) -> Result<(), String> {
     probe(body)
 }
 
-/// A tiny PNG and SVG standing in for files the frame names but the check does not have.
+/// A tiny PNG standing in for images the frame names but the check does not have.
 const PNG_1X1: [u8; 68] = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x04, 0x00, 0x00, 0x00, 0xb5, 0x1c, 0x0c,
@@ -37,7 +37,15 @@ const PNG_1X1: [u8; 68] = [
     0x00, 0x06, 0x00, 0x02, 0x30, 0x81, 0xd0, 0x2f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
     0xae, 0x42, 0x60, 0x82,
 ];
-const SVG_1X1: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
+
+/// What the module says about SVG images: the builder is built without rasterizing them.
+pub const SVG_UNSUPPORTED: &str = "SVG images are not supported; use PNG or JPEG";
+
+/// Whether a file name or media type is that of an SVG image.
+pub fn is_svg(name: &str, media_type: Option<&str>) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    n.ends_with(".svg") || n.ends_with(".svgz") || media_type.is_some_and(|m| m.trim().to_ascii_lowercase().starts_with("image/svg"))
+}
 
 /// Renders the frame with empty content and embedded images, standing in for every file it names
 /// that is missing (the files are checked when a mail is built): a remote reference, or any other
@@ -53,20 +61,23 @@ fn probe(mut body: Body) -> Result<(), String> {
         };
         // only a missing file is stood in for; a remote reference, or anything else, refuses
         let missing = e.kind == ErrorKind::Asset && e.message.ends_with("is not among the assets");
-        let image = |name: &str, assets: &mut Assets| {
-            if name.to_ascii_lowercase().ends_with(".svg") {
-                assets.insert(name, SVG_1X1.as_bytes().to_vec(), Some("image/svg+xml".into()));
-            } else {
-                assets.insert(name, PNG_1X1.to_vec(), Some("image/png".into()));
-            }
-        };
         let m = e.message.as_str();
+        if e.kind == ErrorKind::Asset && m.contains("is an SVG image") {
+            return Err(format!("{}: {SVG_UNSUPPORTED}", m.split(": ").next().unwrap_or(m)));
+        }
+        let image = |name: &str, assets: &mut Assets| -> Result<(), String> {
+            if is_svg(name, None) {
+                return Err(format!("image {name}: {SVG_UNSUPPORTED}"));
+            }
+            assets.insert(name, PNG_1X1.to_vec(), Some("image/png".into()));
+            Ok(())
+        };
         if !missing {
             return Err(e.message);
         } else if let Some(name) = m.rfind("CSS url(").and_then(|i| m[i + 8..].strip_suffix("): is not among the assets")) {
-            image(name, &mut assets);
+            image(name, &mut assets)?;
         } else if let Some(name) = m.strip_prefix("image ").and_then(|r| r.strip_suffix(": is not among the assets")) {
-            image(name, &mut assets);
+            image(name, &mut assets)?;
         } else if let Some(name) = m.strip_prefix("stylesheet ").and_then(|r| r.strip_suffix(" is not among the assets")) {
             assets.insert(name, Vec::new(), Some("text/css".into()));
         } else {
@@ -81,6 +92,13 @@ fn probe(mut body: Body) -> Result<(), String> {
 /// stored ones) must pass `check_frame` (no remote references among them), else
 /// `mail.bad_letterhead`.
 pub fn check_letterhead(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    // a file of a letterhead: no SVG image (by name; the media type is checked when a mail is built)
+    if let Some(f) = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(LETTERHEAD_FILE)).and_then(Value::as_object) {
+        if let Some(n) = f.get("name").and_then(Value::as_str).filter(|n| is_svg(n, None)) {
+            return Err(bad(params.get("id"), &format!("file {n}: {SVG_UNSUPPORTED}")));
+        }
+        return Ok(json!({}));
+    }
     let Some(written) = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(LETTERHEAD)).and_then(Value::as_object) else {
         return Ok(json!({}));
     };

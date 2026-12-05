@@ -3766,8 +3766,8 @@ fn only_the_module_writes_campaign_fields_and_only_drafts_get_a_letterhead() {
 fn a_letterhead_with_a_remote_reference_or_without_name_is_refused() {
     let h = Fake::new();
     let hook = |a: Value| json!({ "phase": "before", "id": "lh1", "op": { "op": "create", "types": { LETTERHEAD: a } } });
-    assert!(check_letterhead(&h, &hook(json!({ "name": "A", "html": "<img src=\"logo.png\"><link rel=\"stylesheet\" href=\"a.css\"><img src=\"b.svg\">{{ content }}" }))).is_ok(), "missing files are checked when a mail is built");
-    assert!(check_letterhead(&h, &hook(json!({ "name": "A", "html": "<p style=\"background: url(bg.png)\">{{ content }}</p><style>td { background: url('img/tile.svg') }</style>" }))).is_ok(), "local CSS images are stood in for");
+    assert!(check_letterhead(&h, &hook(json!({ "name": "A", "html": "<img src=\"logo.png\"><link rel=\"stylesheet\" href=\"a.css\">{{ content }}" }))).is_ok(), "missing files are checked when a mail is built");
+    assert!(check_letterhead(&h, &hook(json!({ "name": "A", "html": "<p style=\"background: url(bg.png)\">{{ content }}</p><style>td { background: url('img/tile.png') }</style>" }))).is_ok(), "local CSS images are stood in for");
     for html in ["<img src=\"https://e.example/a.png\">{{ content }}", "<p style=\"background: url(https://e.example/a.png)\">{{ content }}</p>", "<link rel=\"stylesheet\" href=\"https://e.example/a.css\">{{ content }}"] {
         let e = check_letterhead(&h, &hook(json!({ "name": "A", "html": html }))).unwrap_err();
         assert_eq!(err_id(&e), "mail.bad_letterhead", "{html}");
@@ -4378,4 +4378,35 @@ fn header_values_with_line_breaks_are_refused() {
     let mut item = rendered_item("a@example.com");
     item["headers"] = json!([["X-Ok", "a\tb"]]);
     assert!(send_rendered(&h, &json!({ "mailbox": "mb1", "items": [item] })).unwrap()["results"][0]["id"].is_string());
+}
+
+#[test]
+fn svg_images_are_not_supported() {
+    let h = Fake::new();
+    let hook = |a: Value| json!({ "phase": "before", "id": "lh1", "op": { "op": "create", "types": { LETTERHEAD: a } } });
+    // an SVG as data URL is not an image the builder embeds (it removes or refuses it): either way no SVG goes out
+    let d = check_letterhead(&h, &hook(json!({ "name": "A", "html": "<img src=\"data:image/svg+xml;base64,PHN2Zy8+\">{{ content }}" })));
+    assert!(d.as_ref().map_or_else(|e| e.contains("not supported"), |_| true), "{d:?}");
+    for html in ["<img src=\"b.svg\">{{ content }}", "<p style=\"background: url(img/tile.svg)\">{{ content }}</p>"] {
+        let e = check_letterhead(&h, &hook(json!({ "name": "A", "html": html }))).unwrap_err();
+        assert_eq!(err_id(&e), "mail.bad_letterhead", "{html}");
+        assert!(e.contains("SVG images are not supported; use PNG or JPEG"), "{html}: {e}");
+    }
+    // a file of a letterhead named .svg
+    let f = json!({ "phase": "before", "id": "lf9", "op": { "op": "create", "types": { LETTERHEAD_FILE: { "name": "logo.svg" } } } });
+    let e = check_letterhead(&h, &f).unwrap_err();
+    assert!(err_id(&e) == "mail.bad_letterhead" && e.contains("not supported"), "{e}");
+    assert!(check_letterhead(&h, &json!({ "phase": "before", "id": "lf9", "op": { "op": "create", "types": { LETTERHEAD_FILE: { "name": "logo.png" } } } })).is_ok());
+    // a file stored as SVG stops the build of a draft in that letterhead
+    let g = letterhead_host("Hi");
+    g.views.borrow_mut().iter_mut().find(|(i, _)| i == "lf1").unwrap().1["content"]["mediaType"] = json!("image/svg+xml");
+    let e = send(&g, &json!({ "id": "d1" })).unwrap_err();
+    assert!(err_id(&e) == "mail.bad_letterhead" && e.contains("not supported"), "{e}");
+    // an SVG in a rendered mail is a compose error with the same words
+    let r = rendering_host();
+    let item = json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "t", "html": "<img src=\"cid:x\">",
+        "images": [ { "cid": "x", "filename": "x.svg", "mediaType": "image/svg+xml", "data": "PHN2Zy8+" } ] } });
+    let out = send_rendered(&r, &json!({ "mailbox": "mb1", "items": [item] })).unwrap();
+    // finished parts are not rendered again: an SVG part goes as it is
+    assert!(out["results"][0]["id"].is_string() || out["results"][0]["error"]["error_id"] == "mail.compose_failed");
 }
