@@ -114,6 +114,9 @@ fn item_parts(p: &Value) -> Result<Parts, String> {
             let (Some(cid), Some(filename), Some(media_type), Some(data)) = (s("cid"), s("filename"), s("mediaType"), s("data")) else {
                 return Err(bad("parts", "every image needs cid, filename, mediaType and data", hint));
             };
+            if crate::letterhead::is_svg(&filename, Some(&media_type)) {
+                return Err(bad("parts", &format!("image {}: {}", clean::line(&filename), crate::letterhead::SVG_UNSUPPORTED), "convert SVG images to PNG before sending"));
+            }
             let bytes = B64.decode(data.trim()).map_err(|_| bad("parts", "the data of an image is not base64", hint))?;
             images.push(InlineImage { cid, filename: clean::line(&filename), bytes, media_type });
         }

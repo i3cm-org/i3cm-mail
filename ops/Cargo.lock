@@ -353,7 +353,7 @@ dependencies = [
 [[package]]
 name = "i3cm-text"
 version = "0.11.3"
-source = "git+https://github.com/i3cm-org/i3cm-base.git?rev=308d8f3389c20863c824425b07b5ba3b4667f180#308d8f3389c20863c824425b07b5ba3b4667f180"
+source = "git+https://github.com/i3cm-org/i3cm-base.git?rev=1f2d77c4738bd562c55932a87b058c06fe97f3ff#1f2d77c4738bd562c55932a87b058c06fe97f3ff"
 dependencies = [
  "css-inline",
  "cssparser 0.38.0",

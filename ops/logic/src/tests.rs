@@ -4437,10 +4437,19 @@ fn header_values_with_line_breaks_are_refused() {
 fn svg_images_are_not_supported() {
     let h = Fake::new();
     let hook = |a: Value| json!({ "phase": "before", "id": "lh1", "op": { "op": "create", "types": { LETTERHEAD: a } } });
-    // an SVG as data URL is not an image the builder embeds (it removes or refuses it): either way no SVG goes out
-    let d = check_letterhead(&h, &hook(json!({ "name": "A", "html": "<img src=\"data:image/svg+xml;base64,PHN2Zy8+\">{{ content }}" })));
-    assert!(d.as_ref().map_or_else(|e| e.contains("not supported"), |_| true), "{d:?}");
-    for html in ["<img src=\"b.svg\">{{ content }}", "<p style=\"background: url(img/tile.svg)\">{{ content }}</p>"] {
+    // an SVG as data URL, also hidden by escapes, in src, srcset or CSS
+    for html in [
+        "<img src=\"b.svg\">{{ content }}",
+        "<p style=\"background: url(img/tile.svg)\">{{ content }}</p>",
+        "<img src=\"data:image/svg+xml;base64,PHN2Zy8+\">{{ content }}",
+        "<IMG SRC=\"DATA:Image/SVG+XML;utf8,<svg/>\">{{ content }}",
+        "<img srcset=\"data: image/svg+xml,%3Csvg/%3E 2x\" src=\"cid:x\">{{ content }}",
+        "<img src=\"data&#58;image&#x2F;svg&plus;xml,x\">{{ content }}",
+        "<img src=\"data%3Aimage%2Fsvg%2Bxml,x\">{{ content }}",
+        "<p style=\"background:url('data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E')\">{{ content }}</p>",
+        "<style>p { background: url(\"data\\3a image\\2f svg+xml,x\") }</style>{{ content }}",
+        "<img src=\"data&amp;#58;image/svg+xml,x\">{{ content }}",
+    ] {
         let e = check_letterhead(&h, &hook(json!({ "name": "A", "html": html }))).unwrap_err();
         assert_eq!(err_id(&e), "mail.bad_letterhead", "{html}");
         assert!(e.contains("SVG images are not supported; use PNG or JPEG"), "{html}: {e}");
@@ -4455,11 +4464,17 @@ fn svg_images_are_not_supported() {
     g.views.borrow_mut().iter_mut().find(|(i, _)| i == "lf1").unwrap().1["content"]["mediaType"] = json!("image/svg+xml");
     let e = send(&g, &json!({ "id": "d1" })).unwrap_err();
     assert!(err_id(&e) == "mail.bad_letterhead" && e.contains("not supported"), "{e}");
-    // an SVG in a rendered mail is a compose error with the same words
+    // a PNG as data URL and the word "data:" elsewhere pass the check for SVG
+    assert!(!crate::letterhead::has_svg_data_url("<img src=\"data:image/png;base64,iVBO\"><p>see image/svg+xml</p>"));
+    // an SVG image part of a rendered mail: that item is refused, the others go
     let r = rendering_host();
-    let item = json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "t", "html": "<img src=\"cid:x\">",
-        "images": [ { "cid": "x", "filename": "x.svg", "mediaType": "image/svg+xml", "data": "PHN2Zy8+" } ] } });
-    let out = send_rendered(&r, &json!({ "mailbox": "mb1", "items": [item] })).unwrap();
-    // finished parts are not rendered again: an SVG part goes as it is
-    assert!(out["results"][0]["id"].is_string() || out["results"][0]["error"]["error_id"] == "mail.compose_failed");
+    let svg = |f: &str, m: &str| json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "t", "html": "<img src=\"cid:x\">",
+        "images": [ { "cid": "x", "filename": f, "mediaType": m, "data": "PHN2Zy8+" } ] } });
+    let out = send_rendered(&r, &json!({ "mailbox": "mb1", "items": [svg("x.svg", "image/png"), svg("x.png", "Image/SVG+XML"), rendered_item("b@example.com")] })).unwrap();
+    for i in 0..2 {
+        let e = &out["results"][i]["error"];
+        assert_eq!(e["error_id"], "mail.bad_params", "{e}");
+        assert!(e["description"].as_str().is_some_and(|d| d.contains("SVG images are not supported; use PNG or JPEG")), "{e}");
+    }
+    assert!(out["results"][2]["id"].is_string());
 }

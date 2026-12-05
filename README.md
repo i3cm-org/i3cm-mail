@@ -35,8 +35,9 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 - A draft without letterhead whose text has a relative or `cid:` image fails to send with
   `mail.compose_failed`; images there must be absolute `http(s)` URLs, or come with a letterhead.
 - An empty draft with attachments has no body part, only the attachments.
-- Letterheads cannot use SVG images (embedded images are PNG, JPEG, GIF or WebP); images in a
-  draft without letterhead stay links as before.
+- Letterheads cannot use SVG images (embedded images are PNG, JPEG, GIF or WebP), also not as
+  inline `data:` URLs; images in a draft without letterhead stay links as before. An SVG image
+  part of a `sendRendered` item refuses that item (`mail.bad_params`).
 - `mail.too_many_parts` is now answered with status 400 (a limit), not 422.
 - The `eml` of `reply` is now a complete message with `From`, `Date` and `Message-ID`.
 - `In-Reply-To` and `References` ids without `@` are left out of new messages.
@@ -88,7 +89,7 @@ reads the mail as `system`):
 | `forward` | `id` (a mail), `to`?, `cc`?, `bcc`? (as for `draft`, at least one), `mailbox`? (default the mailbox of the mail), `subjectPrefix`? (default `Fwd: `), `additionalText`? (`{md}`, `{txt}` or `{html}`), `asAttachment`? (default false) | `{"mail", "forwarded"}`: a new draft forwarding the mail |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus", "inWindow", "warnings"}` (`sendStatus` is `queued`, `inWindow` whether it is in the send window or waits, `warnings` those of the builder): the final message stored and queued |
-| `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`; `headers` at most 5) | `{"results"}`: one `{"id", "messageId"}` (the queued mail), `{"id", "messageId", "existing": true, "sendStatus"}` (the key was queued before) or `{"error"}` per item, in order (see Mailings) |
+| `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`; `headers` at most 5) | `{"results"}`: one `{"id", "messageId"}` (the queued mail), `{"id", "messageId", "existing": true, "sendStatus"}` (the key was queued before) or `{"error"}` per item, in order; an SVG image (by `mediaType` or a `.svg` filename) refuses its item with `mail.bad_params` (see Mailings) |
 | `cancelCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"cancelled", "more"}`: queued mails of the campaign from the mailbox cancelled (at most 50 per call; repeat while `more`; see Mailings) |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "sendRate", "copy"?}`: the stored message (base64), the envelope recipients (`recipients` as `send` fixed them), the mailbox to send from, its mails per minute (default 30); `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
@@ -280,7 +281,8 @@ values. Images, stylesheets and fonts the frame (or the text) names are `mail:Le
 the letterhead, found by their `name` (`logo.png`, `css/site.css`; `./a.png` and `a.png` are the
 same); stylesheets are inlined. SVG images are not supported (use PNG or JPEG): a frame or a
 file of a letterhead that uses one is refused (`mail.bad_letterhead`, also for a file named
-`.svg` when it is written), and a draft whose text names one fails with `mail.compose_failed`.
+`.svg` when it is written, and for an inline `data:image/svg+xml` URL in the frame, escaped or
+not), and a draft whose text names one fails with `mail.compose_failed`.
 At most 100 files. The hook
 `checkLetterhead` refuses, before every create and update, a letterhead whose frame cannot be used
 (`mail.bad_letterhead`); `send` and `depositPreview` give the same error when the letterhead of a

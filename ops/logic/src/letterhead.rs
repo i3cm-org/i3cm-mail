@@ -26,7 +26,76 @@ pub fn check_frame(html: &str, txt: Option<&str>) -> Result<(), String> {
     if !names.is_empty() {
         return Err(format!("the letterhead asks for values a mail does not give: {}", names.join(", ")));
     }
+    if has_svg_data_url(html) {
+        return Err(format!("an inline image (data: URL): {SVG_UNSUPPORTED}"));
+    }
     probe(body)
+}
+
+/// Whether `html` holds an SVG image as a `data:` URL (in `src`, `srcset`, a style or CSS
+/// `url()`), also written with character references, percent or CSS escapes, any case or with
+/// blanks after `data:`. The builder would drop such an image without a word.
+pub fn has_svg_data_url(html: &str) -> bool {
+    let plain = unescape(html);
+    let mut rest = plain.as_str();
+    while let Some(i) = rest.find("data:") {
+        rest = &rest[i + 5..];
+        if rest.trim_start_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'').starts_with("image/svg") {
+            return true;
+        }
+    }
+    false
+}
+
+/// `html` lower-cased with the escapes that may hide `data:image/svg+xml` resolved: HTML character
+/// references (numeric and the named ones for `:`, `/`, `+`), percent escapes and CSS escapes
+/// (`\3a `). Twice, for escapes of escapes.
+fn unescape(html: &str) -> String {
+    let mut s = html.to_ascii_lowercase();
+    for _ in 0..2 {
+        s = s.replace("&colon;", ":").replace("&sol;", "/").replace("&plus;", "+").replace("&amp;", "&");
+        s = decode_numeric(&s);
+    }
+    s
+}
+
+/// Resolves `&#NN;`, `&#xHH;`, `%HH` and CSS `\HH` escapes (the CSS one with an optional blank
+/// after it); unknown ones stay as they are.
+fn decode_numeric(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let (code, len) = if c == b'&' && b.get(i + 1) == Some(&b'#') {
+            let hex = b.get(i + 2) == Some(&b'x');
+            let start = i + 2 + usize::from(hex);
+            let end = (start..b.len().min(start + 8)).find(|&j| !(if hex { b[j].is_ascii_hexdigit() } else { b[j].is_ascii_digit() })).unwrap_or(b.len().min(start + 8));
+            let n = if end > start { u32::from_str_radix(&s[start..end], if hex { 16 } else { 10 }).ok() } else { None };
+            let semi = usize::from(b.get(end) == Some(&b';'));
+            (n, end + semi - i)
+        } else if c == b'%' && b.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit) {
+            (u32::from_str_radix(&s[i + 1..i + 3], 16).ok(), 3)
+        } else if c == b'\\' && b.get(i + 1).is_some_and(u8::is_ascii_hexdigit) {
+            let end = (i + 1..b.len().min(i + 7)).find(|&j| !b[j].is_ascii_hexdigit()).unwrap_or(b.len().min(i + 7));
+            let blank = usize::from(b.get(end) == Some(&b' '));
+            (u32::from_str_radix(&s[i + 1..end], 16).ok(), end + blank - i)
+        } else {
+            (None, 0)
+        };
+        match code.and_then(char::from_u32) {
+            Some(ch) => {
+                out.push(ch.to_ascii_lowercase());
+                i += len;
+            }
+            None => {
+                let ch = s[i..].chars().next().unwrap_or_default();
+                out.push(ch);
+                i += ch.len_utf8().max(1);
+            }
+        }
+    }
+    out
 }
 
 /// A tiny PNG standing in for images the frame names but the check does not have.
