@@ -8,7 +8,10 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
+# Size first: the kernel compiles the component at every start, and its compile time grows with
+# the code (see the README, Build)
 [profile.release]
-opt-level = "s"
+opt-level = "z"
+codegen-units = 1
 lto = true
 strip = true

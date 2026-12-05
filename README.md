@@ -800,4 +800,12 @@ node $KERNEL/tools/typecat/pack.mjs $KERNEL/types . --module $KERNEL/deploy/modu
      --wasm ops/target/wasm32-wasip2/release/mail_ops.wasm --version <version> --out dist
 ```
 
+The release profile builds for size (`opt-level = "z"`, one codegen unit, LTO, stripped): the
+kernel compiles the component at every start, and the time grows with the code. Building with
+`opt-level = "s"` gave 6.98 MB, with `"z"` and one codegen unit 6.06 MB, and compiling the
+component with the kernel's engine settings took 0.78 s instead of 0.97 s on four threads (2.9 s
+instead of 3.6 s on one). Most of the code is the message builder: rasterizing SVG images (with
+fonts and text shaping for text in them) is about a third of it, templates, HTML parsing and CSS
+inlining most of the rest. `wasm-opt` is not used: it does not take components.
+
 License: Apache-2.0, see [LICENSE](LICENSE).
