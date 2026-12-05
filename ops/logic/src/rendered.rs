@@ -29,6 +29,31 @@ pub(crate) fn literal_ok(v: &str) -> bool {
     !v.is_empty() && v.len() <= 200 && v.chars().all(|c| c.is_ascii_graphic() && c != '\'' && c != '\\')
 }
 
+/// Most bytes of one item, and of all items of one call together (see `item_size`).
+pub const MAX_CALL_BYTES: usize = 2_097_152;
+
+/// The length of `n` bytes as base64.
+fn b64_len(n: usize) -> usize {
+    n.div_ceil(3) * 4
+}
+
+/// The bytes an image's `data` stands for (base64 as sent; the exact decoding comes later).
+fn decoded_len(data: &str) -> usize {
+    let d = data.trim();
+    (d.len() / 4 * 3).saturating_sub(d.bytes().rev().take_while(|b| *b == b'=').count())
+}
+
+/// The size of an item: the base64 lengths of its `html` and `text` (UTF-8 bytes), of each image
+/// (decoded bytes) and of each attachment of the call (bytes); headers do not count.
+fn item_size(item: &Value, attachments: &[usize]) -> usize {
+    let p = item.get("parts");
+    let s = |v: Option<&Value>| v.and_then(Value::as_str).map_or(0, |t| b64_len(t.len()));
+    let images: usize = p.and_then(|p| p.get("images")).and_then(Value::as_array).map_or(0, |l| {
+        l.iter().map(|i| i.get("data").and_then(Value::as_str).map_or(0, |d| b64_len(decoded_len(d)))).sum()
+    });
+    s(p.and_then(|p| p.get("html"))) + s(p.and_then(|p| p.get("text"))) + images + attachments.iter().map(|n| b64_len(*n)).sum::<usize>()
+}
+
 /// Most items of one call.
 pub const MAX_ITEMS: usize = 50;
 /// Most further headers of one call.
@@ -297,6 +322,13 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     for (f, n) in files.iter_mut().zip(names) {
         f.name = n;
     }
+    // sizes up front: an item over 2 MB fails alone, the others together must stay within 2 MB
+    let attached: Vec<usize> = files.iter().map(|f| f.data.len()).collect();
+    let sizes: Vec<usize> = items.iter().map(|i| item_size(i, &attached)).collect();
+    let total: usize = sizes.iter().filter(|n| **n <= MAX_CALL_BYTES).sum();
+    if total > MAX_CALL_BYTES {
+        return Err(error("mail.too_many_items", "the items of the call are larger than 2 097 152 bytes together", json!({ "limit": MAX_CALL_BYTES, "size": total, "hint": "send fewer items per call (at most 50 and 2 MB)" })));
+    }
     let common = Common { mailbox: &mb, from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, headers: &headers, campaign: campaign.as_deref(), files: &files };
 
     // each item in turn: checked and built (an item that fails gives its error and is left out),
@@ -305,7 +337,12 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut pending: Vec<Pending> = Vec::new();
     let mut slots: Vec<String> = Vec::new();
     for (n, item) in items.iter().enumerate() {
-        let ready = match build_item(host, &common, n, item) {
+        let built = if sizes[n] > MAX_CALL_BYTES {
+            Err(error("mail.item_too_large", "the item is larger than 2 097 152 bytes", json!({ "limit": MAX_CALL_BYTES, "size": sizes[n], "hint": "send smaller parts, fewer images or attachments, or links" })))
+        } else {
+            build_item(host, &common, n, item)
+        };
+        let ready = match built {
             Ok(r) => r,
             Err(e) => {
                 results[n] = Some(json!({ "error": serde_json::from_str::<Value>(&e).unwrap_or(Value::String(e)) }));

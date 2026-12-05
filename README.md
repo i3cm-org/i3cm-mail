@@ -286,7 +286,15 @@ not into the message), a `subject` and `parts`: `text` (required), `html`? and `
 `headers` (at most 20, for example `List-Unsubscribe`; names of letters, digits and `-`, not the
 ones the builder writes, not `Content-…`, not `X-I3cm-Deposit-Id`, values of one line, else
 `mail.bad_params` naming the header) and the documents in `attachments` (read in the caller's
-identity, as for `compose`) go with every item. At most 50 items (`mail.too_many_items`).
+identity, as for `compose`) go with every item. At most 50 items per call, and limits of size checked
+before anything is built. The size of an item is the sum of the base64 lengths `4 × ceil(n / 3)`
+of its `html` and its `text` (`n` their UTF-8 bytes), of each of its images (`n` the decoded
+bytes) and of each attachment of the call (`n` its bytes); headers do not count. An item larger
+than 2 097 152 is an error of that item only (`mail.item_too_large`); when the items not larger
+than that are together larger than 2 097 152, the whole call fails with `mail.too_many_items`. Callers send
+batches of at most 50 items and 2 MB; on a timeout or a kernel error they repeat the same batch
+with the same keys (keys already queued come back as `existing`), and halve the batch after two
+failures.
 - One call is one transaction. First every item is checked and built; an item that fails (bad
   address, missing subject, bad parts, a refusal of the builder, a key twice) gives `{"error"}` with
   the error object at its place and is left out. Then all other mails are created in one order;
@@ -694,7 +702,7 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 `mail.deposit_fixed` (a deposit written or relinked outside the module's operations), `mail.folder_mismatch` (`draftsFolderFound` with another folder than `draftsFolder`), `mail.kernel_too_old` (the kernel cannot do what the operation needs),
 `mail.compose_failed` (the builder refused the message; its text is the `description`),
 `mail.remote_image` (a remote image in a mail with a letterhead), `mail.bad_letterhead`,
-`mail.bad_send_rate`, `mail.bad_send_window`, `mail.too_many_items` (more than 50 items for `sendRendered`),
+`mail.bad_send_rate`, `mail.bad_send_window`, `mail.too_many_items` (more than 50 items, or more than 2 097 152 bytes, for `sendRendered`), `mail.item_too_large` (one item of `sendRendered` larger than 2 097 152 bytes),
 `mail.campaign_not_released` (the mailing is not approved, does not name the caller as its
 dispatcher, or cannot be read), `mail.not_sender` (the caller of `sendRendered` may not create
 mails in the mailbox's room), `mail.module_only` (an attribute only the module writes),
@@ -704,7 +712,7 @@ with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists
 `mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed`, `mail.room_shared`, `mail.deposit_busy`, `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`, `mail.connection_not_ready` and `mail.campaign_not_released`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
 `mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin`, `mail.not_tnef_worker`, `mail.not_depositor`, `mail.connection_unavailable`, `mail.forward_unreadable` and `mail.not_sender`, 422 for `mail.too_large`,
 `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.folder_mismatch`, `mail.deposit_fixed`, `mail.connection_mismatch`, `mail.mailbox_access`, `mail.connection_fixed` and `mail.module_only`, 400 otherwise (also for the limits
-`mail.too_many_parts`, `mail.too_many_items`, `mail.bad_send_rate` and `mail.bad_send_window`, and for
+`mail.too_many_parts`, `mail.too_many_items`, `mail.item_too_large`, `mail.bad_send_rate` and `mail.bad_send_window`, and for
 `mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
 `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that
 `storeArchivePdf` reports `upload.not_found` of its carrier order as `mail.kernel_too_old` while the

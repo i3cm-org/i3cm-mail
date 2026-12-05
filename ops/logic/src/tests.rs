@@ -4080,3 +4080,42 @@ fn send_rendered_refuses_an_empty_subject() {
         assert_eq!(out["results"][i]["error"]["params"]["param"], "subject");
     }
 }
+
+#[test]
+fn send_rendered_refuses_calls_over_2_mb() {
+    let mut h = rendering_host();
+    let big = "x".repeat(1024 * 1024);
+    let item = |to: &str| json!({ "to": [to], "subject": "s", "parts": { "text": big, "html": "<p>x</p>" } });
+    let e = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [item("a@example.com"), item("b@example.com")] })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.too_many_items");
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["status"], 400);
+    assert_eq!(v["params"]["limit"], 2 * 1024 * 1024);
+    assert!(h.system_orders.borrow().is_empty() && h.uploads.as_ref().unwrap().borrow().len() <= 1, "nothing built");
+    // an attachment counts once per item
+    h.may_read = Some(true);
+    h.grants.push(("doc1".into(), "read".into(), true));
+    add_view(&h, "doc1", json!({ "id": "doc1", "parts": [], "content": { "filename": "a.pdf", "mediaType": "application/pdf" } }));
+    h.contents.push(("doc1".into(), vec![0; 300 * 1024]));
+    let items: Vec<Value> = (0..5).map(|i| rendered_item(&format!("r{i}@example.com"))).collect();
+    assert!(send_rendered(&h, &json!({ "mailbox": "mb1", "attachments": ["doc1"], "items": items })).is_ok(), "5 × 400 KB");
+    let items: Vec<Value> = (0..5).map(|i| rendered_item(&format!("r{i}@example.com"))).collect();
+    let mut more = items.clone();
+    more.push(rendered_item("r9@example.com"));
+    assert_eq!(err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "attachments": ["doc1"], "items": more })).unwrap_err()), "mail.too_many_items", "6 × 400 KB");
+}
+
+#[test]
+fn an_item_over_2_mb_fails_alone() {
+    let h = rendering_host();
+    // 1 600 000 bytes of text are 2 133 336 as base64: over the limit
+    let big = json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "x".repeat(1_600_000) } });
+    let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [big, rendered_item("b@example.com")] })).unwrap();
+    assert_eq!(out["results"][0]["error"]["error_id"], "mail.item_too_large");
+    assert_eq!(out["results"][0]["error"]["status"], 400);
+    assert_eq!(out["results"][0]["error"]["params"]["size"], 2_133_336);
+    assert_eq!(out["results"][1]["id"], "id-m1", "the others go on");
+    // 1 500 000 bytes are 2 000 000 as base64: within it
+    let fits = json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "x".repeat(1_500_000) } });
+    assert!(send_rendered(&h, &json!({ "mailbox": "mb1", "items": [fits] })).unwrap()["results"][0]["id"].is_string());
+}
