@@ -102,6 +102,7 @@ impl Guest for Mail {
             "sendRendered" => mail_logic::send_rendered(&host, &params).map(|v| v.to_string()),
             "checkLetterhead" => mail_logic::check_letterhead(&host, &params).map(|v| v.to_string()),
             "checkMail" => mail_logic::check_mail(&host, &params).map(|v| v.to_string()),
+            "cancelCampaign" => mail_logic::cancel_campaign(&host, &params).map(|v| v.to_string()),
             "fillWindow" => mail_logic::fill_window(&host, &params).map(|v| v.to_string()),
             "sent" => mail_logic::sent(&host, &params).map(|v| v.to_string()),
             "archiveJob" => mail_logic::archive_job(&host, &params).map(|v| v.to_string()),

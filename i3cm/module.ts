@@ -53,12 +53,12 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
   /**
    * For the sending drone: reads mailboxes, mails and attachments, and may write only mails queued for sending
-   * (filter `needsSend`), which is what `sent` asks before it records the drone's report.
+   * (filter `reportable`: `needsSend`, or cancelled from the window), which is what `sent` asks before it records the drone's report.
    */
   { name: "dispatcher",
     selfService: "the sending drone ends the queue entry of a mail it sent; that it then may no longer write the mail is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
-    { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@needsSend" } ] },
+    { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@reportable" } ] },
   /**
    * For the archiving worker: reads mailboxes and mails with their attachments and archive PDFs, and may write
    * only mails waiting for their archive (filter `needsArchivePdf`), which is what `storeArchivePdf`
@@ -138,6 +138,8 @@ export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }
  */
 export const filters: Record<string, FilterDef> = {
   needsSend: { type: "mail:Mail", where: "sendStatus = 'queued' and (inWindow.empty() or inWindow = true)" },
+  /** What the drone may report on: mails in `needsSend`, and mails of the window cancelled while it may have held them (`cancelCampaign`). */
+  reportable: { type: "mail:Mail", where: "@needsSend or (sendStatus = 'cancelled' and inWindow = true)" },
   readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now())" },
   /**
    * The work list of the archiving worker: received or sent mails with their original (the key
@@ -232,6 +234,9 @@ export const filters: Record<string, FilterDef> = {
  * - `checkMail` (hook): `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and
  *   `queueMailbox` of a mail are written only by the module (`mail.module_only`; a value written
  *   back unchanged passes), and only a draft gets a letterhead (`mail.not_a_draft`);
+ * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
+ *   `cancelled`, 200 per call (`{cancelled, more}`: call again while `more`); the caller must be
+ *   the mailing's dispatcher and allowed to create mails beside the mailbox;
  * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
  *   mailbox take the free places;
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
@@ -317,6 +322,8 @@ export const operations: OperationDef[] = [
   { name: "checkLetterhead" },
   // knows the module's own writes by the carrier
   { name: "checkMail", impersonates: ["system"] },
+  // reads the queued mails of a campaign and cancels them as the carrier, after its own checks
+  { name: "cancelCampaign", impersonates: ["system"] },
   // fills a mailbox's send window as the carrier
   { name: "fillWindow", impersonates: ["system"] },
 ];

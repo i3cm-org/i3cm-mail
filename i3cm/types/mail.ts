@@ -135,7 +135,7 @@ export class Mail extends Document {
   flags?: string[];
   mailbox?: Ref<Mailbox, "mails">;
   /** Missing at received mails. A draft is `draft`; `send` makes it `queued`; the drone reports `sent` or `failed`. */
-  @indexed sendStatus?: Enum<"draft" | "queued" | "sent" | "failed">;
+  @indexed sendStatus?: Enum<"draft" | "queued" | "sent" | "failed" | "cancelled">;
   /** When `send` queued the mail. */
   queuedAt?: DateTime;
   /** After a `retry` report: the earliest time of the next try (filter `readyToSend`). */

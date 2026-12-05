@@ -688,9 +688,13 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let view = host.get(&id).map_err(|_| not_dispatcher())?;
     let attrs = part(&view, MAIL).ok_or_else(|| error("mail.not_a_mail", "the object is not a mail", json!({ "id": id, "hint": "give the id of a mail:Mail" })))?;
     let current = attr_str(attrs, "sendStatus");
-    if current.as_deref() != Some("queued") {
-        return Err(error("mail.not_queued", "the mail is not queued for sending", json!({ "id": id, "sendStatus": current, "hint": "nothing to report: it was reported already or never queued" })));
+    // a mail cancelled while the drone held it: only that it went out is recorded (it did); a
+    // failure or retry of it is not, it stays cancelled
+    let went_out_cancelled = current.as_deref() == Some("cancelled") && status == "sent";
+    if current.as_deref() != Some("queued") && !went_out_cancelled {
+        return Err(error("mail.not_queued", "the mail is not queued for sending", json!({ "id": id, "sendStatus": current, "hint": "nothing to report: it was reported already, cancelled or never queued" })));
     }
+    // the profile dispatcher writes mails in `reportable`: queued in the window, or cancelled from it
     if !host.may(&id, "write@mail:Mail")? {
         return Err(not_dispatcher());
     }

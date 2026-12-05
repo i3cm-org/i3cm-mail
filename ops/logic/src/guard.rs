@@ -18,7 +18,8 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             let Some(m) = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAIL)).and_then(Value::as_object) else {
                 return Ok(json!({}));
             };
-            if !MODULE_ONLY.iter().any(|k| m.contains_key(*k)) || host.is_system()? {
+            let cancels = m.get("sendStatus").and_then(Value::as_str) == Some("cancelled");
+            if (!cancels && !MODULE_ONLY.iter().any(|k| m.contains_key(*k))) || host.is_system()? {
                 return Ok(json!({}));
             }
             // a value written back unchanged passes (a client saving the whole object)
@@ -27,7 +28,8 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 Some(i) => part(&host.get_as_system(i)?, MAIL).cloned().unwrap_or_default(),
                 None => Map::new(),
             };
-            if let Some(k) = MODULE_ONLY.iter().find(|k| m.get(**k).is_some_and(|v| v != stored.get(**k).unwrap_or(&Value::Null))) {
+            let set_cancelled = cancels && stored.get("sendStatus").and_then(Value::as_str) != Some("cancelled");
+            if let Some(k) = MODULE_ONLY.iter().copied().find(|k| m.get(*k).is_some_and(|v| v != stored.get(*k).unwrap_or(&Value::Null))).or(set_cancelled.then_some("sendStatus")) {
                 return Err(error("mail.module_only", "this attribute of a mail is written only by the module", json!({ "id": id, "attribute": k, "hint": "queue rendered mails with sendRendered; leave this attribute as it is" })));
             }
             Ok(json!({}))

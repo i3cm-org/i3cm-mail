@@ -431,3 +431,44 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     Ok(json!({ "results": results.into_iter().map(|r| r.unwrap_or(Value::Null)).collect::<Vec<_>>() }))
 }
+
+/// Mails `cancelCampaign` cancels in one call; the caller repeats while `more` is true.
+pub const CANCEL_CHUNK: usize = 200;
+
+/// `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from a mailbox become
+/// `cancelled`, at most 200 per call (`more` says whether queued ones remain: call again). The
+/// caller must be the mailing's `dispatcher` (read in the caller's identity, whatever its status;
+/// else `mail.not_campaign_dispatcher`) and may create mails beside the mailbox (as for
+/// `sendRendered`, else `mail.not_sender`). Cancelled mails leave the send window; waiting mails
+/// take the places. Returns `{cancelled, more}`.
+pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let mb = str_param(params, "mailbox").ok_or_else(|| bad("mailbox", "mailbox is required", "give the id of the mailbox the campaign is sent from"))?;
+    let campaign = str_param(params, "campaign").map(|c| c.trim().to_string()).filter(|c| literal_ok(c)).ok_or_else(|| bad("campaign", "campaign must be the id of a mailing", "give the id of the mailing"))?;
+    let (mb_attrs, _room) = mailbox(host, &mb)?;
+    if !literal_ok(&mb) {
+        return Err(bad("mailbox", "the mailbox id cannot be used in a query", "give the id of a mailbox"));
+    }
+    if !host.may(&mb, "create@mail:Mail")? {
+        return Err(error("mail.not_sender", "you may not queue mails in this mailbox", json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile clerk)" })));
+    }
+    let not_dispatcher = || error("mail.not_campaign_dispatcher", "you are not the dispatcher of the campaign", json!({ "campaign": campaign, "hint": "only the dispatcher of a mailing cancels it" }));
+    let view = host.get(&campaign).map_err(|_| not_dispatcher())?;
+    let me = host.me()?;
+    if part(&view, MAILING).and_then(|a| a.get("dispatcher")).and_then(Value::as_str) != Some(me.as_str()) {
+        return Err(not_dispatcher());
+    }
+    let w = format!("campaign = '{campaign}' and queueMailbox = '{mb}' and sendStatus = 'queued'");
+    let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": CANCEL_CHUNK }))?;
+    let ids: Vec<String> = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default().iter().filter_map(|i| i.get("id").and_then(Value::as_str).map(String::from)).collect();
+    let more = page.get("next").and_then(Value::as_str).is_some();
+    if ids.is_empty() {
+        return Ok(json!({ "cancelled": 0, "more": false }));
+    }
+    // the cancelled mails free their places (whatever the store still says); waiting mails take them
+    let leaving: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let fill = crate::window::fill(host, &mb, crate::window::size(&mb_attrs), &leaving, 0)?;
+    let mut ops: Vec<Value> = ids.iter().map(|id| json!({ "op": "update", "id": id, "types": { MAIL: { "sendStatus": "cancelled" } } })).collect();
+    ops.extend(fill.promoted);
+    host.order_as_system(&Value::Array(ops))?;
+    Ok(json!({ "cancelled": ids.len(), "more": more }))
+}
