@@ -418,10 +418,14 @@ pub(crate) fn letterhead_of(host: &dyn Host, mail: &str, view: &Value) -> Result
         None => {
             // the caller's view leaves out a letterhead it cannot read: never build without the frame
             let all = host.get_as_system(mail)?;
-            return match refs(&all, "letterhead").into_iter().next() {
-                Some(l) => Err(bad_letterhead(&l, "the letterhead of the draft cannot be read")),
-                None => Ok(None),
-            };
+            if let Some(l) = refs(&all, "letterhead").into_iter().next() {
+                return Err(bad_letterhead(&l, "the letterhead of the draft cannot be read"));
+            }
+            // a mail built in a letterhead before (it failed) whose letterhead is gone: not without it
+            if let Some(n) = part(view, MAIL).and_then(|a| attr_str(a, "letterheadName")) {
+                return Err(error("mail.bad_letterhead", "the letterhead the mail was built in no longer exists", json!({ "letterheadName": n, "hint": "link another letterhead, or clear letterheadName to send without one" })));
+            }
+            return Ok(None);
         }
     };
     let lv = host.get(&id).map_err(|_| bad_letterhead(&id, "the letterhead of the draft cannot be read"))?;
@@ -723,16 +727,12 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = refs(&view, "mailbox").into_iter().next().or_else(|| attr_str(attrs, "queueMailbox"));
     let mut promoted = Vec::new();
     if let Some(mb) = &mb {
-        a.insert("inWindow".into(), json!(false));
+        // a retried mail keeps its place in the filters but occupies none while it waits
+        if status != "retry" {
+            a.insert("inWindow".into(), json!(false));
+        }
         a.insert("queueMailbox".into(), json!(mb));
-        let candidate = (status == "retry").then(|| (id.clone(), attr_str(attrs, "queuedAt").unwrap_or_default()));
-        promoted = crate::window::promote(host, mb, crate::window::size_of(host, mb), &id, candidate)?;
-    }
-    // the reported mail itself when it re-enters at once
-    let back = promoted.iter().any(|o| o["id"] == json!(id));
-    if back {
-        a.insert("inWindow".into(), json!(true));
-        promoted.retain(|o| o["id"] != json!(id));
+        promoted = crate::window::fill(host, mb, crate::window::size_of(host, mb), &[id.as_str()], 0)?.promoted;
     }
     let mut list = vec![json!({ "op": "update", "id": id, "types": { MAIL: a } })];
     list.extend(promoted);

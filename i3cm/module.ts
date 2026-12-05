@@ -229,8 +229,11 @@ export const filters: Record<string, FilterDef> = {
  *   to create mails in the mailbox's room, the mails are written as carrier `system` in one order
  *   (a refusal of the kernel fails the call); with `campaign` the mailing (read in the caller's
  *   identity) must be approved with the caller as its dispatcher (`mail.campaign_not_released`);
- * - `checkMail` (hook): `campaign`, `campaignKey` and `prerendered` of a mail are written only by
- *   the module (`mail.module_only`), and only a draft gets a letterhead (`mail.not_a_draft`);
+ * - `checkMail` (hook): `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and
+ *   `queueMailbox` of a mail are written only by the module (`mail.module_only`; a value written
+ *   back unchanged passes), and only a draft gets a letterhead (`mail.not_a_draft`);
+ * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, or a mail of the send window
+ *   is deleted, the oldest waiting mails of the mailbox take the free places;
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
  *   (the stored message as base64, the envelope recipients as `send` fixed them, the mails per
  *   minute of the mailbox (default 30), `copy` when the mailbox has `appendSent`);
@@ -314,6 +317,8 @@ export const operations: OperationDef[] = [
   { name: "checkLetterhead" },
   // knows the module's own writes by the carrier
   { name: "checkMail", impersonates: ["system"] },
+  // fills a mailbox's send window as the carrier
+  { name: "fillWindow", impersonates: ["system"] },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -322,6 +327,9 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "create", phase: "commit", op: "checkMailboxRoom" },
   // only the module binds a mailbox to a mailbox connection
   { type: "mail:Mailbox", on: "update", phase: "before", op: "checkMailboxRoom" },
+  // a changed sendWindow, or a deleted mail of the window, fills the window again
+  { type: "mail:Mailbox", on: "update", phase: "after", op: "fillWindow" },
+  { filter: "@needsSend", on: "leave", op: "fillWindow" },
   { type: "mail:Mailbox", on: "link", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mail", on: "create", phase: "before", op: "checkForwarded" },

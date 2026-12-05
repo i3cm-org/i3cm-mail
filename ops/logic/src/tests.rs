@@ -49,6 +49,8 @@ struct Fake {
     /// an error `order_as_system` gives instead of applying; with `uploads_gone` the uploads are
     /// gone as well (deleted or expired meanwhile)
     fail_system_order: Option<String>,
+    /// `conflicts` the kernel names in the result of a carrier order
+    conflicts: Option<Value>,
     uploads_gone: bool,
     /// the caller's account
     me: String,
@@ -77,6 +79,7 @@ impl Fake {
             may_read: None,
             grants: vec![],
             fail_system_order: None,
+            conflicts: None,
             uploads_gone: false,
             me: "acct-person".into(),
             system: false,
@@ -191,7 +194,11 @@ impl Host for Fake {
             return Err(e.clone());
         }
         self.system_orders.borrow_mut().push(ops.clone());
-        Ok(result_for(ops))
+        let mut r = result_for(ops);
+        if let Some(c) = &self.conflicts {
+            r["conflicts"] = c.clone();
+        }
+        Ok(r)
     }
 
     fn uploads(&self) -> bool {
@@ -1507,7 +1514,10 @@ fn errors_carry_their_http_status() {
     assert_eq!(status(import(&host, &json!({ "base64": b64(PLAIN) })).unwrap_err()), 400, "bad params");
     let names: Vec<String> = (0..=MAX_OBJECTS).map(|i| format!("f{i}.pdf")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    assert_eq!(status(import_eml(&host, &with_files(&refs)).unwrap_err()), 422, "too many parts");
+    assert_eq!(status(import_eml(&host, &with_files(&refs)).unwrap_err()), 400, "too many parts: a limit");
+    for limit in ["mail.too_many_items", "mail.too_many_parts", "mail.bad_send_window", "mail.bad_send_rate"] {
+        assert_eq!(crate::status(limit), 400, "{limit}");
+    }
     assert_eq!(crate::status("mail.unknown_operation"), 400);
     let mut m = Fake::new();
     m.mailboxes.push(json!({ "id": "mbX" }));
@@ -3566,7 +3576,7 @@ fn rendered_item(to: &str) -> Value {
 /// A host whose caller may create mails in the room of the mailbox.
 fn rendering_host() -> Fake {
     let mut h = sending_host();
-    h.grants.push(("r1".into(), "create@mail:Mail".into(), true));
+    h.grants.push(("mb1".into(), "create@mail:Mail".into(), true));
     h
 }
 
@@ -3689,11 +3699,13 @@ fn send_rendered_limits_items_and_checks_the_campaign() {
     let m = &create(&so, "m0")["types"][MAIL];
     assert_eq!(m["campaign"], "c1");
     assert_eq!(m["campaignKey"], "row-1");
-    // the same key again: the mail queued before, nothing new
-    h.found.borrow_mut().push(("campaignKey = 'row-1' and campaign = 'c1'".into(), json!([ { "id": "other-room", "room": "r9" }, { "id": "mail-9", "room": "r1" } ])));
+    assert_eq!(m["campaignSlot"], "c1|row-1", "unique in the room");
+    // the same key again: the mail queued before (whatever its state), nothing new
+    h.found.borrow_mut().push(("campaignSlot = 'c1|row-1' and queueMailbox = 'mb1'".into(), json!([ { "id": "other-room", "room": "r9" }, { "id": "mail-9", "room": "r1", "attributes": { "sendStatus": "failed" } } ])));
     let before = h.system_orders.borrow().len();
     let out = send_rendered(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "items": one })).unwrap();
-    assert_eq!(out["results"][0], json!({ "id": "mail-9", "existing": true }));
+    assert_eq!(out["results"][0], json!({ "id": "mail-9", "existing": true, "sendStatus": "failed" }));
+    assert!(h.queries.borrow().iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains("queueMailbox = 'mb1'") && w.contains("campaignSlot"))), "the mailbox is part of the lookup");
     assert_eq!(h.system_orders.borrow().len(), before, "nothing written");
     // a refusal of the kernel fails the whole call
     let mut k = rendering_host();
@@ -3724,11 +3736,15 @@ fn a_failed_rendered_mail_is_queued_again_unchanged() {
 #[test]
 fn only_the_module_writes_campaign_fields_and_only_drafts_get_a_letterhead() {
     let mut h = sending_host();
-    for k in ["campaign", "campaignKey", "prerendered"] {
-        let p = json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { k: null } } } });
+    add_view(&h, "m1", json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "campaign": "c1", "prerendered": true, "inWindow": false } } ] }));
+    for (k, v) in [("campaign", json!("c2")), ("campaign", json!(null)), ("campaignKey", json!("k")), ("campaignSlot", json!("|k")), ("prerendered", json!(false)), ("inWindow", json!(true)), ("queueMailbox", json!("mb1"))] {
+        let p = json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { k: v } } } });
         let e = check_mail(&h, &p).unwrap_err();
         assert_eq!(err_id(&e), "mail.module_only", "{k}");
     }
+    // written back unchanged (a client saving the whole object): passes
+    assert!(check_mail(&h, &json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "campaign": "c1", "prerendered": true, "inWindow": false, "campaignKey": null, "title": "x" } } } })).is_ok());
+    assert_eq!(err_id(&check_mail(&h, &json!({ "phase": "before", "op": { "op": "create", "types": { MAIL: { "prerendered": true } } } })).unwrap_err()), "mail.module_only");
     assert!(check_mail(&h, &json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "title": "x" } } } })).is_ok());
     h.system = true;
     assert!(check_mail(&h, &json!({ "phase": "before", "op": { "op": "create", "types": { MAIL: { "campaign": "c1", "prerendered": true } } } })).is_ok());
@@ -3866,25 +3882,121 @@ fn a_report_frees_the_place_for_the_oldest_waiting_mail() {
 }
 
 #[test]
-fn a_retried_mail_leaves_the_window_and_waits_its_turn() {
-    // older than every waiting mail: it re-enters at once
+fn a_retried_mail_keeps_its_place_in_the_filters_but_occupies_none_while_it_waits() {
     let h = queued_host(true);
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["queuedAt"] = json!("2026-11-29T08:00:00Z");
-    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
-    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
-    sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
-    assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], true);
-    assert!(window_update(&h, "early").is_none());
-    // younger: the waiting mail goes first, the retried one waits
-    let h = queued_host(true);
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["queuedAt"] = json!("2026-11-29T11:00:00Z");
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
     h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
     let out = sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
     assert_eq!(out["sendStatus"], "queued");
-    let d = window_update(&h, "d1").unwrap();
-    assert_eq!(d["inWindow"], false);
+    let ops = sys_ops(&h);
+    let d = &ops.iter().find(|o| o["op"] == "update" && o["id"] == "d1").unwrap()["types"][MAIL];
+    assert!(d.get("inWindow").is_none(), "keeps inWindow: {d}");
+    assert!(d["retryAfter"].is_string());
+    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true, "its place goes to a waiting mail");
+    // the count leaves out mails waiting after a retry
+    assert!(h.queries.borrow().iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(IN_WINDOW) && w.contains("(retryAfter.empty() or retryAfter <= now())"))));
+}
+
+#[test]
+fn queueing_fills_waiting_places_first_and_hooks_repair_the_window() {
+    // a send while places are free and mails wait: the oldest waiting first, then the new mail
+    let h = sending_host();
+    add_view(&h, "d1", plain_draft());
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
+    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "late", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } }, { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
+    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], false);
     assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
+    assert!(window_update(&h, "late").is_none());
+    // sendRendered: waiting mails first too
+    let h = rendering_host();
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(8)));
+    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
+    send_rendered(&h, &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com"), rendered_item("b@example.com")] })).unwrap();
+    let ops = sys_ops(&h);
+    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
+    assert_eq!(create(&ops, "m0")["types"][MAIL]["inWindow"], true);
+    assert_eq!(create(&ops, "m1")["types"][MAIL]["inWindow"], false);
+    // a larger window: the hook after the mailbox update fills it
+    let h = sending_host();
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(20);
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(10)));
+    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
+    fill_window(&h, &json!({ "phase": "after", "on": "update", "type": MAILBOX, "id": "mb1", "op": { "op": "update", "types": { MAILBOX: { "sendWindow": 20 } } } })).unwrap();
+    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
+    // an update without sendWindow does nothing
+    let g = sending_host();
+    fill_window(&g, &json!({ "phase": "after", "id": "mb1", "op": { "op": "update", "types": { MAILBOX: { "name": "x" } } } })).unwrap();
+    assert!(g.system_orders.borrow().is_empty());
+    // a deleted mail of the window frees its place
+    let h = sending_host();
+    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
+    fill_window(&h, &json!({ "phase": "after", "on": "leave", "filter": "needsSend", "id": "q1", "deleted": true, "old": { "id": "q1", "parts": [ { "type": MAIL, "attributes": { "queueMailbox": "mb1" } } ] } })).unwrap();
+    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
+    // leaving the filter otherwise (sent) is handled by `sent` itself
+    let g = sending_host();
+    fill_window(&g, &json!({ "phase": "after", "on": "leave", "filter": "needsSend", "id": "q1" })).unwrap();
+    assert!(g.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn waiting_mails_are_read_one_page_at_most() {
+    let h = queued_host(true);
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    let q = h.queries.borrow();
+    let waiting: Vec<_> = q.iter().filter(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING))).collect();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].1["limit"], 500);
+}
+
+#[test]
+fn send_rendered_asks_beside_the_mailbox_and_keeps_only_upload_handles() {
+    // the room cannot be read, the mailbox grants creating mails
+    let mut h = rendering_host();
+    h.grants.push(("r1".into(), "create@mail:Mail".into(), false));
+    h.hidden.push("r1".into());
+    let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com"), rendered_item("b@example.com")] })).unwrap();
+    assert_eq!(out["results"][1]["id"], "id-m1");
+    let ops = sys_ops(&h);
+    let contents: Vec<_> = ops.iter().filter(|o| o["op"] == "content").collect();
+    assert!(contents.iter().all(|c| c["upload"].is_string() && c.get("base64").is_none()));
+    // a concurrent call queued the key: the call fails, nothing stays
+    let mut k = rendering_host();
+    k.conflicts = Some(json!([ { "error_id": "integrity.not_unique", "attribute": "campaignSlot" } ]));
+    let mut item = rendered_item("a@example.com");
+    item["key"] = json!("row-1");
+    assert_eq!(err_id(&send_rendered(&k, &json!({ "mailbox": "mb1", "items": [item] })).unwrap_err()), "mail.duplicate");
+}
+
+#[test]
+fn a_failed_mail_whose_letterhead_was_deleted_is_not_built_without_it() {
+    let h = sending_host();
+    let mut d = plain_draft();
+    d["parts"][0]["attributes"]["sendStatus"] = json!("failed");
+    d["parts"][0]["attributes"]["letterheadName"] = json!("Club");
+    add_view(&h, "d1", d);
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_letterhead");
+}
+
+#[test]
+fn the_compose_error_texts_mail_relies_on() {
+    use i3cm_text::compose::{Assets, Body, ErrorKind, Format, Images, render};
+    let embed = |html: &str| {
+        let mut b = Body::new(Format::Html, html);
+        b.images = Images::Embed;
+        render(&b, &Value::Null, &Assets::default()).unwrap_err()
+    };
+    let e = embed("<img src=\"logo.png\">");
+    assert_eq!((e.kind, e.message.as_str()), (ErrorKind::Asset, "image logo.png: is not among the assets"));
+    let e = embed("<p style=\"background: url(bg.png)\">x</p>");
+    assert_eq!((e.kind, e.message.as_str()), (ErrorKind::Asset, "CSS url(bg.png): is not among the assets"));
+    let e = embed("<link rel=\"stylesheet\" href=\"a.css\">x");
+    assert_eq!((e.kind, e.message.as_str()), (ErrorKind::Asset, "stylesheet a.css is not among the assets"));
+    for html in ["<img src=\"https://e.example/a.png\">", "<p style=\"background: url(https://e.example/a.png)\">x</p>", "<link rel=\"stylesheet\" href=\"https://e.example/a.css\">x"] {
+        let e = embed(html);
+        assert_eq!(e.kind, ErrorKind::Asset, "{html}");
+        assert!(e.message.contains("remote reference"), "{html}: {}", e.message);
+    }
 }
 
 #[test]

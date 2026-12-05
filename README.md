@@ -35,6 +35,7 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 - A draft without letterhead whose text has a relative or `cid:` image fails to send with
   `mail.compose_failed`; images there must be absolute `http(s)` URLs, or come with a letterhead.
 - An empty draft with attachments has no body part, only the attachments.
+- `mail.too_many_parts` is now answered with status 400 (a limit), not 422.
 - The `eml` of `reply` is now a complete message with `From`, `Date` and `Message-ID`.
 - `In-Reply-To` and `References` ids without `@` are left out of new messages.
 - The bytes of a deposited draft differ from 0.11, so fingerprints of earlier previews no longer
@@ -44,6 +45,8 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 - The content ids of embedded images are unique per mail (`img1.<seed>@<domain>`), no longer
   `img1`, `img2`, ….
 - Deleting a letterhead unlinks the drafts that use it; they are then built without a frame. A
+  failed mail whose letterhead was deleted is not sent again without it (`mail.bad_letterhead`):
+  link another letterhead or clear `letterheadName`. A
   later change of a letterhead does not invalidate a deposit preview made before (the frozen
   message stays as previewed).
 - Whoever holds `letterheadEditor` controls the content of every mail built with that
@@ -54,7 +57,7 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 | Type | What it is |
 |---|---|
 | `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (default `account` and `credentialRef`; `smtpAccount`, else `account`, is the sender address and must be an address), `appendSent`? (the drone also stores sent mails in the IMAP sent folder), `room`? (its room, set by the module); for depositing drafts `access`? (`imap-password` when missing, `imap-oauth`, `graph`, `davmail`), `draftsFolder`? (the drafts folder to use instead of the server's `\Drafts` folder), and as the depositing drone found it `draftsFolderName`?, `draftsUidValidity`?, `draftsResolvedAt`?; `sendRate`? (mails per minute the sending drone sends, a whole number from 1 to 600, default 30), `sendWindow`? (how many of its queued mails the drone sees at once, from 1 to 1000, default 10). It lives in a room of its own, together with its mails. |
-| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. A draft made by `forward` names in `forwarded` the ids of objects sent along as files (see Forwarding). A draft (only a draft, hook `checkMail`) may point to a `letterhead` (other end: `mails`); `send` records its name in `letterheadName`, and the reference goes when the drone reports the mail sent. A mail queued by `sendRendered` is `prerendered` and names its mailing in `campaign`? (an id) and its item in `campaignKey`?; these three are written only by the module (`mail.module_only`), as are `inWindow`? and `queueMailbox`? of a queued mail (see Send window). For the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter`. |
+| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). `contentHash` is unique per room among mails. Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. A draft made by `forward` names in `forwarded` the ids of objects sent along as files (see Forwarding). A draft (only a draft, hook `checkMail`) may point to a `letterhead` (other end: `mails`); `send` records its name in `letterheadName`, and the reference goes when the drone reports the mail sent. A mail queued by `sendRendered` is `prerendered` and names its mailing in `campaign`? (an id) and its item in `campaignKey`? (both together in `campaignSlot`?, unique in the room); these four are written only by the module (`mail.module_only`), as are `inWindow`? and `queueMailbox`? of a queued mail (see Send window). For the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter`. |
 | `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`; for TNEF (`winmail.dat`) `fromTnef`? (the TNEF attachment a part was unpacked from, other end: `tnefParts`), `tnefDepth`?, and at the TNEF attachment `tnefStatus`?, `tnefAt`?, `tnefTries`?, `tnefError`?, `tnefRetryAfter`?, `tnefFromSha256`?, `tnefNote`?. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
 | `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `mail` (other end: `archivePdf`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Not a `dms:Document`, so document renderers leave it alone. It lives in the room of its mail, is part of it, is deleted with it, and is read and written with the rights on the mail; a mail has at most one (`storeArchivePdf` replaces it). |
 | `mail:Deposit` | A draft frozen for the drafts folder of its mailbox (content `message/rfc822`, the message as it will lie there): `mail` (other end: `deposit`), `depositStatus` (`preview`, `confirmed`, `queued`, `deposited`, `failed`), `fingerprint`, `target` (JSON), `access`, `depositId`, `messageId`, `previewAt`?, `confirmedBy`? (account id), `confirmedAt`?, `queuedAt`?, `depositAttempts`?, `retryAfter`?, `depositError`? (`{class, code}` as JSON), `folder`?, `uid`?, `uidValidity`?, `depositedAt`?, `letterheadName`?. Part of its mail and in its room, at most one per mail; only the module writes it (see Deposit). |
@@ -74,7 +77,8 @@ reads the mail as `system`):
 | `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
 | `checkAttachment` | `id` (an attachment) | `{}`; runs as a hook before every update of a `mail:MailAttachment` (`mail.tnef_fields`) and at the end of every order that links or unlinks TNEF parts (`mail.tnef_fields`) or unlinks an attachment from its mail (`mail.attachment_fixed`) |
 | `checkForwarded` | as a hook | `{}`; runs before every create and update of a `mail:Mail` that writes `forwarded` (see Forwarding) |
-| `checkMail` | as a hook | `{}`; runs before every create and update of a `mail:Mail` (`campaign`, `campaignKey` and `prerendered` only from the module: `mail.module_only`) and at the end of every order that links a letterhead to a mail (only a draft: `mail.not_a_draft`) |
+| `fillWindow` | as a hook | `{}`; runs after every update of a `mail:Mailbox` that writes `sendWindow`, and when a mail of the send window is deleted: the oldest waiting mails take the free places (see Send window) |
+| `checkMail` | as a hook | `{}`; runs before every create and update of a `mail:Mail` (`campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and `queueMailbox` only from the module: `mail.module_only`; a value written back unchanged passes) and at the end of every order that links a letterhead to a mail (only a draft: `mail.not_a_draft`) |
 | `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox, or links one to a room or unlinks it, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`); before every create and update it refuses a `sendRate` outside 1 to 600 or not a whole number (`mail.bad_send_rate`) |
 | `checkLetterhead` | as a hook | `{}`; runs before every create and update of a `mail:Letterhead` (see Letterheads) |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (a message, base64); nothing is written or sent |
@@ -82,7 +86,7 @@ reads the mail as `system`):
 | `forward` | `id` (a mail), `to`?, `cc`?, `bcc`? (as for `draft`, at least one), `mailbox`? (default the mailbox of the mail), `subjectPrefix`? (default `Fwd: `), `additionalText`? (`{md}`, `{txt}` or `{html}`), `asAttachment`? (default false) | `{"mail", "forwarded"}`: a new draft forwarding the mail |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus", "inWindow", "warnings"}` (`sendStatus` is `queued`, `inWindow` whether it is in the send window or waits, `warnings` those of the builder): the final message stored and queued |
-| `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`) | `{"results"}`: one `{"id"}` (the queued mail), `{"id", "existing": true}` (the key was queued before) or `{"error"}` per item, in order (see Mailings) |
+| `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`) | `{"results"}`: one `{"id"}` (the queued mail), `{"id", "existing": true, "sendStatus"}` (the key was queued before) or `{"error"}` per item, in order (see Mailings) |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "sendRate", "copy"?}`: the stored message (base64), the envelope recipients (`recipients` as `send` fixed them), the mailbox to send from, its mails per minute (default 30); `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
 | `archiveJob` | `id` (a mail) | `{"worker": "archive-pdf", "task": {}, "inputs": [{"name": "eml", "object", "sha256"}]}`: the job of the archiving worker; reads only |
@@ -147,18 +151,29 @@ back, the module itself never connects to a server.
   `cc`, `bcc`, each address once), `from` is the sender address; `contentHash` is the key an import of the message
   would get.
 - **Send window:** of the queued mails of a mailbox at most `sendWindow` (from 1 to 1000, default
-  10; else `mail.bad_send_window` when the mailbox is written) are `inWindow`; only those are in
-  the filters of the drone. A mail entering the queue (`send`, `sendRendered`) takes a free place,
-  else it waits queued with `inWindow` `false` (`send` returns `inWindow`). Every report of the drone
-  (`sent`: sent, failed or retry) takes the reported mail out of the window, and the oldest waiting
-  mails of the mailbox by `queuedAt` (a retried mail among them, with its first `queuedAt`) take the
-  free places, in the same order. So one large mailing cannot fill the drone's work list, and the
-  mails of other mailboxes go on. The drone needs no change: it still follows `needsSend` and
-  `readyToSend`, and a mail moved into the window raises the same event as a newly queued one.
-  `inWindow` and `queueMailbox` (the mailbox, so the window can be counted by a query) are written
-  only by the module (`mail.module_only`). Mails queued before 0.12 have no `inWindow`: they count
-  as in the window for the filters (they are sent as before) but not when places are counted, and
-  once the drone reports on one it is handled like any other; nothing needs to be migrated.
+  10; else `mail.bad_send_window` when the mailbox is written) occupy its window (`inWindow`); only
+  mails in the window are in the filters of the drone, the others wait queued with `inWindow`
+  `false`. A mail waiting after a `retry` keeps `inWindow` (it stays in the filters and waits for
+  `retryAfter` as before) but occupies no place while it waits.
+  - The window is filled whenever something happens in the mailbox, the oldest waiting mails
+    first: when mails are queued (`send`, `sendRendered`: waiting mails first, then the new ones;
+    `send` returns `inWindow`), when the drone reports one (`sent`: a sent or failed mail leaves the
+    window), when the mailbox's `sendWindow` is written, and when a mail of the window is deleted
+    (hook `fillWindow`). So any sending in the mailbox also repairs a window that was left short.
+  - "Oldest" is approximate: the kernel's queries are ordered by id, so the module reads one page
+    (500) of waiting mails and takes the oldest of them by `queuedAt`; reads stay bounded however
+    many mails wait. Ids grow with the time of creation, so this is the order of queueing as long as
+    mails are queued about when they are created, as those of a mailing are.
+  - It is a soft limit: the count is not locked, so orders at the same moment may put a few more
+    mails into the window than it holds, and a mail whose retry wait ends occupies its place again
+    even when the window was filled meanwhile.
+  - So one large mailing cannot fill the drone's work list, and the mails of other mailboxes go on.
+    The drone needs no change: it still follows `needsSend` and `readyToSend`, and a mail moved
+    into the window raises the same event as a newly queued one.
+  - `inWindow` and `queueMailbox` (the mailbox, so the window can be counted by a query) are
+    written only by the module (`mail.module_only`). Mails queued before 0.12 have no `inWindow`:
+    they count as in the window for the filters (they are sent as before) but occupy no place, and
+    once the drone reports on one it is handled like any other; nothing needs to be migrated.
 - The drone learns of queued mails through events of the filter `needsSend` (`sendStatus =
   'queued'` and in the window) and takes them from the filter `readyToSend` (queued and not waiting after a `retry`;
   it uses `now()`, so it serves no events and is polled), taking them
@@ -258,8 +273,9 @@ profile `letterheadEditor` writes letterheads; `clerk` and `mailboxUser` read th
 
 **Mailings:** `sendRendered` queues mails whose parts were rendered elsewhere (for example by a
 mailing module), one per item, from the mailbox's sender address with `fromName` and `replyTo`. The
-caller must read the mailbox and may create mails in its room (asked with `may(room,
-"create@mail:Mail")`, else `mail.not_sender`); the mails are then written by the carrier `system`.
+caller must read the mailbox and may create mails in its room (asked beside the mailbox,
+`may(mailbox, "create@mail:Mail")`, so the room object itself need not be readable; else
+`mail.not_sender`); the mails are then written by the carrier `system`.
 Each item has recipients (as for `draft`, at least one, at most 100; Bcc goes into the envelope,
 not into the message), a `subject` and `parts`: `text` (required), `html`? and `images`? (at most
 100; `cid` as the HTML names it, `filename`, `mediaType`, `data` as base64; images need `html`).
@@ -276,9 +292,13 @@ identity, as for `compose`) go with every item. At most 50 items (`mail.too_many
   stored message to the drone, without a copy for the IMAP sent folder; such mails get no archive
   PDF (`needsArchivePdf` leaves them out). After a failure `send` queues the stored message again.
 - `key` (printable ASCII without quotes, at most 200 characters; required with `campaign`) makes a
-  repeated call safe: a mail of the same campaign (or of none) with the same `campaignKey` in the
-  mailbox's room is not queued again, its id comes back with `"existing": true`. The lookup is not
-  locked: two calls at the same moment with the same key may both queue it.
+  repeated call safe: a mail of the same campaign (or of none) with the same key from the same
+  mailbox is not queued again; its id comes back with `"existing": true` and its `sendStatus`,
+  whatever that is. A key whose mail `failed` stays taken: call `send` on that id to send it again
+  as it is, or give a new key to send changed data. `campaignSlot` (`<campaign>|<key>`) is unique
+  in the room, so of two calls at the same moment with the same key the later one fails
+  (`mail.duplicate`, or the kernel's `integrity.not_unique`); calling again then gives `existing`.
+  Each message is uploaded as soon as it is built, so a call holds handles, not 50 messages.
 - With `campaign` (the id of a mailing) the mailing is read in the caller's identity. The contract
   with the mailing module: an object of type `massmail:Mailing` with the string attribute `status`
   and the string attribute `dispatcher` holding the account id of the account that sends it. It must
@@ -677,7 +697,8 @@ mails in the mailbox's room), `mail.module_only` (an attribute only the module w
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
 `mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed`, `mail.room_shared`, `mail.deposit_busy`, `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`, `mail.connection_not_ready` and `mail.campaign_not_released`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
 `mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin`, `mail.not_tnef_worker`, `mail.not_depositor`, `mail.connection_unavailable`, `mail.forward_unreadable` and `mail.not_sender`, 422 for `mail.too_large`,
-`mail.too_many_parts`, `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.folder_mismatch`, `mail.deposit_fixed`, `mail.connection_mismatch`, `mail.mailbox_access`, `mail.connection_fixed` and `mail.module_only`, 400 otherwise (also for
+`mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.folder_mismatch`, `mail.deposit_fixed`, `mail.connection_mismatch`, `mail.mailbox_access`, `mail.connection_fixed` and `mail.module_only`, 400 otherwise (also for the limits
+`mail.too_many_parts`, `mail.too_many_items`, `mail.bad_send_rate` and `mail.bad_send_window`, and for
 `mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
 `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that
 `storeArchivePdf` reports `upload.not_found` of its carrier order as `mail.kernel_too_old` while the

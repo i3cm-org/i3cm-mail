@@ -169,6 +169,9 @@ export class Mail extends Document {
   /** The `key` of the `sendRendered` item (the recipient row of the mailing): an item with a key
    * already queued in the room is not queued again. Written only by the module. */
   @indexed campaignKey?: string;
+  /** Campaign and key (`<campaign>|<key>`, `|<key>` without campaign): unique in the room, so a key
+   * is queued once even by calls at the same moment. Written only by the module. */
+  @uniqueIn("room") @indexed campaignSlot?: string;
   /** Set by `sendRendered`: the stored message is sent as it is, never rebuilt from `md`. Written
    * only by the module. */
   prerendered?: boolean;

@@ -7,8 +7,10 @@
 //! One call is one transaction: every item is checked and built first (an item that fails gives
 //! its error and is left out), then all mails are created in one order of the module's carrier;
 //! a refusal of the kernel fails the whole call. An item with a `key` that a mail of the same
-//! campaign in the mailbox's room already has is not created again: its id comes back with
-//! `existing`.
+//! campaign from the same mailbox already has is not created again: its id comes back with
+//! `existing` and its `sendStatus`, whatever that is (also `failed`: `send` on that id sends it
+//! again; changed data needs a new key). `campaignSlot` (campaign and key) is unique per room, so
+//! two calls at the same moment cannot both queue a key: the later one fails.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -107,6 +109,9 @@ struct Ready {
     texts: Vec<(&'static str, String)>,
 }
 
+/// An item ready to be created: its number, attributes, content (upload handle or base64) and texts.
+type Pending = (usize, Map<String, Value>, Value, Vec<(&'static str, String)>);
+
 /// The key of an item: required with a campaign, printable ASCII without quotes.
 fn item_key(item: &Value, campaign: Option<&str>) -> Result<Option<String>, String> {
     let hint = "give key as the stable id of the recipient row, for example \"row-17\"";
@@ -188,15 +193,24 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
     Ok(Ready { key, eml, attrs, texts })
 }
 
-/// The mail of the same campaign (or of none) with this key in the room, read as the carrier.
-fn existing(host: &dyn Host, room: &str, campaign: Option<&str>, key: &str) -> Result<Option<String>, String> {
-    let w = match campaign {
-        Some(c) => format!("campaignKey = '{key}' and campaign = '{c}'"),
-        None => format!("campaignKey = '{key}' and campaign.empty()"),
-    };
-    let found = host.query_as_system(MAIL, &json!({ "where": w, "limit": 500 }))?;
+/// The slot of an item: campaign and key, unique among the mails of a room.
+fn slot(campaign: Option<&str>, key: &str) -> String {
+    format!("{}|{key}", campaign.unwrap_or_default())
+}
+
+/// The mail with this slot queued from the mailbox before, read as the carrier: `(id, sendStatus)`.
+fn existing(host: &dyn Host, mailbox: &str, room: &str, slot: &str) -> Result<Option<(String, Value)>, String> {
+    if !literal_ok(mailbox) {
+        return Ok(None);
+    }
+    let w = format!("campaignSlot = '{slot}' and queueMailbox = '{mailbox}'");
+    let found = host.query_as_system(MAIL, &json!({ "where": w, "limit": 10 }))?;
     let items = found.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-    Ok(items.iter().find(|i| i.get("room").and_then(Value::as_str) == Some(room)).and_then(|i| i.get("id")).and_then(Value::as_str).map(String::from))
+    Ok(items.iter().find(|i| i.get("room").and_then(Value::as_str).is_none_or(|r| r == room)).and_then(|i| {
+        let id = i.get("id").and_then(Value::as_str)?.to_string();
+        let a = part(i, MAIL).or_else(|| i.get("attributes").and_then(Value::as_object));
+        Some((id, a.and_then(|a| a.get("sendStatus")).cloned().unwrap_or(Value::Null)))
+    }))
 }
 
 /// `sendRendered {mailbox, replyTo?, fromName?, headers?, campaign?, attachments?, items}`: queues one
@@ -218,7 +232,8 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Err(error("mail.too_many_items", "more items than one call takes", json!({ "limit": MAX_ITEMS, "count": items.len(), "hint": "send the items in calls of at most 50" })));
     }
     let (mb_attrs, room) = mailbox(host, &mb)?;
-    if !host.may(&room, "create@mail:Mail")? {
+    // asked beside the mailbox: a clerk who cannot read the room object still creates mails in it
+    if !host.may(&mb, "create@mail:Mail")? {
         return Err(error("mail.not_sender", "you may not queue mails in this mailbox", json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile clerk)" })));
     }
     let from = sender_of(&mb_attrs).ok_or_else(|| no_sender(&mb))?;
@@ -282,67 +297,73 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let common = Common { mailbox: &mb, from: &from, from_name: from_name.as_deref(), reply_to: &reply_to, headers: &headers, campaign: campaign.as_deref(), files: &files };
 
-    // 1. check and build every item; a key may stand only once in a call
-    let mut built: Vec<Result<Ready, String>> = Vec::with_capacity(items.len());
+    // each item in turn: checked and built (an item that fails gives its error and is left out),
+    // looked up by its key, and its message uploaded at once, so that only handles stay in memory
+    let mut results: Vec<Option<Value>> = vec![None; items.len()];
+    let mut pending: Vec<Pending> = Vec::new();
+    let mut slots: Vec<String> = Vec::new();
     for (n, item) in items.iter().enumerate() {
-        let mut r = build_item(host, &common, n, item);
-        if let Ok(ready) = &r
-            && let Some(k) = &ready.key
-            && built.iter().any(|b| b.as_ref().is_ok_and(|o| o.key.as_ref() == Some(k)))
-        {
-            r = Err(error("mail.bad_params", "a key stands twice in the call", json!({ "param": "key", "key": k, "hint": "give every recipient row once" })));
-        }
-        built.push(r);
-    }
-    // 2. keys queued before: their mails, not new ones
-    let mut results: Vec<Option<Value>> = vec![None; built.len()];
-    for (i, b) in built.iter().enumerate() {
-        match b {
-            Err(e) => results[i] = Some(json!({ "error": serde_json::from_str::<Value>(e).unwrap_or_else(|_| Value::String(e.clone())) })),
-            Ok(Ready { key: Some(k), .. }) => {
-                if let Some(id) = existing(host, &room, campaign.as_deref(), k)? {
-                    results[i] = Some(json!({ "id": id, "existing": true }));
-                }
+        let ready = match build_item(host, &common, n, item) {
+            Ok(r) => r,
+            Err(e) => {
+                results[n] = Some(json!({ "error": serde_json::from_str::<Value>(&e).unwrap_or(Value::String(e)) }));
+                continue;
             }
-            Ok(_) => {}
+        };
+        let mut attrs = ready.attrs;
+        if let Some(k) = &ready.key {
+            let sl = slot(campaign.as_deref(), k);
+            if slots.contains(&sl) {
+                let e = error("mail.bad_params", "a key stands twice in the call", json!({ "param": "key", "key": k, "hint": "give every recipient row once" }));
+                results[n] = Some(json!({ "error": serde_json::from_str::<Value>(&e).unwrap_or(Value::String(e)) }));
+                continue;
+            }
+            if let Some((id, status)) = existing(host, &mb, &room, &sl)? {
+                results[n] = Some(json!({ "id": id, "existing": true, "sendStatus": status }));
+                continue;
+            }
+            attrs.insert("campaignSlot".into(), json!(sl));
+            slots.push(sl);
         }
+        let content = if host.uploads() {
+            json!({ "upload": host.put_upload_as_system(&ready.eml, "message/rfc822", "mail.eml")? })
+        } else {
+            json!({ "base64": B64.encode(&ready.eml) })
+        };
+        pending.push((n, attrs, content, ready.texts));
     }
-    // 3. one order of the carrier for all new mails; a refusal of the kernel fails the call. The
-    // first of them take the free places of the send window, the others wait queued
-    let new = built.iter().enumerate().filter(|(i, b)| b.is_ok() && results[*i].is_none()).count();
-    let mut free = if new > 0 { crate::window::places(host, &mb, crate::window::size(&mb_attrs), new)? } else { 0 };
-    let mut ops = Vec::new();
+    if pending.is_empty() {
+        return Ok(json!({ "results": results.into_iter().map(|r| r.unwrap_or(Value::Null)).collect::<Vec<_>>() }));
+    }
+    // one order of the carrier for all new mails; a refusal of the kernel fails the call. Waiting
+    // mails of the mailbox take free places of the send window first, then the new mails in order
+    let fill = crate::window::fill(host, &mb, crate::window::size(&mb_attrs), &[], pending.len())?;
+    let mut ops = fill.promoted;
     let mut refs = Vec::new();
-    for (i, b) in built.iter().enumerate() {
-        let Ok(ready) = b else { continue };
-        if results[i].is_some() {
-            continue;
-        }
-        let r = format!("m{i}");
-        let mut attrs = ready.attrs.clone();
+    for (k, (n, mut attrs, content, texts)) in pending.into_iter().enumerate() {
+        let r = format!("m{n}");
         attrs.insert("queueMailbox".into(), json!(mb));
-        attrs.insert("inWindow".into(), json!(free > 0));
-        free = free.saturating_sub(1);
+        attrs.insert("inWindow".into(), json!(k < fill.entering));
         ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: attrs } }));
         ops.push(json!({ "op": "link", "reference": LINK_MAILBOX, "from": r, "to": mb }));
-        let mut content = json!({ "op": "content", "id": r, "mediaType": "message/rfc822", "filename": "mail.eml" });
-        if host.uploads() {
-            content["upload"] = json!(host.put_upload_as_system(&ready.eml, "message/rfc822", "mail.eml")?);
-        } else {
-            content["base64"] = json!(B64.encode(&ready.eml));
+        let mut c = json!({ "op": "content", "id": r, "mediaType": "message/rfc822", "filename": "mail.eml" });
+        if let (Some(o), Some(src)) = (c.as_object_mut(), content.as_object()) {
+            o.extend(src.clone());
         }
-        ops.push(content);
-        for (t, text) in &ready.texts {
+        ops.push(c);
+        for (t, text) in texts {
             ops.push(json!({ "op": "text", "id": r, "textType": t, "content": text }));
         }
-        refs.push((i, r));
+        refs.push((n, r));
     }
-    if !refs.is_empty() {
-        let created = host.order_as_system(&Value::Array(ops))?;
-        for (i, r) in refs {
-            let id = created.get(&r).and_then(Value::as_str).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": r, "hint": "report this to the operator of the instance" })))?;
-            results[i] = Some(json!({ "id": id }));
-        }
+    let created = host.order_as_system(&Value::Array(ops))?;
+    // a key queued at the same moment by another call: the order would fail at its end anyway
+    if created.get("conflicts").and_then(Value::as_array).is_some_and(|c| !c.is_empty()) {
+        return Err(error("mail.duplicate", "a key was queued by another call at the same moment", json!({ "conflicts": created["conflicts"], "hint": "call again: keys queued meanwhile then come back as existing" })));
+    }
+    for (n, r) in refs {
+        let id = created.get(&r).and_then(Value::as_str).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": r, "hint": "report this to the operator of the instance" })))?;
+        results[n] = Some(json!({ "id": id }));
     }
     Ok(json!({ "results": results.into_iter().map(|r| r.unwrap_or(Value::Null)).collect::<Vec<_>>() }))
 }
