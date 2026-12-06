@@ -4633,13 +4633,13 @@ fn only_the_module_queues_a_mail() {
     assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["sendStatus"], "queued");
     assert!(h.orders.borrow().is_empty(), "nothing written in the caller's identity");
     assert!(sys_ops(&h).iter().any(|o| o["id"] == "d1" && o["types"][MAIL]["sendStatus"] == "queued"));
-    // a caller who may not write it gets rights.denied, nothing is written
+    // a caller who may not write it is told the mail cannot be written (404), nothing is written
     let mut h = sending_host();
     h.deny();
     add_view(&h, "d1", plain_draft());
     let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
-    assert_eq!(err_id(&e), "rights.denied");
-    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 403);
+    assert_eq!(err_id(&e), "mail.not_a_mail");
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 404);
     assert!(h.system_orders.borrow().is_empty());
 }
 

@@ -577,7 +577,7 @@ fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
 
 /// `send {id}`: builds the final message of a draft (or of a mail whose sending failed), stores it
 /// as the mail's content and queues it. The caller needs `write` at the mail (asked with `may`,
-/// else `rights.denied`); the module then writes as its carrier, since only the module queues.
+/// else `mail.not_a_mail`, as the deposit operations refuse a draft the caller may not write); the module then writes as its carrier, since only the module queues.
 /// Any other `sendStatus` gives `mail.not_a_draft`. The body is the `md` text (empty without one),
 /// the files are the attachments of the mail. Returns `{mail, messageId, contentHash, sendStatus}`.
 pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -590,7 +590,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     // only the module puts a mail into `queued` (as the carrier), for a caller who may write it
     if !host.may(&id, "write@mail:Mail")? {
-        return Err(error("rights.denied", "you may not write this mail", json!({ "id": id, "hint": "ask for the right to write mails in its room" })));
+        return Err(error("mail.not_a_mail", "the mail cannot be written", json!({ "id": id, "hint": "give the id of a draft you may write" })));
     }
     if attrs.get("prerendered").and_then(Value::as_bool) == Some(true) {
         return resend_rendered(host, &id, &view, attrs);

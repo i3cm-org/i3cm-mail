@@ -164,7 +164,6 @@ pub fn status(id: &str) -> u16 {
         "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" | "mail.deposit_busy" | "mail.preview_stale" | "mail.not_confirmed" | "mail.not_deposit_queued" | "mail.connection_not_ready" | "mail.campaign_not_released" => 409,
         "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" | "mail.not_tnef_worker" | "mail.not_depositor" | "mail.connection_unavailable" | "mail.forward_unreadable" | "mail.not_sender" | "mail.not_campaign_dispatcher" => 404,
         "mail.too_large" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" | "mail.no_attach" | "mail.not_tnef" | "mail.tnef_fields" | "mail.attachment_fixed" | "mail.no_drafts_folder" | "mail.folder_mismatch" | "mail.deposit_fixed" | "mail.connection_mismatch" | "mail.mailbox_access" | "mail.connection_fixed" | "mail.module_only" => 422,
-        "rights.denied" => 403,
         _ => 400,
     }
 }

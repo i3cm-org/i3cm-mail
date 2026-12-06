@@ -218,7 +218,7 @@ export const filters: Record<string, FilterDef> = {
  *   out of the message; a draft's `letterhead` frames the message and its name is kept in
  *   `letterheadName` (the reference goes when the drone reports the mail sent); a failed mail of
  *   `sendRendered` is queued again unchanged; it returns the builder's `warnings`; the caller must
- *   be allowed to write the mail (`rights.denied` otherwise; rights of `clerk`), the module then
+ *   be allowed to write the mail (`mail.not_a_mail` otherwise; rights of `clerk`), the module then
  *   writes as carrier `system`;
  * - every message is built in one place: the `md` text as Markdown becomes a text and an HTML part
  *   (`multipart/alternative`); without a letterhead images stay links, with one they are embedded
