@@ -36,11 +36,12 @@ pub fn check_frame(html: &str, txt: Option<&str>) -> Result<(), String> {
 /// `url()`), also written with character references, percent or CSS escapes, any case or with
 /// blanks after `data:`. The builder would drop such an image without a word.
 pub fn has_svg_data_url(html: &str) -> bool {
-    let plain = unescape(html);
+    // blanks and control characters inside a URL are dropped by browsers: so here too
+    let plain: String = unescape(html).chars().filter(|c| !c.is_ascii_whitespace() && !c.is_control()).collect();
     let mut rest = plain.as_str();
     while let Some(i) = rest.find("data:") {
         rest = &rest[i + 5..];
-        if rest.trim_start_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'').starts_with("image/svg") {
+        if rest.trim_start_matches(['"', '\'']).starts_with("image/svg") {
             return true;
         }
     }
@@ -48,12 +49,12 @@ pub fn has_svg_data_url(html: &str) -> bool {
 }
 
 /// `html` lower-cased with the escapes that may hide `data:image/svg+xml` resolved: HTML character
-/// references (numeric and the named ones for `:`, `/`, `+`), percent escapes and CSS escapes
+/// references (numeric and the named ones for `:`, `/`, `+`, tab and line break), percent escapes and CSS escapes
 /// (`\3a `). Twice, for escapes of escapes.
 fn unescape(html: &str) -> String {
     let mut s = html.to_ascii_lowercase();
     for _ in 0..2 {
-        s = s.replace("&colon;", ":").replace("&sol;", "/").replace("&plus;", "+").replace("&amp;", "&");
+        s = s.replace("&colon;", ":").replace("&sol;", "/").replace("&plus;", "+").replace("&tab;", "\t").replace("&newline;", "\n").replace("&amp;", "&");
         s = decode_numeric(&s);
     }
     s
@@ -161,9 +162,25 @@ fn probe(mut body: Body) -> Result<(), String> {
 /// stored ones) must pass `check_frame` (no remote references among them), else
 /// `mail.bad_letterhead`.
 pub fn check_letterhead(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    // a file of a letterhead: no SVG image (by name; the media type is checked when a mail is built)
-    if let Some(f) = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(LETTERHEAD_FILE)).and_then(Value::as_object) {
-        if let Some(n) = f.get("name").and_then(Value::as_str).filter(|n| is_svg(n, None)) {
+    // a file of a letterhead: no SVG image, by its name (written, else stored) or by the media type
+    // of its content (hook on content; the stored one is checked again when a mail is built)
+    let op = params.get("op");
+    if params.get("on").and_then(Value::as_str) == Some("content") {
+        let media = op.and_then(|o| o.get("mediaType")).and_then(Value::as_str);
+        let name = op.and_then(|o| o.get("filename")).and_then(Value::as_str).unwrap_or_default();
+        if is_svg(name, media) {
+            return Err(bad(params.get("id"), &format!("file {}: {SVG_UNSUPPORTED}", if name.is_empty() { media.unwrap_or_default() } else { name })));
+        }
+        return Ok(json!({}));
+    }
+    if let Some(f) = op.and_then(|o| o.get("types")).and_then(|t| t.get(LETTERHEAD_FILE)).and_then(Value::as_object) {
+        let stored = || params.get("id").and_then(Value::as_str).and_then(|i| host.get(i).ok()).and_then(|v| part(&v, LETTERHEAD_FILE).and_then(|a| a.get("name")).and_then(Value::as_str).map(String::from));
+        let name = match f.get("name") {
+            Some(n) => n.as_str().map(String::from),
+            None if op.and_then(|o| o.get("op")).and_then(Value::as_str) == Some("update") => stored(),
+            None => None,
+        };
+        if let Some(n) = name.filter(|n| is_svg(n, None)) {
             return Err(bad(params.get("id"), &format!("file {n}: {SVG_UNSUPPORTED}")));
         }
         return Ok(json!({}));

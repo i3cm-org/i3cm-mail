@@ -139,7 +139,7 @@ export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }
 export const filters: Record<string, FilterDef> = {
   needsSend: { type: "mail:Mail", where: "sendStatus = 'queued' and (inWindow.empty() or inWindow = true)" },
   /** What the drone may report on: mails in `needsSend`, and mails of the window cancelled while it may have held them (`cancelCampaign`). */
-  reportable: { type: "mail:Mail", where: "@needsSend or (sendStatus = 'cancelled' and inWindow = true)" },
+  reportable: { type: "mail:Mail", where: "@needsSend or (sendStatus = 'cancelled' and (inWindow.empty() or inWindow = true))" },
   readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now())" },
   /**
    * The work list of the archiving worker: received or sent mails with their original (the key
@@ -235,8 +235,10 @@ export const filters: Record<string, FilterDef> = {
  *   `queueMailbox` of a mail are written only by the module (`mail.module_only`; a value written
  *   back unchanged passes), and only a draft gets a letterhead (`mail.not_a_draft`);
  * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
- *   `cancelled`, 100 per call (`{cancelled, more}`: call again while `more`); the caller must be
- *   the mailing's dispatcher and allowed to create mails beside the mailbox;
+ *   `cancelled`, 50 per call (`{cancelled, more}`: call again while `more`); the caller must be
+ *   allowed to create mails beside the mailbox and be the mailing's dispatcher, or the mailing
+ *   (read as carrier `system`) must be `cancelled`;
+ * - waiting mails of a campaign move into the send window only while its mailing is `approved`;
  * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
  *   mailbox take the free places;
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
@@ -350,6 +352,7 @@ export const hooks: HookDef[] = [
   // no SVG files: the builder does not rasterize them
   { type: "mail:LetterheadFile", on: "create", phase: "before", op: "checkLetterhead" },
   { type: "mail:LetterheadFile", on: "update", phase: "before", op: "checkLetterhead" },
+  { type: "mail:LetterheadFile", on: "content", phase: "before", op: "checkLetterhead" },
   { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "commit", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "link", end: "fromTnef", phase: "commit", op: "checkAttachment" },

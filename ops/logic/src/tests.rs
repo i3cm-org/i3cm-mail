@@ -4006,8 +4006,8 @@ fn a_cancel_call_writes_at_most_fifty_objects() {
     let h = rendering_host();
     mailing_of(&h, "approved", "acct-person");
     let ids = |p: &str, n: usize, v: bool| json!((0..n).map(|i| json!({ "id": format!("{p}{i:02}"), "_version": 1, "attributes": { "inWindow": v } })).collect::<Vec<_>>());
-    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and inWindow = true"), ids("c", 3, true)));
-    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and (inWindow.empty()"), ids("q", 47, false)));
+    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and (inWindow.empty() or inWindow = true)"), ids("c", 3, true)));
+    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and inWindow = false"), ids("q", 47, false)));
     h.found.borrow_mut().push((IN_WINDOW.into(), json!([ { "id": "c00" }, { "id": "c01" }, { "id": "c02" } ])));
     h.found.borrow_mut().push((WAITING.into(), waiting_mails(3)));
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
@@ -4227,13 +4227,14 @@ fn cancel_campaign_cancels_the_queued_mails_in_chunks() {
     let queued = |id: &str, v: i64| json!({ "id": id, "_version": v, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued", "campaign": "c1" } } ] });
     add_view(&h, "q1", queued("q1", 3));
     add_view(&h, "q2", queued("q2", 1));
-    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and inWindow = true"), json!([ { "id": "q1", "_version": 3 } ])));
-    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and (inWindow.empty()"), json!({ "items": [ { "id": "q2", "_version": 1 } ], "next": "q2" })));
+    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and (inWindow.empty() or inWindow = true)"), json!([ { "id": "q1", "_version": 3 } ])));
+    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and inWindow = false"), json!({ "items": [ { "id": "q2", "_version": 1 } ], "next": "q2" })));
     h.found.borrow_mut().push((IN_WINDOW.into(), json!([ { "id": "q1" }, { "id": "x1" } ])));
     h.found.borrow_mut().push((WAITING.into(), json!([
         { "id": "q2", "attributes": { "queuedAt": "2026-11-29T08:00:00Z", "campaign": "c1" } },
         { "id": "q9", "attributes": { "queuedAt": "2026-11-29T08:30:00Z", "campaign": "c1" } },
         { "id": "w1", "attributes": { "queuedAt": "2026-11-29T09:00:00Z", "campaign": "c2" } } ])));
+    add_view(&h, "c2", json!({ "id": "c2", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "approved" } } ] }));
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
     assert_eq!(out, json!({ "cancelled": 2, "more": true }));
     let orders = h.system_orders.borrow().clone();
@@ -4246,13 +4247,13 @@ fn cancel_campaign_cancels_the_queued_mails_in_chunks() {
     assert_eq!(window_update(&h, "w1").unwrap()["inWindow"], true, "a waiting mail of another campaign moves in");
     assert!(window_update(&h, "q2").is_none() && window_update(&h, "q9").is_none(), "none of the cancelled campaign");
     let q = h.queries.borrow();
-    let first = q.iter().rposition(|(_, f)| f["where"].as_str().is_some_and(|w| w.starts_with(CAMPAIGN_QUEUED) && w.ends_with("inWindow = true"))).unwrap();
+    let first = q.iter().rposition(|(_, f)| f["where"].as_str().is_some_and(|w| w.starts_with(CAMPAIGN_QUEUED) && w.ends_with("inWindow = true)"))).unwrap();
     let second = q.iter().rposition(|(_, f)| f["where"].as_str().is_some_and(|w| w.starts_with(CAMPAIGN_QUEUED) && w.contains("inWindow = false"))).unwrap();
     assert!(first < second, "the window first");
     assert_eq!(q[first].1["limit"], 40, "room for the mails moving in");
     assert_eq!(q[second].1["limit"], 49);
     // the waiting mails looked at for the freed places leave the cancelled campaign out
-    assert!(q.iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING) && w.contains("(campaign.empty() or campaign != 'c1')"))));
+    assert!(q.iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING) && w.contains("(campaign.empty() or (campaign != 'c1'))"))));
     drop(q);
     assert_eq!(err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c'1" })).unwrap_err()), "mail.bad_params");
 }
@@ -4477,4 +4478,119 @@ fn svg_images_are_not_supported() {
         assert!(e["description"].as_str().is_some_and(|d| d.contains("SVG images are not supported; use PNG or JPEG")), "{e}");
     }
     assert!(out["results"][2]["id"].is_string());
+}
+
+fn not_due(n: usize) -> Value {
+    json!((0..n).map(|i| json!({ "id": format!("r{i}"), "attributes": { "queuedAt": format!("2026-11-29T08:0{i}:00Z"), "retryAfter": "2026-11-29T19:00:00Z" } })).collect::<Vec<_>>())
+}
+
+#[test]
+fn mails_waiting_for_a_retry_never_block_the_mails_behind_them() {
+    // two places free, four of five parked: one retried mail may park, the others are passed over
+    // and a second query (due mails only) finds the fresh mail behind them
+    let h = queued_host(true);
+    let mut full = dead(4);
+    full.as_array_mut().unwrap().extend(window_of(4).as_array().unwrap().clone());
+    h.found.borrow_mut().push((PARKED.into(), dead(4)));
+    h.found.borrow_mut().push((IN_WINDOW.into(), full));
+    h.found.borrow_mut().push(("retryAfter.empty() or retryAfter <= now()".into(), json!([ { "id": "fresh", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } } ])));
+    h.found.borrow_mut().push((WAITING.into(), json!({ "items": not_due(7), "next": "r6" })));
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    assert_eq!(window_update(&h, "r0").unwrap()["inWindow"], true, "one parks");
+    assert_eq!(window_update(&h, "fresh").unwrap()["inWindow"], true, "the fresh mail gets the other place");
+    assert!(window_update(&h, "r1").is_none());
+    // the cap reached from the start: the first query asks for due mails only
+    let h = queued_host(true);
+    h.found.borrow_mut().push((PARKED.into(), dead(5)));
+    h.found.borrow_mut().push((IN_WINDOW.into(), dead(5)));
+    h.found.borrow_mut().push(("retryAfter.empty() or retryAfter <= now()".into(), json!([ { "id": "fresh", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } } ])));
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    assert_eq!(window_update(&h, "fresh").unwrap()["inWindow"], true);
+    // the counts read no more than they need: the window (and the reported mail), the cap
+    let q = h.queries.borrow();
+    let limit = |pred: &dyn Fn(&str) -> bool| q.iter().find(|(_, f)| f["where"].as_str().is_some_and(pred)).map(|(_, f)| f["limit"].clone()).unwrap();
+    assert_eq!(limit(&|w| w.contains(IN_WINDOW) && !w.contains("retryAfter")), 11);
+    assert_eq!(limit(&|w| w.contains(PARKED)), 6);
+}
+
+#[test]
+fn waiting_mails_of_a_stopped_mailing_stay_out() {
+    let h = queued_host(true);
+    for (c, status) in [("cp", "paused"), ("cx", "cancelled"), ("ca", "approved")] {
+        add_view(&h, c, json!({ "id": c, "parts": [ { "type": "massmail:Mailing", "attributes": { "status": status } } ] }));
+    }
+    h.found.borrow_mut().push((WAITING.into(), json!([
+        { "id": "p1", "attributes": { "queuedAt": "2026-11-29T08:00:00Z", "campaign": "cp" } },
+        { "id": "x1", "attributes": { "queuedAt": "2026-11-29T08:10:00Z", "campaign": "cx" } },
+        { "id": "g1", "attributes": { "queuedAt": "2026-11-29T08:20:00Z", "campaign": "gone" } },
+        { "id": "a1", "attributes": { "queuedAt": "2026-11-29T08:30:00Z", "campaign": "ca" } },
+        { "id": "n1", "attributes": { "queuedAt": "2026-11-29T08:40:00Z" } } ])));
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(8)));
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    for m in ["p1", "x1", "g1"] {
+        assert!(window_update(&h, m).is_none(), "{m}");
+    }
+    assert_eq!(window_update(&h, "a1").unwrap()["inWindow"], true);
+    assert_eq!(window_update(&h, "n1").unwrap()["inWindow"], true);
+}
+
+#[test]
+fn senders_of_the_mailbox_stop_the_mails_of_a_cancelled_mailing() {
+    let h = rendering_host();
+    mailing_of(&h, "paused", "acct-other");
+    assert_eq!(err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()), "mail.not_campaign_dispatcher");
+    mailing_of(&h, "cancelled", "acct-other");
+    assert_eq!(cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(), json!({ "cancelled": 0, "more": false }));
+    // still only with the right to send from the mailbox
+    let g = sending_host();
+    mailing_of(&g, "cancelled", "acct-other");
+    assert_eq!(err_id(&cancel_campaign(&g, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()), "mail.not_sender");
+}
+
+#[test]
+fn a_mail_queued_before_the_window_counts_as_in_it() {
+    let h = queued_host(true);
+    cancel_d1(&h, true);
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"].as_object_mut().unwrap().remove("inWindow");
+    assert_eq!(sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap()["sendStatus"], "sent");
+    let h = queued_host(true);
+    cancel_d1(&h, false);
+    assert_eq!(err_id(&sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap_err()), "mail.not_queued");
+}
+
+#[test]
+fn image_parts_need_a_clean_cid_and_media_type() {
+    let h = rendering_host();
+    let item = |cid: &str, m: &str, data: &str| json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "t", "html": "<img src=\"cid:x\">",
+        "images": [ { "cid": cid, "filename": "x.png", "mediaType": m, "data": data } ] } });
+    let wrapped = format!("{}\n{}", &PNG_1X1[..20], &PNG_1X1[20..]);
+    let unpadded = PNG_1X1.trim_end_matches('=');
+    let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [
+        item("x\r\nX-Evil: 1", "image/png", PNG_1X1), item("x", "image", PNG_1X1), item("x", "image/png\r\nX-Evil: 1", PNG_1X1), item("x", "image/p ng", PNG_1X1),
+        item("x", "image/png", &wrapped), item("x", "image/png", unpadded) ] })).unwrap();
+    let r = out["results"].as_array().unwrap();
+    for (i, e) in r.iter().enumerate().take(4) {
+        assert_eq!(e["error"]["error_id"], "mail.bad_params", "{i}: {e}");
+    }
+    assert!(r[4]["id"].is_string(), "line breaks inside the base64: {}", r[4]);
+    assert!(r[5]["id"].is_string(), "without padding: {}", r[5]);
+}
+
+#[test]
+fn letterhead_files_are_checked_by_content_and_stored_name() {
+    let h = letterhead_host("Hi");
+    let content = |m: &str, f: &str| json!({ "phase": "before", "on": "content", "type": LETTERHEAD_FILE, "id": "lf1", "op": { "op": "content", "id": "lf1", "mediaType": m, "filename": f } });
+    let e = check_letterhead(&h, &content("image/svg+xml", "logo.png")).unwrap_err();
+    assert!(err_id(&e) == "mail.bad_letterhead" && e.contains("not supported"), "{e}");
+    assert!(check_letterhead(&h, &content("image/png", "logo.svg")).is_err());
+    assert!(check_letterhead(&h, &content("image/png", "logo.png")).is_ok());
+    // an update without a name: the stored one counts
+    let upd = json!({ "phase": "before", "on": "update", "id": "lf1", "op": { "op": "update", "types": { LETTERHEAD_FILE: { "letterhead": "lh1" } } } });
+    assert!(check_letterhead(&h, &upd).is_ok());
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "lf1").unwrap().1["parts"][0]["attributes"]["name"] = json!("logo.svg");
+    assert_eq!(err_id(&check_letterhead(&h, &upd).unwrap_err()), "mail.bad_letterhead");
+    // blanks, tabs and line breaks inside the URL
+    for html in ["<img src=\"data&Tab;:image/svg+xml,x\">", "<img src=\"da&NewLine;ta:image/svg+xml,x\">", "<img src=\"data:image/s\u{1}vg+xml,x\">"] {
+        assert!(crate::letterhead::has_svg_data_url(html), "{html}");
+    }
 }

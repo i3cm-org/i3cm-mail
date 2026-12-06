@@ -14,7 +14,11 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use serde_json::{Map, Value, json};
+
+/// Base64 of images as sent: padded or not.
+const B64_ANY_PAD: GeneralPurpose = GeneralPurpose::new(&base64::alphabet::STANDARD, GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent));
 
 use i3cm_text::compose::{InlineImage, Parts};
 
@@ -92,6 +96,12 @@ pub(crate) fn check_campaign(host: &dyn Host, campaign: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// Whether `m` is a media type `type/subtype`: both tokens of the characters RFC 6838 allows.
+fn media_type_ok(m: &str) -> bool {
+    let token = |t: &str| !t.is_empty() && t.len() <= 127 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b));
+    m.split_once('/').is_some_and(|(t, s)| token(t) && token(s))
+}
+
 /// The finished parts of one item: `text` (required), `html`, `images` (`{cid, filename,
 /// mediaType, data}` with `data` base64, at most 100, only with `html`).
 fn item_parts(p: &Value) -> Result<Parts, String> {
@@ -117,7 +127,15 @@ fn item_parts(p: &Value) -> Result<Parts, String> {
             if crate::letterhead::is_svg(&filename, Some(&media_type)) {
                 return Err(bad("parts", &format!("image {}: {}", clean::line(&filename), crate::letterhead::SVG_UNSUPPORTED), "convert SVG images to PNG before sending"));
             }
-            let bytes = B64.decode(data.trim()).map_err(|_| bad("parts", "the data of an image is not base64", hint))?;
+            if cid.is_empty() || cid.chars().any(char::is_control) {
+                return Err(bad("parts", "the cid of an image must be a value on one line", hint));
+            }
+            if !media_type_ok(&media_type) {
+                return Err(bad("parts", "the mediaType of an image must be type/subtype, such as image/png", hint));
+            }
+            // as for the size: whitespace inside the base64 (line breaks) is not part of it
+            let compact: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            let bytes = B64_ANY_PAD.decode(&compact).map_err(|_| bad("parts", "the data of an image is not base64", hint))?;
             images.push(InlineImage { cid, filename: clean::line(&filename), bytes, media_type });
         }
     }
@@ -450,8 +468,9 @@ pub const CANCEL_CHUNK: usize = 50;
 
 /// `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from a mailbox become
 /// `cancelled`, at most 50 per call (fewer when waiting mails move into freed places) (`more` says whether queued ones remain: call again). The
-/// caller must be the mailing's `dispatcher` (read in the caller's identity, whatever its status;
-/// else `mail.not_campaign_dispatcher`) and may create mails beside the mailbox (as for
+/// caller must be the mailing's `dispatcher` (read in the caller's identity, whatever its status),
+/// or the mailing (read as the carrier) must be `cancelled`, else `mail.not_campaign_dispatcher`;
+/// and the caller may create mails beside the mailbox (as for
 /// `sendRendered`, else `mail.not_sender`). Cancelled mails leave the send window; waiting mails
 /// of other campaigns take the places. Mails in the window go first. Returns `{cancelled, more}`.
 pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -464,10 +483,12 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     if !host.may(&mb, "create@mail:Mail")? {
         return Err(error("mail.not_sender", "you may not queue mails in this mailbox", json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile clerk)" })));
     }
-    let not_dispatcher = || error("mail.not_campaign_dispatcher", "you are not the dispatcher of the campaign", json!({ "campaign": campaign, "hint": "only the dispatcher of a mailing cancels it" }));
-    let view = host.get(&campaign).map_err(|_| not_dispatcher())?;
+    let not_dispatcher = || error("mail.not_campaign_dispatcher", "you are not the dispatcher of the campaign", json!({ "campaign": campaign, "hint": "only the dispatcher of a mailing cancels it, or anyone who may send from the mailbox once the mailing is cancelled" }));
     let me = host.me()?;
-    if part(&view, MAILING).and_then(|a| a.get("dispatcher")).and_then(Value::as_str) != Some(me.as_str()) {
+    let dispatcher = host.get(&campaign).ok().is_some_and(|v| part(&v, MAILING).and_then(|a| a.get("dispatcher")).and_then(Value::as_str) == Some(me.as_str()));
+    // a mailing cancelled after it was handed over: who may send from the mailbox stops its mails
+    let cancelled = || host.get_as_system(&campaign).ok().is_some_and(|v| part(&v, MAILING).and_then(|a| a.get("status")).and_then(Value::as_str) == Some("cancelled"));
+    if !dispatcher && !cancelled() {
         return Err(not_dispatcher());
     }
     // the mails the drone may take first (in the window), then the waiting ones
@@ -476,12 +497,10 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     let mut found: Vec<(String, Option<i64>)> = Vec::new();
     let mut more = false;
     let in_window_max = CANCEL_CHUNK - crate::window::PROMOTE_MAX;
-    for (w, max) in [(format!("{base} and inWindow = true"), in_window_max), (format!("{base} and (inWindow.empty() or inWindow = false)"), CANCEL_CHUNK)] {
-        let room_left = max.saturating_sub(found.len());
-        if room_left == 0 {
-            more = true;
-            break;
-        }
+    // mails queued before the window (no `inWindow`) stand in the drone's filters: with the window
+    for (w, max) in [(format!("{base} and (inWindow.empty() or inWindow = true)"), in_window_max), (format!("{base} and inWindow = false"), CANCEL_CHUNK)] {
+        // at least ten places are left for the waiting ones
+        let room_left = max - found.len();
         let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": room_left }))?;
         for i in page.get("items").and_then(Value::as_array).cloned().unwrap_or_default() {
             if let Some(id) = i.get("id").and_then(Value::as_str) {

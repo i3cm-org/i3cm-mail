@@ -21,8 +21,12 @@
 //! the mails queued before the cut-off are read again until they fit in one page. Ids are random,
 //! so one page is a sample and each narrowing shrinks the rest by about the page size over the
 //! number sought; reads stay bounded (pages of 100, at most four narrowings) however many mails
-//! wait. One fill moves at most ten mails in: every object read or written costs time in the
-//! operation.
+//! wait. The counts of the window and of its parked mails read no more than the window holds. One
+//! fill moves at most ten mails in: every object read or written costs time in the operation.
+//!
+//! Waiting mails of a campaign move in only while its mailing is `approved`: a paused or cancelled
+//! mailing holds them back. Mails passed over (a stopped campaign, a parked mail beyond the cap)
+//! are left out by a further query, so they never block the mails behind them.
 //!
 //! `queueMailbox` (the id of the mailbox, an attribute of the mail so that a query can pick the
 //! mails of one mailbox) and `inWindow` are written only by the module, as its carrier. Mails
@@ -38,9 +42,6 @@ use crate::{Host, MAIL, MAILBOX, error};
 
 /// Places of a mailbox that names no `sendWindow`.
 pub const DEFAULT_SEND_WINDOW: i64 = 10;
-/// Pages read when counting the occupied places (500 each): a window holds at most 1000, so three
-/// pages show whether it is full also with some legacy or concurrent extra mails.
-const COUNT_PAGES: usize = 3;
 /// Waiting mails read per query when filling places. Every object read costs time in the
 /// operation, so the page is small; narrowing finds the oldest ones anyway.
 const WAITING_READ: usize = 100;
@@ -63,23 +64,21 @@ pub fn size_of(host: &dyn Host, mailbox: &str) -> i64 {
     host.get_as_system(mailbox).ok().and_then(|v| part(&v, MAILBOX).map(size)).unwrap_or(DEFAULT_SEND_WINDOW)
 }
 
-/// A mail of a query: its id and attributes.
-type Found = (String, Map<String, Value>);
-
-/// The mails of a query as the carrier, page by page.
-fn query(host: &dyn Host, where_: &str, limit: usize, pages: usize) -> Result<Vec<Found>, String> {
+/// Ids of at most `max` mails of a query as the carrier, page by page (the kernel has no count:
+/// every mail read costs time, so a count reads no more than it needs).
+fn ids_upto(host: &dyn Host, where_: &str, max: usize) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut after: Option<String> = None;
-    for _ in 0..pages {
-        let mut filter = json!({ "where": where_, "limit": limit });
+    while out.len() < max {
+        let mut filter = json!({ "where": where_, "limit": (max - out.len()).min(500) });
         if let Some(a) = &after {
             filter["after"] = json!(a);
         }
         let page = host.query_as_system(MAIL, &filter)?;
         for i in page.get("items").and_then(Value::as_array).cloned().unwrap_or_default() {
-            let Some(id) = i.get("id").and_then(Value::as_str) else { continue };
-            let attrs = part(&i, MAIL).cloned().or_else(|| i.get("attributes").and_then(Value::as_object).cloned()).unwrap_or_default();
-            out.push((id.to_string(), attrs));
+            if let Some(id) = i.get("id").and_then(Value::as_str) {
+                out.push(id.to_string());
+            }
         }
         match page.get("next").and_then(Value::as_str) {
             Some(n) => after = Some(n.to_string()),
@@ -97,14 +96,13 @@ fn mailbox_literal(mailbox: &str) -> Result<&str, String> {
     }
 }
 
-/// Ids of the mails occupying the window of a mailbox now: queued and in the window.
-pub fn occupied(host: &dyn Host, mailbox: &str) -> Result<Vec<String>, String> {
+/// Ids of the mails occupying the window of a mailbox now (queued and in the window), at most
+/// `max`: enough to tell whether the window is full.
+pub fn occupied(host: &dyn Host, mailbox: &str, max: usize) -> Result<Vec<String>, String> {
     let mb = mailbox_literal(mailbox)?;
-    let w = format!("sendStatus = 'queued' and inWindow = true and queueMailbox = '{mb}'");
-    Ok(query(host, &w, 500, COUNT_PAGES)?.into_iter().map(|(id, _)| id).collect())
+    ids_upto(host, &format!("sendStatus = 'queued' and inWindow = true and queueMailbox = '{mb}'"), max)
 }
 
-/// One page of a query as `(queuedAt, id)` without the `leaving` mails, and whether it is all.
 /// A waiting mail: `queuedAt`, id, `retryAfter` and `campaign` (empty when missing).
 type Waiting = (String, String, String, String);
 
@@ -130,13 +128,18 @@ fn waiting_page(host: &dyn Host, where_: &str, leaving: &[&str]) -> Result<(Vec<
     Ok((out, all))
 }
 
-/// The `n` oldest waiting mails of a mailbox by `queuedAt` (ties in any order).
-/// Mails of `skip_campaign` are left out by the query, so a large cancelled campaign is not read.
-pub fn oldest_waiting(host: &dyn Host, mailbox: &str, n: usize, leaving: &[&str], skip_campaign: Option<&str>) -> Result<Vec<Waiting>, String> {
+/// The `n` oldest waiting mails of a mailbox by `queuedAt` (ties in any order), and whether more
+/// may wait. Mails of the `skip` campaigns are left out by the query (a large stopped campaign is
+/// not read), and with `due_only` the mails whose `retryAfter` lies ahead.
+pub fn oldest_waiting(host: &dyn Host, mailbox: &str, n: usize, leaving: &[&str], skip: &[String], due_only: bool) -> Result<(Vec<Waiting>, bool), String> {
     let mb = mailbox_literal(mailbox)?;
     let mut base = format!("sendStatus = 'queued' and inWindow = false and queueMailbox = '{mb}'");
-    if let Some(c) = skip_campaign.filter(|c| literal_ok(c)) {
-        base.push_str(&format!(" and (campaign.empty() or campaign != '{c}')"));
+    let skip: Vec<String> = skip.iter().filter(|c| literal_ok(c)).map(|c| format!("campaign != '{c}'")).collect();
+    if !skip.is_empty() {
+        base.push_str(&format!(" and (campaign.empty() or ({}))", skip.join(" and ")));
+    }
+    if due_only {
+        base.push_str(" and (retryAfter.empty() or retryAfter <= now())");
     }
     let (mut best, mut all) = waiting_page(host, &base, leaving)?;
     // more than one page waits: everything older than the n-th oldest seen must be read
@@ -157,7 +160,8 @@ pub fn oldest_waiting(host: &dyn Host, mailbox: &str, n: usize, leaving: &[&str]
             best = older;
         }
     }
-    Ok(best.into_iter().take(n).collect())
+    let more = !all || best.len() > n;
+    Ok((best.into_iter().take(n).collect(), more))
 }
 
 /// How many mails of a mailbox may wait for their `retryAfter` inside the window: half of it, at
@@ -166,12 +170,24 @@ pub fn park_cap(window: i64) -> usize {
     usize::try_from(window / 2).unwrap_or(0).max(1)
 }
 
-/// Ids of the mails parked in the window of a mailbox: queued, in it, waiting for `retryAfter`.
-pub fn parked(host: &dyn Host, mailbox: &str) -> Result<Vec<String>, String> {
+/// Ids of the mails parked in the window of a mailbox (queued, in it, waiting for `retryAfter`),
+/// at most `max`.
+pub fn parked(host: &dyn Host, mailbox: &str, max: usize) -> Result<Vec<String>, String> {
     let mb = mailbox_literal(mailbox)?;
-    let w = format!("sendStatus = 'queued' and inWindow = true and queueMailbox = '{mb}' and retryAfter > now()");
-    Ok(query(host, &w, 500, COUNT_PAGES)?.into_iter().map(|(id, _)| id).collect())
+    ids_upto(host, &format!("sendStatus = 'queued' and inWindow = true and queueMailbox = '{mb}' and retryAfter > now()"), max)
 }
+
+/// Whether the mails of a campaign may move into the window: its mailing (read as the carrier, else
+/// in the caller's identity) is `approved`. A paused, cancelled, deleted or unreadable mailing
+/// holds its waiting mails back.
+fn campaign_moves_on(host: &dyn Host, campaign: &str) -> bool {
+    let view = host.get_as_system(campaign).or_else(|_| host.get(campaign));
+    view.ok().and_then(|v| part(&v, crate::rendered::MAILING).and_then(|a| a.get("status")).and_then(Value::as_str).map(|s| s == "approved")) == Some(true)
+}
+
+/// Passes over the waiting mails in one fill: a pass that passes over mails (a stopped campaign,
+/// a parked mail beyond the cap) is followed by one that leaves them out in the query.
+const FILL_PASSES: usize = 3;
 
 /// What filling the window gives: updates moving waiting mails in (to be written as the carrier),
 /// how many of the mails entering the queue now get a place, and whether one more mail may park.
@@ -182,16 +198,17 @@ pub struct Fill {
 }
 
 /// Fills the free places of a mailbox's window: first with the oldest waiting mails (one waiting
-/// for its `retryAfter` only while fewer than `park_cap` are parked; none of `skip_campaign`; at
-/// most `PROMOTE_MAX`), then with `new` mails entering the queue now (none when the waiting mails
-/// were cut at `PROMOTE_MAX`: they stay ahead). `leaving` are mails of the order that no longer
+/// for its `retryAfter` only while fewer than `park_cap` are parked; none of `skip_campaign` or of
+/// a campaign whose mailing is not `approved`; at most `PROMOTE_MAX`), then with `new` mails
+/// entering the queue now (none while waiting mails that could move in stay ahead). `leaving` are mails of the order that no longer
 /// occupy a place (a reported mail, the mail being queued again, cancelled mails), whatever the
 /// store still says.
 pub fn fill(host: &dyn Host, mailbox: &str, window: i64, leaving: &[&str], new: usize, skip_campaign: Option<&str>) -> Result<Fill, String> {
-    let used = occupied(host, mailbox)?.into_iter().filter(|i| !leaving.contains(&i.as_str())).count() as i64;
-    let mut free = usize::try_from((window - used).max(0)).unwrap_or(0);
+    let wsize = usize::try_from(window).unwrap_or(0);
+    let used = occupied(host, mailbox, wsize + leaving.len())?.into_iter().filter(|i| !leaving.contains(&i.as_str())).count();
+    let mut free = wsize.saturating_sub(used);
     let cap = park_cap(window);
-    let mut parked_now = parked(host, mailbox)?.into_iter().filter(|i| !leaving.contains(&i.as_str())).count();
+    let mut parked_now = parked(host, mailbox, cap + leaving.len())?.into_iter().filter(|i| !leaving.contains(&i.as_str())).count();
     let mut promoted = Vec::new();
     let mut cut = false;
     if free > 0 {
@@ -199,22 +216,48 @@ pub fn fill(host: &dyn Host, mailbox: &str, window: i64, leaving: &[&str], new: 
         let want = free.min(PROMOTE_MAX);
         // read more than the places to fill: parked ones may be passed over
         let n = (want + cap).min(CANDIDATES_MAX);
-        for (_, id, retry_after, campaign) in oldest_waiting(host, mailbox, n, leaving, skip_campaign)? {
-            if promoted.len() == want {
+        let mut stopped: Vec<String> = skip_campaign.map(String::from).into_iter().collect();
+        let mut moving: Vec<String> = Vec::new();
+        let mut taken: Vec<String> = leaving.iter().map(|l| l.to_string()).collect();
+        let mut due_only = parked_now >= cap;
+        let mut more = false;
+        for _ in 0..FILL_PASSES {
+            let skip: Vec<&str> = taken.iter().map(String::as_str).collect();
+            let (candidates, m) = oldest_waiting(host, mailbox, n, &skip, &stopped, due_only)?;
+            more = m;
+            let mut passed_over = false;
+            for (_, id, retry_after, campaign) in candidates {
+                if promoted.len() == want {
+                    break;
+                }
+                if !campaign.is_empty() && !moving.contains(&campaign) {
+                    if stopped.contains(&campaign) || !campaign_moves_on(host, &campaign) {
+                        if !stopped.contains(&campaign) {
+                            stopped.push(campaign);
+                        }
+                        passed_over = true;
+                        continue;
+                    }
+                    moving.push(campaign);
+                }
+                if !retry_after.is_empty() && retry_after > now {
+                    if parked_now >= cap {
+                        due_only = true;
+                        passed_over = true;
+                        continue;
+                    }
+                    parked_now += 1;
+                }
+                promoted.push(json!({ "op": "update", "id": id, "types": { MAIL: { "inWindow": true } } }));
+                taken.push(id);
+            }
+            if promoted.len() == want || !more || !passed_over {
                 break;
             }
-            if skip_campaign.is_some_and(|c| c == campaign) {
-                continue;
-            }
-            if !retry_after.is_empty() && retry_after > now {
-                if parked_now >= cap {
-                    continue;
-                }
-                parked_now += 1;
-            }
-            promoted.push(json!({ "op": "update", "id": id, "types": { MAIL: { "inWindow": true } } }));
         }
-        cut = promoted.len() == PROMOTE_MAX && free > PROMOTE_MAX;
+        // waiting mails stay ahead of new ones: the promotions stopped at the most one fill moves,
+        // or mails that could move in may wait beyond the ones read
+        cut = (promoted.len() == want && free > want) || (promoted.len() < want && more);
         free -= promoted.len();
     }
     let entering = if cut { 0 } else { free.min(new) };

@@ -65,7 +65,7 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 | `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `mail` (other end: `archivePdf`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Not a `dms:Document`, so document renderers leave it alone. It lives in the room of its mail, is part of it, is deleted with it, and is read and written with the rights on the mail; a mail has at most one (`storeArchivePdf` replaces it). |
 | `mail:Deposit` | A draft frozen for the drafts folder of its mailbox (content `message/rfc822`, the message as it will lie there): `mail` (other end: `deposit`), `depositStatus` (`preview`, `confirmed`, `queued`, `deposited`, `failed`), `fingerprint`, `target` (JSON), `access`, `depositId`, `messageId`, `previewAt`?, `confirmedBy`? (account id), `confirmedAt`?, `queuedAt`?, `depositAttempts`?, `retryAfter`?, `depositError`? (`{class, code}` as JSON), `folder`?, `uid`?, `uidValidity`?, `depositedAt`?, `letterheadName`?. Part of its mail and in its room, at most one per mail; only the module writes it (see Deposit). |
 | `mail:Letterhead` | The frame a mail's text is put into: `name`, `html` (with `{{ content }}` where the text goes), `txt`? (the frame of the text part, also with `{{ content }}`), `description`? (see Letterheads). |
-| `mail:LetterheadFile` | A file of a letterhead (image, stylesheet or font; any content): `letterhead` (other end: `files`), `name` (the name the frame uses for it). Part of its letterhead, read and written with the rights on it. |
+| `mail:LetterheadFile` | A file of a letterhead (image, stylesheet or font; no SVG image: `checkLetterhead` refuses a name ending in `.svg` and SVG content): `letterhead` (other end: `files`), `name` (the name the frame uses for it). Part of its letterhead, read and written with the rights on it. |
 
 ## Operations
 
@@ -89,7 +89,7 @@ reads the mail as `system`):
 | `forward` | `id` (a mail), `to`?, `cc`?, `bcc`? (as for `draft`, at least one), `mailbox`? (default the mailbox of the mail), `subjectPrefix`? (default `Fwd: `), `additionalText`? (`{md}`, `{txt}` or `{html}`), `asAttachment`? (default false) | `{"mail", "forwarded"}`: a new draft forwarding the mail |
 | `draft` | `mailbox` (id), `to`?, `cc`?, `bcc`? (plain addresses, at least one, at most 100 together), `replyTo`? (addresses for `Reply-To`), `fromName`? (display name of the sender), `subject`?, `markdown`?, `answering`? (id of the mail answered), `attachments`? (`[{upload, filename?, mediaType}]`, at most 50) | `{"mail", "attachments"}`: a draft in the room of the mailbox |
 | `send` | `id` (a draft, or a mail whose sending failed) | `{"mail", "messageId", "contentHash", "sendStatus", "inWindow", "warnings"}` (`sendStatus` is `queued`, `inWindow` whether it is in the send window or waits, `warnings` those of the builder): the final message stored and queued |
-| `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`; `headers` at most 5) | `{"results"}`: one `{"id", "messageId"}` (the queued mail), `{"id", "messageId", "existing": true, "sendStatus"}` (the key was queued before) or `{"error"}` per item, in order; an SVG image (by `mediaType` or a `.svg` filename) refuses its item with `mail.bad_params` (see Mailings) |
+| `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`?, `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (ids of documents, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`; `headers` at most 5) | `{"results"}`: one `{"id", "messageId"}` (the queued mail), `{"id", "messageId", "existing": true, "sendStatus"}` (the key was queued before) or `{"error"}` per item, in order; an image whose `cid` holds a control character, whose `mediaType` is not `type/subtype`, or that is SVG (by `mediaType` or a `.svg` filename) refuses its item with `mail.bad_params`; `data` may be wrapped and unpadded (see Mailings) |
 | `cancelCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"cancelled", "more"}`: queued mails of the campaign from the mailbox cancelled (at most 50 per call; repeat while `more`; see Mailings) |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "sendRate", "copy"?}`: the stored message (base64), the envelope recipients (`recipients` as `send` fixed them), the mailbox to send from, its mails per minute (default 30); `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
@@ -179,11 +179,17 @@ back, the module itself never connects to a server.
   - "Oldest" is by `queuedAt`. The kernel's queries are ordered by id, so the module narrows: one
     page (100) of waiting mails gives a cut-off, the `n`-th oldest `queuedAt` in it, and the mails
     queued before it are read again until they fit in one page (at most 4 rounds; past that the
-    oldest of the last page are taken). Reads stay bounded however many mails wait.
+    oldest of the last page are taken). Mails passed over (see below) are left out by a further
+    query (at most three per fill), so they never keep the mails behind them out. The counts of the
+    window and of its parked mails read at most as many mails as the window holds (plus the mails
+    leaving in the same call). So the reads of one fill stay bounded however many mails wait.
+  - Waiting mails of a campaign move in only while its mailing (read as the module, else as the
+    caller) is `approved`: the mails of a paused, cancelled, deleted or unreadable mailing stay
+    out (and are passed over) until it is approved again or the mails are cancelled.
   - Every object an operation reads or writes costs time, and an operation must end within its
     time limit. So one fill moves at most 10 waiting mails into the window; a window enlarged by
     much fills over the following events in the mailbox, and mails queued meanwhile wait behind
-    the ones still waiting.
+    the ones still waiting (also when more waiting mails may move in than one fill reads).
   - It is a soft limit: the count is not locked, so orders at the same moment may put a few more
     mails into the window than it holds.
   - So one large mailing cannot fill the drone's work list, and the mails of other mailboxes go on.
@@ -281,7 +287,8 @@ values. Images, stylesheets and fonts the frame (or the text) names are `mail:Le
 the letterhead, found by their `name` (`logo.png`, `css/site.css`; `./a.png` and `a.png` are the
 same); stylesheets are inlined. SVG images are not supported (use PNG or JPEG): a frame or a
 file of a letterhead that uses one is refused (`mail.bad_letterhead`, also for a file named
-`.svg` when it is written, and for an inline `data:image/svg+xml` URL in the frame, escaped or
+`.svg` when it is written (a name left out of an update: the stored one), for content written
+with an SVG media type or file name, and for an inline `data:image/svg+xml` URL in the frame, escaped or
 not), and a draft whose text names one fails with `mail.compose_failed`.
 At most 100 files. The hook
 `checkLetterhead` refuses, before every create and update, a letterhead whose frame cannot be used
@@ -348,16 +355,20 @@ failures.
   `mail.campaign_not_released`, also when the caller cannot read it or no mailing module is
   installed. Each mail then records the id in `campaign` and the item's key in `campaignKey`.
 - `cancelCampaign {mailbox, campaign}` stops a campaign: its mails from the mailbox that are still
-  `queued` become `cancelled`. The caller must be the mailing's `dispatcher` (read in the caller's
-  identity; the mailing's status does not matter; else `mail.not_campaign_dispatcher`) and may
-  create mails beside the mailbox (as for `sendRendered`). One call writes at most 50 mails (the
+  `queued` become `cancelled`. The caller may create mails beside the mailbox (as for
+  `sendRendered`, else `mail.not_sender`) and must be the mailing's `dispatcher` (read in the
+  caller's identity; the mailing's status does not matter), or the mailing (read as the module)
+  must be `cancelled`, so an author who cancels a mailing after handing it over can stop its
+  queued mails; else `mail.not_campaign_dispatcher`. Mails of a mailing that is not `approved`
+  no longer move into the send window anyway, also before anyone calls `cancelCampaign`. One call writes at most 50 mails (the
   cancelled ones and the waiting mails moving into freed places, so that the call ends well within the
-  time limit of an operation), the ones in the send window first, and answers `{"cancelled", "more"}`: the caller repeats until
+  time limit of an operation), the ones in the send window (and mails queued before the window) first, and answers `{"cancelled", "more"}`: the caller repeats until
   `more` is `false`. The write expects the versions the query read: a mail changed
   meanwhile (reported, retried) fails the call with `version.changed`; repeat it. Cancelled mails leave the send window (waiting mails of other
   campaigns, or of none, take their places; none of the cancelled campaign), are not sent again
   (`send` gives `mail.not_a_draft`, `sendJob` `mail.not_queued`) and get no archive PDF. Up to
-  `sendWindow` mails the drone had already taken (those cancelled while in the window) may still
+  `sendWindow` mails the drone had already taken (those cancelled while in the window, or queued
+  before it) may still
   go out: their `sent` report is recorded; any other report on them, and any report on a mail
   cancelled while it waited, is `mail.not_queued`. Only the module sets or ends
   `cancelled` (`mail.module_only`).
