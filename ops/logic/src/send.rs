@@ -576,7 +576,8 @@ fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
 }
 
 /// `send {id}`: builds the final message of a draft (or of a mail whose sending failed), stores it
-/// as the mail's content and queues it, in the caller's identity (it needs `write` at the mail).
+/// as the mail's content and queues it. The caller needs `write` at the mail (asked with `may`,
+/// else `rights.denied`); the module then writes as its carrier, since only the module queues.
 /// Any other `sendStatus` gives `mail.not_a_draft`. The body is the `md` text (empty without one),
 /// the files are the attachments of the mail. Returns `{mail, messageId, contentHash, sendStatus}`.
 pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -586,6 +587,10 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let status = attr_str(attrs, "sendStatus");
     if !matches!(status.as_deref(), Some("draft" | "failed")) {
         return Err(error("mail.not_a_draft", "only a draft or a mail whose sending failed can be sent", json!({ "id": id, "sendStatus": status, "hint": "make a new draft" })));
+    }
+    // only the module puts a mail into `queued` (as the carrier), for a caller who may write it
+    if !host.may(&id, "write@mail:Mail")? {
+        return Err(error("rights.denied", "you may not write this mail", json!({ "id": id, "hint": "ask for the right to write mails in its room" })));
     }
     if attrs.get("prerendered").and_then(Value::as_bool) == Some(true) {
         return resend_rendered(host, &id, &view, attrs);
@@ -638,7 +643,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             None => {}
         }
     }
-    host.order(&Value::Array(ops))?;
+    host.order_as_system(&Value::Array(ops))?;
     let in_window = match refs(&view, "mailbox").into_iter().next() {
         Some(mb) => crate::window::enter(host, &id, &mb)?,
         None => true,
@@ -664,7 +669,7 @@ fn resend_rendered(host: &dyn Host, id: &str, view: &Value, attrs: &Map<String, 
     for k in ["retryAfter", "sendError", "smtpResponse"] {
         a.insert(k.into(), Value::Null);
     }
-    host.order(&json!([{ "op": "update", "id": id, "types": { MAIL: a } }]))?;
+    host.order_as_system(&json!([{ "op": "update", "id": id, "types": { MAIL: a } }]))?;
     let in_window = match refs(view, "mailbox").into_iter().next() {
         Some(mb) => crate::window::enter(host, id, &mb)?,
         None => true,

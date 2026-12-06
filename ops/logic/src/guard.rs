@@ -1,6 +1,6 @@
 //! `checkMail`: hook on mails. Before every create and update, attributes only the module writes
 //! (those of `sendRendered` and of the send window) are refused, when they change the stored value, unless the order is the module's own, written as its
-//! carrier (`mail.module_only`); so is a `sendStatus` that sets or ends `cancelled`. At the end of an order that links a letterhead to a mail, the mail
+//! carrier (`mail.module_only`); so is a `sendStatus` that sets or ends `cancelled`, or that puts a mail into `queued` (from another status, or created so). At the end of an order that links a letterhead to a mail, the mail
 //! must be a draft (`mail.not_a_draft`): a letterhead frames only what is still to be built.
 
 use serde_json::{Map, Value, json};
@@ -18,7 +18,8 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             let Some(m) = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAIL)).and_then(Value::as_object) else {
                 return Ok(json!({}));
             };
-            // `sendStatus` is looked at for `cancelled`: only the module sets it or ends it
+            // `sendStatus` is looked at for `cancelled` (only the module sets it or ends it) and for
+            // `queued` (only the module queues a mail)
             let status_written = m.contains_key("sendStatus");
             if (!status_written && !MODULE_ONLY.iter().any(|k| m.contains_key(*k))) || host.is_system()? {
                 return Ok(json!({}));
@@ -32,7 +33,8 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             let was = stored.get("sendStatus").and_then(Value::as_str) == Some("cancelled");
             let will = m.get("sendStatus").and_then(Value::as_str) == Some("cancelled");
             let cancel_changed = status_written && was != will;
-            if let Some(k) = MODULE_ONLY.iter().copied().find(|k| m.get(*k).is_some_and(|v| v != stored.get(*k).unwrap_or(&Value::Null))).or(cancel_changed.then_some("sendStatus")) {
+            let queued_now = status_written && m.get("sendStatus").and_then(Value::as_str) == Some("queued") && stored.get("sendStatus").and_then(Value::as_str) != Some("queued");
+            if let Some(k) = MODULE_ONLY.iter().copied().find(|k| m.get(*k).is_some_and(|v| v != stored.get(*k).unwrap_or(&Value::Null))).or((cancel_changed || queued_now).then_some("sendStatus")) {
                 return Err(error("mail.module_only", "this attribute of a mail is written only by the module", json!({ "id": id, "attribute": k, "hint": "queue rendered mails with sendRendered; leave this attribute as it is" })));
             }
             Ok(json!({}))

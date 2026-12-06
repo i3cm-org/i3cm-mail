@@ -24,8 +24,9 @@
 //! wait. The counts of the window and of its parked mails read no more than the window holds. One
 //! fill moves at most ten mails in: every object read or written costs time in the operation.
 //!
-//! Waiting mails of a campaign move in only while its mailing is `approved`: a paused or cancelled
-//! mailing holds them back. Mails passed over (a stopped campaign, a parked mail beyond the cap)
+//! Waiting mails of a campaign move in only while its mailing (read as the carrier) is
+//! `approved`: a paused or cancelled mailing holds them back. A mailing the carrier cannot read
+//! holds nothing back. Mails passed over (a stopped campaign, a parked mail beyond the cap)
 //! are left out by a further query, so they never block the mails behind them.
 //!
 //! `queueMailbox` (the id of the mailbox, an attribute of the mail so that a query can pick the
@@ -177,12 +178,15 @@ pub fn parked(host: &dyn Host, mailbox: &str, max: usize) -> Result<Vec<String>,
     ids_upto(host, &format!("sendStatus = 'queued' and inWindow = true and queueMailbox = '{mb}' and retryAfter > now()"), max)
 }
 
-/// Whether the mails of a campaign may move into the window: its mailing (read as the carrier, else
-/// in the caller's identity) is `approved`. A paused, cancelled, deleted or unreadable mailing
-/// holds its waiting mails back.
+/// Whether the mails of a campaign may move into the window. Its mailing is read as the carrier
+/// only: a mailing read that is not `approved` (or an object without a mailing part) holds its
+/// waiting mails back; a read that fails (no right, or no such object) does not, so a carrier that
+/// cannot read mailings never stops the window.
 fn campaign_moves_on(host: &dyn Host, campaign: &str) -> bool {
-    let view = host.get_as_system(campaign).or_else(|_| host.get(campaign));
-    view.ok().and_then(|v| part(&v, crate::rendered::MAILING).and_then(|a| a.get("status")).and_then(Value::as_str).map(|s| s == "approved")) == Some(true)
+    match host.get_as_system(campaign) {
+        Ok(v) => part(&v, crate::rendered::MAILING).and_then(|a| a.get("status")).and_then(Value::as_str) == Some("approved"),
+        Err(_) => true,
+    }
 }
 
 /// Passes over the waiting mails in one fill: a pass that passes over mails (a stopped campaign,

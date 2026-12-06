@@ -217,8 +217,9 @@ export const filters: Record<string, FilterDef> = {
  *   folder `Sent`, `recipients` fixed as the envelope, earlier sending state cleared); Bcc stays
  *   out of the message; a draft's `letterhead` frames the message and its name is kept in
  *   `letterheadName` (the reference goes when the drone reports the mail sent); a failed mail of
- *   `sendRendered` is queued again unchanged; it returns the builder's `warnings`; it needs the
- *   rights of `clerk`;
+ *   `sendRendered` is queued again unchanged; it returns the builder's `warnings`; the caller must
+ *   be allowed to write the mail (`rights.denied` otherwise; rights of `clerk`), the module then
+ *   writes as carrier `system`;
  * - every message is built in one place: the `md` text as Markdown becomes a text and an HTML part
  *   (`multipart/alternative`); without a letterhead images stay links, with one they are embedded
  *   from its files and a remote image is `mail.remote_image`; any other refusal of the builder is
@@ -233,7 +234,8 @@ export const filters: Record<string, FilterDef> = {
  *   identity) must be approved with the caller as its dispatcher (`mail.campaign_not_released`);
  * - `checkMail` (hook): `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and
  *   `queueMailbox` of a mail are written only by the module (`mail.module_only`; a value written
- *   back unchanged passes), and only a draft gets a letterhead (`mail.not_a_draft`);
+ *   back unchanged passes), so is a `sendStatus` that sets or ends `cancelled` or puts a mail into
+ *   `queued`, and only a draft gets a letterhead (`mail.not_a_draft`);
  * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
  *   `cancelled`, 50 per call (`{cancelled, more}`: call again while `more`); the caller must be
  *   allowed to create mails beside the mailbox and be the mailing's dispatcher, or the mailing
