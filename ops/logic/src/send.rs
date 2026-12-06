@@ -92,9 +92,10 @@ pub(crate) fn envelope(to: &[String], cc: &[String], bcc: &[String]) -> Vec<Stri
     out
 }
 
-/// The address a mailbox sends from: `smtpAccount`, else `account`, if it is an address.
+/// The address a mailbox sends from: `sendFrom`, else `smtpAccount` (the login), else `account`,
+/// if it is an address.
 pub(crate) fn sender_of(mailbox: &Map<String, Value>) -> Option<String> {
-    attr_str(mailbox, "smtpAccount").or_else(|| attr_str(mailbox, "account")).filter(|a| address_ok(a))
+    attr_str(mailbox, "sendFrom").or_else(|| attr_str(mailbox, "smtpAccount")).or_else(|| attr_str(mailbox, "account")).filter(|a| address_ok(a))
 }
 
 /// A mailbox the caller can read: its attributes and its room.
@@ -106,7 +107,7 @@ pub(crate) fn mailbox(host: &dyn Host, id: &str) -> Result<(Map<String, Value>, 
 }
 
 pub(crate) fn no_sender(mailbox: &str) -> String {
-    error("mail.no_sender", "the mailbox has no address to send from", json!({ "id": mailbox, "hint": "set smtpAccount (or account) of the mailbox to an address" }))
+    error("mail.no_sender", "the mailbox has no address to send from", json!({ "id": mailbox, "hint": "set sendFrom of the mailbox to the address to send from" }))
 }
 
 /// `draft {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, answering?, attachments?}`: a draft in the room
@@ -576,10 +577,13 @@ fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
 }
 
 /// `send {id}`: builds the final message of a draft (or of a mail whose sending failed), stores it
-/// as the mail's content and queues it. The caller needs `write` at the mail (asked with `may`,
-/// else `mail.not_a_mail`, as the deposit operations refuse a draft the caller may not write); the module then writes as its carrier, since only the module queues.
+/// as the mail's content and queues it. The caller needs `write` at the mail and its document part
+/// (asked with `may`, else `mail.not_a_mail`, as the deposit operations refuse a draft the caller
+/// may not write) and the right to create mails beside its mailbox (else `mail.not_sender`, as for
+/// `sendRendered`); the module then writes as its carrier, since only the module queues.
 /// Any other `sendStatus` gives `mail.not_a_draft`. The body is the `md` text (empty without one),
-/// the files are the attachments of the mail. Returns `{mail, messageId, contentHash, sendStatus}`.
+/// the files are the attachments of the mail. Returns `{mail, messageId, contentHash, sendStatus,
+/// inWindow, warnings}`.
 pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of a draft")?;
     let view = host.get(&id)?;
@@ -589,8 +593,13 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Err(error("mail.not_a_draft", "only a draft or a mail whose sending failed can be sent", json!({ "id": id, "sendStatus": status, "hint": "make a new draft" })));
     }
     // only the module puts a mail into `queued` (as the carrier), for a caller who may write it
-    if !host.may(&id, "write@mail:Mail")? {
+    if !host.may(&id, "write@mail:Mail")? || !host.may(&id, "write@dms:Document")? {
         return Err(error("mail.not_a_mail", "the mail cannot be written", json!({ "id": id, "hint": "give the id of a draft you may write" })));
+    }
+    if let Some(mb) = refs(&view, "mailbox").into_iter().next()
+        && !host.may(&mb, "create@mail:Mail")?
+    {
+        return Err(error("mail.not_sender", "you may not queue mails in this mailbox", json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile clerk)" })));
     }
     if attrs.get("prerendered").and_then(Value::as_bool) == Some(true) {
         return resend_rendered(host, &id, &view, attrs);
@@ -629,7 +638,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut ops = vec![json!({ "op": "update", "id": id, "types": { MAIL: new_attrs } })];
     let mut content = json!({ "op": "content", "id": id, "mediaType": "message/rfc822", "filename": "mail.eml" });
     if host.uploads() {
-        content["upload"] = json!(host.put_upload(&eml, "message/rfc822", "mail.eml")?);
+        content["upload"] = json!(host.put_upload_as_system(&eml, "message/rfc822", "mail.eml")?);
     } else {
         content["base64"] = json!(B64.encode(&eml));
     }
@@ -660,6 +669,7 @@ fn resend_rendered(host: &dyn Host, id: &str, view: &Value, attrs: &Map<String, 
     if view.get("content").is_none_or(|c| !c.is_object()) {
         return Err(error("mail.no_content", "the mail holds no message to send again", json!({ "id": id, "hint": "send the item again with sendRendered" })));
     }
+    let mb = refs(view, "mailbox").into_iter().next().ok_or_else(|| error("mail.no_sender", "the mail belongs to no mailbox", json!({ "id": id, "hint": "link the mail to the mailbox to send from" })))?;
     let now = host.now();
     let mut a = Map::new();
     a.insert("sendStatus".into(), json!("queued"));
@@ -670,10 +680,8 @@ fn resend_rendered(host: &dyn Host, id: &str, view: &Value, attrs: &Map<String, 
         a.insert(k.into(), Value::Null);
     }
     host.order_as_system(&json!([{ "op": "update", "id": id, "types": { MAIL: a } }]))?;
-    let in_window = match refs(view, "mailbox").into_iter().next() {
-        Some(mb) => crate::window::enter(host, id, &mb)?,
-        None => true,
-    };
+    // what `enter` stores as `inWindow`
+    let in_window = crate::window::enter(host, id, &mb)?;
     Ok(json!({ "mail": id, "messageId": attr_str(attrs, "messageId"), "contentHash": attr_str(attrs, "contentHash"), "sendStatus": "queued", "inWindow": in_window, "warnings": [] }))
 }
 
@@ -757,7 +765,9 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
         // as long as fewer than half the window is parked so
         let retry = usize::from(status == "retry");
         let f = crate::window::fill(host, mb, crate::window::size_of(host, mb), &[id.as_str()], retry, None)?;
-        if retry == 1 && f.entering == 1 && f.may_park {
+        // a mail of a campaign that does not move on (paused, cancelled) waits outside, as in a fill
+        let moves_on = attr_str(attrs, "campaign").is_none_or(|c| crate::window::campaign_moves_on(host, &c));
+        if retry == 1 && f.entering == 1 && f.may_park && moves_on {
             a.insert("inWindow".into(), json!(true));
         }
         promoted = f.promoted;

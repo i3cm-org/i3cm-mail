@@ -34,7 +34,7 @@ fn first_id(found: &Value) -> Option<String> {
 }
 
 /// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
-/// smtpSecurity?, smtpAccount?, smtpCredentialRef?, appendSent?}`; without
+/// smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?}`; without
 /// `parent` the room goes below the module room `mail`. The room gets the name of the mailbox;
 /// readers named twice count once. Returns `{mailbox, room}`.
 pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -74,7 +74,7 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     attrs.insert("name".into(), json!(name));
     attrs.insert("server".into(), json!(server));
     attrs.insert("account".into(), json!(account));
-    for key in ["credentialRef", "smtpServer", "smtpAccount", "smtpCredentialRef"] {
+    for key in ["credentialRef", "smtpServer", "smtpAccount", "smtpCredentialRef", "sendFrom"] {
         if let Some(c) = str_param(params, key) {
             attrs.insert(key.into(), json!(c));
         }
@@ -394,6 +394,13 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
             && r.as_i64().is_none_or(|n| !(1..=600).contains(&n))
         {
             return Err(error("mail.bad_send_rate", "sendRate must be a whole number of mails per minute, from 1 to 600", json!({ "id": params.get("id"), "sendRate": r, "hint": "for example 30; leave it out for the default of 30" })));
+        }
+        // the sender address: an address (null removes it, smtpAccount or account apply)
+        let from = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAILBOX)).and_then(|m| m.get("sendFrom")).filter(|v| !v.is_null());
+        if let Some(f) = from
+            && f.as_str().is_none_or(|a| !crate::reply::address_ok(a))
+        {
+            return Err(error("mail.bad_params", "sendFrom must be an e-mail address", json!({ "id": params.get("id"), "param": "sendFrom", "sendFrom": f, "hint": "give the address mails are sent from, such as office@example.org" })));
         }
         let window = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAILBOX)).and_then(|m| m.get("sendWindow")).filter(|v| !v.is_null());
         if let Some(w) = window

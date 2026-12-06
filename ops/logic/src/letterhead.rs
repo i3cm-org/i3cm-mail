@@ -174,7 +174,7 @@ pub fn check_letterhead(host: &dyn Host, params: &Value) -> Result<Value, String
         return Ok(json!({}));
     }
     if let Some(f) = op.and_then(|o| o.get("types")).and_then(|t| t.get(LETTERHEAD_FILE)).and_then(Value::as_object) {
-        let stored = || params.get("id").and_then(Value::as_str).and_then(|i| host.get(i).ok()).and_then(|v| part(&v, LETTERHEAD_FILE).and_then(|a| a.get("name")).and_then(Value::as_str).map(String::from));
+        let stored = || params.get("id").and_then(Value::as_str).and_then(|i| host.get_as_system(i).ok()).and_then(|v| part(&v, LETTERHEAD_FILE).and_then(|a| a.get("name")).and_then(Value::as_str).map(String::from));
         let name = match f.get("name") {
             Some(n) => n.as_str().map(String::from),
             None if op.and_then(|o| o.get("op")).and_then(Value::as_str) == Some("update") => stored(),

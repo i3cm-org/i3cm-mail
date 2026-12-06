@@ -9,7 +9,8 @@ import { Document } from "@i3cm/dms";
  * other modules put there) through the profile `mailboxReader`. `credentialRef` names the importer's credentials; it
  * never holds a secret. For sending, `smtpServer` (`host:port`) and `smtpSecurity` name the outgoing
  * server; `smtpAccount` and `smtpCredentialRef` default to `account` and `credentialRef`, and
- * `smtpAccount` (or `account`) is the address mails are sent from. With `appendSent` the sending
+ * the address mails are sent from is `sendFrom`, else `smtpAccount`, else `account` (it must be an
+ * address; `smtpAccount` stays the login). With `appendSent` the sending
  * drone also stores each sent message in the IMAP folder of sent mails.
  *
  * For depositing drafts: `access` says how the mailbox is reached (`imap-password` when missing);
@@ -37,6 +38,8 @@ export class Mailbox {
   smtpSecurity?: Enum<"tls" | "starttls">;
   smtpAccount?: string;
   smtpCredentialRef?: string;
+  /** The address mails are sent from, when the SMTP login (`smtpAccount`) is not one. */
+  sendFrom?: string;
   appendSent?: boolean;
   access?: Enum<"imap-password" | "imap-oauth" | "graph" | "davmail">;
   draftsFolder?: string;

@@ -182,7 +182,7 @@ export const filters: Record<string, FilterDef> = {
  *   already in the same room is refused (`mail.duplicate`, or `integrity.not_unique` from the kernel
  *   when two imports of it run at the same time), one in another room is linked as `duplicateOf`;
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
- *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, appendSent?}` creates
+ *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?}` creates
  *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`, and
  *   points the mailbox to that room;
  * - `linkMailboxRoom {id}` points a mailbox created before 0.7 to the room `createMailbox` made
@@ -196,7 +196,8 @@ export const filters: Record<string, FilterDef> = {
  *   the room tree (where `system` cannot read it) may not be linked at all, nor may a mailbox be
  *   linked to a room whose room object `system` cannot read; attaching
  *   `mail:Mailbox` to an existing object is refused (`mail.no_attach`); before a mailbox is
- *   created or updated, a `sendRate` below 1 or not a whole number is refused (`mail.bad_send_rate`);
+ *   created or updated, a `sendRate` below 1 or not a whole number is refused (`mail.bad_send_rate`), and a
+ *   `sendFrom` that is not an address (`mail.bad_params`);
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text from the sender address of the mail's mailbox, warnings); it writes nothing;
  * - `compose {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, inReplyTo?, references?, attachments?}`
@@ -233,9 +234,11 @@ export const filters: Record<string, FilterDef> = {
  *   (a refusal of the kernel fails the call); with `campaign` the mailing (read in the caller's
  *   identity) must be approved with the caller as its dispatcher (`mail.campaign_not_released`);
  * - `checkMail` (hook): `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and
- *   `queueMailbox` of a mail are written only by the module (`mail.module_only`; a value written
- *   back unchanged passes), so is a `sendStatus` that sets or ends `cancelled` or puts a mail into
- *   `queued`, and only a draft gets a letterhead (`mail.not_a_draft`);
+ *   `queueMailbox`, `queuedAt` and `retryAfter` of a mail are written only by the module
+ *   (`mail.module_only`; a value written back unchanged passes), so is a `sendStatus` that sets or
+ *   ends `cancelled` or `queued`; while a mail is queued, its recipients, sender, subject, content
+ *   and `txt`/`html` texts are fixed (it cannot be withdrawn by editing); only a draft gets a
+ *   letterhead (`mail.not_a_draft`);
  * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
  *   `cancelled`, 50 per call (`{cancelled, more}`: call again while `more`); the caller must be
  *   allowed to create mails beside the mailbox and be the mailing's dispatcher, or the mailing
@@ -347,6 +350,8 @@ export const hooks: HookDef[] = [
   // attributes only sendRendered writes; a letterhead only for drafts
   { type: "mail:Mail", on: "create", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "update", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "content", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "text", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "letterhead", phase: "commit", op: "checkMail" },
   // a letterhead must be able to frame a mail
   { type: "mail:Letterhead", on: "create", phase: "before", op: "checkLetterhead" },

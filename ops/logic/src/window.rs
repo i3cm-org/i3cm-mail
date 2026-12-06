@@ -27,7 +27,8 @@
 //! Waiting mails of a campaign move in only while its mailing (read as the carrier) is
 //! `approved`: a paused or cancelled mailing holds them back. A mailing the carrier cannot read
 //! holds nothing back. Mails passed over (a stopped campaign, a parked mail beyond the cap)
-//! are left out by a further query, so they never block the mails behind them.
+//! are left out by a further query. One fill reads at most ten mailings; when they are used up,
+//! new mails enter anyway, so stopped campaigns at the head of the queue never stall the mailbox.
 //!
 //! `queueMailbox` (the id of the mailbox, an attribute of the mail so that a query can pick the
 //! mails of one mailbox) and `inWindow` are written only by the module, as its carrier. Mails
@@ -143,6 +144,7 @@ pub fn oldest_waiting(host: &dyn Host, mailbox: &str, n: usize, leaving: &[&str]
         base.push_str(" and (retryAfter.empty() or retryAfter <= now())");
     }
     let (mut best, mut all) = waiting_page(host, &base, leaving)?;
+    let first_all = all;
     // more than one page waits: everything older than the n-th oldest seen must be read
     let mut rounds = 0;
     while !all && n > 0 && !best.is_empty() && rounds < NARROW_ROUNDS {
@@ -161,7 +163,8 @@ pub fn oldest_waiting(host: &dyn Host, mailbox: &str, n: usize, leaving: &[&str]
             best = older;
         }
     }
-    let more = !all || best.len() > n;
+    // after a narrowing the mails newer than the cut-off still wait
+    let more = !first_all || best.len() > n;
     Ok((best.into_iter().take(n).collect(), more))
 }
 
@@ -182,16 +185,20 @@ pub fn parked(host: &dyn Host, mailbox: &str, max: usize) -> Result<Vec<String>,
 /// only: a mailing read that is not `approved` (or an object without a mailing part) holds its
 /// waiting mails back; a read that fails (no right, or no such object) does not, so a carrier that
 /// cannot read mailings never stops the window.
-fn campaign_moves_on(host: &dyn Host, campaign: &str) -> bool {
+pub(crate) fn campaign_moves_on(host: &dyn Host, campaign: &str) -> bool {
     match host.get_as_system(campaign) {
         Ok(v) => part(&v, crate::rendered::MAILING).and_then(|a| a.get("status")).and_then(Value::as_str) == Some("approved"),
         Err(_) => true,
     }
 }
 
-/// Passes over the waiting mails in one fill: a pass that passes over mails (a stopped campaign,
-/// a parked mail beyond the cap) is followed by one that leaves them out in the query.
-const FILL_PASSES: usize = 3;
+/// Mailings one fill reads to learn whether their campaigns move on. A pass that learns something
+/// (a stopped campaign, or that parked mails are full) is followed by one that leaves those mails
+/// out in the query; when the reads are used up, new mails still enter (nothing is known to wait
+/// ahead of them that could move in).
+const CAMPAIGN_READS: usize = 10;
+/// Passes of one fill at most: every pass but the last learned a campaign or the parking cap.
+const FILL_PASSES_MAX: usize = CAMPAIGN_READS + 2;
 
 /// What filling the window gives: updates moving waiting mails in (to be written as the carrier),
 /// how many of the mails entering the queue now get a place, and whether one more mail may park.
@@ -225,29 +232,41 @@ pub fn fill(host: &dyn Host, mailbox: &str, window: i64, leaving: &[&str], new: 
         let mut taken: Vec<String> = leaving.iter().map(|l| l.to_string()).collect();
         let mut due_only = parked_now >= cap;
         let mut more = false;
-        for _ in 0..FILL_PASSES {
+        let mut reads = 0;
+        let mut out_of_reads = false;
+        let mut left_over = false;
+        for _ in 0..FILL_PASSES_MAX {
             let skip: Vec<&str> = taken.iter().map(String::as_str).collect();
             let (candidates, m) = oldest_waiting(host, mailbox, n, &skip, &stopped, due_only)?;
             more = m;
-            let mut passed_over = false;
-            for (_, id, retry_after, campaign) in candidates {
+            let mut learned = false;
+            let count = candidates.len();
+            for (i, (_, id, retry_after, campaign)) in candidates.into_iter().enumerate() {
                 if promoted.len() == want {
+                    left_over = i < count;
                     break;
                 }
                 if !campaign.is_empty() && !moving.contains(&campaign) {
-                    if stopped.contains(&campaign) || !campaign_moves_on(host, &campaign) {
-                        if !stopped.contains(&campaign) {
-                            stopped.push(campaign);
-                        }
-                        passed_over = true;
+                    if stopped.contains(&campaign) {
+                        continue;
+                    }
+                    if reads == CAMPAIGN_READS {
+                        // not known whether it may move: it stays for a later fill
+                        out_of_reads = true;
+                        continue;
+                    }
+                    reads += 1;
+                    if !campaign_moves_on(host, &campaign) {
+                        stopped.push(campaign);
+                        learned = true;
                         continue;
                     }
                     moving.push(campaign);
                 }
                 if !retry_after.is_empty() && retry_after > now {
                     if parked_now >= cap {
+                        learned |= !due_only;
                         due_only = true;
-                        passed_over = true;
                         continue;
                     }
                     parked_now += 1;
@@ -255,13 +274,14 @@ pub fn fill(host: &dyn Host, mailbox: &str, window: i64, leaving: &[&str], new: 
                 promoted.push(json!({ "op": "update", "id": id, "types": { MAIL: { "inWindow": true } } }));
                 taken.push(id);
             }
-            if promoted.len() == want || !more || !passed_over {
+            if promoted.len() == want || !more || !learned || out_of_reads {
                 break;
             }
         }
-        // waiting mails stay ahead of new ones: the promotions stopped at the most one fill moves,
-        // or mails that could move in may wait beyond the ones read
-        cut = (promoted.len() == want && free > want) || (promoted.len() < want && more);
+        // waiting mails stay ahead of new ones: the promotions stopped at the most one fill moves
+        // while more wait, or mails that could move in may wait beyond the ones read (unless the
+        // reads of mailings ran out: then nothing known waits ahead, and new mails enter)
+        cut = (promoted.len() == want && free > want && (more || left_over)) || (promoted.len() < want && more && !out_of_reads);
         free -= promoted.len();
     }
     let entering = if cut { 0 } else { free.min(new) };

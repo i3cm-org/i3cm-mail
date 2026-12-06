@@ -95,7 +95,7 @@ pub fn reply(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 warnings.push(json!({ "error_id": "mail.not_a_mailbox", "params": { "mailbox": m, "hint": "the mailbox of the mail cannot be read; set From when sending" } }));
                 NO_SENDER.to_string()
             }
-            Some(a) => match text(&a, "smtpAccount").filter(|x| address_ok(x)).or_else(|| text(&a, "account").filter(|x| address_ok(x))) {
+            Some(a) => match crate::send::sender_of(&a) {
                 Some(x) => x,
                 None => {
                     warnings.push(json!({ "error_id": "mail.no_sender", "params": { "mailbox": m, "hint": "the mailbox has no address to send from" } }));

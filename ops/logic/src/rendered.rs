@@ -127,11 +127,11 @@ fn item_parts(p: &Value) -> Result<Parts, String> {
             if crate::letterhead::is_svg(&filename, Some(&media_type)) {
                 return Err(bad("parts", &format!("image {}: {}", clean::line(&filename), crate::letterhead::SVG_UNSUPPORTED), "convert SVG images to PNG before sending"));
             }
-            if cid.is_empty() || cid.chars().any(char::is_control) {
-                return Err(bad("parts", "the cid of an image must be a value on one line", hint));
+            if cid.is_empty() || cid.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '"')) {
+                return Err(bad("parts", "the cid of an image must be one word without <, > or quotes", hint));
             }
-            if !media_type_ok(&media_type) {
-                return Err(bad("parts", "the mediaType of an image must be type/subtype, such as image/png", hint));
+            if !media_type_ok(&media_type) || !media_type.to_ascii_lowercase().starts_with("image/") {
+                return Err(bad("parts", "the mediaType of an image must be image/subtype, such as image/png", hint));
             }
             // as for the size: whitespace inside the base64 (line breaks) is not part of it
             let compact: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
