@@ -1,0 +1,47 @@
+# CI of the mail module (i3cm/ declarative part, ops/ WASM
+# component). Checks every push on rustcompile; on a tag v<x.y.z> packs the module (unsigned)
+# in the build, then signs it on a GitHub-hosted runner and publishes it. Built against the kernel main branch.
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v[0-9]*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    # Before the first tag: pin to a commit SHA of i3cm-org/.github instead of @main.
+    uses: i3cm-org/.github/.github/workflows/push.yml@main
+    with:
+      kind: module
+      public: false
+      tag-runner: github                 # tag builds on GitHub-hosted runners (see README)
+      rust-toolchain: stable
+      typecat: true
+      kernel-ref: main                   # repo: pin the kernel tag the module is built against
+      # repo: required modules other than base, as published packages with their SHA-256
+      # module-deps: |
+      #   https://github.com/i3cm-org/i3cm-registry/releases/download/dms-0.4.3/dms-0.4.3.tar.gz <sha256>
+      # repo: if the component crate does not build or test on the host
+      test-command: cargo test --locked -p mail-logic
+      clippy-args: -p mail-logic --all-targets -- -D warnings
+
+  release:
+    needs: ci
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    # Before the first tag: pin to a commit SHA of i3cm-org/.github instead of @main.
+    uses: i3cm-org/.github/.github/workflows/release.yml@main
+    permissions:
+      contents: write
+    with:
+      kind: module
+      package-name: mail
+      package-sha256: ${{ needs.ci.outputs.package-sha256 }}
+      package-artifact: ${{ needs.ci.outputs.package-artifact }}
+      tuf-entry: false                   # until the signed list exists
+    secrets:
+      I3CM_SIGNING_KEY: ${{ secrets.I3CM_SIGNING_KEY }}
+      I3CM_REGISTRY_TOKEN: ${{ secrets.I3CM_REGISTRY_TOKEN }}
