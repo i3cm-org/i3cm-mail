@@ -1,30 +1,26 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@i3cm/lib";
 
-/** The mail module. Mails and attachments are documents of `dms`, so it requires that module. Not mandatory. */
-export const module = { name: "mail", requires: ["base", "dms"] };
-export const rooms: string[] = ["mail"];
+/**
+ * The mail module. Mails and attachments are documents of `dms`, so it requires that module.
+ * `version` is the module's own version (the kernel runs the `upgrade` hook when it rises).
+ */
+export const module = { name: "mail", requires: ["base", "dms"], version: "0.13.0-a" };
+/**
+ * `mail` holds the mailbox rooms (one per mailbox below it) and every mail, attachment, deposit and
+ * archive PDF. The work rooms lie beside it, so that rights in `mail` do not reach them: an object
+ * lies there in addition, while a drone or worker has work on it. A drone or worker gets two
+ * assignments: its read profile at `mail`, its write profile at its work room.
+ */
+export const rooms: string[] = ["mail", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive"];
 
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
-// inherited document part of a mail. The write rights of `dispatcher`, `archiver`, `tnefReader`
-// and `keeper` on `mail:Mail` are the exception: `sent`, `storeArchivePdf` and `failArchivePdf`
-// change only attributes of `mail:Mail` itself, and `tnefReader` writes only attributes of
-// `mail:MailAttachment` (through `addTnefParts` and `failTnef`); `keeper` names `dms:Document` for
-// the parts and texts of TNEF attachments.
+// inherited document part of a mail. Rights carry no conditions: who may write what a drone or a
+// worker reports on is decided by the work room the object lies in.
 export const profiles: ProfileDef[] = [
-  /** Reads all mailboxes, mails and attachments below the module room. */
+  /** Reads all mailboxes, mails and attachments below the room it is assigned at. Assigned at the
+   * room of a mailbox, it reads that mailbox, its mails, attachments, deposits and archive PDFs. */
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit"], room: "mail" } ] },
-  /**
-   * Reads what lies in the room of a mailbox that names the account or one of its groups in
-   * `readers`: the mailbox, its mails, attachments and archive PDFs, and objects of other modules
-   * put there. A mail moved out of the room is no longer read this way.
-   */
-  { name: "mailboxReader", rights: [
-    { sign: "+", art: ["read"], types: ["*"], room: "root", when: "_room.roomMailbox.readers = %me" },
-    // mailboxes created before they pointed to their room (until `linkMailboxRoom`): by the
-    // mailbox reference as before; attachments follow their mail (@inheritsRights)
-    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root", when: "readers = %me and room.empty()" },
-    { sign: "+", art: ["read"], types: ["mail:Mail", "dms:Document"], room: "root", when: "mailbox.readers = %me and mailbox.room.empty()" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf"], room: "mail" } ] },
   /** For importers: reads and creates mails; changes and deletes nothing. */
   { name: "importer", includes: ["mail:reader"], rights: [
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
@@ -51,51 +47,28 @@ export const profiles: ProfileDef[] = [
   /** Writes letterheads and their files (`checkLetterhead` checks each frame, and refuses SVG files). */
   { name: "letterheadEditor", rights: [
     { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
+  /** For the archiving worker, assigned at `mail`: reads what it renders. */
+  { name: "archiverRead", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document"], room: "mail" } ] },
   /**
-   * For the sending drone: reads mailboxes, mails and attachments, and may write only mails queued for sending
-   * (filter `reportable`: `needsSend`, or cancelled from the window), which is what `sent` asks before it records the drone's report.
+   * For the archiving worker, assigned at `mail-work/archive`: writes the mails waiting there for
+   * their archive PDF, which is what `storeArchivePdf` and `failArchivePdf` ask before they write as
+   * carrier `system`.
    */
-  { name: "dispatcher",
-    selfService: "the sending drone ends the queue entry of a mail it sent; that it then may no longer write the mail is intended", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
-    { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@reportable" } ] },
-  /**
-   * For the archiving worker: reads mailboxes and mails with their attachments and archive PDFs, and may write
-   * only mails waiting for their archive (filter `needsArchivePdf`), which is what `storeArchivePdf`
-   * and `failArchivePdf` ask before they write as carrier `system`. It is a plain write right: the
-   * worker could also change such a mail directly, so give the profile only to the worker.
-   */
-  { name: "archiver",
+  { name: "archiverWrite",
     selfService: "the archiving worker ends the waiting of a mail it archived; that it then may no longer write the mail is intended", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document"], room: "mail" },
-    { sign: "+", art: ["write"], types: ["mail:Mail"], room: "mail", when: "@needsArchivePdf" } ] },
+    { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail-work/archive" } ] },
+  /** For the TNEF unpacking worker (`winmail.dat`), assigned at `mail`: reads mails and attachments. */
+  { name: "tnefRead", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
   /**
-   * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes and mails with their attachments,
-   * and may write only TNEF attachments waiting to be unpacked (filter `tnefOpen`), which is what
-   * `addTnefParts` and `failTnef` ask before they write as carrier `system`. It is a plain write
-   * right: the hook `checkAttachment` keeps the worker from changing the unpacking state or moving
-   * the attachment to another mail or linking parts to it, but it could still change `inline` and
-   * `contentId` of a waiting TNEF attachment, so give the profile only to the worker.
+   * For the TNEF unpacking worker, assigned at `mail-work/tnef`: writes the TNEF attachments waiting
+   * there, which is what `addTnefParts` and `failTnef` ask before they write as carrier `system`
+   * (`checkAttachment` keeps it from changing them directly).
    */
-  { name: "tnefReader",
+  { name: "tnefWrite",
     selfService: "the unpacking worker ends the waiting of a TNEF attachment it unpacked; that it then may no longer write it is intended", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
-    { sign: "+", art: ["write"], types: ["mail:MailAttachment"], room: "mail", when: "@tnefOpen" } ] },
-  /**
-   * For the drone that deposits drafts in the drafts folder of a mailbox: reads deposits and
-   * mailboxes (not mails or attachments: a deposit holds the finished message) and writes a queued
-   * deposit (`deposited`). It writes no mailbox: `draftsFolderFound` records the folder as the
-   * carrier and knows the drone by its `create` right on deposits, which nothing else uses (deposits
-   * are created by the carrier); a write right on mailboxes would let it name itself a reader.
-   */
-  { name: "depositor",
-    selfService: "the depositing drone ends the queue entry of a draft it deposited; that it then may no longer write it is intended", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Deposit"], room: "mail" },
-    // the rooms of the mailboxes (named as they are): `createConnectionMailbox` asks at the new
-    // mailbox's room whether the caller may create deposits, and an unreadable room answers no
-    { sign: "+", art: ["read"], types: ["base:Room"], room: "mail" },
-    { sign: "+", art: ["write"], types: ["mail:Deposit"], room: "mail", when: "@needsDeposit" },
-    { sign: "+", art: ["create"], types: ["mail:Deposit"], room: "mail" } ] },
+    { sign: "+", art: ["read", "write"], types: ["mail:MailAttachment"], room: "mail-work/tnef" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
    * points the mailbox to it (also for `linkMailboxRoom`);

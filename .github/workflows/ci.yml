@@ -24,7 +24,7 @@ jobs:
       # because module-deps only takes published package archives
       typecat: false
       lint-command: node .i3cm-kernel/tools/typecat/typecat.mjs check .i3cm-kernel/types --module . --module .i3cm-kernel/deploy/modules/src/dms --server none
-      kernel-ref: v0.11.3                # the kernel tag the module is built against
+      kernel-ref: 8b9af4cc3bc0f9b93c77ac84bfd72ef257e595e5  # kernel main (0.12, not yet tagged) the module is built against
       test-command: cargo test --locked -p mail-logic
       clippy-args: -p mail-logic --all-targets -- -D warnings
 
