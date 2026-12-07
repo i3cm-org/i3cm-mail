@@ -9,8 +9,9 @@
 //! a refusal of the kernel fails the whole call. An item with a `key` that a mail of the same
 //! campaign from the same mailbox already has is not created again: its id comes back with
 //! `existing` and its `sendStatus`, whatever that is (also `failed`: `send` on that id sends it
-//! again; changed data needs a new key). `campaignSlot` (campaign and key) is unique per room, so
-//! two calls at the same moment cannot both queue a key: the later one fails.
+//! again; changed data needs a new key). Two calls at the same moment with the same key are not
+//! caught: `campaignSlot` is not declared unique, as a mail also lies in work rooms that mails of
+//! other mailboxes share.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -472,15 +473,15 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
     })
 }
 
-/// The slot of an item: campaign and key, unique among the mails of a room.
+/// The slot of an item: campaign and key, looked for among the mails of a room.
 fn slot(campaign: Option<&str>, key: &str) -> String {
     format!("{}|{key}", campaign.unwrap_or_default())
 }
 
 /// The mail with this slot queued from the mailbox before, read as the carrier: `(id, messageId,
 /// sendStatus)`.
-/// `campaignSlot` is unique per room and looked up per mailbox; a mailbox has a room of its own
-/// (checked when it is written), so both are the same set of mails.
+/// `campaignSlot` is looked up per mailbox and room; a mailbox has a room of its own (checked when
+/// it is written), so both are the same set of mails.
 fn existing(
     host: &dyn Host,
     mailbox: &str,

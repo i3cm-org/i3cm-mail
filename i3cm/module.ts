@@ -95,8 +95,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/tnef" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
-   * points the mailbox to it (also for `linkMailboxRoom`); places objects in the work rooms and
-   * mails in the room of their mailbox;
+   * points the mailbox to it (also for `linkMailboxRoom`); creates the mailbox of a mailbox
+   * connection and its room below the connection's room; stores imported mails into mailboxes;
+   * places objects in the work rooms and mails in the room of their mailbox;
    * records the sending drone's report on a mail (`sent`); stores and replaces archive PDFs and
    * records the archiving worker's reports on a mail (`storeArchivePdf`, `failArchivePdf`).
    */
@@ -313,10 +314,11 @@ export const filters: Record<string, FilterDef> = {
  *   failed try of the unpacking worker like `failArchivePdf`.
  *
  * - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection for the
- *   drone (it must be allowed to create mails at the mailbox, `mail.not_importer` otherwise): the
- *   connection must be readable for the caller, `verbunden` and have an address; as carrier
- *   `system` the mailbox (`access` `davmail`, `server` `postzugang`, `account` the address,
- *   `connection`) and its room below `mail-private`, its creator recorded as reader; at most one per connection
+ *   owner or drone of the connection (it must read the connection and be allowed to create a
+ *   mailbox in the connection's room, `rights.denied` otherwise): the connection must be
+ *   `verbunden` and have an address; as carrier `system` the mailbox (`access` `davmail`, `server`
+ *   `postzugang`, `account` the address, `connection`) in `mail-private`, its room below the
+ *   connection's room with the mailbox placed there too, its creator recorded as reader; at most one per connection
  *   (`{mailbox, created: false}` for an existing one); a mailbox of the same address whose
  *   connection the caller no longer reads is taken over (`adopted: true`); `connection` at a
  *   mailbox is written only by the carrier (`checkMailboxRoom`, `mail.connection_fixed`);
