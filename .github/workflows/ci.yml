@@ -14,16 +14,15 @@ permissions:
 
 jobs:
   ci:
-    uses: i3cm-org/.github/.github/workflows/push.yml@29bc570e83d6ad6dc507e58fe564dd6b85eaf7f2
+    uses: i3cm-org/.github/.github/workflows/push.yml@d0a6a64d579262eb05292e411d05812ba06ec01c
     with:
       kind: module
       public: false
       tag-runner: github                 # tag builds on GitHub-hosted runners (see i3cm-org/.github)
       rust-toolchain: stable
-      # typecat runs in lint-command: the required module dms comes from the kernel checkout,
-      # because module-deps only takes published package archives
-      typecat: false
-      lint-command: node .i3cm-kernel/tools/typecat/typecat.mjs check .i3cm-kernel/types --module . --module .i3cm-kernel/deploy/modules/src/dms --server none
+      typecat: true
+      module-dirs: |                     # required module dms, from the kernel checkout
+        .i3cm-kernel/deploy/modules/src/dms
       kernel-ref: 8b9af4cc3bc0f9b93c77ac84bfd72ef257e595e5  # kernel main (0.12, not yet tagged) the module is built against
       test-command: cargo test --locked -p mail-logic
       clippy-args: -p mail-logic --all-targets -- -D warnings
@@ -31,7 +30,7 @@ jobs:
   release:
     needs: ci
     if: github.ref_type == 'tag' && github.event_name == 'push'
-    uses: i3cm-org/.github/.github/workflows/release.yml@29bc570e83d6ad6dc507e58fe564dd6b85eaf7f2
+    uses: i3cm-org/.github/.github/workflows/release.yml@d0a6a64d579262eb05292e411d05812ba06ec01c
     permissions:
       contents: write
       packages: write                  # requested by the image jobs of the shared release workflow

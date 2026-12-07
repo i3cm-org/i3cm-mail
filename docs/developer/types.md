@@ -1,0 +1,178 @@
+# Types
+
+The types are TypeScript classes in `i3cm/types/mail.ts` (namespace `mail:`); other modules import
+them from `@i3cm/mail`. The module requires `base` and `dms`. `?` marks an optional attribute.
+"Module only" means the hook `checkMail` refuses any other writer (`mail.module_only`).
+
+## `mail:Mailbox`
+
+One mail account. It lives in a room of its own and points to it through `room`; its mails live in
+the same room and point to it through `mailbox`.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `name` | `string`, indexed | display name; also the name of its room |
+| `server` | `string`, indexed | the mail server (host, optional `:port`) |
+| `account` | `string`, indexed | the login at the server |
+| `credentialRef?` | `string` | names the importer's credentials; never holds a secret |
+| `description?` | `string` | |
+| `smtpServer?` | `string` | outgoing server, `host:port` |
+| `smtpSecurity?` | `Enum<"tls" \| "starttls">` | |
+| `smtpAccount?` | `string` | SMTP login; default `account` |
+| `smtpCredentialRef?` | `string` | names the SMTP credentials; default `credentialRef` |
+| `sendFrom?` | `string` | sender address when the SMTP login is not one; checked as an address |
+| `appendSent?` | `boolean` | the sending drone also stores each sent message in the IMAP sent folder |
+| `access?` | `Enum<"imap-password" \| "imap-oauth" \| "graph" \| "davmail">` | how a drone reaches the mailbox; `imap-password` when missing |
+| `draftsFolder?` | `string` | drafts folder to use instead of the server's `\Drafts` folder |
+| `draftsFolderName?`, `draftsUidValidity?: Int`, `draftsResolvedAt?: DateTime` | | the drafts folder as the depositing drone found it; clear `draftsFolderName` to let it look again |
+| `connection?` | `string`, unique, indexed | id of a mailbox connection; set only by `createConnectionMailbox` |
+| `sendRate?` | `Int` | mails per minute the sending drone sends, 1 to 600, default 30 |
+| `sendWindow?` | `Int` | how many queued mails the drone sees at once, 1 to 1000, default 10 |
+| `readers` | `Ref<base:Carrier>[]` (other end `readableMailboxes`) | accounts and groups that read the mailbox room |
+| `room?` | `Ref<base:Room, "roomMailbox", "0..1">` | the room of the mailbox; set by the module |
+
+The sender address of a mailbox is `sendFrom`, else `smtpAccount`, else `account`; it must be an
+address.
+
+## `mail:Mail` extends `dms:Document`
+
+An e-mail. Content: the original message (`message/rfc822`). Unique per room: `contentHash` among
+mails (`@uniqueIn("room", "contentHash")`), and `campaignSlot`.
+
+Inherited from `dms:Document` and used by the module: `title` (the subject, or "(no subject)"),
+`sender` (display name, else the address), `documentDate`, `contentHash`, `duplicateOf`,
+`concerns`, and the texts `txt`, `html`, `md`, `mdplain`.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `subject?` | `string`, indexed | the subject as in the header (for a draft, `send` takes `title`) |
+| `from?` | `string`, indexed | the address in `From`, else `Sender` |
+| `to?`, `cc?`, `bcc?`, `replyTo?` | `string[]` | bare addresses; groups listed member by member |
+| `recipients?` | `string[]` | `to`, `cc`, `bcc` without duplicates; for a queued mail, the envelope |
+| `sentAt?` | `DateTime`, indexed | `Date` of the message; for a mail sent here, the time the drone reported |
+| `dateAsWritten?` | `string` | `Date` when it cannot be read |
+| `receivedAt` | `DateTime`, indexed | from the importer, else the topmost `Received`, else `Date`; for a draft the time written |
+| `messageId?` | `string`, indexed | without angle brackets |
+| `inReplyTo?` | `string` | first id of `In-Reply-To` |
+| `references?` | `string[]` | all ids of `References` |
+| `contentType?` | `string` | |
+| `folder?` | `string`, indexed | from the importer; `Drafts`, then `Sent` for mails written here |
+| `flags?` | `string[]` | from the importer |
+| `mailbox?` | `Ref<Mailbox, "mails">` | |
+| `carrier?` | `@partOf Ref<Mail, "embedded">` | for a nested mail: the mail it is nested in |
+| `sendStatus?` | `Enum<"draft" \| "queued" \| "sent" \| "failed" \| "cancelled">`, indexed | missing at received mails |
+| `queuedAt?` | `DateTime` | module only |
+| `retryAfter?` | `DateTime` | after a `retry` report; module only |
+| `sendAttempts?` | `Int` | reports of the drone so far |
+| `sendError?`, `smtpResponse?` | `string` | last error; the server's answer |
+| `archivePdfAt?`, `archiveTries?: Int`, `archiveError?`, `archiveRetryAfter?` | | state of the archiving work |
+| `forwarded?` | `string[]` | at a draft from `forward`: ids of objects sent along as files |
+| `letterhead?` | `Ref<Letterhead, "mails">` | only at a draft; removed once the mail is sent |
+| `letterheadName?` | `string` | name of the letterhead the message was built in |
+| `campaign?` | `string`, indexed | id of the mailing (an id, not a reference); module only |
+| `campaignKey?` | `string`, indexed | key of the `sendRendered` item; module only |
+| `campaignSlot?` | `string`, unique in room, indexed | `<campaign>\|<key>`; module only |
+| `prerendered?` | `boolean` | queued by `sendRendered`, never rebuilt; module only |
+| `inWindow?` | `boolean` | a queued mail is in the send window; module only |
+| `queueMailbox?` | `string`, indexed | the mailbox a queued mail waits in; module only |
+
+Other ends: `attachments` (`mail:MailAttachment`), `embedded` (nested mails), `archivePdf`,
+`deposit`.
+
+## `mail:MailAttachment` extends `dms:Document`
+
+An attachment or inline part: content with its file name, texts, `concerns`. Part of its mail
+(`@partOf @inheritsRights`): deleted with it, read and written with the rights on the mail.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `mail` | `Ref<Mail, "attachments">` | |
+| `contentId?` | `string`, indexed | `Content-ID` of the part |
+| `inline` | `boolean` | an image of the HTML body |
+| `fromTnef?` | `Ref<MailAttachment, "tnefParts">` | for a part unpacked from a TNEF attachment |
+| `tnefDepth?` | `Int` | 1 or 2; depth 2 is not unpacked again |
+| `tnefStatus?` | `Enum<"ok" \| "partial" \| "skipped">` | at a TNEF attachment |
+| `tnefAt?`, `tnefTries?`, `tnefError?`, `tnefRetryAfter?`, `tnefFromSha256?`, `tnefNote?` | | state of the unpacking work |
+
+## `mail:ArchivePdf`
+
+The archive copy of a mail as one PDF/A file (content `application/pdf`). Not a `dms:Document`.
+Part of its mail (`@partOf @inheritsRights`), at most one per mail.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `mail` | `Ref<Mail, "archivePdf", "0..1">` | |
+| `tool?`, `toolVersion?`, `pdfA?` | `string` | as the worker reports them (`pdfA`: level, for example `2b`) |
+| `pages?` | `Int` | |
+| `fromSha256?` | `string` | hash of the original it was made from |
+| `warnings?` | `string[]` | what could not be shown |
+
+## `mail:Deposit`
+
+A draft frozen for the drafts folder of its mailbox. Content: the message as it will lie there
+(`message/rfc822`, with `Bcc` and `X-I3cm-Deposit-Id`). Part of its mail, at most one per mail;
+written only by the module.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `mail` | `Ref<Mail, "deposit", "0..1">` | |
+| `depositStatus` | `Enum<"preview" \| "confirmed" \| "queued" \| "deposited" \| "failed">` | |
+| `fingerprint` | `string` | `sha256:` over the message length, `:`, the message and `target` |
+| `target` | `string` | canonical JSON of where the message goes |
+| `access` | `Enum` as at the mailbox | |
+| `depositId`, `messageId` | `string` | |
+| `previewAt?`, `confirmedAt?`, `queuedAt?`, `depositedAt?` (indexed) | `DateTime` | |
+| `confirmedBy?` | `string` | the account that confirmed |
+| `depositAttempts?`, `uid?`, `uidValidity?` | `Int` | |
+| `retryAfter?`, `pendingSince?` | `DateTime` | |
+| `depositError?` | `string` | `{class, code}` as JSON; server texts are never stored |
+| `folder?`, `letterheadName?` | `string` | |
+
+## `mail:Letterhead` and `mail:LetterheadFile`
+
+| Type | Attributes |
+|---|---|
+| `mail:Letterhead` | `name` (indexed), `html` (the frame of the HTML part, with `{{ content }}`), `txt?` (the frame of the text part, with `{{ content }}`), `description?` |
+| `mail:LetterheadFile` | content (an image, stylesheet or font; no SVG), `letterhead` (`@partOf @inheritsRights`, other end `files`), `name` (the name the frame uses, such as `logo.png`) |
+
+## Filters
+
+Named filters (`@mail:<name>`) for events, locks and rights conditions:
+
+| Filter | Type | Selects |
+|---|---|---|
+| `needsSend` | `mail:Mail` | queued and in the send window (or queued before the window existed) |
+| `reportable` | `mail:Mail` | `needsSend`, or cancelled while in the window |
+| `readyToSend` | `mail:Mail` | `needsSend` and no `retryAfter` ahead (uses `now()`: poll it) |
+| `needsArchivePdf` | `mail:Mail` | key and original, no archive PDF, received or sent, fewer than 3 tries, not `prerendered` |
+| `readyToArchive` | `mail:Mail` | `needsArchivePdf` and no `archiveRetryAfter` ahead (poll) |
+| `needsTnef` | `mail:MailAttachment` | TNEF by media type or as `winmail.dat`; not done; fewer than 3 tries; depth below 2 |
+| `tnefOpen` | `mail:MailAttachment` | `needsTnef` at a received or sent mail |
+| `readyForTnef` | `mail:MailAttachment` | `tnefOpen` and no `tnefRetryAfter` ahead (poll) |
+| `needsDeposit` | `mail:Deposit` | `depositStatus = 'queued'` |
+| `readyToDeposit` | `mail:Deposit` | `needsDeposit` and no `retryAfter` ahead (poll) |
+| `readyToDepositImap` | `mail:Deposit` | `readyToDeposit` reached over IMAP (`imap-password`, `imap-oauth`, `davmail`) |
+| `mailboxesWithoutDraftsFolder` | `mail:Mailbox` | IMAP mailboxes whose drafts folder is not recorded yet |
+
+## Views
+
+All four views list mails that are not nested in another mail.
+
+| View | Groups |
+|---|---|
+| `mailbox` | day of receipt |
+| `recipients` | recipient (a mail appears under each recipient) |
+| `withAttachments` | day of receipt, only mails with attachments |
+| `folders` | folder, then day of receipt |
+
+A mail node shows `sender`, `from`, `subject`, `received`, `folder`, `attachmentCount`; the files
+`mail.eml` (the original), `mail.md` (shows `md`, else the plain text; writing it writes `md`),
+`body.html`, `body.txt`; the folders `attachments` (a file copied in becomes an attachment) and
+`embedded`; and, once stored, the sub node `archive` with the archive PDF.
+
+## Planned (kernel 0.12)
+
+Not built yet: `waitsFor` at `mail:Mail` (a mail waiting for TNEF), `way` at `mail:Deposit`, a new
+type `mail:ArchiveTask`, a reference `source` at `mail:ArchivePdf`, and a list `sources` at
+`mail:Mail` recording each origin of the mail. See
+[architecture.md](../architecture.md#planned-kernel-012).
