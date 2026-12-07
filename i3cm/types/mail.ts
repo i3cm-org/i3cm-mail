@@ -1,4 +1,4 @@
-import { ns, hasContent, partOf, inheritsRights, indexed, unique, uniqueIn, Ref, DateTime, Enum, Int } from "@i3cm/lib";
+import { ns, hasContent, partOf, inheritsRights, indexed, unique, Ref, DateTime, Enum, Int } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
@@ -99,8 +99,9 @@ export class LetterheadFile {
  * to the files of the attachments), `mdplain` the searchable text cut from `md`. `contentHash` is
  * the duplicate key (`mailv2:<hex>`); a mail already stored in another room is `duplicateOf` it.
  * A mail nested in another (`message/rfc822` part) is a mail of its own and part of its `carrier`;
- * it has no `contentHash`. Within one room (mailbox) the key is unique among mails: a second mail
- * with the same key is refused by the kernel (`409 integrity.not_unique`). The `contentHash` of an
+ * it has no `contentHash`. Within the room of a mailbox the key is unique among mails: `import`
+ * refuses a second mail with the same key (`mail.duplicate`). The key is not declared unique per
+ * room, because a mail also lies in work rooms, where mails of several mailboxes meet. The `contentHash` of an
  * attachment is the hash of its file (`sha256:<hex>`) and does not count.
  *
  * A mail written here starts as a draft (`draft`): folder `Drafts`, `from` the sender address of
@@ -117,7 +118,7 @@ export class LetterheadFile {
  * A received or sent mail with its original gets an archive PDF (`archivePdf`), made by an archiving
  * worker; `archivePdfAt`, `archiveTries`, `archiveError` and `archiveRetryAfter` record that work.
  */
-@ns("mail") @hasContent("message/rfc822") @uniqueIn("room", "contentHash")
+@ns("mail") @hasContent("message/rfc822")
 export class Mail extends Document {
   /** The subject as in the header. For a draft the views edit `title`, and `send` takes `title`. */
   @indexed subject?: string;
@@ -172,9 +173,9 @@ export class Mail extends Document {
   /** The `key` of the `sendRendered` item (the recipient row of the mailing): an item with a key
    * already queued in the room is not queued again. Written only by the module. */
   @indexed campaignKey?: string;
-  /** Campaign and key (`<campaign>|<key>`, `|<key>` without campaign): unique in the room, so a key
-   * is queued once even by calls at the same moment. Written only by the module. */
-  @uniqueIn("room") @indexed campaignSlot?: string;
+  /** Campaign and key (`<campaign>|<key>`, `|<key>` without campaign): `sendRendered` queues a key
+   * once per mailbox room. Written only by the module. */
+  @indexed campaignSlot?: string;
   /** Set by `sendRendered`: the stored message is sent as it is, never rebuilt from `md`. Written
    * only by the module. */
   prerendered?: boolean;
@@ -278,4 +279,17 @@ export class Deposit {
   @indexed depositedAt?: DateTime;
   /** The name of the letterhead the deposited message was built in. */
   letterheadName?: string;
+  /** The way module that deposits it (`mail-imap-proposal` for a mailbox reached over IMAP or
+   * DavMail); `depositPreview` sets it from `access`. A queued deposit lies in the work room of its
+   * way (`mail-work/imap-proposal`). Not part of the fingerprint. */
+  @indexed way?: string;
 }
+
+/**
+ * Marker of the work rooms: nobody creates objects of this type. A drone or worker holds `create`
+ * on it in its work room, and the operations that record its reports ask for that right at the
+ * object reported on (`create@mail:Report`), which lies in the work room while it waits. Other
+ * accounts that may write the object (a clerk) do not hold it.
+ */
+@ns("mail")
+export class Report { note?: string; }

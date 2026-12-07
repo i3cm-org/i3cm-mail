@@ -1,30 +1,51 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@i3cm/lib";
 
 /**
- * The mail module. Mails and attachments are documents of `dms`, so it requires that module.
- * `version` is the module's own version (the kernel runs the `upgrade` hook when it rises).
+ * The mail module. Mails and attachments are documents of `dms`, so it requires that module. It is
+ * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
+ * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], version: "0.13.0-a" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.0-a" };
+/** The start number of the module's colors (read by kernels that know module colors; ignored before). */
+export const color = { start: 12 };
 /**
  * `mail` holds the mailbox rooms (one per mailbox below it) and every mail, attachment, deposit and
- * archive PDF. The work rooms lie beside it, so that rights in `mail` do not reach them: an object
- * lies there in addition, while a drone or worker has work on it. A drone or worker gets one
- * profile with a right to read in `mail` and a right to write in its work room, assigned without a
- * room so that each right acts at the room it names.
+ * archive PDF. `mail-private` holds the rooms of mailboxes of mailbox connections: no profile of a
+ * person names it, so a clerk or reader of `mail` does not read them; the tenant administrator
+ * assigns `mail:reader` at the room of such a mailbox to its owner. The work rooms lie beside them:
+ * an object lies there in addition, while a drone or worker has work on it. Module rooms lie
+ * directly below the root room; the `/` is part of the name. A drone or worker gets one profile
+ * with rights to read in `mail` and `mail-private` and to write in its work room, assigned without
+ * a room, so that each right acts at the room it names.
  */
-export const rooms: string[] = ["mail", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive"];
+export const rooms: string[] = ["mail", "mail-private", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive"];
 
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
-// inherited document part of a mail. Rights carry no conditions: who may write what a drone or a
-// worker reports on is decided by the work room the object lies in.
+// inherited document part of a mail. Rights carry no conditions: who may report on what a drone or
+// worker handled is decided by the work room the object lies in and the marker type `mail:Report`,
+// which a drone or worker may create in its work room only.
 export const profiles: ProfileDef[] = [
-  /** Reads all mailboxes, mails and attachments below the room it is assigned at. Assigned at the
-   * room of a mailbox, it reads that mailbox, its mails, attachments, deposits and archive PDFs. */
+  /** Reads mailboxes, mails, attachments, deposits and archive PDFs below the room it is assigned
+   * at. Assigned at the room of a mailbox, it reads that mailbox and what lies in its room. */
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf"], room: "mail" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf"], room: "mail" },
+    // loose parts of attachments (page images, unpacked parts) are documents and images of `dms`
+    { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail" } ] },
   /** For importers: reads and creates mails; changes and deletes nothing. */
   { name: "importer", includes: ["mail:reader"], rights: [
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
+  /**
+   * For fetching drones: stores mails in mailboxes (`import`) without reading any mail. It reads
+   * mailboxes only; `import` checks that it may create mails and attachments beside the mailbox
+   * and then writes as the carrier, and its duplicate search runs as the carrier too
+   * (`mail.duplicate` names only the id of the mail there). Assign it without a room: it acts in
+   * `mail` and in `mail-private`.
+   */
+  { name: "fetcher", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "mail-private" },
+    { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
+    { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" } ] },
   /** Works with mails: also changes, moves and deletes them. */
   { name: "clerk", includes: ["mail:importer"],
     selfService: "clerks read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
@@ -49,28 +70,33 @@ export const profiles: ProfileDef[] = [
   { name: "letterheadEditor", rights: [
     { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
   /**
-   * For the archiving worker: reads mailboxes, mails, attachments and archive PDFs in `mail`, and
-   * writes the mails that lie in the work room `mail-work/archive`, which is what `storeArchivePdf`
-   * and `failArchivePdf` ask before they write as carrier `system`. Assign it without a room, so
-   * that each right acts at the room it names.
+   * For the archiving worker: reads mailboxes, mails, attachments and archive PDFs, and reports on
+   * the mails that lie in the work room `mail-work/archive` (`storeArchivePdf`, `failArchivePdf`
+   * ask for `create@mail:Report` at the mail, then write as carrier `system`). Assign it
+   * without a room.
    */
   { name: "archiver",
     selfService: "the archiving worker ends the waiting of a mail it archived; that it then may no longer write the mail is intended", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document"], room: "mail" },
-    { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail-work/archive" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document", "dms:Image"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail-work/archive" },
+    { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/archive" } ] },
   /**
-   * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes, mails and attachments in `mail`,
-   * and writes the TNEF attachments that lie in the work room `mail-work/tnef`, which is what
-   * `addTnefParts` and `failTnef` ask before they write as carrier `system` (`checkAttachment`
-   * keeps it from changing them directly). Assign it without a room.
+   * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes, mails and attachments, and
+   * reports on the TNEF attachments that lie in the work room `mail-work/tnef` (`addTnefParts`,
+   * `failTnef` ask for `create@mail:Report` at the attachment, then write as carrier `system`;
+   * `checkAttachment` keeps it from changing them directly). Assign it without a room.
    */
   { name: "tnefReader",
     selfService: "the unpacking worker ends the waiting of a TNEF attachment it unpacked; that it then may no longer write it is intended", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
-    { sign: "+", art: ["read", "write"], types: ["mail:MailAttachment"], room: "mail-work/tnef" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["read", "write"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
+    { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/tnef" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
-   * points the mailbox to it (also for `linkMailboxRoom`);
+   * points the mailbox to it (also for `linkMailboxRoom`); places objects in the work rooms and
+   * mails in the room of their mailbox;
    * records the sending drone's report on a mail (`sent`); stores and replaces archive PDFs and
    * records the archiving worker's reports on a mail (`storeArchivePdf`, `failArchivePdf`).
    */
@@ -78,22 +104,44 @@ export const profiles: ProfileDef[] = [
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     // create: the mails of `sendRendered`, after the caller was found to create mails in the room
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail-private" },
     { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail" },
+    { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail-private" },
     // a sent mail no longer points to its letterhead (`sent`); a letterhead referenced by a draft
     // the caller cannot read is found as the carrier
     { sign: "+", art: ["read", "write"], types: ["mail:Letterhead"], room: "mail" },
+    { sign: "+", art: ["read", "write"], types: ["mail:Letterhead"], room: "mail-private" },
     { sign: "+", art: ["read"], types: ["mail:LetterheadFile"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:LetterheadFile"], room: "mail-private" },
     // the parts of a TNEF attachment (addTnefParts), its unpacking state, and the RTF body as text of
     // the attachment or the mail (texts and content belong to the document part)
     { sign: "+", art: ["read", "create", "write"], types: ["mail:MailAttachment", "dms:Document"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:MailAttachment", "dms:Document"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail-private" },
     // write: for kernels that require write at both ends to link a room (linkMailboxRoom)
     { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "mail" },
+    { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "mail-private" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
+    // the room of a connection's mailbox lies below the connection's room, wherever that lies
+    // (createConnectionMailbox, after its own checks at the connection)
+    { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "root" },
     // create: the mailbox of a mailbox connection (createConnectionMailbox)
     { sign: "+", art: ["read", "create", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail-private" },
     // the room checks see every mailbox in the room tree, also outside the module room
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail-private" },
+    // placements: mails follow their mailbox's room, and objects with work lie in a work room too
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail" },
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-private" },
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/smtp" },
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/imap-proposal" },
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/tnef" },
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/archive" },
+    // into the rooms of connections' mailboxes, below the connections' rooms
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "root" },
     // `createConnectionMailbox` reads the creator's account before making it a reader
     { sign: "+", art: ["read"], types: ["base:Carrier", "base:PersonAccount"], room: "root" } ] },
 ];
@@ -103,8 +151,8 @@ export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }
 /**
  * The work list of the sending drone. `needsSend`: mails queued by `send` or `sendRendered` that are
  * in the send window of their mailbox (`inWindow`; mails queued before the window have none and
- * count as in it); it serves events and is
- * the condition of the `dispatcher` write right. `readyToSend`: those of them whose wait after a
+ * count as in it); it serves events, and with `reportable` (also mails cancelled in the window)
+ * it puts mails into the work room `mail-work/smtp`. `readyToSend`: those of them whose wait after a
  * `retry` is over; the drone takes mails by lock from it (it uses `now()`, so it serves no events
  * and is polled).
  */
@@ -134,29 +182,34 @@ export const filters: Record<string, FilterDef> = {
   readyForTnef: { type: "mail:MailAttachment", where: "@tnefOpen and (tnefRetryAfter.empty() or tnefRetryAfter <= now())" },
   /**
    * The work list of the depositing drone. `needsDeposit`: deposits queued by `deposit`; it serves
-   * events and is the condition of the `depositor` write right. `readyToDeposit`: those whose wait
-   * after a `retry` is over (polled, taken by lock); `readyToDepositImap` only those reached over
-   * IMAP (`imap-password`, `imap-oauth`, `davmail`). `mailboxesWithoutDraftsFolder`: IMAP mailboxes
-   * whose drafts folder the drone has not recorded yet.
+   * events and puts deposits into the work room of their way. `readyToDeposit`: those whose wait
+   * after a `retry` is over (polled, taken by lock). The lists of a way (deposits of its way,
+   * mailboxes without a drafts folder) belong to the way module.
    */
   needsDeposit: { type: "mail:Deposit", where: "depositStatus = 'queued'" },
   readyToDeposit: { type: "mail:Deposit", where: "@needsDeposit and (retryAfter.empty() or retryAfter <= now())" },
-  readyToDepositImap: { type: "mail:Deposit", where: "@readyToDeposit and (access = 'imap-password' or access = 'imap-oauth' or access = 'davmail')" },
-  mailboxesWithoutDraftsFolder: { type: "mail:Mailbox", where: "draftsFolderName.empty() and (access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail')" },
+  /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
+   * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
+  reachedOverImap: { type: "mail:Mailbox", where: "access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail'" },
 };
 
 /**
- * Code in `ops/` (WebAssembly component), in the caller's identity (`createMailbox`, `linkMailboxRoom`, `sent`,
- * `storeArchivePdf` and `failArchivePdf` write one step as carrier `system`):
+ * Code in `ops/` (WebAssembly component), in the caller's identity; an operation that impersonates
+ * `system` checks the caller's rights itself and then writes as that carrier:
  * - `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`
  *   stores an RFC 822
  *   original as a mail with header data, texts, attachments and nested mails in one order; a mail
- *   already in the same room is refused (`mail.duplicate`, or `integrity.not_unique` from the kernel
- *   when two imports of it run at the same time), one in another room is linked as `duplicateOf`;
+ *   already in the same room is refused (`mail.duplicate`, naming only the id), one in another
+ *   room is linked as `duplicateOf`; into a mailbox the caller must be allowed to create mails and
+ *   attachments at the mailbox (`importer` or `fetcher`, else `mail.not_importer`), then the mail
+ *   is written, and duplicates are searched, as carrier `system` in the room of the mailbox; two
+ *   imports of the same mail at the same time are not caught;
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
  *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?}` creates
  *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`, and
- *   points the mailbox to that room;
+ *   points the mailbox to that room; a `parent` outside `mail` is refused (`mail.bad_parent`); the
+ *   answer's `readers` says that readers read once the tenant administrator assigns them
+ *   `mail:reader` at the mailbox's room;
  * - `linkMailboxRoom {id}` points a mailbox created before 0.7 to the room `createMailbox` made
  *   with it (as carrier `system` after checking that the caller may write the mailbox, ending an
  *   earlier link; the room is checked as `system`: made with the mailbox, no other mailbox in it or
@@ -210,7 +263,9 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail.module_only`; a value written back unchanged passes), so is a `sendStatus` that sets or
  *   ends `cancelled` or `queued`; while a mail is queued, its recipients, sender, subject, content
  *   and `txt`/`html` texts are fixed (it cannot be withdrawn by editing); only a draft gets a
- *   letterhead (`mail.not_a_draft`);
+ *   letterhead (`mail.not_a_draft`); a queued mail (and one cancelled in the send window) is fixed
+ *   as a whole, and keeps its mailbox: only the module writes it (`mail.module_only`, `cancelSend`
+ *   first);
  * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
  *   `cancelled`, 50 per call (`{cancelled, more}`: call again while `more`); the caller must be
  *   allowed to create mails beside the mailbox and be the mailing's dispatcher, or the mailing
@@ -223,15 +278,17 @@ export const filters: Record<string, FilterDef> = {
  *   minute of the mailbox (default 30), `copy` when the mailbox has `appendSent`);
  *   it reads only;
  * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent` or `done`, `failed`, or
- *   `retry` to keep the mail queued) as carrier `system`, after checking that the caller may write
- *   the queued mail (profile `dispatcher`; `clerk` may as well), expecting the version it checked;
+ *   `retry` to keep the mail queued) as carrier `system`, after checking that the mail lies in the
+ *   work room `mail-work/smtp` (`mail.not_waiting` otherwise) and that the caller holds the marker
+ *   `mail:Report` there (profile `mail-smtp:dispatcher`, `mail.not_dispatcher` otherwise),
+ *   expecting the version it checked;
  *   `sent` and `failed` clear `retryAfter`, `sent` also an earlier `sendError` and `smtpResponse`;
  * - `archiveJob {id}` gives the archiving worker its job: `{worker: "archive-pdf", task, inputs:
  *   [{name: "eml", object, sha256}]}`; it reads only;
  * - `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, tool?, toolVersion?, pdfA?,
  *   pages?, warnings?, metrics?, sha256?}` stores the worker's PDF as the mail's `mail:ArchivePdf` (an earlier
- *   one is replaced) and sets `archivePdfAt`, as carrier `system` after checking that the caller may
- *   write the waiting mail (profile `archiver`; `clerk` may as well); of `metrics` only `pages` is used, when `pages` is missing; `note` is ignored; with `sha256` (from
+ *   one is replaced) and sets `archivePdfAt`, as carrier `system` after checking that the mail lies in
+ *   `mail-work/archive` and the caller holds `mail:Report` there (profile `archiver`); of `metrics` only `pages` is used, when `pages` is missing; `note` is ignored; with `sha256` (from
  *   the job) a PDF of an original that has changed since is refused; the carrier assigns the worker's
  *   upload itself, which uses it up (the handle must come unchanged; kernel 0.11.1 or later, else
  *   `mail.kernel_too_old`);
@@ -249,25 +306,40 @@ export const filters: Record<string, FilterDef> = {
  *   in `dropped` and end the unpacking; `body.md` (the RTF body as
  *   Markdown) goes to the TNEF attachment, and to the mail when it has no body of its own;
  *   `outcome` (`ok`, `partial` or `skipped`) is kept in `tnefStatus`, `note` in `tnefNote`;
- *   `toolVersion` is ignored; as carrier `system` after checking that the caller may write the waiting TNEF
- *   attachment (profile `tnefReader`), refused when its content changed since the job
+ *   `toolVersion` is ignored; as carrier `system` after checking that the TNEF attachment lies in `mail-work/tnef` and the
+ *   caller holds `mail:Report` there (profile `tnefReader`), refused when its content changed since the job
  *   (`mail.content_changed`); at most 100 parts per call;
  * - `failTnef {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
  *   failed try of the unpacking worker like `failArchivePdf`.
  *
  * - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection for the
- *   depositing drone (it must be allowed to create deposits in the mailbox's room): the connection
- *   must be readable for the caller, `verbunden` and have an address; as carrier `system` the
- *   mailbox (`access` `davmail`, `server` `postzugang`, `account` the address, `connection`) and its
- *   room below the module room, its creator as reader; at most one per connection
+ *   drone (it must be allowed to create mails at the mailbox, `mail.not_importer` otherwise): the
+ *   connection must be readable for the caller, `verbunden` and have an address; as carrier
+ *   `system` the mailbox (`access` `davmail`, `server` `postzugang`, `account` the address,
+ *   `connection`) and its room below `mail-private`, its creator recorded as reader; at most one per connection
  *   (`{mailbox, created: false}` for an existing one); a mailbox of the same address whose
  *   connection the caller no longer reads is taken over (`adopted: true`); `connection` at a
- *   mailbox is written only by the carrier (`checkMailboxRoom`, `mail.connection_fixed`).
+ *   mailbox is written only by the carrier (`checkMailboxRoom`, `mail.connection_fixed`);
+ * - `send` refuses a draft whose mailbox has no `smtpServer` (`mail.no_smtp`) and one queued for
+ *   the drafts folder (`mail.deposit_queued`); `cancelSend {id}` takes a queued mail out of the
+ *   queue (`failed`, `sendError` `cancelSend`) for a caller who may write it (`mail.not_queued`
+ *   for any other mail);
+ * - `depositPreview` records the way module of a deposit (`way`, from the mailbox's `access`);
+ *   `deposit` refuses a deposit without a known way (`mail.no_deposit_way`); `deposited` and
+ *   `draftsFolderFound` take the report of the depositing drone for a deposit or mailbox that lies
+ *   in `mail-work/imap-proposal` from a caller who holds `mail:Report` there
+ *   (`mail-imap-proposal:depositor`);
+ * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
+ *   `followMailbox` (hook) keeps a mail in the room of its mailbox; `setup` (lifecycle hooks)
+ *   gives every mailbox without a room one, except mailboxes of connections; `prepareStock {limit?,
+ *   after?}` brings what earlier versions stored into these rooms, in batches (`{phase, done,
+ *   skipped, next}`), for mailboxes the caller may write.
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */
 export const operations: OperationDef[] = [
-  { name: "import" },
+  // into a mailbox it writes as the carrier, after checking the caller may create mails there
+  { name: "import", impersonates: ["system"] },
   { name: "createMailbox", impersonates: ["system"] },
   { name: "linkMailboxRoom", impersonates: ["system"] },
   { name: "checkMailboxRoom", impersonates: ["system"] },
@@ -305,6 +377,16 @@ export const operations: OperationDef[] = [
   { name: "cancelCampaign", impersonates: ["system"] },
   // fills a mailbox's send window as the carrier
   { name: "fillWindow", impersonates: ["system"] },
+  // filter hooks: put an object into its work room while it has work there, and take it out after
+  { name: "placeWork", impersonates: ["system"], hookOnly: true },
+  // a mail lies in the room of its mailbox; relinked, it moves along
+  { name: "followMailbox", impersonates: ["system"], hookOnly: true },
+  // lifecycle: rooms for mailboxes without one
+  { name: "setup", impersonates: ["system"], hookOnly: true },
+  // takes a queued mail out of the queue, for a caller who may write it
+  { name: "cancelSend", impersonates: ["system"] },
+  // brings mails, deposits and mailboxes of earlier versions into their rooms, in batches
+  { name: "prepareStock", impersonates: ["system"] },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -325,6 +407,25 @@ export const hooks: HookDef[] = [
   { type: "mail:Mail", on: "content", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "text", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "letterhead", phase: "commit", op: "checkMail" },
+  // a queued mail keeps its mailbox; a mail follows its mailbox into the mailbox's room
+  { type: "mail:Mail", on: "link", end: "mailbox", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "link", end: "mailbox", phase: "after", op: "followMailbox" },
+  { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "after", op: "followMailbox" },
+  // work rooms: what a drone or worker has to do lies in its work room as well
+  { filter: "@reportable", on: "enter", op: "placeWork" },
+  { filter: "@reportable", on: "leave", op: "placeWork" },
+  { filter: "@needsDeposit", on: "enter", op: "placeWork" },
+  { filter: "@needsDeposit", on: "leave", op: "placeWork" },
+  { filter: "@needsTnef", on: "enter", op: "placeWork" },
+  { filter: "@needsTnef", on: "leave", op: "placeWork" },
+  { filter: "@needsArchivePdf", on: "enter", op: "placeWork" },
+  { filter: "@needsArchivePdf", on: "leave", op: "placeWork" },
+  { filter: "@reachedOverImap", on: "enter", op: "placeWork" },
+  { filter: "@reachedOverImap", on: "leave", op: "placeWork" },
+  // a new tenant, and a new version of the module in a tenant
+  { on: "activate", op: "setup" },
+  { on: "upgrade", op: "setup" },
   // a letterhead must be able to frame a mail
   { type: "mail:Letterhead", on: "create", phase: "before", op: "checkLetterhead" },
   { type: "mail:Letterhead", on: "update", phase: "before", op: "checkLetterhead" },
