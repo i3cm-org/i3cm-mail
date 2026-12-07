@@ -7,6 +7,43 @@ wit_bindgen::generate!({ path: "../wit", world: "module" });
 
 use serde_json::{Value, json};
 
+/// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
+/// name).
+const OPERATIONS: [&str; 32] = [
+    "import",
+    "createMailbox",
+    "linkMailboxRoom",
+    "checkMailboxRoom",
+    "reply",
+    "compose",
+    "draft",
+    "forward",
+    "checkForwarded",
+    "send",
+    "sendJob",
+    "sendRendered",
+    "checkLetterhead",
+    "checkMail",
+    "cancelCampaign",
+    "fillWindow",
+    "sent",
+    "archiveJob",
+    "storeArchivePdf",
+    "failArchivePdf",
+    "tnefJob",
+    "addTnefParts",
+    "failTnef",
+    "checkAttachment",
+    "depositPreview",
+    "confirmDeposit",
+    "deposit",
+    "depositJob",
+    "deposited",
+    "draftsFolderFound",
+    "createConnectionMailbox",
+    "checkDeposit",
+];
+
 struct Mail;
 
 struct Kernel<'a>(&'a Connection);
@@ -151,7 +188,7 @@ impl Guest for Mail {
             other => Err(mail_logic::error(
                 "mail.unknown_operation",
                 "no such operation",
-                json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, forward, checkForwarded, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef, checkAttachment, depositPreview, confirmDeposit, deposit, depositJob, deposited, draftsFolderFound, checkDeposit and createConnectionMailbox" }),
+                json!({ "op": other, "hint": format!("the operations are {}", OPERATIONS.join(", ")) }),
             )),
         }
     }
