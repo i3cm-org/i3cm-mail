@@ -12,7 +12,11 @@ use crate::import::part;
 use crate::{Host, LETTERHEAD, LETTERHEAD_FILE, error};
 
 fn bad(id: Option<&Value>, description: &str) -> String {
-    error("mail.bad_letterhead", description, json!({ "id": id, "hint": "write the frame as HTML with {{ content }} where the text goes; it takes no other values" }))
+    error(
+        "mail.bad_letterhead",
+        description,
+        json!({ "id": id, "hint": "write the frame as HTML with {{ content }} where the text goes; it takes no other values" }),
+    )
 }
 
 /// Whether `html` and `txt` make a usable frame: both use `{{ content }}` (`txt` when given), both
@@ -24,7 +28,10 @@ pub fn check_frame(html: &str, txt: Option<&str>) -> Result<(), String> {
     body.letterhead = Some(lh);
     let names = body.fields().map_err(|e| e.message)?;
     if !names.is_empty() {
-        return Err(format!("the letterhead asks for values a mail does not give: {}", names.join(", ")));
+        return Err(format!(
+            "the letterhead asks for values a mail does not give: {}",
+            names.join(", ")
+        ));
     }
     if has_svg_data_url(html) {
         return Err(format!("an inline image (data: URL): {SVG_UNSUPPORTED}"));
@@ -37,11 +44,17 @@ pub fn check_frame(html: &str, txt: Option<&str>) -> Result<(), String> {
 /// blanks after `data:`. The builder would drop such an image without a word.
 pub fn has_svg_data_url(html: &str) -> bool {
     // blanks and control characters inside a URL are dropped by browsers: so here too
-    let plain: String = unescape(html).chars().filter(|c| !c.is_ascii_whitespace() && !c.is_control()).collect();
+    let plain: String = unescape(html)
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
+        .collect();
     let mut rest = plain.as_str();
     while let Some(i) = rest.find("data:") {
         rest = &rest[i + 5..];
-        if rest.trim_start_matches(['"', '\'']).starts_with("image/svg") {
+        if rest
+            .trim_start_matches(['"', '\''])
+            .starts_with("image/svg")
+        {
             return true;
         }
     }
@@ -54,7 +67,13 @@ pub fn has_svg_data_url(html: &str) -> bool {
 fn unescape(html: &str) -> String {
     let mut s = html.to_ascii_lowercase();
     for _ in 0..2 {
-        s = s.replace("&colon;", ":").replace("&sol;", "/").replace("&plus;", "+").replace("&tab;", "\t").replace("&newline;", "\n").replace("&amp;", "&");
+        s = s
+            .replace("&colon;", ":")
+            .replace("&sol;", "/")
+            .replace("&plus;", "+")
+            .replace("&tab;", "\t")
+            .replace("&newline;", "\n")
+            .replace("&amp;", "&");
         s = decode_numeric(&s);
     }
     s
@@ -71,16 +90,36 @@ fn decode_numeric(s: &str) -> String {
         let (code, len) = if c == b'&' && b.get(i + 1) == Some(&b'#') {
             let hex = b.get(i + 2) == Some(&b'x');
             let start = i + 2 + usize::from(hex);
-            let end = (start..b.len().min(start + 8)).find(|&j| !(if hex { b[j].is_ascii_hexdigit() } else { b[j].is_ascii_digit() })).unwrap_or(b.len().min(start + 8));
-            let n = if end > start { u32::from_str_radix(&s[start..end], if hex { 16 } else { 10 }).ok() } else { None };
+            let end = (start..b.len().min(start + 8))
+                .find(|&j| {
+                    !(if hex {
+                        b[j].is_ascii_hexdigit()
+                    } else {
+                        b[j].is_ascii_digit()
+                    })
+                })
+                .unwrap_or(b.len().min(start + 8));
+            let n = if end > start {
+                u32::from_str_radix(&s[start..end], if hex { 16 } else { 10 }).ok()
+            } else {
+                None
+            };
             let semi = usize::from(b.get(end) == Some(&b';'));
             (n, end + semi - i)
-        } else if c == b'%' && b.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit) {
+        } else if c == b'%'
+            && b.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+            && b.get(i + 2).is_some_and(u8::is_ascii_hexdigit)
+        {
             (u32::from_str_radix(&s[i + 1..i + 3], 16).ok(), 3)
         } else if c == b'\\' && b.get(i + 1).is_some_and(u8::is_ascii_hexdigit) {
-            let end = (i + 1..b.len().min(i + 7)).find(|&j| !b[j].is_ascii_hexdigit()).unwrap_or(b.len().min(i + 7));
+            let end = (i + 1..b.len().min(i + 7))
+                .find(|&j| !b[j].is_ascii_hexdigit())
+                .unwrap_or(b.len().min(i + 7));
             let blank = usize::from(b.get(end) == Some(&b' '));
-            (u32::from_str_radix(&s[i + 1..end], 16).ok(), end + blank - i)
+            (
+                u32::from_str_radix(&s[i + 1..end], 16).ok(),
+                end + blank - i,
+            )
         } else {
             (None, 0)
         };
@@ -114,7 +153,9 @@ pub const SVG_UNSUPPORTED: &str = "SVG images are not supported; use PNG or JPEG
 /// Whether a file name or media type is that of an SVG image.
 pub fn is_svg(name: &str, media_type: Option<&str>) -> bool {
     let n = name.trim().to_ascii_lowercase();
-    n.ends_with(".svg") || n.ends_with(".svgz") || media_type.is_some_and(|m| m.trim().to_ascii_lowercase().starts_with("image/svg"))
+    n.ends_with(".svg")
+        || n.ends_with(".svgz")
+        || media_type.is_some_and(|m| m.trim().to_ascii_lowercase().starts_with("image/svg"))
 }
 
 /// Renders the frame with empty content and embedded images, standing in for every file it names
@@ -133,7 +174,10 @@ fn probe(mut body: Body) -> Result<(), String> {
         let missing = e.kind == ErrorKind::Asset && e.message.ends_with("is not among the assets");
         let m = e.message.as_str();
         if e.kind == ErrorKind::Asset && m.contains("is an SVG image") {
-            return Err(format!("{}: {SVG_UNSUPPORTED}", m.split(": ").next().unwrap_or(m)));
+            return Err(format!(
+                "{}: {SVG_UNSUPPORTED}",
+                m.split(": ").next().unwrap_or(m)
+            ));
         }
         let image = |name: &str, assets: &mut Assets| -> Result<(), String> {
             if is_svg(name, None) {
@@ -144,11 +188,20 @@ fn probe(mut body: Body) -> Result<(), String> {
         };
         if !missing {
             return Err(e.message);
-        } else if let Some(name) = m.rfind("CSS url(").and_then(|i| m[i + 8..].strip_suffix("): is not among the assets")) {
+        } else if let Some(name) = m
+            .rfind("CSS url(")
+            .and_then(|i| m[i + 8..].strip_suffix("): is not among the assets"))
+        {
             image(name, &mut assets)?;
-        } else if let Some(name) = m.strip_prefix("image ").and_then(|r| r.strip_suffix(": is not among the assets")) {
+        } else if let Some(name) = m
+            .strip_prefix("image ")
+            .and_then(|r| r.strip_suffix(": is not among the assets"))
+        {
             image(name, &mut assets)?;
-        } else if let Some(name) = m.strip_prefix("stylesheet ").and_then(|r| r.strip_suffix(" is not among the assets")) {
+        } else if let Some(name) = m
+            .strip_prefix("stylesheet ")
+            .and_then(|r| r.strip_suffix(" is not among the assets"))
+        {
             assets.insert(name, Vec::new(), Some("text/css".into()));
         } else {
             return Err(e.message);
@@ -167,42 +220,96 @@ pub fn check_letterhead(host: &dyn Host, params: &Value) -> Result<Value, String
     let op = params.get("op");
     if params.get("on").and_then(Value::as_str) == Some("content") {
         let media = op.and_then(|o| o.get("mediaType")).and_then(Value::as_str);
-        let name = op.and_then(|o| o.get("filename")).and_then(Value::as_str).unwrap_or_default();
+        let name = op
+            .and_then(|o| o.get("filename"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if is_svg(name, media) {
-            return Err(bad(params.get("id"), &format!("file {}: {SVG_UNSUPPORTED}", if name.is_empty() { media.unwrap_or_default() } else { name })));
+            return Err(bad(
+                params.get("id"),
+                &format!(
+                    "file {}: {SVG_UNSUPPORTED}",
+                    if name.is_empty() {
+                        media.unwrap_or_default()
+                    } else {
+                        name
+                    }
+                ),
+            ));
         }
         return Ok(json!({}));
     }
-    if let Some(f) = op.and_then(|o| o.get("types")).and_then(|t| t.get(LETTERHEAD_FILE)).and_then(Value::as_object) {
-        let stored = || params.get("id").and_then(Value::as_str).and_then(|i| host.get_as_system(i).ok()).and_then(|v| part(&v, LETTERHEAD_FILE).and_then(|a| a.get("name")).and_then(Value::as_str).map(String::from));
+    if let Some(f) = op
+        .and_then(|o| o.get("types"))
+        .and_then(|t| t.get(LETTERHEAD_FILE))
+        .and_then(Value::as_object)
+    {
+        let stored = || {
+            params
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|i| host.get_as_system(i).ok())
+                .and_then(|v| {
+                    part(&v, LETTERHEAD_FILE)
+                        .and_then(|a| a.get("name"))
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                })
+        };
         let name = match f.get("name") {
             Some(n) => n.as_str().map(String::from),
-            None if op.and_then(|o| o.get("op")).and_then(Value::as_str) == Some("update") => stored(),
+            None if op.and_then(|o| o.get("op")).and_then(Value::as_str) == Some("update") => {
+                stored()
+            }
             None => None,
         };
         if let Some(n) = name.filter(|n| is_svg(n, None)) {
-            return Err(bad(params.get("id"), &format!("file {n}: {SVG_UNSUPPORTED}")));
+            return Err(bad(
+                params.get("id"),
+                &format!("file {n}: {SVG_UNSUPPORTED}"),
+            ));
         }
         return Ok(json!({}));
     }
-    let Some(written) = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(LETTERHEAD)).and_then(Value::as_object) else {
+    let Some(written) = params
+        .get("op")
+        .and_then(|o| o.get("types"))
+        .and_then(|t| t.get(LETTERHEAD))
+        .and_then(Value::as_object)
+    else {
         return Ok(json!({}));
     };
-    let creating = params.get("op").and_then(|o| o.get("op")).and_then(Value::as_str) == Some("create");
-    if !creating && !written.contains_key("html") && !written.contains_key("txt") && !written.contains_key("name") {
+    let creating = params
+        .get("op")
+        .and_then(|o| o.get("op"))
+        .and_then(Value::as_str)
+        == Some("create");
+    if !creating
+        && !written.contains_key("html")
+        && !written.contains_key("txt")
+        && !written.contains_key("name")
+    {
         return Ok(json!({}));
     }
     let id = params.get("id");
     let stored: Map<String, Value> = if creating {
         Map::new()
     } else {
-        id.and_then(Value::as_str).and_then(|i| host.get(i).ok()).and_then(|v| part(&v, LETTERHEAD).cloned()).unwrap_or_default()
+        id.and_then(Value::as_str)
+            .and_then(|i| host.get(i).ok())
+            .and_then(|v| part(&v, LETTERHEAD).cloned())
+            .unwrap_or_default()
     };
     let value = |k: &str| match written.get(k) {
         Some(v) => v.as_str().map(String::from),
         None => stored.get(k).and_then(Value::as_str).map(String::from),
     };
-    if (creating || written.contains_key("name")) && written.get("name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty()) {
+    if (creating || written.contains_key("name"))
+        && written
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|n| n.trim().is_empty())
+    {
         return Err(bad(id, "a letterhead needs a name"));
     }
     let html = value("html").ok_or_else(|| bad(id, "a letterhead needs html"))?;

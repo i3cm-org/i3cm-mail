@@ -23,7 +23,11 @@ pub fn line(s: &str) -> String {
     let mut space = false;
     let mut count = 0;
     for c in s.chars() {
-        let c = if c.is_control() || c.is_whitespace() { ' ' } else { c };
+        let c = if c.is_control() || c.is_whitespace() {
+            ' '
+        } else {
+            c
+        };
         if c == ' ' {
             if space || out.is_empty() {
                 continue;
@@ -64,7 +68,11 @@ pub fn cut_bytes(s: &str, max: usize) -> &str {
 pub fn filename(raw: &str) -> Option<String> {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
     let nfc: String = base.nfc().filter(|c| !c.is_control()).collect();
-    let name = nfc.trim().trim_start_matches(['.', ' ']).trim_end().to_string();
+    let name = nfc
+        .trim()
+        .trim_start_matches(['.', ' '])
+        .trim_end()
+        .to_string();
     if name.is_empty() {
         return None;
     }
@@ -86,7 +94,9 @@ pub fn filename(raw: &str) -> Option<String> {
 /// Stem and extension (without the dot) of a file name; a leading dot does not start an extension.
 pub fn split_ext(name: &str) -> (&str, Option<&str>) {
     match name.rfind('.') {
-        Some(i) if i > 0 && i + 1 < name.len() => (name.get(..i).unwrap_or(name), name.get(i + 1..)),
+        Some(i) if i > 0 && i + 1 < name.len() => {
+            (name.get(..i).unwrap_or(name), name.get(i + 1..))
+        }
         _ => (name, None),
     }
 }
@@ -188,7 +198,10 @@ pub fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && let (Some(h), Some(l)) = (bytes.get(i + 1).and_then(|b| hex(*b)), bytes.get(i + 2).and_then(|b| hex(*b)))
+            && let (Some(h), Some(l)) = (
+                bytes.get(i + 1).and_then(|b| hex(*b)),
+                bytes.get(i + 2).and_then(|b| hex(*b)),
+            )
         {
             out.push(h * 16 + l);
             i += 3;
@@ -201,14 +214,24 @@ pub fn percent_decode(s: &str) -> String {
 }
 
 fn hex(b: u8) -> Option<u8> {
-    char::from(b).to_digit(16).and_then(|d| u8::try_from(d).ok())
+    char::from(b)
+        .to_digit(16)
+        .and_then(|d| u8::try_from(d).ok())
 }
 
 /// A Content-ID or `cid:` reference in the form used for matching: brackets and the `cid:` prefix
 /// removed, percent escapes decoded, trimmed, lower case.
 pub fn content_id(s: &str) -> String {
     let s = s.trim();
-    let s = if s.len() >= 4 && s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("cid:")) { s.get(4..).unwrap_or("") } else { s };
+    let s = if s.len() >= 4 && s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("cid:")) {
+        s.get(4..).unwrap_or("")
+    } else {
+        s
+    };
     let s = percent_decode(s);
-    s.trim().trim_start_matches('<').trim_end_matches('>').trim().to_lowercase()
+    s.trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim()
+        .to_lowercase()
 }

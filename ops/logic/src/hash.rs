@@ -51,7 +51,10 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Whitespace collapsed to single spaces, trimmed, lower case.
 fn collapse(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// Line endings normalised, whitespace collapsed, lower case.
@@ -93,10 +96,21 @@ fn message_id(id: Option<&str>) -> String {
 
 /// The key as lower-case hex (without prefix).
 pub fn mail_key(k: &KeyInput<'_>) -> String {
-    let mut to: Vec<String> = k.to.iter().filter(|a| !a.is_empty()).map(|a| a.trim().to_lowercase()).collect();
+    let mut to: Vec<String> =
+        k.to.iter()
+            .filter(|a| !a.is_empty())
+            .map(|a| a.trim().to_lowercase())
+            .collect();
     to.sort();
-    let date = k.date.map(|d| d.format("%Y-%m-%dT%H:%M:%S+00:00").to_string()).unwrap_or_default();
-    let mut lines: Vec<String> = k.parts.iter().map(|p| format!("{}|{}|{}|{}", p.name, p.media_type, p.size, p.sha256_hex)).collect();
+    let date = k
+        .date
+        .map(|d| d.format("%Y-%m-%dT%H:%M:%S+00:00").to_string())
+        .unwrap_or_default();
+    let mut lines: Vec<String> = k
+        .parts
+        .iter()
+        .map(|p| format!("{}|{}|{}|{}", p.name, p.media_type, p.size, p.sha256_hex))
+        .collect();
     lines.sort();
     let parts_digest = Sha256::digest(lines.join("\n").as_bytes());
 

@@ -17,24 +17,48 @@ pub const FORWARD_PREFIX: &str = "Fwd: ";
 pub const MAX_PREFIX: usize = 20;
 
 fn attr(view: &Value, key: &str) -> Option<String> {
-    let get = |t: &str| part(view, t).and_then(|a| a.get(key)).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let get = |t: &str| {
+        part(view, t)
+            .and_then(|a| a.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
     get(MAIL).or_else(|| get(DOCUMENT))
 }
 
 fn attr_list(view: &Value, key: &str) -> Vec<String> {
-    part(view, MAIL).and_then(|a| a.get(key)).and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
+    part(view, MAIL)
+        .and_then(|a| a.get(key))
+        .and_then(Value::as_array)
+        .map(|l| {
+            l.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn bad(param: &str, description: &str, hint: &str) -> String {
-    error("mail.bad_params", description, json!({ "param": param, "hint": hint }))
+    error(
+        "mail.bad_params",
+        description,
+        json!({ "param": param, "hint": hint }),
+    )
 }
 
 /// The subject with `prefix` once: a subject that already starts with it (case ignored) stays.
 pub fn forward_subject(subject: &str, prefix: &str) -> String {
     let s = subject.trim();
     let p = prefix.trim();
-    let ends_word = |rest: &str| p.ends_with(':') || rest.is_empty() || rest.starts_with([':', ' ']);
-    if !p.is_empty() && s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)) && ends_word(&s[p.len()..]) {
+    let ends_word =
+        |rest: &str| p.ends_with(':') || rest.is_empty() || rest.starts_with([':', ' ']);
+    if !p.is_empty()
+        && s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p))
+        && ends_word(&s[p.len()..])
+    {
         return s.to_string();
     }
     format!("{prefix}{s}")
@@ -51,7 +75,9 @@ pub fn escape_markdown(text: &str) -> String {
         let body = line.trim_start();
         out.push_str(&line[..line.len() - body.len()]);
         let digits = body.bytes().take_while(u8::is_ascii_digit).count();
-        let list_number = digits > 0 && matches!(body.as_bytes().get(digits), Some(b'.' | b')')) && matches!(body.as_bytes().get(digits + 1), None | Some(b' ' | b'\t'));
+        let list_number = digits > 0
+            && matches!(body.as_bytes().get(digits), Some(b'.' | b')'))
+            && matches!(body.as_bytes().get(digits + 1), None | Some(b' ' | b'\t'));
         let mut chars = body.chars().peekable();
         if list_number {
             out.push_str(&body[..digits]);
@@ -111,7 +137,11 @@ pub fn images_as_text(md: &str) -> String {
 
 /// The text of a mail as Markdown: its `md` text, else its plain text escaped, else nothing.
 fn original_markdown(host: &dyn Host, id: &str, view: &Value) -> Result<String, String> {
-    let has = |t: &str| view.get("texts").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x.as_str() == Some(t)));
+    let has = |t: &str| {
+        view.get("texts")
+            .and_then(Value::as_array)
+            .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(t)))
+    };
     if has(TEXT_MD) {
         return host.text(id, TEXT_MD);
     }
@@ -127,15 +157,37 @@ fn additional(params: &Value) -> Result<String, String> {
         return Ok(String::new());
     };
     let hint = "give {\"md\": …}, {\"txt\": …} or {\"html\": …}";
-    let o = v.as_object().filter(|o| o.len() == 1).ok_or_else(|| bad("additionalText", "additionalText takes exactly one of md, txt and html", hint))?;
-    let (k, t) = o.iter().next().map(|(k, t)| (k.as_str(), t.as_str())).unwrap_or_default();
+    let o = v.as_object().filter(|o| o.len() == 1).ok_or_else(|| {
+        bad(
+            "additionalText",
+            "additionalText takes exactly one of md, txt and html",
+            hint,
+        )
+    })?;
+    let (k, t) = o
+        .iter()
+        .next()
+        .map(|(k, t)| (k.as_str(), t.as_str()))
+        .unwrap_or_default();
     let t = t.ok_or_else(|| bad("additionalText", "additionalText must be a string", hint))?;
     match k {
         "md" => Ok(clean::text(t)),
         "txt" => Ok(escape_markdown(&clean::text(t))),
         // until the shared function of i3cm-text converts it
-        "html" => html::to_markdown(t, &HashMap::new()).map(|c| clean::text(&c.markdown)).map_err(|_| bad("additionalText", "the HTML cannot be converted (too large, too deeply nested, or not readable)", "send it as md or txt")),
-        _ => Err(bad("additionalText", "additionalText takes exactly one of md, txt and html", hint)),
+        "html" => html::to_markdown(t, &HashMap::new())
+            .map(|c| clean::text(&c.markdown))
+            .map_err(|_| {
+                bad(
+                    "additionalText",
+                    "the HTML cannot be converted (too large, too deeply nested, or not readable)",
+                    "send it as md or txt",
+                )
+            }),
+        _ => Err(bad(
+            "additionalText",
+            "additionalText takes exactly one of md, txt and html",
+            hint,
+        )),
     }
 }
 
@@ -148,9 +200,20 @@ fn quote_header(view: &Value) -> String {
         (Some(n), None) => n,
         (None, None) => String::new(),
     };
-    let date = attr(view, "dateAsWritten").or_else(|| attr(view, "sentAt")).or_else(|| attr(view, "receivedAt")).unwrap_or_default();
-    let subject = attr(view, "subject").or_else(|| attr(view, "title")).unwrap_or_default();
-    for (k, v) in [("From", from), ("Date", date), ("Subject", subject), ("To", attr_list(view, "to").join(", ")), ("Cc", attr_list(view, "cc").join(", "))] {
+    let date = attr(view, "dateAsWritten")
+        .or_else(|| attr(view, "sentAt"))
+        .or_else(|| attr(view, "receivedAt"))
+        .unwrap_or_default();
+    let subject = attr(view, "subject")
+        .or_else(|| attr(view, "title"))
+        .unwrap_or_default();
+    for (k, v) in [
+        ("From", from),
+        ("Date", date),
+        ("Subject", subject),
+        ("To", attr_list(view, "to").join(", ")),
+        ("Cc", attr_list(view, "cc").join(", ")),
+    ] {
         if !v.is_empty() {
             // not escaped: header values carry no line-start markers, and `<address>` reads as an
             // autolink; escapes would show as backslashes in a plain text part
@@ -167,38 +230,108 @@ fn quote_header(view: &Value) -> String {
 /// the original (not the inline ones); with `asAttachment` the text is only the new text and
 /// `forwarded` names the original mail, sent as the file `<subject>.eml`. Returns `{mail, forwarded}`.
 pub fn forward(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = params.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| bad("id", "id (the mail) is required", "give the id of the mail to forward"))?;
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            bad(
+                "id",
+                "id (the mail) is required",
+                "give the id of the mail to forward",
+            )
+        })?;
     let view = host.get(id)?;
     if part(&view, MAIL).is_none() {
-        return Err(error("mail.not_a_mail", "the object is not a mail", json!({ "id": id, "hint": "give the id of a mail:Mail" })));
+        return Err(error(
+            "mail.not_a_mail",
+            "the object is not a mail",
+            json!({ "id": id, "hint": "give the id of a mail:Mail" }),
+        ));
     }
     let as_attachment = match params.get("asAttachment") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(bad("asAttachment", "asAttachment must be true or false", "leave it out to quote the original")),
+        Some(_) => {
+            return Err(bad(
+                "asAttachment",
+                "asAttachment must be true or false",
+                "leave it out to quote the original",
+            ));
+        }
     };
     let prefix = match params.get("subjectPrefix") {
         None | Some(Value::Null) => FORWARD_PREFIX.to_string(),
-        Some(Value::String(p)) if p.chars().count() <= MAX_PREFIX => p.chars().filter(|c| !c.is_control()).collect(),
-        Some(Value::String(_)) => return Err(bad("subjectPrefix", "subjectPrefix is too long", "at most 20 characters, for example \"Fwd: \"")),
-        Some(_) => return Err(bad("subjectPrefix", "subjectPrefix must be a string", "for example \"Fwd: \"")),
+        Some(Value::String(p)) if p.chars().count() <= MAX_PREFIX => {
+            p.chars().filter(|c| !c.is_control()).collect()
+        }
+        Some(Value::String(_)) => {
+            return Err(bad(
+                "subjectPrefix",
+                "subjectPrefix is too long",
+                "at most 20 characters, for example \"Fwd: \"",
+            ));
+        }
+        Some(_) => {
+            return Err(bad(
+                "subjectPrefix",
+                "subjectPrefix must be a string",
+                "for example \"Fwd: \"",
+            ));
+        }
     };
-    let mailbox = match params.get("mailbox").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+    let mailbox = match params
+        .get("mailbox")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
         Some(m) => m.trim().to_string(),
-        None => view.get("references").and_then(|r| r.get("mailbox")).and_then(Value::as_array).and_then(|l| l.first()).and_then(Value::as_str).map(String::from).ok_or_else(|| bad("mailbox", "the mail belongs to no mailbox you can read", "give the mailbox to send from"))?,
+        None => view
+            .get("references")
+            .and_then(|r| r.get("mailbox"))
+            .and_then(Value::as_array)
+            .and_then(|l| l.first())
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| {
+                bad(
+                    "mailbox",
+                    "the mail belongs to no mailbox you can read",
+                    "give the mailbox to send from",
+                )
+            })?,
     };
     let new_text = additional(params)?;
     let subject = forward_subject(&attr(&view, "subject").unwrap_or_default(), &prefix);
 
     let (markdown, forwarded) = if as_attachment {
         if view.get("content").is_none_or(|c| !c.is_object()) {
-            return Err(error("mail.no_content", "the mail has no original to attach", json!({ "id": id, "hint": "forward it quoted (asAttachment false)" })));
+            return Err(error(
+                "mail.no_content",
+                "the mail has no original to attach",
+                json!({ "id": id, "hint": "forward it quoted (asAttachment false)" }),
+            ));
         }
         (new_text, vec![id.to_string()])
     } else {
         let original = images_as_text(&original_markdown(host, id, &view)?);
         let original = original.trim_end();
-        let quoted: String = if original.is_empty() { String::new() } else { original.split('\n').map(|l| if l.is_empty() { ">".to_string() } else { format!("> {l}") }).collect::<Vec<_>>().join("\n") };
+        let quoted: String = if original.is_empty() {
+            String::new()
+        } else {
+            original
+                .split('\n')
+                .map(|l| {
+                    if l.is_empty() {
+                        ">".to_string()
+                    } else {
+                        format!("> {l}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         let mut md = String::new();
         if !new_text.trim().is_empty() {
             md.push_str(new_text.trim_end());
@@ -209,28 +342,58 @@ pub fn forward(host: &dyn Host, params: &Value) -> Result<Value, String> {
             md.push_str("\n\n");
             md.push_str(&quoted);
         }
-        let too_many = || error("mail.too_many_parts", "the mail has more attachments than one message takes", json!({ "id": id, "limit": MAX_ATTACHMENTS, "hint": "forward it as an attachment (asAttachment)" }));
-        if view.get("referencesTruncated").and_then(Value::as_array).is_some_and(|t| t.iter().any(|x| x.as_str() == Some("attachments"))) {
+        let too_many = || {
+            error(
+                "mail.too_many_parts",
+                "the mail has more attachments than one message takes",
+                json!({ "id": id, "limit": MAX_ATTACHMENTS, "hint": "forward it as an attachment (asAttachment)" }),
+            )
+        };
+        if view
+            .get("referencesTruncated")
+            .and_then(Value::as_array)
+            .is_some_and(|t| t.iter().any(|x| x.as_str() == Some("attachments")))
+        {
             return Err(too_many());
         }
         let mut files = Vec::new();
-        let listed = |end: &str| view.get("references").and_then(|r| r.get(end)).and_then(Value::as_array).cloned().unwrap_or_default();
+        let listed = |end: &str| {
+            view.get("references")
+                .and_then(|r| r.get(end))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
         for a in listed("attachments").iter().filter_map(Value::as_str) {
             let av = host.get(a).map_err(|_| error("mail.forward_unreadable", "an attachment of the mail cannot be read", json!({ "id": id, "attachment": a, "hint": "forward it as an attachment (asAttachment), or ask for read access" })))?;
             let p = part(&av, ATTACHMENT);
-            let inline = p.and_then(|p| p.get("inline")).and_then(Value::as_bool).unwrap_or(false);
-            let cid = p.and_then(|p| p.get("contentId")).and_then(Value::as_str).is_some_and(|c| !c.trim().is_empty());
+            let inline = p
+                .and_then(|p| p.get("inline"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let cid = p
+                .and_then(|p| p.get("contentId"))
+                .and_then(Value::as_str)
+                .is_some_and(|c| !c.trim().is_empty());
             // an inline image of the HTML body stays out (the quote has no HTML); a file marked
             // inline without a Content-ID is a file like any other
             if !(inline && cid) {
                 if av.get("content").is_none_or(|c| !c.is_object()) {
-                    return Err(error("mail.no_content", "an attachment of the mail holds no file", json!({ "id": id, "attachment": a, "hint": "forward it as an attachment (asAttachment)" })));
+                    return Err(error(
+                        "mail.no_content",
+                        "an attachment of the mail holds no file",
+                        json!({ "id": id, "attachment": a, "hint": "forward it as an attachment (asAttachment)" }),
+                    ));
                 }
                 files.push(a.to_string());
             }
         }
         // mails attached to the original (stored as its nested mails) go along as files `<subject>.eml`
-        if view.get("referencesTruncated").and_then(Value::as_array).is_some_and(|t| t.iter().any(|x| x.as_str() == Some("embedded"))) {
+        if view
+            .get("referencesTruncated")
+            .and_then(Value::as_array)
+            .is_some_and(|t| t.iter().any(|x| x.as_str() == Some("embedded")))
+        {
             return Err(too_many());
         }
         for e in listed("embedded").iter().filter_map(Value::as_str) {
@@ -267,20 +430,44 @@ pub fn forward(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// draft objects only the later sender may read (`mail.forward_unreadable`, `mail.no_content`); at
 /// most 50 (`mail.too_many_parts`). Runs in the identity of the order.
 pub fn check_forwarded(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let Some(f) = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAIL)).and_then(|m| m.get("forwarded")) else {
+    let Some(f) = params
+        .get("op")
+        .and_then(|o| o.get("types"))
+        .and_then(|t| t.get(MAIL))
+        .and_then(|m| m.get("forwarded"))
+    else {
         return Ok(json!({}));
     };
     if f.is_null() {
         return Ok(json!({}));
     }
-    let list = f.as_array().filter(|l| l.iter().all(Value::is_string)).ok_or_else(|| bad("forwarded", "forwarded must be a list of object ids", "for example [\"<id of an attachment>\"]"))?;
+    let list = f
+        .as_array()
+        .filter(|l| l.iter().all(Value::is_string))
+        .ok_or_else(|| {
+            bad(
+                "forwarded",
+                "forwarded must be a list of object ids",
+                "for example [\"<id of an attachment>\"]",
+            )
+        })?;
     if list.len() > MAX_ATTACHMENTS {
-        return Err(error("mail.too_many_parts", "forwarded names more objects than one message takes", json!({ "id": params.get("id"), "limit": MAX_ATTACHMENTS, "hint": "forward fewer files" })));
+        return Err(error(
+            "mail.too_many_parts",
+            "forwarded names more objects than one message takes",
+            json!({ "id": params.get("id"), "limit": MAX_ATTACHMENTS, "hint": "forward fewer files" }),
+        ));
     }
     for x in list.iter().filter_map(Value::as_str) {
         let v = host.get(x).map_err(|_| error("mail.forward_unreadable", "an object in forwarded cannot be read by the writer", json!({ "id": params.get("id"), "forwarded": x, "hint": "name only objects you may read" })))?;
-        if part(&v, DOCUMENT).is_none() && part(&v, MAIL).is_none() || v.get("content").is_none_or(|c| !c.is_object()) {
-            return Err(error("mail.no_content", "an object in forwarded holds no file", json!({ "id": params.get("id"), "forwarded": x, "hint": "name documents with a file, or mails with their original" })));
+        if part(&v, DOCUMENT).is_none() && part(&v, MAIL).is_none()
+            || v.get("content").is_none_or(|c| !c.is_object())
+        {
+            return Err(error(
+                "mail.no_content",
+                "an object in forwarded holds no file",
+                json!({ "id": params.get("id"), "forwarded": x, "hint": "name documents with a file, or mails with their original" }),
+            ));
         }
     }
     Ok(json!({}))

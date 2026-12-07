@@ -41,24 +41,47 @@ fn stamp(t: DateTime<Utc>) -> String {
 }
 
 fn bad(param: &str, description: &str, hint: &str) -> String {
-    error("mail.bad_params", description, json!({ "param": param, "hint": hint }))
+    error(
+        "mail.bad_params",
+        description,
+        json!({ "param": param, "hint": hint }),
+    )
 }
 
 fn str_param(params: &Value, key: &str) -> Option<String> {
-    params.get(key).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .map(clean::line)
+        .filter(|s| !s.is_empty())
 }
 
 fn attr_str(attrs: &Map<String, Value>, key: &str) -> Option<String> {
-    attrs.get(key).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())
+    attrs
+        .get(key)
+        .and_then(Value::as_str)
+        .map(clean::line)
+        .filter(|s| !s.is_empty())
 }
 
 /// A time attribute (the kernel may give `+00:00` for `Z`).
 fn time_attr(attrs: &Map<String, Value>, key: &str) -> Option<DateTime<Utc>> {
-    attr_str(attrs, key).and_then(|t| DateTime::parse_from_rfc3339(&t).ok()).map(|t| t.with_timezone(&Utc))
+    attr_str(attrs, key)
+        .and_then(|t| DateTime::parse_from_rfc3339(&t).ok())
+        .map(|t| t.with_timezone(&Utc))
 }
 
 fn refs(view: &Value, end: &str) -> Vec<String> {
-    view.get("references").and_then(|r| r.get(end)).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
+    view.get("references")
+        .and_then(|r| r.get(end))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn version(view: &Value) -> Option<i64> {
@@ -67,7 +90,12 @@ fn version(view: &Value) -> Option<i64> {
 
 /// An order of the carrier that fails if the object changed since it was read (two callers at the
 /// same deposit: the second finds `version.changed`).
-fn system_update(host: &dyn Host, id: &str, view: &Value, attrs: Map<String, Value>) -> Result<(), String> {
+fn system_update(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+    attrs: Map<String, Value>,
+) -> Result<(), String> {
     let ops = json!([{ "op": "update", "id": id, "types": { DEPOSIT: attrs } }]);
     host.order_as_system(&json!({ "ops": ops, "expectVersions": { id: need_version(view)? } }))?;
     Ok(())
@@ -75,12 +103,24 @@ fn system_update(host: &dyn Host, id: &str, view: &Value, attrs: Map<String, Val
 
 /// The version of an object as read; without it the guard against a second writer would be lost.
 fn need_version(view: &Value) -> Result<i64, String> {
-    version(view).ok_or_else(|| error("mail.kernel_too_old", "the kernel did not report the version of an object", json!({ "hint": "run the module on a kernel that reports _version" })))
+    version(view).ok_or_else(|| {
+        error(
+            "mail.kernel_too_old",
+            "the kernel did not report the version of an object",
+            json!({ "hint": "run the module on a kernel that reports _version" }),
+        )
+    })
 }
 
 /// A mail the caller may write, as a draft (`sendStatus` `draft`).
 fn writable_draft(host: &dyn Host, id: &str) -> Result<Value, String> {
-    let not_found = || error("mail.not_a_mail", "the mail cannot be written", json!({ "id": id, "hint": "give the id of a draft you may write" }));
+    let not_found = || {
+        error(
+            "mail.not_a_mail",
+            "the mail cannot be written",
+            json!({ "id": id, "hint": "give the id of a draft you may write" }),
+        )
+    };
     let view = host.get(id).map_err(|_| not_found())?;
     let attrs = part(&view, MAIL).ok_or_else(not_found)?;
     if !host.may(id, "write@mail:Mail")? {
@@ -88,7 +128,11 @@ fn writable_draft(host: &dyn Host, id: &str) -> Result<Value, String> {
     }
     let status = attr_str(attrs, "sendStatus");
     if status.as_deref() != Some("draft") {
-        return Err(error("mail.not_a_draft", "only a draft can be deposited", json!({ "id": id, "sendStatus": status, "hint": "make a new draft" })));
+        return Err(error(
+            "mail.not_a_draft",
+            "only a draft can be deposited",
+            json!({ "id": id, "sendStatus": status, "hint": "make a new draft" }),
+        ));
     }
     Ok(view)
 }
@@ -97,7 +141,9 @@ fn writable_draft(host: &dyn Host, id: &str) -> Result<Value, String> {
 /// caller's own view would hide a deposit it cannot read. `None` when it has none.
 fn deposit_of(host: &dyn Host, mail: &str) -> Result<Option<(String, Value)>, String> {
     let view = host.get_as_system(mail)?;
-    let Some(d) = refs(&view, "deposit").into_iter().next() else { return Ok(None) };
+    let Some(d) = refs(&view, "deposit").into_iter().next() else {
+        return Ok(None);
+    };
     let view = host.get_as_system(&d)?;
     Ok(Some((d, view)))
 }
@@ -116,27 +162,56 @@ pub struct Conn {
 /// The mailbox connection named by a mailbox, read in the caller's identity: it must be readable
 /// (`mail.connection_unavailable`), `verbunden` (`mail.connection_not_ready`) and have the
 /// mailbox's account as its address (`mail.connection_mismatch`).
-pub fn connection(host: &dyn Host, id: &str, mailbox: &str, mb: &Map<String, Value>) -> Result<Conn, String> {
-    let gone = || error("mail.connection_unavailable", "the mailbox connection cannot be read", json!({ "connection": id, "mailbox": mailbox, "hint": "ask for read access to the connection of the mailbox" }));
+pub fn connection(
+    host: &dyn Host,
+    id: &str,
+    mailbox: &str,
+    mb: &Map<String, Value>,
+) -> Result<Conn, String> {
+    let gone = || {
+        error(
+            "mail.connection_unavailable",
+            "the mailbox connection cannot be read",
+            json!({ "connection": id, "mailbox": mailbox, "hint": "ask for read access to the connection of the mailbox" }),
+        )
+    };
     let view = host.get(id).map_err(|_| gone())?;
     let a = part(&view, CONNECTION).ok_or_else(gone)?;
     let status = attr_str(a, "status");
     if status.as_deref() != Some("verbunden") {
-        return Err(error("mail.connection_not_ready", "the mailbox connection is not connected", json!({ "connection": id, "status": status, "hint": "sign in to the connection again, then ask for a new preview" })));
+        return Err(error(
+            "mail.connection_not_ready",
+            "the mailbox connection is not connected",
+            json!({ "connection": id, "status": status, "hint": "sign in to the connection again, then ask for a new preview" }),
+        ));
     }
-    let address = attr_str(a, "address").map(|s| s.to_lowercase()).unwrap_or_default();
-    let account = attr_str(mb, "account").map(|s| s.to_lowercase()).unwrap_or_default();
+    let address = attr_str(a, "address")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let account = attr_str(mb, "account")
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
     if address.is_empty() || address != account {
-        return Err(error("mail.connection_mismatch", "the mailbox connection is signed in to another account", json!({ "connection": id, "mailbox": mailbox, "hint": "use the mailbox made for this connection" })));
+        return Err(error(
+            "mail.connection_mismatch",
+            "the mailbox connection is signed in to another account",
+            json!({ "connection": id, "mailbox": mailbox, "hint": "use the mailbox made for this connection" }),
+        ));
     }
     let generation = a.get("generation").and_then(Value::as_i64).ok_or_else(|| error("mail.connection_not_ready", "the mailbox connection has no generation", json!({ "connection": id, "hint": "sign in to the connection, then ask for a new preview" })))?;
-    Ok(Conn { generation, address })
+    Ok(Conn {
+        generation,
+        address,
+    })
 }
 
 /// The connection fields frozen in a target, if it has them.
 fn frozen_conn(t: &Value) -> Option<Conn> {
     t.get("connection")?.as_str()?;
-    Some(Conn { generation: t.get("generation")?.as_i64()?, address: t.get("address")?.as_str()?.to_string() })
+    Some(Conn {
+        generation: t.get("generation")?.as_i64()?,
+        address: t.get("address")?.as_str()?.to_string(),
+    })
 }
 
 /// The target of a deposit as canonical JSON (keys sorted, no white space): the mailbox and the
@@ -144,18 +219,37 @@ fn frozen_conn(t: &Value) -> Option<Conn> {
 /// fields stand in for the mailbox's version, which changes whenever the drone records the folder.
 /// A mailbox with a `connection` is reached through it: the target names the connection, its
 /// `generation` and `address` (from `conn`) instead of `credentialRef`.
-pub fn target(mail: &str, mailbox: &str, mb: &Map<String, Value>, conn: Option<&Conn>) -> Result<Value, String> {
+pub fn target(
+    mail: &str,
+    mailbox: &str,
+    mb: &Map<String, Value>,
+    conn: Option<&Conn>,
+) -> Result<Value, String> {
     let folder = attr_str(mb, "draftsFolderName").ok_or_else(|| error("mail.no_drafts_folder", "the drafts folder of the mailbox is not known yet", json!({ "mailbox": mailbox, "hint": "wait until the depositing drone has connected to the mailbox" })))?;
     if let Some(over) = attr_str(mb, "draftsFolder")
         && over != folder
     {
-        return Err(error("mail.no_drafts_folder", "the drafts folder found differs from the one set at the mailbox", json!({ "mailbox": mailbox, "hint": "clear draftsFolderName of the mailbox so that the depositing drone looks for the folder again" })));
+        return Err(error(
+            "mail.no_drafts_folder",
+            "the drafts folder found differs from the one set at the mailbox",
+            json!({ "mailbox": mailbox, "hint": "clear draftsFolderName of the mailbox so that the depositing drone looks for the folder again" }),
+        ));
     }
     let access = attr_str(mb, "access").unwrap_or_else(|| ACCESS[0].to_string());
     if let Some(c) = attr_str(mb, "connection") {
-        let conn = conn.ok_or_else(|| error("mail.connection_unavailable", "the mailbox connection was not read", json!({ "connection": c, "mailbox": mailbox, "hint": "ask for a new preview" })))?;
+        let conn = conn.ok_or_else(|| {
+            error(
+                "mail.connection_unavailable",
+                "the mailbox connection was not read",
+                json!({ "connection": c, "mailbox": mailbox, "hint": "ask for a new preview" }),
+            )
+        })?;
         if access != "davmail" || attr_str(mb, "credentialRef").is_some() {
-            return Err(error("mail.mailbox_access", "a mailbox reached through a connection has access davmail and no credentialRef", json!({ "mailbox": mailbox, "hint": "clear credentialRef, or the connection, at the mailbox" })));
+            return Err(error(
+                "mail.mailbox_access",
+                "a mailbox reached through a connection has access davmail and no credentialRef",
+                json!({ "mailbox": mailbox, "hint": "clear credentialRef, or the connection, at the mailbox" }),
+            ));
         }
         return Ok(json!({
             "access": access,
@@ -194,14 +288,35 @@ pub fn fingerprint(eml: &[u8], target_json: &str) -> String {
 
 /// The mailbox of a mail, read as the carrier: the target must not depend on what the caller sees.
 fn mailbox_of(host: &dyn Host, mail_view: &Value) -> Result<(String, Map<String, Value>), String> {
-    let mb = refs(mail_view, "mailbox").into_iter().next().ok_or_else(|| error("mail.no_sender", "the draft belongs to no mailbox", json!({ "hint": "link the draft to its mailbox" })))?;
+    let mb = refs(mail_view, "mailbox")
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            error(
+                "mail.no_sender",
+                "the draft belongs to no mailbox",
+                json!({ "hint": "link the draft to its mailbox" }),
+            )
+        })?;
     mailbox_by_id(host, &mb)
 }
 
 fn mailbox_by_id(host: &dyn Host, mb: &str) -> Result<(String, Map<String, Value>), String> {
     let mb = mb.to_string();
-    let view = host.get_as_system(&mb).map_err(|_| error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "mailbox": mb, "hint": "give a draft of a mailbox of this module" })))?;
-    let attrs = part(&view, MAILBOX).cloned().ok_or_else(|| error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "mailbox": mb, "hint": "give a draft of a mailbox of this module" })))?;
+    let view = host.get_as_system(&mb).map_err(|_| {
+        error(
+            "mail.not_a_mailbox",
+            "the mailbox cannot be read",
+            json!({ "mailbox": mb, "hint": "give a draft of a mailbox of this module" }),
+        )
+    })?;
+    let attrs = part(&view, MAILBOX).cloned().ok_or_else(|| {
+        error(
+            "mail.not_a_mailbox",
+            "the object is not a mailbox",
+            json!({ "mailbox": mb, "hint": "give a draft of a mailbox of this module" }),
+        )
+    })?;
     Ok((mb, attrs))
 }
 
@@ -211,15 +326,30 @@ fn mailbox_by_id(host: &dyn Host, mb: &str) -> Result<(String, Map<String, Value
 /// confirming account has to see (with `letterheadName`, the letterhead the draft is framed by, and
 /// the builder's `warnings`), and the `fingerprint` that binds the confirmation.
 pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the draft) is required", "give the id of a draft"))?;
+    let id = str_param(params, "id")
+        .ok_or_else(|| bad("id", "id (the draft) is required", "give the id of a draft"))?;
     let view = writable_draft(host, &id)?;
     let attrs = part(&view, MAIL).cloned().unwrap_or_default();
-    let room = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.not_a_mail", "the draft has no room", json!({ "id": id, "hint": "give the id of a draft you may write" })))?;
+    let room = view
+        .get("room")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "mail.not_a_mail",
+                "the draft has no room",
+                json!({ "id": id, "hint": "give the id of a draft you may write" }),
+            )
+        })?;
     let old = deposit_of(host, &id)?;
     if let Some((d, v)) = &old {
         let st = attr_str(&deposit_attrs(v), "depositStatus");
         if matches!(st.as_deref(), Some("queued" | "deposited")) {
-            return Err(error("mail.deposit_busy", "the draft is queued for the mailbox or lies there already", json!({ "id": id, "deposit": d, "depositStatus": st, "hint": "make a new draft to deposit it again" })));
+            return Err(error(
+                "mail.deposit_busy",
+                "the draft is queued for the mailbox or lies there already",
+                json!({ "id": id, "deposit": d, "depositStatus": st, "hint": "make a new draft to deposit it again" }),
+            ));
         }
     }
     let (mb, mb_attrs) = mailbox_of(host, &view)?;
@@ -232,12 +362,28 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
     let now = host.now();
     let mid = crate::send::message_id(&id, now, &p.from);
     // a value without meaning: it travels with the draft to the recipients once it is sent
-    let deposit_id = crate::hash::sha256_hex(format!("deposit|{id}|{}", now.to_rfc3339_opts(SecondsFormat::Nanos, true)).as_bytes())[..32].to_string();
-    let built = p.build(now, &mid, true, &[(DEPOSIT_HEADER.to_string(), deposit_id.clone())])?;
+    let deposit_id = crate::hash::sha256_hex(
+        format!(
+            "deposit|{id}|{}",
+            now.to_rfc3339_opts(SecondsFormat::Nanos, true)
+        )
+        .as_bytes(),
+    )[..32]
+        .to_string();
+    let built = p.build(
+        now,
+        &mid,
+        true,
+        &[(DEPOSIT_HEADER.to_string(), deposit_id.clone())],
+    )?;
     let eml = built.eml;
     let letterhead = p.frame.as_ref().map(|f| f.name.clone());
     if eml.len() > crate::import::MAX_ORIGINAL {
-        return Err(error("mail.too_large", "the message would be larger than module code can write", json!({ "limit": crate::import::MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" })));
+        return Err(error(
+            "mail.too_large",
+            "the message would be larger than module code can write",
+            json!({ "limit": crate::import::MAX_ORIGINAL, "size": eml.len(), "hint": "send large files as links" }),
+        ));
     }
     let target_json = tgt.to_string();
     let fp = fingerprint(&eml, &target_json);
@@ -264,13 +410,28 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
     let mut content = json!({ "op": "content", "id": "d", "mediaType": "message/rfc822", "filename": "draft.eml" });
     if host.uploads() {
         // the carrier's order assigns it, so it must be the carrier's upload
-        content["upload"] = json!(host.put_upload_as_system(&eml, "message/rfc822", "draft.eml")?);
+        content["upload"] =
+            json!(host.put_upload_as_system(&eml, "message/rfc822", "draft.eml")?);
     } else {
         content["base64"] = json!(B64.encode(&eml));
     }
     ops.push(content);
-    let created = if expect.is_empty() { host.order_as_system(&Value::Array(ops))? } else { host.order_as_system(&json!({ "ops": ops, "expectVersions": expect }))? };
-    let dep = created.get("d").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": "d", "hint": "report this to the operator of the instance" })))?;
+    let created = if expect.is_empty() {
+        host.order_as_system(&Value::Array(ops))?
+    } else {
+        host.order_as_system(&json!({ "ops": ops, "expectVersions": expect }))?
+    };
+    let dep = created
+        .get("d")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "mail.order_result",
+                "the kernel did not report a created object",
+                json!({ "ref": "d", "hint": "report this to the operator of the instance" }),
+            )
+        })?;
     let files: Vec<Value> = p.files.iter().map(|f| json!({ "name": f.name, "size": f.data.len(), "mediaType": f.media_type.clone().unwrap_or_else(|| i3cm_text::compose::media_type_for(&f.name).to_string()) })).collect();
     Ok(json!({
         "mail": id, "deposit": dep, "mailbox": mb, "server": tgt["server"], "account": tgt["account"], "access": tgt["access"],
@@ -283,29 +444,55 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
 
 /// The frozen target of a deposit (`null` when unreadable).
 fn frozen_target(a: &Map<String, Value>) -> Value {
-    attr_str(a, "target").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+    attr_str(a, "target")
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null)
 }
 
 /// The mail a deposit was made for, from its frozen target.
 fn target_mail(a: &Map<String, Value>) -> Option<String> {
-    frozen_target(a).get("mail").and_then(Value::as_str).map(String::from)
+    frozen_target(a)
+        .get("mail")
+        .and_then(Value::as_str)
+        .map(String::from)
 }
 
 fn stale(id: &str) -> String {
-    error("mail.preview_stale", "the deposit is not the one previewed", json!({ "id": id, "hint": "ask for a new preview (depositPreview) and confirm that" }))
+    error(
+        "mail.preview_stale",
+        "the deposit is not the one previewed",
+        json!({ "id": id, "hint": "ask for a new preview (depositPreview) and confirm that" }),
+    )
 }
 
 /// `confirmDeposit {id, fingerprint}`: confirms the previewed deposit of the draft `id`. Any account
 /// with `write` at the draft may (a person or an agent: a deposited draft sends nothing), and only
 /// for the fingerprint of the current preview. Records which account and when.
 pub fn confirm_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the draft) is required", "give the id of the draft"))?;
-    let fp = str_param(params, "fingerprint").ok_or_else(|| bad("fingerprint", "fingerprint is required", "give the fingerprint the preview returned"))?;
+    let id = str_param(params, "id").ok_or_else(|| {
+        bad(
+            "id",
+            "id (the draft) is required",
+            "give the id of the draft",
+        )
+    })?;
+    let fp = str_param(params, "fingerprint").ok_or_else(|| {
+        bad(
+            "fingerprint",
+            "fingerprint is required",
+            "give the fingerprint the preview returned",
+        )
+    })?;
     writable_draft(host, &id)?;
     let me = host.me()?;
     let (d, dv) = deposit_of(host, &id)?.ok_or_else(|| stale(&id))?;
     let a = deposit_attrs(&dv);
-    if !matches!(attr_str(&a, "depositStatus").as_deref(), Some("preview" | "confirmed")) || attr_str(&a, "fingerprint").as_deref() != Some(fp.as_str()) || target_mail(&a).as_deref() != Some(id.as_str()) {
+    if !matches!(
+        attr_str(&a, "depositStatus").as_deref(),
+        Some("preview" | "confirmed")
+    ) || attr_str(&a, "fingerprint").as_deref() != Some(fp.as_str())
+        || target_mail(&a).as_deref() != Some(id.as_str())
+    {
         return Err(stale(&id));
     }
     // over a connection: the caller must read it, and it must still be the one previewed
@@ -323,15 +510,29 @@ pub fn confirm_deposit(host: &dyn Host, params: &Value) -> Result<Value, String>
     u.insert("confirmedBy".into(), json!(me));
     u.insert("confirmedAt".into(), json!(stamp(now)));
     system_update(host, &d, &dv, u)?;
-    Ok(json!({ "mail": id, "deposit": d, "depositStatus": "confirmed", "confirmedBy": me, "confirmedAt": stamp(now) }))
+    Ok(
+        json!({ "mail": id, "deposit": d, "depositStatus": "confirmed", "confirmedBy": me, "confirmedAt": stamp(now) }),
+    )
 }
 
 /// `deposit {id, fingerprint}`: queues the confirmed deposit of the draft `id` for the drone,
 /// unchanged. Needs `write` at the draft (an agent may call it), a confirmation of this fingerprint
 /// and a mailbox whose target fields are still as previewed.
 pub fn deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the draft) is required", "give the id of the draft"))?;
-    let fp = str_param(params, "fingerprint").ok_or_else(|| bad("fingerprint", "fingerprint is required", "give the fingerprint the preview returned"))?;
+    let id = str_param(params, "id").ok_or_else(|| {
+        bad(
+            "id",
+            "id (the draft) is required",
+            "give the id of the draft",
+        )
+    })?;
+    let fp = str_param(params, "fingerprint").ok_or_else(|| {
+        bad(
+            "fingerprint",
+            "fingerprint is required",
+            "give the fingerprint the preview returned",
+        )
+    })?;
     let view = writable_draft(host, &id)?;
     let (d, dv) = deposit_of(host, &id)?.ok_or_else(|| stale(&id))?;
     let a = deposit_attrs(&dv);
@@ -340,16 +541,26 @@ pub fn deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let status = attr_str(&a, "depositStatus");
     if status.as_deref() != Some("confirmed") {
-        return Err(error("mail.not_confirmed", "the deposit is not confirmed", json!({ "id": id, "depositStatus": status, "hint": "confirm the preview (confirmDeposit) first" })));
+        return Err(error(
+            "mail.not_confirmed",
+            "the deposit is not confirmed",
+            json!({ "id": id, "depositStatus": status, "hint": "confirm the preview (confirmDeposit) first" }),
+        ));
     }
     let confirmed_at = time_attr(&a, "confirmedAt");
     if confirmed_at.is_none_or(|t| host.now() - t > chrono::Duration::days(CONFIRMATION_DAYS)) {
-        return Err(error("mail.preview_stale", "the confirmation is older than 7 days", json!({ "id": id, "hint": "ask for a new preview (depositPreview) and confirm that" })));
+        return Err(error(
+            "mail.preview_stale",
+            "the confirmation is older than 7 days",
+            json!({ "id": id, "hint": "ask for a new preview (depositPreview) and confirm that" }),
+        ));
     }
     let (mb, mb_attrs) = mailbox_of(host, &view)?;
     // the connection as previewed: its generation is checked again by the drone
     let conn = frozen_conn(&frozen_target(&a));
-    let now_target = target(&id, &mb, &mb_attrs, conn.as_ref()).map_err(|_| stale(&id))?.to_string();
+    let now_target = target(&id, &mb, &mb_attrs, conn.as_ref())
+        .map_err(|_| stale(&id))?
+        .to_string();
     if attr_str(&a, "target").as_deref() != Some(now_target.as_str()) {
         return Err(stale(&id));
     }
@@ -373,21 +584,40 @@ pub fn deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// Whether the stored message and target still give the stored fingerprint: only the module writes
 /// them, but the drone's write right on a queued deposit would reach them too.
 fn intact(a: &Map<String, Value>, eml: &[u8]) -> bool {
-    match (attr_str(a, "target"), a.get("fingerprint").and_then(Value::as_str)) {
+    match (
+        attr_str(a, "target"),
+        a.get("fingerprint").and_then(Value::as_str),
+    ) {
         (Some(t), Some(fp)) => fingerprint(eml, &t) == fp,
         _ => false,
     }
 }
 
 fn tampered(id: &str) -> String {
-    error("mail.preview_stale", "the deposit no longer matches its fingerprint", json!({ "id": id, "hint": "ask for a new preview (depositPreview) and confirm that" }))
+    error(
+        "mail.preview_stale",
+        "the deposit no longer matches its fingerprint",
+        json!({ "id": id, "hint": "ask for a new preview (depositPreview) and confirm that" }),
+    )
 }
 
 /// A queued deposit the caller can read.
 fn queued(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), String> {
-    let not_q = |st: Option<String>| error("mail.not_deposit_queued", "the deposit is not queued", json!({ "id": id, "depositStatus": st, "hint": "take deposits from the filter readyToDeposit" }));
+    let not_q = |st: Option<String>| {
+        error(
+            "mail.not_deposit_queued",
+            "the deposit is not queued",
+            json!({ "id": id, "depositStatus": st, "hint": "take deposits from the filter readyToDeposit" }),
+        )
+    };
     let view = host.get(id).map_err(|_| error("mail.not_depositor", "the deposit is not queued for you", json!({ "id": id, "hint": "take deposits from the filter readyToDeposit, as the depositing drone" })))?;
-    let a = part(&view, DEPOSIT).cloned().ok_or_else(|| error("mail.not_depositor", "the object is not a deposit", json!({ "id": id, "hint": "give the id of a mail:Deposit" })))?;
+    let a = part(&view, DEPOSIT).cloned().ok_or_else(|| {
+        error(
+            "mail.not_depositor",
+            "the object is not a deposit",
+            json!({ "id": id, "hint": "give the id of a mail:Deposit" }),
+        )
+    })?;
     let st = attr_str(&a, "depositStatus");
     if st.as_deref() != Some("queued") {
         return Err(not_q(st));
@@ -399,9 +629,17 @@ fn queued(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), Stri
 /// frozen target, `depositId`, `messageId`, the flags, and who confirmed it when (`confirmedBy`,
 /// `confirmedAt`). Reads only, in the caller's identity.
 pub fn deposit_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the deposit) is required", "give the id of a queued deposit"))?;
+    let id = str_param(params, "id").ok_or_else(|| {
+        bad(
+            "id",
+            "id (the deposit) is required",
+            "give the id of a queued deposit",
+        )
+    })?;
     let (_, a) = queued(host, &id)?;
-    let target: Value = attr_str(&a, "target").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let target: Value = attr_str(&a, "target")
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
     let eml = host.content(&id)?;
     if !intact(&a, &eml) {
         return Err(tampered(&id));
@@ -415,7 +653,11 @@ pub fn deposit_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// A word of an error class or code: letters, digits, `.`, `_` and `-`, at most 100 characters.
 fn word(v: Option<&Value>) -> Option<String> {
     let s = v?.as_str()?;
-    (!s.is_empty() && s.len() <= 100 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))).then(|| s.to_string())
+    (!s.is_empty()
+        && s.len() <= 100
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    .then(|| s.to_string())
 }
 
 /// `deposited {id, status, uid?, uidValidity?, folder, error?, retryAfter?, at?}`: what the drone
@@ -426,38 +668,84 @@ fn word(v: Option<&Value>) -> Option<String> {
 /// (`mail.folder_mismatch`). `error` is `{class, code}`, nothing else is kept. Written as the
 /// carrier after the caller is found to have `write` at the deposit (profile `depositor`).
 pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = str_param(params, "id").ok_or_else(|| bad("id", "id (the deposit) is required", "give the id of the queued deposit"))?;
+    let id = str_param(params, "id").ok_or_else(|| {
+        bad(
+            "id",
+            "id (the deposit) is required",
+            "give the id of the queued deposit",
+        )
+    })?;
     let status = match str_param(params, "status").as_deref() {
         Some(s @ ("deposited" | "retry" | "failed")) => s.to_string(),
-        _ => return Err(bad("status", "status must be deposited, retry or failed", "report deposited, retry (trying again later) or failed (giving up)")),
+        _ => {
+            return Err(bad(
+                "status",
+                "status must be deposited, retry or failed",
+                "report deposited, retry (trying again later) or failed (giving up)",
+            ));
+        }
     };
     // a retry or failure may come before the drone knew the folder (an unreadable job, no login)
     let folder = str_param(params, "folder");
     if status == "deposited" && folder.is_none() {
-        return Err(bad("folder", "a deposited draft needs folder", "give the folder the draft was appended to"));
+        return Err(bad(
+            "folder",
+            "a deposited draft needs folder",
+            "give the folder the draft was appended to",
+        ));
     }
     let at = match str_param(params, "at") {
         None => host.now(),
-        Some(s) => DateTime::parse_from_rfc3339(&s).map_err(|_| bad("at", "at is not an RFC 3339 time", "for example 2026-12-03T19:00:00Z"))?.with_timezone(&Utc),
+        Some(s) => DateTime::parse_from_rfc3339(&s)
+            .map_err(|_| {
+                bad(
+                    "at",
+                    "at is not an RFC 3339 time",
+                    "for example 2026-12-03T19:00:00Z",
+                )
+            })?
+            .with_timezone(&Utc),
     };
     // a drone's clock ahead of the module's does not date a deposit into the future
     let at = at.min(host.now());
     let uid_validity = params.get("uidValidity").and_then(Value::as_i64);
     if status == "deposited" && uid_validity.is_none() {
-        return Err(bad("uidValidity", "a deposited draft needs uidValidity", "give the UIDVALIDITY of the folder (and uid from APPENDUID when the server gives one)"));
+        return Err(bad(
+            "uidValidity",
+            "a deposited draft needs uidValidity",
+            "give the UIDVALIDITY of the folder (and uid from APPENDUID when the server gives one)",
+        ));
     }
     let (view, a) = queued(host, &id)?;
     if !host.may(&id, "write@mail:Deposit")? {
-        return Err(error("mail.not_depositor", "the deposit is not queued for you", json!({ "id": id, "hint": "take deposits from the filter readyToDeposit, as the depositing drone" })));
+        return Err(error(
+            "mail.not_depositor",
+            "the deposit is not queued for you",
+            json!({ "id": id, "hint": "take deposits from the filter readyToDeposit, as the depositing drone" }),
+        ));
     }
-    let target: Value = attr_str(&a, "target").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let mismatch = folder.as_deref().is_some_and(|f| target["folder"].as_str() != Some(f)) || uid_validity.is_some_and(|u| target["uidValidity"].as_i64().is_some_and(|t| t != u));
-    let err = params.get("error").and_then(|e| Some(json!({ "class": word(e.get("class"))?, "code": word(e.get("code"))? })));
+    let target: Value = attr_str(&a, "target")
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let mismatch = folder
+        .as_deref()
+        .is_some_and(|f| target["folder"].as_str() != Some(f))
+        || uid_validity.is_some_and(|u| target["uidValidity"].as_i64().is_some_and(|t| t != u));
+    let err = params.get("error").and_then(|e| {
+        Some(json!({ "class": word(e.get("class"))?, "code": word(e.get("code"))? }))
+    });
     let mut u = Map::new();
     // a drone not ready yet (class `pending`) does not use up attempts, for a while
-    let before = a.get("depositAttempts").and_then(Value::as_u64).unwrap_or(0);
+    let before = a
+        .get("depositAttempts")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let pending_since = time_attr(&a, "pendingSince");
-    let pending = status == "retry" && !mismatch && err.as_ref().is_some_and(|e| e["class"] == "pending") && pending_since.is_none_or(|t| host.now() - t <= chrono::Duration::minutes(PENDING_MINUTES));
+    let pending = status == "retry"
+        && !mismatch
+        && err.as_ref().is_some_and(|e| e["class"] == "pending")
+        && pending_since
+            .is_none_or(|t| host.now() - t <= chrono::Duration::minutes(PENDING_MINUTES));
     if pending && pending_since.is_none() {
         u.insert("pendingSince".into(), json!(stamp(host.now())));
     }
@@ -476,7 +764,10 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut new_status = status.clone();
     if mismatch {
         new_status = "failed".into();
-        u.insert("depositError".into(), json!(json!({ "class": "target", "code": "mail.folder_mismatch" }).to_string()));
+        u.insert(
+            "depositError".into(),
+            json!(json!({ "class": "target", "code": "mail.folder_mismatch" }).to_string()),
+        );
     } else if let Some(e) = &err {
         u.insert("depositError".into(), json!(e.to_string()));
     }
@@ -490,7 +781,11 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "retry" if pending || attempts < MAX_DEPOSIT_ATTEMPTS => {
             // the wait counts from now, not from `at`; the drone may ask for a longer one
             let own = retry_wait(attempts.max(1));
-            let asked = params.get("retryAfter").and_then(Value::as_i64).filter(|s| *s > 0).map(|s| chrono::Duration::seconds(s.min(MAX_RETRY_AFTER)));
+            let asked = params
+                .get("retryAfter")
+                .and_then(Value::as_i64)
+                .filter(|s| *s > 0)
+                .map(|s| chrono::Duration::seconds(s.min(MAX_RETRY_AFTER)));
             let wait = asked.filter(|w| *w > own).unwrap_or(own);
             u.insert("retryAfter".into(), json!(stamp(host.now() + wait)));
         }
@@ -504,21 +799,36 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if mismatch {
         forget_drafts_folder(host, &target)?;
     }
-    let shown = if new_status == "retry" { "queued" } else { new_status.as_str() };
-    Ok(json!({ "deposit": id, "depositStatus": shown, "depositAttempts": attempts, "folderMismatch": mismatch }))
+    let shown = if new_status == "retry" {
+        "queued"
+    } else {
+        new_status.as_str()
+    };
+    Ok(
+        json!({ "deposit": id, "depositStatus": shown, "depositAttempts": attempts, "folderMismatch": mismatch }),
+    )
 }
 
 /// After a folder mismatch the folder recorded at the mailbox is stale (renamed, or recreated with a
 /// new UIDVALIDITY): it is cleared, if it is still the one the deposit was frozen with, so the
 /// mailbox is back in `mailboxesWithoutDraftsFolder` and new previews wait for the drone.
 fn forget_drafts_folder(host: &dyn Host, target: &Value) -> Result<(), String> {
-    let Some(mb) = target["mailbox"].as_str() else { return Ok(()) };
-    let Ok(view) = host.get_as_system(mb) else { return Ok(()) };
-    let Some(attrs) = part(&view, MAILBOX) else { return Ok(()) };
-    if attr_str(attrs, "draftsFolderName").as_deref() != target["folder"].as_str() || attrs.get("draftsUidValidity").and_then(Value::as_i64) != target["uidValidity"].as_i64() {
+    let Some(mb) = target["mailbox"].as_str() else {
+        return Ok(());
+    };
+    let Ok(view) = host.get_as_system(mb) else {
+        return Ok(());
+    };
+    let Some(attrs) = part(&view, MAILBOX) else {
+        return Ok(());
+    };
+    if attr_str(attrs, "draftsFolderName").as_deref() != target["folder"].as_str()
+        || attrs.get("draftsUidValidity").and_then(Value::as_i64) != target["uidValidity"].as_i64()
+    {
         return Ok(());
     }
-    let u = json!({ "draftsFolderName": null, "draftsUidValidity": null, "draftsResolvedAt": null });
+    let u =
+        json!({ "draftsFolderName": null, "draftsUidValidity": null, "draftsResolvedAt": null });
     let ops = json!([{ "op": "update", "id": mb, "types": { MAILBOX: u } }]);
     host.order_as_system(&json!({ "ops": ops, "expectVersions": { mb: need_version(&view)? } }))?;
     Ok(())
@@ -529,32 +839,73 @@ fn forget_drafts_folder(host: &dyn Host, target: &Value) -> Result<(), String> {
 /// caller must read the mailbox and may create deposits in its room (profile `depositor`); it gets
 /// no write right on mailboxes, which would let it name itself a reader.
 pub fn drafts_folder_found(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let mb = str_param(params, "mailbox").ok_or_else(|| bad("mailbox", "mailbox is required", "give the id of the mailbox"))?;
-    let name = str_param(params, "name").ok_or_else(|| bad("name", "name is required", "give the name of the drafts folder"))?;
-    let uid_validity = params.get("uidValidity").and_then(Value::as_i64).filter(|v| *v > 0).ok_or_else(|| bad("uidValidity", "uidValidity is required", "give the UIDVALIDITY of the folder"))?;
-    let no = || error("mail.not_depositor", "the mailbox is not open to you", json!({ "mailbox": mb, "hint": "take mailboxes from the filter mailboxesWithoutDraftsFolder, as the depositing drone" }));
+    let mb = str_param(params, "mailbox").ok_or_else(|| {
+        bad(
+            "mailbox",
+            "mailbox is required",
+            "give the id of the mailbox",
+        )
+    })?;
+    let name = str_param(params, "name").ok_or_else(|| {
+        bad(
+            "name",
+            "name is required",
+            "give the name of the drafts folder",
+        )
+    })?;
+    let uid_validity = params
+        .get("uidValidity")
+        .and_then(Value::as_i64)
+        .filter(|v| *v > 0)
+        .ok_or_else(|| {
+            bad(
+                "uidValidity",
+                "uidValidity is required",
+                "give the UIDVALIDITY of the folder",
+            )
+        })?;
+    let no = || {
+        error(
+            "mail.not_depositor",
+            "the mailbox is not open to you",
+            json!({ "mailbox": mb, "hint": "take mailboxes from the filter mailboxesWithoutDraftsFolder, as the depositing drone" }),
+        )
+    };
     let view = host.get(&mb).map_err(|_| no())?;
     let attrs = part(&view, MAILBOX).cloned().ok_or_else(no)?;
     if !host.may(&mb, "create@mail:Deposit")? {
         return Err(no());
     }
     // the same folder reported again changes nothing (and no version)
-    if attr_str(&attrs, "draftsFolderName").as_deref() == Some(name.as_str()) && attrs.get("draftsUidValidity").and_then(Value::as_i64) == Some(uid_validity) {
-        return Ok(json!({ "mailbox": mb, "draftsFolderName": name, "draftsUidValidity": uid_validity, "draftsResolvedAt": attrs.get("draftsResolvedAt").cloned().unwrap_or(Value::Null), "unchanged": true }));
+    if attr_str(&attrs, "draftsFolderName").as_deref() == Some(name.as_str())
+        && attrs.get("draftsUidValidity").and_then(Value::as_i64) == Some(uid_validity)
+    {
+        return Ok(
+            json!({ "mailbox": mb, "draftsFolderName": name, "draftsUidValidity": uid_validity, "draftsResolvedAt": attrs.get("draftsResolvedAt").cloned().unwrap_or(Value::Null), "unchanged": true }),
+        );
     }
     if let Some(over) = attr_str(&attrs, "draftsFolder")
         && over != name
     {
-        return Err(error("mail.folder_mismatch", "the folder found is not the one set at the mailbox", json!({ "mailbox": mb, "draftsFolder": over, "hint": "use the folder set as draftsFolder, or report it as missing" })));
+        return Err(error(
+            "mail.folder_mismatch",
+            "the folder found is not the one set at the mailbox",
+            json!({ "mailbox": mb, "draftsFolder": over, "hint": "use the folder set as draftsFolder, or report it as missing" }),
+        ));
     }
     let now = host.now();
     let mut u = Map::new();
-    u.insert("draftsFolderName".into(), json!(clean::cut_bytes(&name, 500)));
+    u.insert(
+        "draftsFolderName".into(),
+        json!(clean::cut_bytes(&name, 500)),
+    );
     u.insert("draftsUidValidity".into(), json!(uid_validity));
     u.insert("draftsResolvedAt".into(), json!(stamp(now)));
     let ops = json!([{ "op": "update", "id": mb, "types": { MAILBOX: u } }]);
     host.order_as_system(&json!({ "ops": ops, "expectVersions": { &mb: need_version(&view)? } }))?;
-    Ok(json!({ "mailbox": mb, "draftsFolderName": name, "draftsUidValidity": uid_validity, "draftsResolvedAt": stamp(now) }))
+    Ok(
+        json!({ "mailbox": mb, "draftsFolderName": name, "draftsUidValidity": uid_validity, "draftsResolvedAt": stamp(now) }),
+    )
 }
 
 /// `checkDeposit`, the hook on `mail:Deposit`:
@@ -565,24 +916,43 @@ pub fn drafts_folder_found(host: &dyn Host, params: &Value) -> Result<Value, Str
 ///   the whole call, so it checks the result): a deposit is linked only to the mail its target
 ///   names, and unlinked only when the deposit or the mail is deleted (`mail.deposit_fixed`).
 pub fn check_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let fixed = |id: &str| error("mail.deposit_fixed", "a deposit is written only by the module", json!({ "id": id, "hint": "use depositPreview, confirmDeposit, deposit or deposited" }));
+    let fixed = |id: &str| {
+        error(
+            "mail.deposit_fixed",
+            "a deposit is written only by the module",
+            json!({ "id": id, "hint": "use depositPreview, confirmDeposit, deposit or deposited" }),
+        )
+    };
     let id = str_param(params, "id").unwrap_or_default();
     let phase = params.get("phase").and_then(Value::as_str);
     match phase {
         Some("before") => {
-            if host.is_system()? { Ok(json!({})) } else { Err(fixed(&id)) }
+            if host.is_system()? {
+                Ok(json!({}))
+            } else {
+                Err(fixed(&id))
+            }
         }
         Some("commit") => {
             let one = [params.clone()];
-            let triggers = params.get("triggers").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&one);
+            let triggers = params
+                .get("triggers")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&one);
             for t in triggers {
-                if t.get("end").and_then(Value::as_str).is_some_and(|e| e != "mail") {
+                if t.get("end")
+                    .and_then(Value::as_str)
+                    .is_some_and(|e| e != "mail")
+                {
                     continue;
                 }
                 let on = t.get("on").and_then(Value::as_str);
                 let other = t.get("other").and_then(Value::as_str).unwrap_or_default();
                 // a deposit gone by the end of the order (deleted with its mail, or replaced) is fine
-                let Ok(view) = host.get_as_system(&id) else { continue };
+                let Ok(view) = host.get_as_system(&id) else {
+                    continue;
+                };
                 match on {
                     Some("link") => {
                         if target_mail(&deposit_attrs(&view)).as_deref() != Some(other) {

@@ -36,11 +36,21 @@ impl mail_logic::Host for Kernel<'_> {
         self.0.upload(handle)
     }
 
-    fn put_upload(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
+    fn put_upload(
+        &self,
+        data: &[u8],
+        _media_type: &str,
+        _filename: &str,
+    ) -> Result<String, String> {
         self.0.put_upload(data)
     }
 
-    fn put_upload_as_system(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
+    fn put_upload_as_system(
+        &self,
+        data: &[u8],
+        _media_type: &str,
+        _filename: &str,
+    ) -> Result<String, String> {
         self.0.impersonate("mail:system")?.put_upload(data)
     }
 
@@ -73,7 +83,11 @@ impl mail_logic::Host for Kernel<'_> {
     }
 
     fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {
-        parse(self.0.impersonate("mail:system")?.query(type_, &filter.to_string())?)
+        parse(
+            self.0
+                .impersonate("mail:system")?
+                .query(type_, &filter.to_string())?,
+        )
     }
 
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
@@ -90,8 +104,12 @@ impl Guest for Mail {
         match op.as_str() {
             "import" => mail_logic::import(&host, &params).map(|v| v.to_string()),
             "createMailbox" => mail_logic::create_mailbox(&host, &params).map(|v| v.to_string()),
-            "linkMailboxRoom" => mail_logic::link_mailbox_room(&host, &params).map(|v| v.to_string()),
-            "checkMailboxRoom" => mail_logic::check_mailbox_room(&host, &params).map(|v| v.to_string()),
+            "linkMailboxRoom" => {
+                mail_logic::link_mailbox_room(&host, &params).map(|v| v.to_string())
+            }
+            "checkMailboxRoom" => {
+                mail_logic::check_mailbox_room(&host, &params).map(|v| v.to_string())
+            }
             "reply" => mail_logic::reply(&host, &params).map(|v| v.to_string()),
             "compose" => mail_logic::compose(&host, &params).map(|v| v.to_string()),
             "draft" => mail_logic::draft(&host, &params).map(|v| v.to_string()),
@@ -100,27 +118,41 @@ impl Guest for Mail {
             "send" => mail_logic::send(&host, &params).map(|v| v.to_string()),
             "sendJob" => mail_logic::send_job(&host, &params).map(|v| v.to_string()),
             "sendRendered" => mail_logic::send_rendered(&host, &params).map(|v| v.to_string()),
-            "checkLetterhead" => mail_logic::check_letterhead(&host, &params).map(|v| v.to_string()),
+            "checkLetterhead" => {
+                mail_logic::check_letterhead(&host, &params).map(|v| v.to_string())
+            }
             "checkMail" => mail_logic::check_mail(&host, &params).map(|v| v.to_string()),
             "cancelCampaign" => mail_logic::cancel_campaign(&host, &params).map(|v| v.to_string()),
             "fillWindow" => mail_logic::fill_window(&host, &params).map(|v| v.to_string()),
             "sent" => mail_logic::sent(&host, &params).map(|v| v.to_string()),
             "archiveJob" => mail_logic::archive_job(&host, &params).map(|v| v.to_string()),
-            "storeArchivePdf" => mail_logic::store_archive_pdf(&host, &params).map(|v| v.to_string()),
+            "storeArchivePdf" => {
+                mail_logic::store_archive_pdf(&host, &params).map(|v| v.to_string())
+            }
             "failArchivePdf" => mail_logic::fail_archive_pdf(&host, &params).map(|v| v.to_string()),
             "tnefJob" => mail_logic::tnef_job(&host, &params).map(|v| v.to_string()),
             "addTnefParts" => mail_logic::add_tnef_parts(&host, &params).map(|v| v.to_string()),
             "failTnef" => mail_logic::fail_tnef(&host, &params).map(|v| v.to_string()),
-            "checkAttachment" => mail_logic::check_attachment(&host, &params).map(|v| v.to_string()),
+            "checkAttachment" => {
+                mail_logic::check_attachment(&host, &params).map(|v| v.to_string())
+            }
             "depositPreview" => mail_logic::deposit_preview(&host, &params).map(|v| v.to_string()),
             "confirmDeposit" => mail_logic::confirm_deposit(&host, &params).map(|v| v.to_string()),
             "deposit" => mail_logic::deposit(&host, &params).map(|v| v.to_string()),
             "depositJob" => mail_logic::deposit_job(&host, &params).map(|v| v.to_string()),
             "deposited" => mail_logic::deposited(&host, &params).map(|v| v.to_string()),
-            "draftsFolderFound" => mail_logic::drafts_folder_found(&host, &params).map(|v| v.to_string()),
-            "createConnectionMailbox" => mail_logic::create_connection_mailbox(&host, &params).map(|v| v.to_string()),
+            "draftsFolderFound" => {
+                mail_logic::drafts_folder_found(&host, &params).map(|v| v.to_string())
+            }
+            "createConnectionMailbox" => {
+                mail_logic::create_connection_mailbox(&host, &params).map(|v| v.to_string())
+            }
             "checkDeposit" => mail_logic::check_deposit(&host, &params).map(|v| v.to_string()),
-            other => Err(mail_logic::error("mail.unknown_operation", "no such operation", json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, forward, checkForwarded, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef, checkAttachment, depositPreview, confirmDeposit, deposit, depositJob, deposited, draftsFolderFound, checkDeposit and createConnectionMailbox" }))),
+            other => Err(mail_logic::error(
+                "mail.unknown_operation",
+                "no such operation",
+                json!({ "op": other, "hint": "the operations are import, createMailbox, reply, compose, draft, forward, checkForwarded, send, sendJob, sent, archiveJob, storeArchivePdf, failArchivePdf, tnefJob, addTnefParts, failTnef, checkAttachment, depositPreview, confirmDeposit, deposit, depositJob, deposited, draftsFolderFound, checkDeposit and createConnectionMailbox" }),
+            )),
         }
     }
 }

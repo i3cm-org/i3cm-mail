@@ -44,18 +44,23 @@ pub mod window;
 
 use serde_json::{Value, json};
 
-pub use import::import;
-pub use mailbox::{check_mailbox_room, create_connection_mailbox, create_mailbox, link_mailbox_room};
+pub use archive::{archive_job, fail_archive_pdf, store_archive_pdf};
+pub use deposit::{
+    check_deposit, confirm_deposit, deposit, deposit_job, deposit_preview, deposited,
+    drafts_folder_found,
+};
 pub use forward::{check_forwarded, forward};
+pub use guard::check_mail;
+pub use import::import;
+pub use letterhead::check_letterhead;
+pub use mailbox::{
+    check_mailbox_room, create_connection_mailbox, create_mailbox, link_mailbox_room,
+};
+pub use rendered::{cancel_campaign, send_rendered};
 pub use reply::{reply, reply_subject};
 pub use send::{compose, draft, send, send_job, sent};
-pub use rendered::{cancel_campaign, send_rendered};
-pub use letterhead::check_letterhead;
-pub use guard::check_mail;
-pub use window::fill_window;
-pub use archive::{archive_job, fail_archive_pdf, store_archive_pdf};
 pub use tnef::{add_tnef_parts, check_attachment, fail_tnef, tnef_job};
-pub use deposit::{check_deposit, confirm_deposit, deposit, deposit_job, deposit_preview, deposited, drafts_folder_found};
+pub use window::fill_window;
 
 pub const MAIL: &str = "mail:Mail";
 pub const ATTACHMENT: &str = "mail:MailAttachment";
@@ -99,11 +104,19 @@ pub trait Host {
     fn order_as_system(&self, ops: &Value) -> Result<Value, String>;
     /// `get` as the carrier `system` (for checks that must not depend on what the caller can read).
     fn get_as_system(&self, id: &str) -> Result<Value, String> {
-        Err(error("mail.bad_params", "this host cannot read as the carrier", json!({ "id": id, "hint": "run the operation in the kernel" })))
+        Err(error(
+            "mail.bad_params",
+            "this host cannot read as the carrier",
+            json!({ "id": id, "hint": "run the operation in the kernel" }),
+        ))
     }
     /// `query` as the carrier `system`.
     fn query_as_system(&self, _type: &str, _filter: &Value) -> Result<Value, String> {
-        Err(error("mail.bad_params", "this host cannot read as the carrier", json!({ "hint": "run the operation in the kernel" })))
+        Err(error(
+            "mail.bad_params",
+            "this host cannot read as the carrier",
+            json!({ "hint": "run the operation in the kernel" }),
+        ))
     }
     /// Whether the kernel offers upload handles to module code (`upload`, `put_upload`).
     fn uploads(&self) -> bool {
@@ -115,20 +128,38 @@ pub trait Host {
     }
     /// Stores bytes as a new upload handle of the caller, to be used in this order (media type and
     /// file name go with the `content` operation that assigns it).
-    fn put_upload(&self, _data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
+    fn put_upload(
+        &self,
+        _data: &[u8],
+        _media_type: &str,
+        _filename: &str,
+    ) -> Result<String, String> {
         Err(no_uploads())
     }
     /// `put_upload` as the carrier `system`, for bytes an order of the carrier assigns.
-    fn put_upload_as_system(&self, data: &[u8], media_type: &str, filename: &str) -> Result<String, String> {
+    fn put_upload_as_system(
+        &self,
+        data: &[u8],
+        media_type: &str,
+        filename: &str,
+    ) -> Result<String, String> {
         self.put_upload(data, media_type, filename)
     }
     /// The content of an object the caller can read (its bytes).
     fn content(&self, id: &str) -> Result<Vec<u8>, String> {
-        Err(error("mail.bad_params", "this host cannot read contents", json!({ "id": id, "hint": "run the operation in the kernel" })))
+        Err(error(
+            "mail.bad_params",
+            "this host cannot read contents",
+            json!({ "id": id, "hint": "run the operation in the kernel" }),
+        ))
     }
     /// One text of an object the caller can read, by text type (for example `dms:md`).
     fn text(&self, id: &str, _text_type: &str) -> Result<String, String> {
-        Err(error("mail.bad_params", "this host cannot read texts", json!({ "id": id, "hint": "run the operation in the kernel" })))
+        Err(error(
+            "mail.bad_params",
+            "this host cannot read texts",
+            json!({ "id": id, "hint": "run the operation in the kernel" }),
+        ))
     }
     /// Whether the caller may now do `art` (for example `write@mail:Mail`) at the object.
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
@@ -136,7 +167,11 @@ pub trait Host {
     }
     /// The caller's account (the identity the operation runs in).
     fn me(&self) -> Result<String, String> {
-        Err(error("mail.bad_params", "this host does not name the caller", json!({ "hint": "run the operation in the kernel" })))
+        Err(error(
+            "mail.bad_params",
+            "this host does not name the caller",
+            json!({ "hint": "run the operation in the kernel" }),
+        ))
     }
     /// Whether the operation runs as the module's carrier `system` (a hook of an order the module
     /// wrote as the carrier).
@@ -149,21 +184,67 @@ pub trait Host {
     }
     /// The rooms of this module as `{name: id}`.
     fn rooms(&self) -> Result<Value, String> {
-        Err(error("mail.bad_params", "this kernel does not name the module rooms", json!({ "hint": "give parent (the id of the room)" })))
+        Err(error(
+            "mail.bad_params",
+            "this kernel does not name the module rooms",
+            json!({ "hint": "give parent (the id of the room)" }),
+        ))
     }
 }
 
 fn no_uploads() -> String {
-    error("mail.upload", "this kernel does not offer upload handles to module code", json!({ "hint": "send the original as base64" }))
+    error(
+        "mail.upload",
+        "this kernel does not offer upload handles to module code",
+        json!({ "hint": "send the original as base64" }),
+    )
 }
 
 /// The HTTP status of an error of this module: conflicts 409, missing objects 404, input that is
 /// well-formed but cannot be processed 422, everything else 400 (the kernel passes on no other).
 pub fn status(id: &str) -> u16 {
     match id {
-        "mail.duplicate" | "mail.mailbox_exists" | "mail.not_a_draft" | "mail.not_queued" | "mail.not_waiting" | "mail.content_changed" | "mail.room_shared" | "mail.deposit_busy" | "mail.preview_stale" | "mail.not_confirmed" | "mail.not_deposit_queued" | "mail.connection_not_ready" | "mail.campaign_not_released" => 409,
-        "mail.not_a_mailbox" | "mail.not_a_mail" | "mail.not_dispatcher" | "mail.not_readable" | "mail.not_archiver" | "mail.not_mailbox_admin" | "mail.not_tnef_worker" | "mail.not_depositor" | "mail.connection_unavailable" | "mail.forward_unreadable" | "mail.not_sender" | "mail.not_campaign_dispatcher" => 404,
-        "mail.too_large" | "mail.no_content" | "mail.not_a_pdf" | "mail.no_room_of_its_own" | "mail.too_many_mailboxes" | "mail.no_attach" | "mail.not_tnef" | "mail.tnef_fields" | "mail.attachment_fixed" | "mail.no_drafts_folder" | "mail.folder_mismatch" | "mail.deposit_fixed" | "mail.connection_mismatch" | "mail.mailbox_access" | "mail.connection_fixed" | "mail.module_only" => 422,
+        "mail.duplicate"
+        | "mail.mailbox_exists"
+        | "mail.not_a_draft"
+        | "mail.not_queued"
+        | "mail.not_waiting"
+        | "mail.content_changed"
+        | "mail.room_shared"
+        | "mail.deposit_busy"
+        | "mail.preview_stale"
+        | "mail.not_confirmed"
+        | "mail.not_deposit_queued"
+        | "mail.connection_not_ready"
+        | "mail.campaign_not_released" => 409,
+        "mail.not_a_mailbox"
+        | "mail.not_a_mail"
+        | "mail.not_dispatcher"
+        | "mail.not_readable"
+        | "mail.not_archiver"
+        | "mail.not_mailbox_admin"
+        | "mail.not_tnef_worker"
+        | "mail.not_depositor"
+        | "mail.connection_unavailable"
+        | "mail.forward_unreadable"
+        | "mail.not_sender"
+        | "mail.not_campaign_dispatcher" => 404,
+        "mail.too_large"
+        | "mail.no_content"
+        | "mail.not_a_pdf"
+        | "mail.no_room_of_its_own"
+        | "mail.too_many_mailboxes"
+        | "mail.no_attach"
+        | "mail.not_tnef"
+        | "mail.tnef_fields"
+        | "mail.attachment_fixed"
+        | "mail.no_drafts_folder"
+        | "mail.folder_mismatch"
+        | "mail.deposit_fixed"
+        | "mail.connection_mismatch"
+        | "mail.mailbox_access"
+        | "mail.connection_fixed"
+        | "mail.module_only" => 422,
         _ => 400,
     }
 }

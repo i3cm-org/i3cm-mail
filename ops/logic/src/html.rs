@@ -18,20 +18,27 @@ pub const MAX_DEPTH: usize = 256;
 
 /// Elements dropped with their content.
 const SKIPPED: [&str; 20] = [
-    "script", "style", "head", "title", "meta", "link", "base", "noscript", "iframe", "frame", "frameset", "object", "embed", "applet",
-    "form", "textarea", "svg", "math", "template", "xmp",
+    "script", "style", "head", "title", "meta", "link", "base", "noscript", "iframe", "frame",
+    "frameset", "object", "embed", "applet", "form", "textarea", "svg", "math", "template", "xmp",
 ];
 
 /// Elements without an end tag.
-const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+const VOID: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
 
 /// Elements whose end tag may be left out; the HTML parser closes them when the next one starts, so
 /// a sequence of them does not nest.
-const OPTIONAL_END: [&str; 15] =
-    ["p", "li", "dt", "dd", "option", "optgroup", "tr", "td", "th", "tbody", "thead", "tfoot", "colgroup", "rt", "rp"];
+const OPTIONAL_END: [&str; 15] = [
+    "p", "li", "dt", "dd", "option", "optgroup", "tr", "td", "th", "tbody", "thead", "tfoot",
+    "colgroup", "rt", "rp",
+];
 
 /// Elements whose content is raw text up to their end tag.
-const RAW_TEXT: [&str; 9] = ["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"];
+const RAW_TEXT: [&str; 9] = [
+    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript",
+];
 
 /// Private-use characters around the images the converter writes, so that the link handler can tell
 /// them from text; removed from the input before and from the output after conversion.
@@ -55,7 +62,10 @@ pub fn depth(html: &str) -> usize {
             continue;
         }
         if lower.get(i..).is_some_and(|r| r.starts_with("<!--")) {
-            i = lower.get(i + 4..).and_then(|r| r.find("-->")).map_or(b.len(), |j| i + 4 + j + 3);
+            i = lower
+                .get(i + 4..)
+                .and_then(|r| r.find("-->"))
+                .map_or(b.len(), |j| i + 4 + j + 3);
             continue;
         }
         let close = b.get(i + 1) == Some(&b'/');
@@ -83,7 +93,10 @@ pub fn depth(html: &str) -> usize {
                 if let Some(&q) = b.get(k)
                     && (q == b'"' || q == b'\'')
                 {
-                    k = html.get(k + 1..).and_then(|r| r.find(char::from(q))).map_or(b.len(), |e| k + 1 + e + 1);
+                    k = html
+                        .get(k + 1..)
+                        .and_then(|r| r.find(char::from(q)))
+                        .map_or(b.len(), |e| k + 1 + e + 1);
                     continue;
                 }
                 continue;
@@ -99,7 +112,10 @@ pub fn depth(html: &str) -> usize {
         }
         if RAW_TEXT.contains(&name.as_str()) {
             let end = format!("</{name}");
-            i = lower.get(i..).and_then(|r| r.find(&end)).map_or(b.len(), |e| i + e);
+            i = lower
+                .get(i..)
+                .and_then(|r| r.find(&end))
+                .map_or(b.len(), |e| i + e);
             continue;
         }
         if !VOID.contains(&name.as_str()) && !OPTIONAL_END.contains(&name.as_str()) {
@@ -151,12 +167,22 @@ pub struct Converted {
 }
 
 fn scheme(url: &str) -> String {
-    url.trim().split(':').next().unwrap_or("").to_ascii_lowercase()
+    url.trim()
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 fn has_scheme(url: &str) -> bool {
     let t = url.trim();
-    t.find(':').is_some_and(|i| t.get(..i).is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))))
+    t.find(':').is_some_and(|i| {
+        t.get(..i).is_some_and(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+        })
+    })
 }
 
 /// Converts an HTML body. `files` maps normalised Content-IDs (see `clean::content_id`) to the
@@ -174,8 +200,17 @@ pub fn to_markdown(html: &str, files: &HashMap<String, String>) -> Result<Conver
     let img_files = Arc::clone(&files);
     let img_unresolved = Arc::clone(&unresolved);
     let img = move |_: &dyn Handlers, el: &Element| -> Option<HandlerResult> {
-        let src = el.node.attr("src").map(|s| s.to_string()).unwrap_or_default();
-        let alt = clean::label(&el.node.attr("alt").map(|s| s.to_string()).unwrap_or_default());
+        let src = el
+            .node
+            .attr("src")
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let alt = clean::label(
+            &el.node
+                .attr("alt")
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        );
         let out = match scheme(&src).as_str() {
             "cid" => match img_files.get(&clean::content_id(&src)) {
                 Some(path) => format!("{IMG_START}![{alt}](<{path}>){IMG_END}"),
@@ -186,7 +221,10 @@ pub fn to_markdown(html: &str, files: &HashMap<String, String>) -> Result<Conver
                     alt
                 }
             },
-            "http" | "https" if has_scheme(&src) => format!("{IMG_START}![{alt}](<{}>){IMG_END}", clean::link_target(src.trim())),
+            "http" | "https" if has_scheme(&src) => format!(
+                "{IMG_START}![{alt}](<{}>){IMG_END}",
+                clean::link_target(src.trim())
+            ),
             _ => alt,
         };
         Some(out.into())
@@ -195,9 +233,15 @@ pub fn to_markdown(html: &str, files: &HashMap<String, String>) -> Result<Conver
     let a_files = Arc::clone(&files);
     let anchor = move |h: &dyn Handlers, el: &Element| -> Option<HandlerResult> {
         let text = link_text(&h.walk_children_content(el.node, el.context));
-        let href = el.node.attr("href").map(|s| s.to_string()).unwrap_or_default();
+        let href = el
+            .node
+            .attr("href")
+            .map(|s| s.to_string())
+            .unwrap_or_default();
         let target = match scheme(&href).as_str() {
-            "http" | "https" | "mailto" if has_scheme(&href) => Some(clean::link_target(href.trim())),
+            "http" | "https" | "mailto" if has_scheme(&href) => {
+                Some(clean::link_target(href.trim()))
+            }
             "cid" => a_files.get(&clean::content_id(&href)).cloned(),
             _ => None,
         };
@@ -209,10 +253,25 @@ pub fn to_markdown(html: &str, files: &HashMap<String, String>) -> Result<Conver
         Some(out.into())
     };
 
-    let converter = HtmlToMarkdown::builder().skip_tags(SKIPPED.to_vec()).add_handler(vec!["img"], img).add_handler(vec!["a"], anchor).build();
-    let input: String = html.chars().filter(|c| *c != IMG_START && *c != IMG_END).collect();
-    let markdown = converter.convert(input.as_str()).map_err(|_| Skip::Failed)?;
-    let markdown: String = markdown.chars().filter(|c| *c != IMG_START && *c != IMG_END).collect();
+    let converter = HtmlToMarkdown::builder()
+        .skip_tags(SKIPPED.to_vec())
+        .add_handler(vec!["img"], img)
+        .add_handler(vec!["a"], anchor)
+        .build();
+    let input: String = html
+        .chars()
+        .filter(|c| *c != IMG_START && *c != IMG_END)
+        .collect();
+    let markdown = converter
+        .convert(input.as_str())
+        .map_err(|_| Skip::Failed)?;
+    let markdown: String = markdown
+        .chars()
+        .filter(|c| *c != IMG_START && *c != IMG_END)
+        .collect();
     let unresolved = unresolved.lock().map(|u| u.clone()).unwrap_or_default();
-    Ok(Converted { markdown: clean::text(&markdown), unresolved })
+    Ok(Converted {
+        markdown: clean::text(&markdown),
+        unresolved,
+    })
 }

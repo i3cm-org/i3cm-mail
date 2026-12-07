@@ -10,7 +10,10 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 use crate::parse::{self, External, Mail, Parsed};
-use crate::{ATTACHMENT, Host, LINK_ATTACHMENT, LINK_CARRIER, LINK_DUPLICATE, LINK_MAILBOX, MAIL, MAILBOX, TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error};
+use crate::{
+    ATTACHMENT, Host, LINK_ATTACHMENT, LINK_CARRIER, LINK_DUPLICATE, LINK_MAILBOX, MAIL, MAILBOX,
+    TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error,
+};
 
 /// Largest original read by module code, in bytes; also the largest message `send` and `compose`
 /// build.
@@ -21,11 +24,19 @@ pub(crate) const PAGE: usize = 100;
 pub(crate) const MAX_PAGES: usize = 50;
 
 fn str_param<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
-    params.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 fn bad(param: &str, description: &str, hint: &str) -> String {
-    error("mail.bad_params", description, json!({ "param": param, "hint": hint }))
+    error(
+        "mail.bad_params",
+        description,
+        json!({ "param": param, "hint": hint }),
+    )
 }
 
 fn stamp(t: DateTime<Utc>) -> String {
@@ -34,14 +45,22 @@ fn stamp(t: DateTime<Utc>) -> String {
 
 /// The attribute part of an object view for one type.
 pub fn part<'a>(view: &'a Value, t: &str) -> Option<&'a Map<String, Value>> {
-    view.get("parts")?.as_array()?.iter().find(|p| p.get("type").and_then(Value::as_str) == Some(t))?.get("attributes")?.as_object()
+    view.get("parts")?
+        .as_array()?
+        .iter()
+        .find(|p| p.get("type").and_then(Value::as_str) == Some(t))?
+        .get("attributes")?
+        .as_object()
 }
 
 pub(crate) fn items(found: &Value) -> (Vec<Value>, Option<String>) {
     match found {
         Value::Array(a) => (a.clone(), None),
         Value::Object(o) => (
-            o.get("items").and_then(Value::as_array).cloned().unwrap_or_default(),
+            o.get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
             o.get("next").and_then(Value::as_str).map(String::from),
         ),
         _ => (Vec::new(), None),
@@ -57,11 +76,20 @@ fn room_of(v: &Value) -> Option<String> {
 }
 
 fn duplicate_of(view: &Value) -> Option<String> {
-    view.get("references")?.get("duplicateOf")?.as_array()?.first()?.as_str().map(String::from)
+    view.get("references")?
+        .get("duplicateOf")?
+        .as_array()?
+        .first()?
+        .as_str()
+        .map(String::from)
 }
 
 fn created_at(v: &Value) -> String {
-    v.get("created_at").or_else(|| v.get("_createdAt")).and_then(Value::as_str).unwrap_or("").to_string()
+    v.get("created_at")
+        .or_else(|| v.get("_createdAt"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 /// What the duplicate search found.
@@ -114,7 +142,9 @@ fn original(host: &dyn Host, hits: &[Value]) -> Result<Option<String>, String> {
         .iter()
         .filter_map(|h| {
             let id = id_of(h)?;
-            let t = DateTime::parse_from_rfc3339(&created_at(h)).map(|t| t.with_timezone(&Utc)).unwrap_or(DateTime::<Utc>::MAX_UTC);
+            let t = DateTime::parse_from_rfc3339(&created_at(h))
+                .map(|t| t.with_timezone(&Utc))
+                .unwrap_or(DateTime::<Utc>::MAX_UTC);
             Some((t, id))
         })
         .collect();
@@ -164,12 +194,20 @@ pub(crate) fn mail_attributes(m: &Mail, extra: &Map<String, Value>) -> Map<Strin
     put(&mut a, "replyTo", list(&h.reply_to));
     put(&mut a, "recipients", list(&h.recipients()));
     put(&mut a, "sentAt", h.sent_at.map(|t| json!(stamp(t))));
-    put(&mut a, "dateAsWritten", h.date_as_written.clone().map(Value::from));
+    put(
+        &mut a,
+        "dateAsWritten",
+        h.date_as_written.clone().map(Value::from),
+    );
     a.insert("receivedAt".into(), json!(stamp(m.received_at)));
     put(&mut a, "messageId", h.message_id.clone().map(Value::from));
     put(&mut a, "inReplyTo", h.in_reply_to.clone().map(Value::from));
     put(&mut a, "references", list(&h.references));
-    put(&mut a, "contentType", h.content_type.clone().map(Value::from));
+    put(
+        &mut a,
+        "contentType",
+        h.content_type.clone().map(Value::from),
+    );
     for (k, v) in extra {
         a.insert(k.clone(), v.clone());
     }
@@ -177,7 +215,12 @@ pub(crate) fn mail_attributes(m: &Mail, extra: &Map<String, Value>) -> Map<Strin
 }
 
 fn texts(ops: &mut Vec<Value>, r: &str, m: &Mail) {
-    for (t, v) in [(TEXT_TXT, &m.txt), (TEXT_HTML, &m.html), (TEXT_MD, &m.md), (TEXT_MDPLAIN, &m.mdplain)] {
+    for (t, v) in [
+        (TEXT_TXT, &m.txt),
+        (TEXT_HTML, &m.html),
+        (TEXT_MD, &m.md),
+        (TEXT_MDPLAIN, &m.mdplain),
+    ] {
         if let Some(content) = v {
             ops.push(json!({ "op": "text", "id": r, "textType": t, "content": content }));
         }
@@ -202,11 +245,20 @@ struct Target<'a> {
 
 /// A `content` operation: an upload handle when the kernel offers them (the importer's handle for
 /// a separately uploaded part, else one made with `put_upload`), base64 otherwise.
-fn content_op(to: &Target<'_>, r: &str, media_type: &str, filename: &str, data: &[u8], handle: Option<&str>) -> Result<Value, String> {
+fn content_op(
+    to: &Target<'_>,
+    r: &str,
+    media_type: &str,
+    filename: &str,
+    data: &[u8],
+    handle: Option<&str>,
+) -> Result<Value, String> {
     let mut op = json!({ "op": "content", "id": r, "mediaType": media_type, "filename": filename });
     match handle {
         Some(h) => op["upload"] = json!(h),
-        None if to.host.uploads() => op["upload"] = json!(to.host.put_upload(data, media_type, filename)?),
+        None if to.host.uploads() => {
+            op["upload"] = json!(to.host.put_upload(data, media_type, filename)?)
+        }
         None => op["base64"] = json!(B64.encode(data)),
     }
     Ok(op)
@@ -223,11 +275,24 @@ struct One<'a> {
 
 /// The operations for one mail (`r` is its local name) and, recursively, its nested mails. Nested
 /// mails go to the same room and mailbox; they get no folder, flags or `duplicateOf`.
-fn mail_ops(ops: &mut Vec<Value>, refs: &mut Refs, m: &Mail, one: &One<'_>, to: &Target<'_>) -> Result<(), String> {
+fn mail_ops(
+    ops: &mut Vec<Value>,
+    refs: &mut Refs,
+    m: &Mail,
+    one: &One<'_>,
+    to: &Target<'_>,
+) -> Result<(), String> {
     let (room, mailbox) = (to.room, to.mailbox);
     let (r, extra, filename, original) = (one.r, one.extra, one.filename, one.original);
     ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: mail_attributes(m, extra) } }));
-    ops.push(content_op(to, r, "message/rfc822", filename, &m.raw, original)?);
+    ops.push(content_op(
+        to,
+        r,
+        "message/rfc822",
+        filename,
+        &m.raw,
+        original,
+    )?);
     texts(ops, r, m);
     if let Some(mb) = mailbox {
         ops.push(json!({ "op": "link", "reference": LINK_MAILBOX, "from": r, "to": mb }));
@@ -241,10 +306,23 @@ fn mail_ops(ops: &mut Vec<Value>, refs: &mut Refs, m: &Mail, one: &One<'_>, to: 
         attrs.insert("documentDate".into(), json!(date));
         attrs.insert("contentHash".into(), json!(format!("sha256:{sha}")));
         attrs.insert("inline".into(), json!(a.inline));
-        put(&mut attrs, "contentId", a.content_id.clone().map(Value::from));
-        ops.push(json!({ "op": "create", "ref": ar, "room": room, "types": { ATTACHMENT: attrs } }));
+        put(
+            &mut attrs,
+            "contentId",
+            a.content_id.clone().map(Value::from),
+        );
+        ops.push(
+            json!({ "op": "create", "ref": ar, "room": room, "types": { ATTACHMENT: attrs } }),
+        );
         ops.push(json!({ "op": "link", "reference": LINK_ATTACHMENT, "from": ar, "to": r }));
-        ops.push(content_op(to, &ar, &a.media_type, &a.name, &a.data, a.external.as_ref().map(|e| e.upload.as_str()))?);
+        ops.push(content_op(
+            to,
+            &ar,
+            &a.media_type,
+            &a.name,
+            &a.data,
+            a.external.as_ref().map(|e| e.upload.as_str()),
+        )?);
         if let Some(e) = &a.external {
             refs.external.push((ar.clone(), e.clone()));
         }
@@ -253,7 +331,18 @@ fn mail_ops(ops: &mut Vec<Value>, refs: &mut Refs, m: &Mail, one: &One<'_>, to: 
     for (i, e) in m.embedded.iter().enumerate() {
         let er = format!("{r}_e{}", i + 1);
         let mut inner = Refs::default();
-        mail_ops(ops, &mut inner, &e.mail, &One { r: &er, extra: &Map::new(), filename: &e.name, original: None }, to)?;
+        mail_ops(
+            ops,
+            &mut inner,
+            &e.mail,
+            &One {
+                r: &er,
+                extra: &Map::new(),
+                filename: &e.name,
+                original: None,
+            },
+            to,
+        )?;
         ops.push(json!({ "op": "link", "reference": LINK_CARRIER, "from": er, "to": r }));
         refs.embedded.push(er);
         refs.embedded.extend(inner.embedded);
@@ -294,24 +383,59 @@ pub fn import_ops(host: &dyn Host, p: &Parsed, at: &Placement<'_>) -> Result<Ops
     put(&mut extra, "flags", list(at.flags));
     let mut ops = Vec::new();
     let mut refs = Refs::default();
-    let to = Target { room: at.room, mailbox: at.mailbox, host };
-    mail_ops(&mut ops, &mut refs, &p.mail, &One { r: "m", extra: &extra, filename: at.filename, original: at.original_upload }, &to)?;
+    let to = Target {
+        room: at.room,
+        mailbox: at.mailbox,
+        host,
+    };
+    mail_ops(
+        &mut ops,
+        &mut refs,
+        &p.mail,
+        &One {
+            r: "m",
+            extra: &extra,
+            filename: at.filename,
+            original: at.original_upload,
+        },
+        &to,
+    )?;
     if let Some(o) = at.duplicate_of {
         ops.push(json!({ "op": "link", "reference": LINK_DUPLICATE, "from": "m", "to": o }));
     }
-    let top: Vec<String> = refs.attachments.into_iter().filter(|r| r.starts_with("m_a")).collect();
-    Ok(Ops { ops: Value::Array(ops), top, embedded: refs.embedded, external: refs.external })
+    let top: Vec<String> = refs
+        .attachments
+        .into_iter()
+        .filter(|r| r.starts_with("m_a"))
+        .collect();
+    Ok(Ops {
+        ops: Value::Array(ops),
+        top,
+        embedded: refs.embedded,
+        external: refs.external,
+    })
 }
 
 /// After the order: the size and SHA-256 the importer declared for each separately uploaded part
 /// must match the content the kernel stored; otherwise the whole order is refused (an error aborts
 /// it). A part the caller cannot read back is not checked.
-fn check_external(host: &dyn Host, created: &Value, external: &[(String, External)]) -> Result<(), String> {
+fn check_external(
+    host: &dyn Host,
+    created: &Value,
+    external: &[(String, External)],
+) -> Result<(), String> {
     for (r, e) in external {
-        let Some(id) = created.get(r).and_then(Value::as_str) else { continue };
+        let Some(id) = created.get(r).and_then(Value::as_str) else {
+            continue;
+        };
         let Ok(view) = host.get(id) else { continue };
-        let Some(content) = view.get("content") else { continue };
-        let sha = content.get("sha256").and_then(Value::as_str).map(str::to_ascii_lowercase);
+        let Some(content) = view.get("content") else {
+            continue;
+        };
+        let sha = content
+            .get("sha256")
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase);
         let size = content.get("size").and_then(Value::as_u64);
         if sha.as_deref().is_some_and(|s| s != e.sha256) || size.is_some_and(|s| s != e.size) {
             return Err(error(
@@ -327,21 +451,61 @@ fn check_external(host: &dyn Host, created: &Value, external: &[(String, Externa
 /// The large parts of `parts`: `[{part, upload, size, sha256}]`, by MIME path.
 fn externals(params: &Value) -> Result<HashMap<String, External>, String> {
     let mut out = HashMap::new();
-    let Some(list) = params.get("parts") else { return Ok(out) };
-    let list = list.as_array().ok_or_else(|| bad("parts", "parts must be a list", "give [{part, upload, size, sha256}]"))?;
+    let Some(list) = params.get("parts") else {
+        return Ok(out);
+    };
+    let list = list.as_array().ok_or_else(|| {
+        bad(
+            "parts",
+            "parts must be a list",
+            "give [{part, upload, size, sha256}]",
+        )
+    })?;
     if list.len() > parse::MAX_OBJECTS {
-        return Err(error("mail.too_many_parts", "more large parts than one import stores", json!({ "limit": parse::MAX_OBJECTS, "hint": "store the message as a file" })));
+        return Err(error(
+            "mail.too_many_parts",
+            "more large parts than one import stores",
+            json!({ "limit": parse::MAX_OBJECTS, "hint": "store the message as a file" }),
+        ));
     }
     for p in list {
-        let path = p.get("part").and_then(Value::as_str).filter(|s| !s.is_empty() && s.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())));
-        let upload = p.get("upload").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let path = p.get("part").and_then(Value::as_str).filter(|s| {
+            !s.is_empty()
+                && s.split('.')
+                    .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+        let upload = p
+            .get("upload")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
         let size = p.get("size").and_then(Value::as_u64);
-        let sha = p.get("sha256").and_then(Value::as_str).filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        let sha = p
+            .get("sha256")
+            .and_then(Value::as_str)
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         let (Some(path), Some(upload), Some(size), Some(sha)) = (path, upload, size, sha) else {
-            return Err(bad("parts", "every entry of parts needs part (MIME path), upload, size and sha256 (hex)", "for example {\"part\": \"2\", \"upload\": \"…\", \"size\": 1234, \"sha256\": \"…\"}"));
+            return Err(bad(
+                "parts",
+                "every entry of parts needs part (MIME path), upload, size and sha256 (hex)",
+                "for example {\"part\": \"2\", \"upload\": \"…\", \"size\": 1234, \"sha256\": \"…\"}",
+            ));
         };
-        if out.insert(path.to_string(), External { upload: upload.to_string(), size, sha256: sha.to_ascii_lowercase() }).is_some() {
-            return Err(bad("parts", "a part is named twice in parts", "name every part once"));
+        if out
+            .insert(
+                path.to_string(),
+                External {
+                    upload: upload.to_string(),
+                    size,
+                    sha256: sha.to_ascii_lowercase(),
+                },
+            )
+            .is_some()
+        {
+            return Err(bad(
+                "parts",
+                "a part is named twice in parts",
+                "name every part once",
+            ));
         }
     }
     Ok(out)
@@ -353,26 +517,62 @@ fn externals(params: &Value) -> Result<HashMap<String, External>, String> {
 /// `upload`.
 pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (room, mailbox) = match (str_param(params, "mailbox"), str_param(params, "room")) {
-        (Some(_), Some(_)) => return Err(bad("room", "give either mailbox or room, not both", "the mail goes to the room of the mailbox; leave out room")),
+        (Some(_), Some(_)) => {
+            return Err(bad(
+                "room",
+                "give either mailbox or room, not both",
+                "the mail goes to the room of the mailbox; leave out room",
+            ));
+        }
         (Some(mb), None) => {
-            let view = host.get(mb).map_err(|_| error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "id": mb, "hint": "give the id of a mailbox you can read" })))?;
+            let view = host.get(mb).map_err(|_| {
+                error(
+                    "mail.not_a_mailbox",
+                    "the mailbox cannot be read",
+                    json!({ "id": mb, "hint": "give the id of a mailbox you can read" }),
+                )
+            })?;
             if part(&view, MAILBOX).is_none() {
-                return Err(error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "id": mb, "hint": "give the id of a mail:Mailbox" })));
+                return Err(error(
+                    "mail.not_a_mailbox",
+                    "the object is not a mailbox",
+                    json!({ "id": mb, "hint": "give the id of a mail:Mailbox" }),
+                ));
             }
-            let room = room_of(&view).ok_or_else(|| error("mail.not_a_mailbox", "the mailbox has no room", json!({ "id": mb, "hint": "give the id of a mailbox whose room you can read" })))?;
+            let room = room_of(&view).ok_or_else(|| {
+                error(
+                    "mail.not_a_mailbox",
+                    "the mailbox has no room",
+                    json!({ "id": mb, "hint": "give the id of a mailbox whose room you can read" }),
+                )
+            })?;
             (room, Some(mb.to_string()))
         }
         (None, Some(r)) => (r.to_string(), None),
-        (None, None) => return Err(bad("mailbox", "mailbox (or room) is required", "give the id of the target mailbox")),
+        (None, None) => {
+            return Err(bad(
+                "mailbox",
+                "mailbox (or room) is required",
+                "give the id of the target mailbox",
+            ));
+        }
     };
     let upload = str_param(params, "upload");
     let stripped = str_param(params, "stripped");
     let parts = externals(params)?;
     if upload.is_some() && str_param(params, "base64").is_some() {
-        return Err(bad("base64", "give either upload or base64, not both", "send the original once, preferably as upload"));
+        return Err(bad(
+            "base64",
+            "give either upload or base64, not both",
+            "send the original once, preferably as upload",
+        ));
     }
     if stripped.is_some() && parts.is_empty() {
-        return Err(bad("parts", "stripped needs parts (the large parts uploaded separately)", "name the cut parts in parts, or send the complete original as upload without stripped"));
+        return Err(bad(
+            "parts",
+            "stripped needs parts (the large parts uploaded separately)",
+            "name the cut parts in parts, or send the complete original as upload without stripped",
+        ));
     }
     {
         let mut handles: Vec<&str> = upload.into_iter().chain(stripped).collect();
@@ -381,40 +581,88 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         sorted.sort_unstable();
         sorted.dedup();
         if sorted.len() != handles.len() {
-            return Err(bad("parts", "the same upload handle is given twice", "every upload (original, stripped copy, each part) needs its own handle"));
+            return Err(bad(
+                "parts",
+                "the same upload handle is given twice",
+                "every upload (original, stripped copy, each part) needs its own handle",
+            ));
         }
     }
     if !parts.is_empty() && stripped.is_none() {
-        return Err(bad("stripped", "parts need stripped (the original without the bodies of the large parts)", "upload the stripped copy and give its handle"));
+        return Err(bad(
+            "stripped",
+            "parts need stripped (the original without the bodies of the large parts)",
+            "upload the stripped copy and give its handle",
+        ));
     }
     if stripped.is_some() && upload.is_none() {
-        return Err(bad("upload", "stripped needs upload (the complete original)", "upload the complete original and give its handle"));
+        return Err(bad(
+            "upload",
+            "stripped needs upload (the complete original)",
+            "upload the complete original and give its handle",
+        ));
     }
     let original: Vec<u8> = match (upload, stripped, str_param(params, "base64")) {
         (Some(_), Some(s), _) => read_upload(host, s)?,
         (Some(u), None, _) => read_upload(host, u)?,
         (None, _, Some(encoded)) => {
-            let cleaned: String = encoded.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            let cleaned: String = encoded
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
             if cleaned.len() / 4 * 3 > MAX_ORIGINAL + 3 {
                 return Err(too_large(None));
             }
-            B64.decode(cleaned.as_bytes()).map_err(|e| error("mail.bad_base64", "base64 cannot be decoded", json!({ "reason": e.to_string(), "hint": "send standard base64 (RFC 4648)" })))?
+            B64.decode(cleaned.as_bytes()).map_err(|e| {
+                error(
+                    "mail.bad_base64",
+                    "base64 cannot be decoded",
+                    json!({ "reason": e.to_string(), "hint": "send standard base64 (RFC 4648)" }),
+                )
+            })?
         }
-        (None, _, None) => return Err(bad("upload", "upload (the handle of the original) or base64 is required", "upload the message and give its handle")),
+        (None, _, None) => {
+            return Err(bad(
+                "upload",
+                "upload (the handle of the original) or base64 is required",
+                "upload the message and give its handle",
+            ));
+        }
     };
     if original.len() > MAX_ORIGINAL {
         return Err(too_large(Some(original.len())));
     }
     let received_at = match str_param(params, "receivedAt") {
         None => None,
-        Some(s) => Some(DateTime::parse_from_rfc3339(s).map_err(|_| bad("receivedAt", "receivedAt is not an RFC 3339 time", "for example 2026-11-26T09:00:00Z"))?.with_timezone(&Utc)),
+        Some(s) => Some(
+            DateTime::parse_from_rfc3339(s)
+                .map_err(|_| {
+                    bad(
+                        "receivedAt",
+                        "receivedAt is not an RFC 3339 time",
+                        "for example 2026-11-26T09:00:00Z",
+                    )
+                })?
+                .with_timezone(&Utc),
+        ),
     };
-    let filename = str_param(params, "filename").and_then(clean::filename).unwrap_or_else(|| "mail.eml".to_string());
-    let folder = str_param(params, "folder").map(clean::line).filter(|s| !s.is_empty());
+    let filename = str_param(params, "filename")
+        .and_then(clean::filename)
+        .unwrap_or_else(|| "mail.eml".to_string());
+    let folder = str_param(params, "folder")
+        .map(clean::line)
+        .filter(|s| !s.is_empty());
     let flags: Vec<String> = params
         .get("flags")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(clean::line).filter(|s| !s.is_empty()).take(clean::MAX_ADDRESSES).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(clean::line)
+                .filter(|s| !s.is_empty())
+                .take(clean::MAX_ADDRESSES)
+                .collect()
+        })
         .unwrap_or_default();
 
     let parsed = parse::parse_with(&original, received_at, &parts)?;
@@ -441,15 +689,36 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         original_upload: upload,
         duplicate_of: original_id.as_deref(),
     };
-    let Ops { ops, top, embedded, external } = import_ops(host, &parsed, &placement)?;
+    let Ops {
+        ops,
+        top,
+        embedded,
+        external,
+    } = import_ops(host, &parsed, &placement)?;
     // The kernel keeps contentHash unique per room among mails (@uniqueIn), checked when the whole
     // order commits, after this operation has returned: an import running at the same time that
     // stored the same mail first makes this order fail with 409 integrity.not_unique (type
     // mail:Mail, attribute contentHash). The check above catches every duplicate stored before.
     let created = host.order(&ops)?;
     check_external(host, &created, &external)?;
-    let id = |r: &str| created.get(r).and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report a created object", json!({ "ref": r, "hint": "report this to the operator of the instance" })));
-    let warnings: Vec<Value> = parsed.warnings.iter().map(|w| json!({ "error_id": w.id, "params": { "detail": w.detail } })).collect();
+    let id = |r: &str| {
+        created
+            .get(r)
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| {
+                error(
+                    "mail.order_result",
+                    "the kernel did not report a created object",
+                    json!({ "ref": r, "hint": "report this to the operator of the instance" }),
+                )
+            })
+    };
+    let warnings: Vec<Value> = parsed
+        .warnings
+        .iter()
+        .map(|w| json!({ "error_id": w.id, "params": { "detail": w.detail } }))
+        .collect();
     Ok(json!({
         "mail": id("m")?,
         "attachments": top.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()?,

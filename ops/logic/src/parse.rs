@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use mail_parser::{Address, AddressList, MessagePart, MessageParser, MessageRef, PartId, PartKind, PartRole};
+use mail_parser::{
+    Address, AddressList, MessageParser, MessagePart, MessageRef, PartId, PartKind, PartRole,
+};
 use serde_json::json;
 
 use crate::{clean, error, hash, html};
@@ -88,12 +90,18 @@ pub struct Header {
 impl Header {
     /// Title of the mail as a document.
     pub fn title(&self) -> String {
-        self.subject.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| NO_SUBJECT.to_string())
+        self.subject
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| NO_SUBJECT.to_string())
     }
 
     /// `sender` of the document: the display name, else the address.
     pub fn sender(&self) -> Option<String> {
-        self.from_name.clone().filter(|s| !s.is_empty()).or_else(|| self.from.clone())
+        self.from_name
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.from.clone())
     }
 
     /// `to`, `cc` and `bcc` without duplicates (case-insensitive), in this order.
@@ -153,7 +161,14 @@ impl Mail {
 }
 
 /// An attachment as found: name as in the part, media type, data, Content-ID, inline, MIME path.
-type RawPart = (Option<String>, String, Vec<u8>, Option<String>, bool, String);
+type RawPart = (
+    Option<String>,
+    String,
+    Vec<u8>,
+    Option<String>,
+    bool,
+    String,
+);
 
 struct Counter {
     objects: usize,
@@ -183,7 +198,11 @@ fn number(part: MessagePart<'_>, n: String, out: &mut HashMap<PartId, String>, d
     }
     if part.is_multipart() {
         for (i, child) in part.children().enumerate() {
-            let c = if n.is_empty() { format!("{}", i + 1) } else { format!("{n}.{}", i + 1) };
+            let c = if n.is_empty() {
+                format!("{}", i + 1)
+            } else {
+                format!("{n}.{}", i + 1)
+            };
             number(child, c, out, depth + 1);
         }
         return;
@@ -221,7 +240,9 @@ fn addresses(list: Option<AddressList<'_>>) -> Vec<String> {
     for item in list.iter() {
         match item {
             Address::Mailbox(m) => out.extend(m.address().map(clean::line)),
-            Address::Group(g) => out.extend(g.mailboxes().filter_map(|m| m.address().map(clean::line))),
+            Address::Group(g) => {
+                out.extend(g.mailboxes().filter_map(|m| m.address().map(clean::line)))
+            }
         }
         if out.len() >= clean::MAX_ADDRESSES {
             break;
@@ -252,14 +273,27 @@ fn media_type(ct: Option<mail_parser::ContentType<'_>>, fallback: &str) -> Strin
 }
 
 fn header(m: &MessageRef<'_>) -> Header {
-    let (from, from_name) = first_mailbox(m.from()).or_else(|| first_mailbox(m.sender())).unwrap_or((None, None));
+    let (from, from_name) = first_mailbox(m.from())
+        .or_else(|| first_mailbox(m.sender()))
+        .unwrap_or((None, None));
     let sent_at = m.date().and_then(from_parser);
     let date_as_written = if sent_at.is_none() {
-        m.headers().get("Date").map(|h| clean::line(&String::from_utf8_lossy(h.raw_value()))).filter(|s| !s.is_empty())
+        m.headers()
+            .get("Date")
+            .map(|h| clean::line(&String::from_utf8_lossy(h.raw_value())))
+            .filter(|s| !s.is_empty())
     } else {
         None
     };
-    let mut references: Vec<String> = m.references().map(|l| l.iter().map(strip_brackets).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+    let mut references: Vec<String> = m
+        .references()
+        .map(|l| {
+            l.iter()
+                .map(strip_brackets)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     references.truncate(clean::MAX_ADDRESSES);
     Header {
         subject: clean::opt_line(m.subject()),
@@ -272,19 +306,36 @@ fn header(m: &MessageRef<'_>) -> Header {
         sent_at,
         date_as_written,
         message_id: m.message_id().map(strip_brackets).filter(|s| !s.is_empty()),
-        in_reply_to: m.in_reply_to().and_then(|l| l.first().map(strip_brackets)).filter(|s| !s.is_empty()),
+        in_reply_to: m
+            .in_reply_to()
+            .and_then(|l| l.first().map(strip_brackets))
+            .filter(|s| !s.is_empty()),
         references,
-        content_type: m.content_type().map(|c| media_type(Some(c), "")).filter(|s| !s.is_empty()),
+        content_type: m
+            .content_type()
+            .map(|c| media_type(Some(c), ""))
+            .filter(|s| !s.is_empty()),
     }
 }
 
 fn join(parts: Vec<String>) -> Option<String> {
     let parts: Vec<String> = parts.into_iter().filter(|p| !p.trim().is_empty()).collect();
-    if parts.is_empty() { None } else { Some(clean::text(&parts.join("\n\n"))) }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(clean::text(&parts.join("\n\n")))
+    }
 }
 
 /// Reads one mail (the imported message or a nested one) at nesting `level` (0 = imported).
-fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &mut Counter, ctx: &mut Context<'_>, warnings: &mut Vec<Warning>) -> Result<Mail, String> {
+fn read(
+    m: MessageRef<'_>,
+    level: usize,
+    received_at: DateTime<Utc>,
+    counter: &mut Counter,
+    ctx: &mut Context<'_>,
+    warnings: &mut Vec<Warning>,
+) -> Result<Mail, String> {
     let header = header(&m);
 
     let mut texts = Vec::new();
@@ -300,7 +351,10 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
         }
         let role = part.role();
         // a part the importer cut is an attachment, whatever the parser makes of its empty body
-        let cut = ctx.paths.get(&part.id()).is_some_and(|p| ctx.externals.contains_key(p));
+        let cut = ctx
+            .paths
+            .get(&part.id())
+            .is_some_and(|p| ctx.externals.contains_key(p));
         match (kind, role) {
             _ if cut => {}
             (PartKind::Text, PartRole::TextBody | PartRole::CopiedBody) if part.in_text_body() => {
@@ -311,7 +365,9 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
                 htmls.push(part.text().map(|t| t.into_owned()).unwrap_or_default());
                 continue;
             }
-            (PartKind::Text, PartRole::CopiedBody) | (PartKind::Html, PartRole::CopiedBody) => continue,
+            (PartKind::Text, PartRole::CopiedBody) | (PartKind::Html, PartRole::CopiedBody) => {
+                continue;
+            }
             _ => {}
         }
         counter.objects += 1;
@@ -328,26 +384,60 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
                 nested.push((name, inner));
                 continue;
             }
-            warnings.push(Warning { id: "mail.depth_exceeded", detail: format!("a nested mail deeper than {MAX_LEVEL} levels is kept as an attachment") });
+            warnings.push(Warning {
+                id: "mail.depth_exceeded",
+                detail: format!(
+                    "a nested mail deeper than {MAX_LEVEL} levels is kept as an attachment"
+                ),
+            });
             let path = ctx.paths.get(&part.id()).cloned().unwrap_or_default();
-            raw_attachments.push((name, "message/rfc822".to_string(), inner.raw().to_vec(), None, false, path));
+            raw_attachments.push((
+                name,
+                "message/rfc822".to_string(),
+                inner.raw().to_vec(),
+                None,
+                false,
+                path,
+            ));
             continue;
         }
-        let fallback = if part.is_message() { "message/rfc822" } else { "application/octet-stream" };
+        let fallback = if part.is_message() {
+            "message/rfc822"
+        } else {
+            "application/octet-stream"
+        };
         let mt = media_type(part.content_type(), fallback);
-        let cid = part.content_id().map(clean::content_id).filter(|c| !c.is_empty());
+        let cid = part
+            .content_id()
+            .map(clean::content_id)
+            .filter(|c| !c.is_empty());
         let path = ctx.paths.get(&part.id()).cloned().unwrap_or_default();
-        raw_attachments.push((name, mt, part.decoded().into_owned(), cid, part.is_inline(), path));
+        raw_attachments.push((
+            name,
+            mt,
+            part.decoded().into_owned(),
+            cid,
+            part.is_inline(),
+            path,
+        ));
     }
 
     // names: cleaned, fallback by position, unique over attachments and nested mails together
     let total = raw_attachments.len() + nested.len();
     let mut names = Vec::with_capacity(total);
     for (i, (name, mt, ..)) in raw_attachments.iter().enumerate() {
-        names.push(name.as_deref().and_then(clean::filename).unwrap_or_else(|| format!("attachment-{}.{}", i + 1, clean::extension(mt))));
+        names.push(
+            name.as_deref()
+                .and_then(clean::filename)
+                .unwrap_or_else(|| format!("attachment-{}.{}", i + 1, clean::extension(mt))),
+        );
     }
     for (i, (name, _)) in nested.iter().enumerate() {
-        names.push(name.as_deref().and_then(clean::filename).unwrap_or_else(|| format!("attachment-{}.eml", raw_attachments.len() + i + 1)));
+        names.push(
+            name.as_deref()
+                .and_then(clean::filename)
+                .unwrap_or_else(|| format!("attachment-{}.eml", raw_attachments.len() + i + 1)),
+        );
     }
     let names = clean::unique(&names);
 
@@ -359,7 +449,9 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
     for ((_, _, _, cid, _, _), name) in raw_attachments.iter().zip(&names) {
         if let Some(c) = cid {
             let enc = clean::percent(name);
-            files.entry(c.clone()).or_insert_with(|| format!("attachments/{enc}/{enc}"));
+            files
+                .entry(c.clone())
+                .or_insert_with(|| format!("attachments/{enc}/{enc}"));
         }
     }
 
@@ -367,22 +459,36 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
         Some(h) => match html::to_markdown(h, &files) {
             Ok(c) => {
                 for u in c.unresolved {
-                    warnings.push(Warning { id: "mail.cid_unresolved", detail: u });
+                    warnings.push(Warning {
+                        id: "mail.cid_unresolved",
+                        detail: u,
+                    });
                 }
-                Some(c.markdown).filter(|s| !s.trim().is_empty()).or_else(|| txt.clone())
+                Some(c.markdown)
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| txt.clone())
             }
             Err(skip) => {
                 if txt.is_none() {
-                    warnings.push(Warning { id: "mail.html_not_rendered", detail: format!("{skip:?}") });
+                    warnings.push(Warning {
+                        id: "mail.html_not_rendered",
+                        detail: format!("{skip:?}"),
+                    });
                 }
                 txt.clone()
             }
         },
         None => txt.clone(),
     };
-    let mdplain = md.as_deref().map(i3cm_text::to_mdplain).map(|s| clean::text(&s));
+    let mdplain = md
+        .as_deref()
+        .map(i3cm_text::to_mdplain)
+        .map(|s| clean::text(&s));
 
-    let referenced: Vec<String> = html_body.as_deref().map(referenced_cids).unwrap_or_default();
+    let referenced: Vec<String> = html_body
+        .as_deref()
+        .map(referenced_cids)
+        .unwrap_or_default();
     let mut attachments = Vec::with_capacity(raw_attachments.len());
     for ((_, mt, data, cid, inline, path), name) in raw_attachments.into_iter().zip(&names) {
         let used = cid.as_ref().is_some_and(|c| referenced.contains(c));
@@ -398,26 +504,53 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
         if external.is_some() {
             // the stripped copy must have left the body of this part empty
             if !data.iter().all(u8::is_ascii_whitespace) {
-                return Err(error("mail.bad_params", "a part named in parts still has its body in stripped", json!({ "param": "parts", "part": path, "hint": "leave the body of every part named in parts empty in stripped" })));
+                return Err(error(
+                    "mail.bad_params",
+                    "a part named in parts still has its body in stripped",
+                    json!({ "param": "parts", "part": path, "hint": "leave the body of every part named in parts empty in stripped" }),
+                ));
             }
             ctx.used.push(path.clone());
         }
-        attachments.push(Attachment { name: name.clone(), media_type: mt, data, content_id: cid, inline: inline || used, path, external });
+        attachments.push(Attachment {
+            name: name.clone(),
+            media_type: mt,
+            data,
+            content_id: cid,
+            inline: inline || used,
+            path,
+            external,
+        });
     }
 
     let mut embedded = Vec::with_capacity(nested.len());
     for ((_, inner), name) in nested.into_iter().zip(names.iter().skip(attachments.len())) {
         let mail = read(inner, level + 1, received_at, counter, ctx, warnings)?;
-        embedded.push(Embedded { name: name.clone(), mail });
+        embedded.push(Embedded {
+            name: name.clone(),
+            mail,
+        });
     }
 
     let key = if level == 0 {
-        let mut parts: Vec<hash::PartKey<'_>> =
-            attachments.iter().map(|a| {
+        let mut parts: Vec<hash::PartKey<'_>> = attachments
+            .iter()
+            .map(|a| {
                 let (size, sha256_hex) = a.size_and_hash();
-                hash::PartKey { name: &a.name, media_type: &a.media_type, size, sha256_hex }
-            }).collect();
-        parts.extend(embedded.iter().map(|e| hash::PartKey { name: &e.name, media_type: "message/rfc822", size: hash::len(&e.mail.raw), sha256_hex: hash::sha256_hex(&e.mail.raw) }));
+                hash::PartKey {
+                    name: &a.name,
+                    media_type: &a.media_type,
+                    size,
+                    sha256_hex,
+                }
+            })
+            .collect();
+        parts.extend(embedded.iter().map(|e| hash::PartKey {
+            name: &e.name,
+            media_type: "message/rfc822",
+            size: hash::len(&e.mail.raw),
+            sha256_hex: hash::sha256_hex(&e.mail.raw),
+        }));
         let input = hash::KeyInput {
             message_id: header.message_id.as_deref(),
             subject: header.subject.as_deref(),
@@ -434,8 +567,23 @@ fn read(m: MessageRef<'_>, level: usize, received_at: DateTime<Utc>, counter: &m
     };
 
     // the imported mail keeps the original as given; `parse` sets it without a second copy here
-    let raw = if level == 0 { Vec::new() } else { m.raw().to_vec() };
-    Ok(Mail { header, received_at, txt, html: html_body, md, mdplain, attachments, embedded, key, raw })
+    let raw = if level == 0 {
+        Vec::new()
+    } else {
+        m.raw().to_vec()
+    };
+    Ok(Mail {
+        header,
+        received_at,
+        txt,
+        html: html_body,
+        md,
+        mdplain,
+        attachments,
+        embedded,
+        key,
+        raw,
+    })
 }
 
 /// Normalised Content-IDs referenced as `cid:` in an HTML body (`src` or `href`).
@@ -445,7 +593,12 @@ fn referenced_cids(html: &str) -> Vec<String> {
     let mut from = 0;
     while let Some(i) = lower.get(from..).and_then(|r| r.find("cid:")) {
         let start = from + i;
-        let end = lower.get(start..).and_then(|r| r.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '>' | ')'))).map_or(lower.len(), |j| start + j);
+        let end = lower
+            .get(start..)
+            .and_then(|r| {
+                r.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '>' | ')'))
+            })
+            .map_or(lower.len(), |j| start + j);
         if let Some(raw) = html.get(start..end) {
             out.push(clean::content_id(raw));
         }
@@ -463,12 +616,22 @@ pub fn parse(raw: &[u8], received_at: Option<DateTime<Utc>>) -> Result<Parsed, S
 /// Reads a message whose large parts were uploaded separately: `raw` is the stripped copy,
 /// `externals` names the uploaded parts by MIME path. Every named part must be a leaf of `raw`
 /// outside nested mails, with an empty body in `raw`.
-pub fn parse_with(raw: &[u8], received_at: Option<DateTime<Utc>>, externals: &HashMap<String, External>) -> Result<Parsed, String> {
+pub fn parse_with(
+    raw: &[u8],
+    received_at: Option<DateTime<Utc>>,
+    externals: &HashMap<String, External>,
+) -> Result<Parsed, String> {
     let message = MessageParser::default()
         .max_depth(PARSER_DEPTH)
         .max_parts(PARSER_PARTS)
         .parse(raw)
-        .ok_or_else(|| error("mail.unparsable", "the original is not an RFC 822 message", json!({ "hint": "check that the upload is a complete message (.eml)" })))?;
+        .ok_or_else(|| {
+            error(
+                "mail.unparsable",
+                "the original is not an RFC 822 message",
+                json!({ "hint": "check that the upload is a complete message (.eml)" }),
+            )
+        })?;
     // the parser stops splitting at its part limit and keeps the rest unsplit: refuse instead
     if message.parts().len() >= PARSER_PARTS {
         return Err(too_many("parts", MAX_OBJECTS));
@@ -477,13 +640,30 @@ pub fn parse_with(raw: &[u8], received_at: Option<DateTime<Utc>>, externals: &Ha
     let received_at = received_at
         .or_else(|| root.received().and_then(|r| r.date()).and_then(from_parser))
         .or_else(|| root.date().and_then(from_parser))
-        .ok_or_else(|| error("mail.no_date", "the message has neither a Received nor a Date field", json!({ "hint": "give receivedAt (for example the time the server received it)" })))?;
-    let mut counter = Counter { objects: 0, embedded: 0 };
+        .ok_or_else(|| {
+            error(
+                "mail.no_date",
+                "the message has neither a Received nor a Date field",
+                json!({ "hint": "give receivedAt (for example the time the server received it)" }),
+            )
+        })?;
+    let mut counter = Counter {
+        objects: 0,
+        embedded: 0,
+    };
     let mut warnings = Vec::new();
-    let mut ctx = Context { paths: imap_paths(root), externals, used: Vec::new() };
+    let mut ctx = Context {
+        paths: imap_paths(root),
+        externals,
+        used: Vec::new(),
+    };
     let mut mail = read(root, 0, received_at, &mut counter, &mut ctx, &mut warnings)?;
     if let Some(unknown) = externals.keys().find(|p| !ctx.used.contains(p)) {
-        return Err(error("mail.bad_params", "a part named in parts is not an attachment of the message", json!({ "param": "parts", "part": unknown, "hint": "name parts by their MIME path as in IMAP BODYSTRUCTURE" })));
+        return Err(error(
+            "mail.bad_params",
+            "a part named in parts is not an attachment of the message",
+            json!({ "param": "parts", "part": unknown, "hint": "name parts by their MIME path as in IMAP BODYSTRUCTURE" }),
+        ));
     }
     mail.raw = raw.to_vec();
     Ok(Parsed { mail, warnings })

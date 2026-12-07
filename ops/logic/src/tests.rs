@@ -7,8 +7,8 @@ use serde_json::{Map, Value, json};
 
 use crate::hash::{KeyInput, PartKey, mail_key};
 use crate::parse::{MAX_EMBEDDED, MAX_OBJECTS, parse};
-use crate::*;
 use crate::send::File;
+use crate::*;
 
 /// Upload handles and their bytes.
 type Store = RefCell<Vec<(String, Vec<u8>)>>;
@@ -64,7 +64,12 @@ impl Fake {
     /// The caller may nothing: also not write the draft that `sending_host` lets it write.
     fn deny(&mut self) {
         self.may = false;
-        self.grants.retain(|(i, a, g)| !(*g && matches!((i.as_str(), a.as_str()), ("d1", "write@mail:Mail" | "write@dms:Document") | ("mb1", "create@mail:Mail"))));
+        self.grants.retain(|(i, a, g)| {
+            !(*g && matches!(
+                (i.as_str(), a.as_str()),
+                ("d1", "write@mail:Mail" | "write@dms:Document") | ("mb1", "create@mail:Mail")
+            ))
+        });
     }
 
     fn new() -> Self {
@@ -94,7 +99,11 @@ impl Fake {
     }
 
     fn ops(&self) -> Vec<Value> {
-        self.orders.borrow().iter().flat_map(|o| o.as_array().cloned().unwrap_or_default()).collect()
+        self.orders
+            .borrow()
+            .iter()
+            .flat_map(|o| o.as_array().cloned().unwrap_or_default())
+            .collect()
     }
 }
 
@@ -120,7 +129,9 @@ impl Host for Fake {
                 && let Some(h) = c["upload"].as_str()
                 && let Some((_, d)) = store.borrow().iter().find(|(k, _)| k == h)
             {
-                return Ok(json!({ "id": id, "content": { "size": d.len(), "sha256": crate::hash::sha256_hex(d) } }));
+                return Ok(
+                    json!({ "id": id, "content": { "size": d.len(), "sha256": crate::hash::sha256_hex(d) } }),
+                );
             }
         }
         if self.hidden.iter().any(|h| h == id) {
@@ -134,24 +145,49 @@ impl Host for Fake {
                 Some(o) => json!({ "duplicateOf": [o] }),
                 None => json!({}),
             };
-            return Ok(json!({ "id": d.id, "room": d.room, "created_at": d.created, "parts": [], "references": refs }));
+            return Ok(
+                json!({ "id": d.id, "room": d.room, "created_at": d.created, "parts": [], "references": refs }),
+            );
         }
-        Err(error("object.not_found", "no such object", json!({ "id": id })))
+        Err(error(
+            "object.not_found",
+            "no such object",
+            json!({ "id": id }),
+        ))
     }
 
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
-        self.queries.borrow_mut().push((type_.to_string(), filter.clone()));
+        self.queries
+            .borrow_mut()
+            .push((type_.to_string(), filter.clone()));
         match type_ {
             MAIL => {
                 let w = filter["where"].as_str().unwrap();
-                let key = w.trim_start_matches("contentHash = '").trim_end_matches('\'');
+                let key = w
+                    .trim_start_matches("contentHash = '")
+                    .trim_end_matches('\'');
                 let limit = filter["limit"].as_u64().unwrap() as usize;
                 let after = filter["after"].as_str();
-                let mut hits: Vec<&Doc> = self.docs.iter().filter(|d| d.key == key && !self.hidden.contains(&d.id)).collect();
+                let mut hits: Vec<&Doc> = self
+                    .docs
+                    .iter()
+                    .filter(|d| d.key == key && !self.hidden.contains(&d.id))
+                    .collect();
                 hits.sort_by(|a, b| a.id.cmp(&b.id));
-                let hits: Vec<&Doc> = hits.into_iter().filter(|d| after.is_none_or(|a| d.id.as_str() > a)).collect();
-                let page: Vec<Value> = hits.iter().take(limit).map(|d| json!({ "id": d.id, "room": d.room, "created_at": d.created })).collect();
-                let next = if hits.len() > limit { Some(hits[limit - 1].id.clone()) } else { None };
+                let hits: Vec<&Doc> = hits
+                    .into_iter()
+                    .filter(|d| after.is_none_or(|a| d.id.as_str() > a))
+                    .collect();
+                let page: Vec<Value> = hits
+                    .iter()
+                    .take(limit)
+                    .map(|d| json!({ "id": d.id, "room": d.room, "created_at": d.created }))
+                    .collect();
+                let next = if hits.len() > limit {
+                    Some(hits[limit - 1].id.clone())
+                } else {
+                    None
+                };
                 Ok(json!({ "items": page, "next": next }))
             }
             MAILBOX => Ok(Value::Array(self.mailboxes.clone())),
@@ -168,30 +204,68 @@ impl Host for Fake {
 
     fn get_as_system(&self, id: &str) -> Result<Value, String> {
         if self.system_hidden.iter().any(|h| h == id) {
-            return Err(error("object.not_found", "no such object", json!({ "id": id })));
+            return Err(error(
+                "object.not_found",
+                "no such object",
+                json!({ "id": id }),
+            ));
         }
         // the carrier reads what the caller may not
-        self.views.borrow().iter().find(|(i, _)| i == id).map(|(_, v)| v.clone()).ok_or_else(|| error("object.not_found", "no such object", json!({ "id": id })))
+        self.views
+            .borrow()
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, v)| v.clone())
+            .ok_or_else(|| error("object.not_found", "no such object", json!({ "id": id })))
     }
 
     fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {
-        self.queries.borrow_mut().push((format!("system:{type_}"), filter.clone()));
+        self.queries
+            .borrow_mut()
+            .push((format!("system:{type_}"), filter.clone()));
         if type_ == MAIL {
             let w = filter["where"].as_str().unwrap_or_default();
-            let items = self.found.borrow().iter().find(|(k, _)| w.contains(k.as_str())).map(|(_, v)| v.clone()).unwrap_or(json!([]));
+            let items = self
+                .found
+                .borrow()
+                .iter()
+                .find(|(k, _)| w.contains(k.as_str()))
+                .map(|(_, v)| v.clone())
+                .unwrap_or(json!([]));
             // an object is a whole page, with its `next`
-            return Ok(if items.is_object() { items } else { json!({ "items": items, "next": null }) });
+            return Ok(if items.is_object() {
+                items
+            } else {
+                json!({ "items": items, "next": null })
+            });
         }
         // mailboxes in pages of `limit`, `after` the id of the last one of the page before
         let limit = filter["limit"].as_u64().unwrap_or(100) as usize;
         let start = match filter["after"].as_str() {
-            Some(a) => self.mailboxes.iter().position(|m| m["id"] == a).map_or(self.mailboxes.len(), |i| i + 1),
+            Some(a) => self
+                .mailboxes
+                .iter()
+                .position(|m| m["id"] == a)
+                .map_or(self.mailboxes.len(), |i| i + 1),
             None => 0,
         };
         // attribute values in the filter pick the mailboxes that name them at the top level
-        let picked: Vec<Value> = self.mailboxes.iter().filter(|m| ["connection", "server", "account"].iter().all(|k| filter.get(*k).is_none_or(|v| m.get(*k) == Some(v)))).cloned().collect();
+        let picked: Vec<Value> = self
+            .mailboxes
+            .iter()
+            .filter(|m| {
+                ["connection", "server", "account"]
+                    .iter()
+                    .all(|k| filter.get(*k).is_none_or(|v| m.get(*k) == Some(v)))
+            })
+            .cloned()
+            .collect();
         let page: Vec<Value> = picked.iter().skip(start).take(limit).cloned().collect();
-        let next = if start + limit < picked.len() { page.last().map(|m| m["id"].clone()) } else { None };
+        let next = if start + limit < picked.len() {
+            page.last().map(|m| m["id"].clone())
+        } else {
+            None
+        };
         Ok(json!({ "items": page, "next": next }))
     }
 
@@ -219,26 +293,70 @@ impl Host for Fake {
 
     fn rooms(&self) -> Result<Value, String> {
         // a kernel with uploads (WIT 0.6.2) also names the module rooms
-        if self.uploads.is_some() { Ok(json!({ "mail": "room-mail" })) } else { Err(error("mail.bad_params", "no rooms", json!({ "hint": "give parent" }))) }
+        if self.uploads.is_some() {
+            Ok(json!({ "mail": "room-mail" }))
+        } else {
+            Err(error(
+                "mail.bad_params",
+                "no rooms",
+                json!({ "hint": "give parent" }),
+            ))
+        }
     }
 
     fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
-        let store = self.uploads.as_ref().ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
+        let store = self
+            .uploads
+            .as_ref()
+            .ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
         if handle == "huge" {
-            return Err(error("module.content_too_large", "larger than 16 MiB", json!({})));
+            return Err(error(
+                "module.content_too_large",
+                "larger than 16 MiB",
+                json!({}),
+            ));
         }
         if handle == "used" {
-            return Err(error("upload.consumed", "the upload is used up", json!({ "id": handle })));
+            return Err(error(
+                "upload.consumed",
+                "the upload is used up",
+                json!({ "id": handle }),
+            ));
         }
-        store.borrow().iter().find(|(h, _)| h == handle).map(|(_, d)| d.clone()).ok_or_else(|| error("upload.not_found", "no such upload", json!({ "id": handle })))
+        store
+            .borrow()
+            .iter()
+            .find(|(h, _)| h == handle)
+            .map(|(_, d)| d.clone())
+            .ok_or_else(|| {
+                error(
+                    "upload.not_found",
+                    "no such upload",
+                    json!({ "id": handle }),
+                )
+            })
     }
 
     fn content(&self, id: &str) -> Result<Vec<u8>, String> {
-        self.contents.iter().find(|(i, _)| i == id).map(|(_, d)| d.clone()).ok_or_else(|| error("object.not_found", "no content", json!({ "id": id })))
+        self.contents
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, d)| d.clone())
+            .ok_or_else(|| error("object.not_found", "no content", json!({ "id": id })))
     }
 
     fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
-        self.texts.iter().find(|(i, t, _)| i == id && t == text_type).map(|(_, _, x)| x.clone()).ok_or_else(|| error("text.none", "the object has no such text", json!({ "id": id })))
+        self.texts
+            .iter()
+            .find(|(i, t, _)| i == id && t == text_type)
+            .map(|(_, _, x)| x.clone())
+            .ok_or_else(|| {
+                error(
+                    "text.none",
+                    "the object has no such text",
+                    json!({ "id": id }),
+                )
+            })
     }
 
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
@@ -246,7 +364,9 @@ impl Host for Fake {
         if let Some((_, _, g)) = self.grants.iter().rfind(|(i, a, _)| i == id && a == art) {
             return Ok(*g);
         }
-        if art.starts_with("read@") && let Some(r) = self.may_read {
+        if art.starts_with("read@")
+            && let Some(r) = self.may_read
+        {
             return Ok(r);
         }
         Ok(self.may)
@@ -264,15 +384,31 @@ impl Host for Fake {
         Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap()
     }
 
-    fn put_upload(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
-        let store = self.uploads.as_ref().ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
+    fn put_upload(
+        &self,
+        data: &[u8],
+        _media_type: &str,
+        _filename: &str,
+    ) -> Result<String, String> {
+        let store = self
+            .uploads
+            .as_ref()
+            .ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
         let h = format!("put-{}", store.borrow().len() + 1);
         store.borrow_mut().push((h.clone(), data.to_vec()));
         Ok(h)
     }
 
-    fn put_upload_as_system(&self, data: &[u8], _media_type: &str, _filename: &str) -> Result<String, String> {
-        let store = self.uploads.as_ref().ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
+    fn put_upload_as_system(
+        &self,
+        data: &[u8],
+        _media_type: &str,
+        _filename: &str,
+    ) -> Result<String, String> {
+        let store = self
+            .uploads
+            .as_ref()
+            .ok_or_else(|| error("mail.upload", "no uploads", json!({})))?;
         let h = format!("sys-{}", store.borrow().len() + 1);
         store.borrow_mut().push((h.clone(), data.to_vec()));
         Ok(h)
@@ -282,9 +418,22 @@ impl Host for Fake {
 /// An order that assigns an upload of another owner (handles starting with `foreign`) fails as the
 /// kernel fails it.
 fn uploads_owned(ops: &Value, foreign: &str) -> Result<(), String> {
-    let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
-    match list.iter().filter_map(|o| o.get("upload").and_then(Value::as_str)).find(|u| u.starts_with(foreign)) {
-        Some(u) => Err(error("upload.not_found", "no such upload", json!({ "id": u }))),
+    let list = ops
+        .get("ops")
+        .unwrap_or(ops)
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    match list
+        .iter()
+        .filter_map(|o| o.get("upload").and_then(Value::as_str))
+        .find(|u| u.starts_with(foreign))
+    {
+        Some(u) => Err(error(
+            "upload.not_found",
+            "no such upload",
+            json!({ "id": u }),
+        )),
         None => Ok(()),
     }
 }
@@ -292,7 +441,12 @@ fn uploads_owned(ops: &Value, foreign: &str) -> Result<(), String> {
 impl Fake {
     fn with_uploads(files: &[(&str, &[u8])]) -> Self {
         let mut f = Fake::new();
-        f.uploads = Some(RefCell::new(files.iter().map(|(h, d)| (h.to_string(), d.to_vec())).collect()));
+        f.uploads = Some(RefCell::new(
+            files
+                .iter()
+                .map(|(h, d)| (h.to_string(), d.to_vec()))
+                .collect(),
+        ));
         f
     }
 }
@@ -306,15 +460,22 @@ fn import_eml(host: &Fake, eml: &str) -> Result<Value, String> {
 }
 
 fn err_id(e: &str) -> String {
-    serde_json::from_str::<Value>(e).unwrap()["error_id"].as_str().unwrap().to_string()
+    serde_json::from_str::<Value>(e).unwrap()["error_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 fn create<'a>(ops: &'a [Value], r: &str) -> &'a Value {
-    ops.iter().find(|o| o["op"] == "create" && o["ref"] == r).unwrap_or_else(|| panic!("no create {r} in {ops:#?}"))
+    ops.iter()
+        .find(|o| o["op"] == "create" && o["ref"] == r)
+        .unwrap_or_else(|| panic!("no create {r} in {ops:#?}"))
 }
 
 fn text_of(ops: &[Value], r: &str, t: &str) -> Option<String> {
-    ops.iter().find(|o| o["op"] == "text" && o["id"] == r && o["textType"] == t).map(|o| o["content"].as_str().unwrap().to_string())
+    ops.iter()
+        .find(|o| o["op"] == "text" && o["id"] == r && o["textType"] == t)
+        .map(|o| o["content"].as_str().unwrap().to_string())
 }
 
 const PLAIN: &str = "From: Anna Beispiel <anna@example.org>\r\nTo: Bob <bob@example.com>, carol@example.com\r\nCc: dave@example.com\r\nBcc: bob@example.com\r\nReply-To: office@example.org\r\nSubject: =?UTF-8?B?R3LDvMOfZQ==?=\r\nDate: Thu, 26 Nov 2026 10:00:00 +0100\r\nMessage-ID: <m-1@example.org>\r\nIn-Reply-To: <m-0@example.org>\r\nReferences: <m-a@example.org> <m-0@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHallo Bob,\r\nwie geht es?\r\n";
@@ -336,21 +497,36 @@ fn header_data_raw_and_complete() {
     assert_eq!(m["cc"], json!(["dave@example.com"]));
     assert_eq!(m["bcc"], json!(["bob@example.com"]));
     assert_eq!(m["replyTo"], json!(["office@example.org"]));
-    assert_eq!(m["recipients"], json!(["bob@example.com", "carol@example.com", "dave@example.com"]));
+    assert_eq!(
+        m["recipients"],
+        json!(["bob@example.com", "carol@example.com", "dave@example.com"])
+    );
     assert_eq!(m["sentAt"], "2026-11-26T09:00:00Z");
     assert_eq!(m["receivedAt"], "2026-11-26T09:00:00Z");
     assert_eq!(m["documentDate"], "2026-11-26");
     assert_eq!(m["messageId"], "m-1@example.org");
     assert_eq!(m["inReplyTo"], "m-0@example.org");
-    assert_eq!(m["references"], json!(["m-a@example.org", "m-0@example.org"]));
+    assert_eq!(
+        m["references"],
+        json!(["m-a@example.org", "m-0@example.org"])
+    );
     assert_eq!(m["contentType"], "text/plain");
     assert!(m["contentHash"].as_str().unwrap().starts_with("mailv2:"));
     assert!(m.get("dateAsWritten").is_none());
     // mailbox link and content
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["from"] == "m" && o["to"] == "mb1"));
-    let content = ops.iter().find(|o| o["op"] == "content" && o["id"] == "m").unwrap();
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_MAILBOX
+        && o["from"] == "m"
+        && o["to"] == "mb1"));
+    let content = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "m")
+        .unwrap();
     assert_eq!(content["mediaType"], "message/rfc822");
-    assert_eq!(B64.decode(content["base64"].as_str().unwrap()).unwrap(), PLAIN.as_bytes());
+    assert_eq!(
+        B64.decode(content["base64"].as_str().unwrap()).unwrap(),
+        PLAIN.as_bytes()
+    );
     // the room of the mailbox
     assert_eq!(create(&ops, "m")["room"], "r1");
 }
@@ -383,7 +559,11 @@ fn received_at_from_the_importer_and_folder_flags() {
 #[test]
 fn missing_subject_and_sender() {
     let host = Fake::new();
-    import_eml(&host, "Date: Thu, 26 Nov 2026 09:00:00 +0000\r\n\r\nno header\r\n").unwrap();
+    import_eml(
+        &host,
+        "Date: Thu, 26 Nov 2026 09:00:00 +0000\r\n\r\nno header\r\n",
+    )
+    .unwrap();
     let ops = host.ops();
     let m = &create(&ops, "m")["types"][MAIL];
     assert_eq!(m["title"], "(no subject)");
@@ -394,16 +574,45 @@ fn missing_subject_and_sender() {
 #[test]
 fn errors() {
     let host = Fake::new();
-    assert_eq!(err_id(&import(&host, &json!({ "base64": b64(PLAIN) })).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1" })).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "base64": "%%%" })).unwrap_err()), "mail.bad_base64");
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "nope", "base64": b64(PLAIN) })).unwrap_err()), "mail.not_a_mailbox");
-    assert_eq!(err_id(&import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap_err()), "mail.no_date");
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "base64": b64(PLAIN), "receivedAt": "yesterday" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(&import(&host, &json!({ "base64": b64(PLAIN) })).unwrap_err()),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(&import(&host, &json!({ "mailbox": "mb1" })).unwrap_err()),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(&import(&host, &json!({ "mailbox": "mb1", "base64": "%%%" })).unwrap_err()),
+        "mail.bad_base64"
+    );
+    assert_eq!(
+        err_id(&import(&host, &json!({ "mailbox": "nope", "base64": b64(PLAIN) })).unwrap_err()),
+        "mail.not_a_mailbox"
+    );
+    assert_eq!(
+        err_id(&import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap_err()),
+        "mail.no_date"
+    );
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "base64": b64(PLAIN), "receivedAt": "yesterday" })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
     let big = "A".repeat(crate::import::MAX_ORIGINAL / 3 * 4 + 400);
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "base64": big })).unwrap_err()), "mail.too_large");
+    assert_eq!(
+        err_id(&import(&host, &json!({ "mailbox": "mb1", "base64": big })).unwrap_err()),
+        "mail.too_large"
+    );
     // every error names the next step
-    let e: Value = serde_json::from_str(&import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap_err()).unwrap();
+    let e: Value =
+        serde_json::from_str(&import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap_err())
+            .unwrap();
     assert!(e["params"]["hint"].is_string());
     assert!(host.orders.borrow().is_empty());
 }
@@ -411,7 +620,16 @@ fn errors() {
 #[test]
 fn mailbox_and_room_together_are_refused() {
     let host = Fake::new();
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "room": "r9", "base64": b64(PLAIN) })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "room": "r9", "base64": b64(PLAIN) })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
 }
 
 #[test]
@@ -438,10 +656,17 @@ fn only_plain_text() {
     let host = Fake::new();
     import_eml(&host, PLAIN).unwrap();
     let ops = host.ops();
-    assert_eq!(text_of(&ops, "m", TEXT_TXT).unwrap(), "Hallo Bob,\r\nwie geht es?\r\n");
+    assert_eq!(
+        text_of(&ops, "m", TEXT_TXT).unwrap(),
+        "Hallo Bob,\r\nwie geht es?\r\n"
+    );
     assert_eq!(text_of(&ops, "m", TEXT_MD), text_of(&ops, "m", TEXT_TXT));
     assert!(text_of(&ops, "m", TEXT_HTML).is_none());
-    assert!(text_of(&ops, "m", TEXT_MDPLAIN).unwrap().contains("wie geht es?"));
+    assert!(
+        text_of(&ops, "m", TEXT_MDPLAIN)
+            .unwrap()
+            .contains("wie geht es?")
+    );
 }
 
 #[test]
@@ -451,7 +676,11 @@ fn only_html() {
     import_eml(&host, eml).unwrap();
     let ops = host.ops();
     assert!(text_of(&ops, "m", TEXT_TXT).is_none());
-    assert!(text_of(&ops, "m", TEXT_HTML).unwrap().contains("<b>World</b>"));
+    assert!(
+        text_of(&ops, "m", TEXT_HTML)
+            .unwrap()
+            .contains("<b>World</b>")
+    );
     let md = text_of(&ops, "m", TEXT_MD).unwrap();
     assert!(md.contains("**World**") && md.contains("one"), "{md}");
 }
@@ -459,11 +688,21 @@ fn only_html() {
 #[test]
 fn html_and_plain_with_cid_image() {
     let host = Fake::new();
-    let out = import_eml(&host, &alt("<p>Hi <img src=\"cid:logo-1@example.org\" alt=\"Our [logo]\"></p>", LOGO)).unwrap();
+    let out = import_eml(
+        &host,
+        &alt(
+            "<p>Hi <img src=\"cid:logo-1@example.org\" alt=\"Our [logo]\"></p>",
+            LOGO,
+        ),
+    )
+    .unwrap();
     let ops = host.ops();
     assert_eq!(text_of(&ops, "m", TEXT_TXT).unwrap().trim(), "plain text");
     let md = text_of(&ops, "m", TEXT_MD).unwrap();
-    assert!(md.contains("![Our logo](<attachments/logo.png/logo.png>)"), "{md}");
+    assert!(
+        md.contains("![Our logo](<attachments/logo.png/logo.png>)"),
+        "{md}"
+    );
     let plain = text_of(&ops, "m", TEXT_MDPLAIN).unwrap();
     assert!(!plain.contains("logo.png"), "{plain}");
     let a = &create(&ops, "m_a1")["types"][ATTACHMENT];
@@ -493,7 +732,12 @@ fn mdplain_has_no_control_characters() {
     let host = Fake::new();
     import_eml(&host, eml).unwrap();
     let plain = text_of(&host.ops(), "m", TEXT_MDPLAIN).unwrap();
-    assert!(!plain.chars().any(|c| c.is_control() && c != '\n' && c != '\t'), "{plain:?}");
+    assert!(
+        !plain
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t'),
+        "{plain:?}"
+    );
     assert!(plain.contains("stay out"));
 }
 
@@ -513,12 +757,33 @@ fn hash_matches_the_reference_formula() {
         parts: vec![],
     };
     // values computed with the reference implementation
-    assert_eq!(mail_key(&base), "5e17187669c13ef1d7c5c3483e02028d2e9f29ab00f28147c1e585d4ff787fd6");
-    let with_part = KeyInput { parts: vec![PartKey { name: "a.pdf", media_type: "application/pdf", size: 3, sha256_hex: "abc".into() }], ..base };
-    assert_eq!(mail_key(&with_part), "d21395e1e1002f0fea58a3bd5deb3811a2ba922258df638fc4921e0a43eaf261");
+    assert_eq!(
+        mail_key(&base),
+        "5e17187669c13ef1d7c5c3483e02028d2e9f29ab00f28147c1e585d4ff787fd6"
+    );
+    let with_part = KeyInput {
+        parts: vec![PartKey {
+            name: "a.pdf",
+            media_type: "application/pdf",
+            size: 3,
+            sha256_hex: "abc".into(),
+        }],
+        ..base
+    };
+    assert_eq!(
+        mail_key(&with_part),
+        "d21395e1e1002f0fea58a3bd5deb3811a2ba922258df638fc4921e0a43eaf261"
+    );
     // the message id without brackets gives the same key
-    let bare = KeyInput { message_id: Some("Abc@Example.org"), parts: vec![], ..with_part };
-    assert_eq!(mail_key(&bare), "5e17187669c13ef1d7c5c3483e02028d2e9f29ab00f28147c1e585d4ff787fd6");
+    let bare = KeyInput {
+        message_id: Some("Abc@Example.org"),
+        parts: vec![],
+        ..with_part
+    };
+    assert_eq!(
+        mail_key(&bare),
+        "5e17187669c13ef1d7c5c3483e02028d2e9f29ab00f28147c1e585d4ff787fd6"
+    );
 }
 
 fn key_of(eml: &str) -> String {
@@ -539,21 +804,31 @@ fn inline_parts_and_nested_mails_change_the_hash() {
     let without = alt("<p>Hi</p>", "");
     let with_logo = alt("<p>Hi</p>", LOGO);
     assert_ne!(key_of(&without), key_of(&with_logo));
-    let nested = alt("<p>Hi</p>", &format!("--R\r\nContent-Type: message/rfc822\r\n\r\n{}\r\n", NESTED));
+    let nested = alt(
+        "<p>Hi</p>",
+        &format!("--R\r\nContent-Type: message/rfc822\r\n\r\n{}\r\n", NESTED),
+    );
     assert_ne!(key_of(&without), key_of(&nested));
 }
 
 // ---------------------------------------------------------------- duplicates
 
 fn doc(id: &str, room: &str, key: &str, created: &str, duplicate_of: Option<&str>) -> Doc {
-    Doc { id: id.into(), room: room.into(), key: key.into(), created: created.into(), duplicate_of: duplicate_of.map(String::from) }
+    Doc {
+        id: id.into(),
+        room: room.into(),
+        key: key.into(),
+        created: created.into(),
+        duplicate_of: duplicate_of.map(String::from),
+    }
 }
 
 #[test]
 fn duplicate_in_the_same_room_is_refused() {
     let mut host = Fake::new();
     let key = key_of(PLAIN);
-    host.docs.push(doc("d1", "r1", &key, "2026-11-01T00:00:00Z", None));
+    host.docs
+        .push(doc("d1", "r1", &key, "2026-11-01T00:00:00Z", None));
     let e: Value = serde_json::from_str(&import_eml(&host, PLAIN).unwrap_err()).unwrap();
     assert_eq!(e["error_id"], "mail.duplicate");
     assert_eq!(e["params"]["existing"], "d1");
@@ -561,27 +836,40 @@ fn duplicate_in_the_same_room_is_refused() {
     // searched on the mail type, the one the key is unique for, by where
     let q = host.queries.borrow();
     assert_eq!(q[0].0, MAIL);
-    assert!(q[0].1["where"].as_str().unwrap().starts_with("contentHash = 'mailv2:"));
+    assert!(
+        q[0].1["where"]
+            .as_str()
+            .unwrap()
+            .starts_with("contentHash = 'mailv2:")
+    );
 }
 
 #[test]
 fn duplicate_in_another_room_points_to_the_original() {
     let mut host = Fake::new();
     let key = key_of(PLAIN);
-    host.docs.push(doc("d2", "r2", &key, "2026-11-02T00:00:00Z", Some("d1")));
-    host.docs.push(doc("d1", "r3", &key, "2026-11-01T00:00:00Z", None));
+    host.docs
+        .push(doc("d2", "r2", &key, "2026-11-02T00:00:00Z", Some("d1")));
+    host.docs
+        .push(doc("d1", "r3", &key, "2026-11-01T00:00:00Z", None));
     let out = import_eml(&host, PLAIN).unwrap();
     assert_eq!(out["duplicateOf"], "d1");
-    assert!(host.ops().iter().any(|o| o["op"] == "link" && o["reference"] == LINK_DUPLICATE && o["from"] == "m" && o["to"] == "d1"));
+    assert!(host.ops().iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_DUPLICATE
+        && o["from"] == "m"
+        && o["to"] == "d1"));
 }
 
 #[test]
 fn star_falls_back_when_the_original_is_unreadable() {
     let mut host = Fake::new();
     let key = key_of(PLAIN);
-    host.docs.push(doc("d2", "r2", &key, "2026-11-02T00:00:00Z", Some("d1")));
-    host.docs.push(doc("d3", "r3", &key, "2026-11-03T00:00:00Z", Some("d1")));
-    host.docs.push(doc("d1", "r4", &key, "2026-11-01T00:00:00Z", None));
+    host.docs
+        .push(doc("d2", "r2", &key, "2026-11-02T00:00:00Z", Some("d1")));
+    host.docs
+        .push(doc("d3", "r3", &key, "2026-11-03T00:00:00Z", Some("d1")));
+    host.docs
+        .push(doc("d1", "r4", &key, "2026-11-01T00:00:00Z", None));
     host.hidden.push("d1".into());
     let out = import_eml(&host, PLAIN).unwrap();
     assert_eq!(out["duplicateOf"], "d2", "oldest readable hit");
@@ -592,8 +880,10 @@ fn original_is_the_oldest_by_time_not_by_text() {
     let mut host = Fake::new();
     let key = key_of(PLAIN);
     // as text "…00Z" sorts after "…00.500Z", as time it is older
-    host.docs.push(doc("d2", "r2", &key, "2026-11-01T10:00:00.500Z", None));
-    host.docs.push(doc("d1", "r3", &key, "2026-11-01T10:00:00Z", None));
+    host.docs
+        .push(doc("d2", "r2", &key, "2026-11-01T10:00:00.500Z", None));
+    host.docs
+        .push(doc("d1", "r3", &key, "2026-11-01T10:00:00Z", None));
     let out = import_eml(&host, PLAIN).unwrap();
     assert_eq!(out["duplicateOf"], "d1");
 }
@@ -603,9 +893,16 @@ fn duplicate_search_pages_through_many_hits() {
     let mut host = Fake::new();
     let key = key_of(PLAIN);
     for i in 0..150 {
-        host.docs.push(doc(&format!("d{i:03}"), &format!("x{i}"), &key, &format!("2026-11-01T00:{:02}:{:02}Z", i / 60, i % 60), None));
+        host.docs.push(doc(
+            &format!("d{i:03}"),
+            &format!("x{i}"),
+            &key,
+            &format!("2026-11-01T00:{:02}:{:02}Z", i / 60, i % 60),
+            None,
+        ));
     }
-    host.docs.push(doc("d999", "r1", &key, "2026-11-05T00:00:00Z", None));
+    host.docs
+        .push(doc("d999", "r1", &key, "2026-11-05T00:00:00Z", None));
     let e: Value = serde_json::from_str(&import_eml(&host, PLAIN).unwrap_err()).unwrap();
     assert_eq!(e["params"]["existing"], "d999", "found on the second page");
     assert!(host.queries.borrow().len() >= 2);
@@ -619,21 +916,43 @@ fn nested_mail_has_no_key_and_is_no_duplicate() {
     // a direct mail with the key of the nested message exists in the same room: the nested mail must
     // not be found by it, and a nested mail must not make the later direct import a duplicate
     let inner_key = key_of(NESTED);
-    let carrier = alt("<p>fwd</p>", &format!("--R\r\nContent-Type: message/rfc822; name=\"fwd.eml\"\r\n\r\n{NESTED}\r\n"));
-    host.docs.push(doc("d1", "r1", &inner_key, "2026-11-01T00:00:00Z", None));
+    let carrier = alt(
+        "<p>fwd</p>",
+        &format!("--R\r\nContent-Type: message/rfc822; name=\"fwd.eml\"\r\n\r\n{NESTED}\r\n"),
+    );
+    host.docs
+        .push(doc("d1", "r1", &inner_key, "2026-11-01T00:00:00Z", None));
     let out = import_eml(&host, &carrier).unwrap();
     let ops = host.ops();
     let e = &create(&ops, "m_e1")["types"][MAIL];
     assert!(e.get("contentHash").is_none(), "{e}");
     assert_eq!(e["subject"], "inner");
-    assert_eq!(e["receivedAt"], create(&ops, "m")["types"][MAIL]["receivedAt"]);
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_CARRIER && o["from"] == "m_e1" && o["to"] == "m"));
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["from"] == "m_e1" && o["to"] == "mb1"));
-    assert_eq!(text_of(&ops, "m_e1", TEXT_TXT).unwrap().trim(), "inner body");
-    assert_eq!(create(&ops, "m_e1_a1")["types"][ATTACHMENT]["title"], "inner.pdf");
+    assert_eq!(
+        e["receivedAt"],
+        create(&ops, "m")["types"][MAIL]["receivedAt"]
+    );
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_CARRIER
+        && o["from"] == "m_e1"
+        && o["to"] == "m"));
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_MAILBOX
+        && o["from"] == "m_e1"
+        && o["to"] == "mb1"));
+    assert_eq!(
+        text_of(&ops, "m_e1", TEXT_TXT).unwrap().trim(),
+        "inner body"
+    );
+    assert_eq!(
+        create(&ops, "m_e1_a1")["types"][ATTACHMENT]["title"],
+        "inner.pdf"
+    );
     assert_eq!(out["embedded"], json!(["id-m_e1"]));
     // the nested mail's content is the nested message
-    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "m_e1").unwrap();
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "m_e1")
+        .unwrap();
     let bytes = B64.decode(c["base64"].as_str().unwrap()).unwrap();
     assert!(String::from_utf8_lossy(&bytes).contains("Subject: inner"));
 }
@@ -642,16 +961,35 @@ fn nested_mail_has_no_key_and_is_no_duplicate() {
 fn deeper_than_three_levels_stays_an_attachment() {
     let mut m = NESTED.to_string();
     for i in 0..4 {
-        m = format!("From: l{i}@example.org\r\nDate: Wed, 25 Nov 2026 08:00:00 +0000\r\nSubject: level {i}\r\nContent-Type: multipart/mixed; boundary=\"B{i}\"\r\n\r\n--B{i}\r\nContent-Type: text/plain\r\n\r\nt\r\n--B{i}\r\nContent-Type: message/rfc822\r\n\r\n{m}\r\n--B{i}--\r\n");
+        m = format!(
+            "From: l{i}@example.org\r\nDate: Wed, 25 Nov 2026 08:00:00 +0000\r\nSubject: level {i}\r\nContent-Type: multipart/mixed; boundary=\"B{i}\"\r\n\r\n--B{i}\r\nContent-Type: text/plain\r\n\r\nt\r\n--B{i}\r\nContent-Type: message/rfc822\r\n\r\n{m}\r\n--B{i}--\r\n"
+        );
     }
     let host = Fake::new();
     let out = import_eml(&host, &m).unwrap();
     let ops = host.ops();
-    assert!(ops.iter().any(|o| o["op"] == "create" && o["ref"] == "m_e1_e1_e1"));
-    assert!(!ops.iter().any(|o| o["op"] == "create" && o["ref"] == "m_e1_e1_e1_e1"));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "create" && o["ref"] == "m_e1_e1_e1")
+    );
+    assert!(
+        !ops.iter()
+            .any(|o| o["op"] == "create" && o["ref"] == "m_e1_e1_e1_e1")
+    );
     let deep = create(&ops, "m_e1_e1_e1_a1");
-    assert!(deep["types"][ATTACHMENT]["title"].as_str().unwrap().ends_with(".eml"));
-    assert!(out["warnings"].as_array().unwrap().iter().any(|w| w["error_id"] == "mail.depth_exceeded"));
+    assert!(
+        deep["types"][ATTACHMENT]["title"]
+            .as_str()
+            .unwrap()
+            .ends_with(".eml")
+    );
+    assert!(
+        out["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["error_id"] == "mail.depth_exceeded")
+    );
 }
 
 // ---------------------------------------------------------------- attachments
@@ -661,20 +999,41 @@ fn with_files(names: &[&str]) -> String {
     for n in names {
         parts.push_str(&format!("--M\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"{n}\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERg==\r\n"));
     }
-    format!("From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n{parts}--M--\r\n")
+    format!(
+        "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n{parts}--M--\r\n"
+    )
 }
 
 fn titles(host: &Fake) -> Vec<String> {
-    host.ops().iter().filter(|o| o["op"] == "create" && o["types"].get(ATTACHMENT).is_some()).map(|o| o["types"][ATTACHMENT]["title"].as_str().unwrap().to_string()).collect()
+    host.ops()
+        .iter()
+        .filter(|o| o["op"] == "create" && o["types"].get(ATTACHMENT).is_some())
+        .map(|o| {
+            o["types"][ATTACHMENT]["title"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
 }
 
 #[test]
 fn duplicate_names_get_a_counter() {
     let host = Fake::new();
-    import_eml(&host, &with_files(&["Rechnung.pdf", "rechnung.pdf", "Rechnung.pdf"])).unwrap();
-    assert_eq!(titles(&host), vec!["Rechnung.pdf", "rechnung_2.pdf", "Rechnung_3.pdf"]);
+    import_eml(
+        &host,
+        &with_files(&["Rechnung.pdf", "rechnung.pdf", "Rechnung.pdf"]),
+    )
+    .unwrap();
+    assert_eq!(
+        titles(&host),
+        vec!["Rechnung.pdf", "rechnung_2.pdf", "Rechnung_3.pdf"]
+    );
     let ops = host.ops();
-    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "m_a2").unwrap();
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "m_a2")
+        .unwrap();
     assert_eq!(c["filename"], "rechnung_2.pdf");
 }
 
@@ -682,7 +1041,19 @@ fn duplicate_names_get_a_counter() {
 fn file_names_are_cleaned() {
     let long = format!("{}.pdf", "x".repeat(300));
     let host = Fake::new();
-    import_eml(&host, &with_files(&["../../etc/passwd", "a/b.png", "a) [evil](https://x) (b.png", "..", "", &long, "C:\\\\temp\\\\r.pdf"])).unwrap();
+    import_eml(
+        &host,
+        &with_files(&[
+            "../../etc/passwd",
+            "a/b.png",
+            "a) [evil](https://x) (b.png",
+            "..",
+            "",
+            &long,
+            "C:\\\\temp\\\\r.pdf",
+        ]),
+    )
+    .unwrap();
     let t = titles(&host);
     assert_eq!(t[0], "passwd");
     assert_eq!(t[1], "b.png");
@@ -692,7 +1063,10 @@ fn file_names_are_cleaned() {
     assert!(t[5].len() <= 200 && t[5].ends_with(".pdf"), "{}", t[5]);
     assert_eq!(t[6], "r.pdf");
     for name in &t {
-        assert!(!name.contains('/') && !name.contains('\\') && !name.starts_with('.'), "{name}");
+        assert!(
+            !name.contains('/') && !name.contains('\\') && !name.starts_with('.'),
+            "{name}"
+        );
     }
 }
 
@@ -700,13 +1074,18 @@ fn file_names_are_cleaned() {
 fn a_hostile_file_name_cannot_inject_markdown() {
     let name = "a) [evil](https://x.org) (b.png";
     let html = "<p><img src=\"cid:p1\" alt=\"pic\"></p>";
-    let part = format!("--R\r\nContent-Type: image/png\r\nContent-ID: <p1>\r\nContent-Disposition: inline; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n");
+    let part = format!(
+        "--R\r\nContent-Type: image/png\r\nContent-ID: <p1>\r\nContent-Disposition: inline; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n"
+    );
     let host = Fake::new();
     import_eml(&host, &alt(html, &part)).unwrap();
     let md = text_of(&host.ops(), "m", TEXT_MD).unwrap();
     // the file name is percent-encoded inside <...>: no unencoded brackets or spaces in the target
     let target = md.split("](<").nth(1).unwrap().split(">)").next().unwrap();
-    assert!(!target.contains(' ') && !target.contains('(') && !target.contains('['), "{md}");
+    assert!(
+        !target.contains(' ') && !target.contains('(') && !target.contains('['),
+        "{md}"
+    );
     assert!(target.starts_with("attachments/"), "{md}");
 }
 
@@ -740,12 +1119,21 @@ fn line_breaks_in_headers_are_removed_and_cannot_reach_the_reply() {
     attrs["replyTo"] = json!(["office@example.org\r\nBcc: evil@x.org"]);
     attrs["messageId"] = json!("m1@x\r\nBcc: evil@x.org");
     let fake = Fake::new();
-    fake.views.borrow_mut().push(("mail1".into(), json!({ "id": "mail1", "parts": [ { "type": MAIL, "attributes": attrs } ] })));
+    fake.views.borrow_mut().push((
+        "mail1".into(),
+        json!({ "id": "mail1", "parts": [ { "type": MAIL, "attributes": attrs } ] }),
+    ));
     let out = reply(&fake, &json!({ "id": "mail1" })).unwrap();
     let eml = String::from_utf8(B64.decode(out["eml"].as_str().unwrap()).unwrap()).unwrap();
     let header = eml.split("\r\n\r\n").next().unwrap();
     assert!(!header.lines().any(|l| l.starts_with("Bcc")), "{header}");
-    assert!(out["warnings"].as_array().unwrap().iter().any(|w| w["error_id"] == "mail.address_dropped"));
+    assert!(
+        out["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["error_id"] == "mail.address_dropped")
+    );
 }
 
 #[test]
@@ -754,10 +1142,22 @@ fn dangerous_html_is_dropped() {
     let host = Fake::new();
     import_eml(&host, &alt(html, "")).unwrap();
     let md = text_of(&host.ops(), "m", TEXT_MD).unwrap();
-    for bad in ["alert", "color:red", "javascript", "iframe", "<script", "pw"] {
+    for bad in [
+        "alert",
+        "color:red",
+        "javascript",
+        "iframe",
+        "<script",
+        "pw",
+    ] {
         assert!(!md.contains(bad), "{bad} in {md}");
     }
-    assert!(md.contains("Text") && md.contains("click") && md.contains("[ok](<https://ok.example/a%20b>)"), "{md}");
+    assert!(
+        md.contains("Text")
+            && md.contains("click")
+            && md.contains("[ok](<https://ok.example/a%20b>)"),
+        "{md}"
+    );
 }
 
 #[test]
@@ -766,19 +1166,38 @@ fn large_or_deep_html_is_not_converted() {
     let host = Fake::new();
     import_eml(&host, &alt(&deep, "")).unwrap();
     let ops = host.ops();
-    assert_eq!(text_of(&ops, "m", TEXT_MD).unwrap().trim(), "plain text", "falls back to the plain text");
+    assert_eq!(
+        text_of(&ops, "m", TEXT_MD).unwrap().trim(),
+        "plain text",
+        "falls back to the plain text"
+    );
 
     // HTML only: no md, a warning
-    let eml = format!("From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: text/html\r\n\r\n{deep}\r\n");
+    let eml = format!(
+        "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: text/html\r\n\r\n{deep}\r\n"
+    );
     let host = Fake::new();
     let out = import_eml(&host, &eml).unwrap();
     assert!(text_of(&host.ops(), "m", TEXT_MD).is_none());
-    assert!(out["warnings"].as_array().unwrap().iter().any(|w| w["error_id"] == "mail.html_not_rendered"));
+    assert!(
+        out["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["error_id"] == "mail.html_not_rendered")
+    );
 
     let big = format!("<p>{}</p>", "y".repeat(crate::html::MAX_HTML + 10));
-    assert_eq!(crate::html::to_markdown(&big, &Default::default()).err(), Some(crate::html::Skip::TooLarge));
+    assert_eq!(
+        crate::html::to_markdown(&big, &Default::default()).err(),
+        Some(crate::html::Skip::TooLarge)
+    );
     // just below the depth limit converts without trouble
-    let ok = format!("{}x{}", "<div>".repeat(crate::html::MAX_DEPTH), "</div>".repeat(crate::html::MAX_DEPTH));
+    let ok = format!(
+        "{}x{}",
+        "<div>".repeat(crate::html::MAX_DEPTH),
+        "</div>".repeat(crate::html::MAX_DEPTH)
+    );
     assert!(crate::html::to_markdown(&ok, &Default::default()).is_ok());
 }
 
@@ -799,7 +1218,10 @@ fn depth_check_cannot_be_bypassed() {
     // the bypasses fall back to the plain text, without converting
     let host = Fake::new();
     import_eml(&host, &alt(&"<div/>".repeat(2000), "")).unwrap();
-    assert_eq!(text_of(&host.ops(), "m", TEXT_MD).unwrap().trim(), "plain text");
+    assert_eq!(
+        text_of(&host.ops(), "m", TEXT_MD).unwrap().trim(),
+        "plain text"
+    );
 }
 
 #[test]
@@ -810,19 +1232,35 @@ fn link_text_cannot_inject_a_link() {
     import_eml(&host, &alt(html, part)).unwrap();
     let md = text_of(&host.ops(), "m", TEXT_MD).unwrap();
     assert!(!md.contains("](javascript"), "{md}");
-    assert!(!md.contains("\u{E000}") && !md.contains("\u{E001}"), "{md:?}");
+    assert!(
+        !md.contains("\u{E000}") && !md.contains("\u{E001}"),
+        "{md:?}"
+    );
     // every link target is one of ours
     for part in md.split("](").skip(1) {
-        assert!(part.starts_with("<https://") || part.starts_with("<attachments/"), "{part} in {md}");
+        assert!(
+            part.starts_with("<https://") || part.starts_with("<attachments/"),
+            "{part} in {md}"
+        );
     }
     // a linked image keeps its image
-    assert!(md.contains("![logo](<attachments/logo.png/logo.png>)"), "{md}");
+    assert!(
+        md.contains("![logo](<attachments/logo.png/logo.png>)"),
+        "{md}"
+    );
 }
 
 #[test]
 fn depth_estimate_ignores_void_and_optional_end_tags() {
-    assert_eq!(crate::html::depth("<div><p>a<p>b<br><img src=x><li>c</div>"), 1);
-    assert_eq!(crate::html::depth("<div><div><span/></div></div><!-- <div><div><div> -->"), 3, "<span/> opens a span in HTML");
+    assert_eq!(
+        crate::html::depth("<div><p>a<p>b<br><img src=x><li>c</div>"),
+        1
+    );
+    assert_eq!(
+        crate::html::depth("<div><div><span/></div></div><!-- <div><div><div> -->"),
+        3,
+        "<span/> opens a span in HTML"
+    );
 }
 
 #[test]
@@ -830,21 +1268,32 @@ fn too_many_parts_and_nested_mails() {
     let names: Vec<String> = (0..=MAX_OBJECTS).map(|i| format!("f{i}.pdf")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let host = Fake::new();
-    assert_eq!(err_id(&import_eml(&host, &with_files(&refs)).unwrap_err()), "mail.too_many_parts");
+    assert_eq!(
+        err_id(&import_eml(&host, &with_files(&refs)).unwrap_err()),
+        "mail.too_many_parts"
+    );
     let refs_ok: Vec<&str> = refs[..MAX_OBJECTS].to_vec();
     import_eml(&host, &with_files(&refs_ok)).unwrap();
     // beyond the parser's part limit: refused, not cut silently
     let names: Vec<String> = (0..500).map(|i| format!("g{i}.pdf")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let host = Fake::new();
-    assert_eq!(err_id(&import_eml(&host, &with_files(&refs)).unwrap_err()), "mail.too_many_parts");
+    assert_eq!(
+        err_id(&import_eml(&host, &with_files(&refs)).unwrap_err()),
+        "mail.too_many_parts"
+    );
 
     let mut parts = String::new();
     for _ in 0..=MAX_EMBEDDED {
-        parts.push_str(&format!("--R\r\nContent-Type: message/rfc822\r\n\r\n{PLAIN}\r\n"));
+        parts.push_str(&format!(
+            "--R\r\nContent-Type: message/rfc822\r\n\r\n{PLAIN}\r\n"
+        ));
     }
     let host = Fake::new();
-    assert_eq!(err_id(&import_eml(&host, &alt("<p>x</p>", &parts)).unwrap_err()), "mail.too_many_parts");
+    assert_eq!(
+        err_id(&import_eml(&host, &alt("<p>x</p>", &parts)).unwrap_err()),
+        "mail.too_many_parts"
+    );
     assert!(host.orders.borrow().is_empty());
 }
 
@@ -865,11 +1314,20 @@ fn reply_uses_reply_to_and_the_reference_chain() {
     assert_eq!(out["to"], json!(["office@example.org"]));
     assert_eq!(out["subject"], "Re: Grüße");
     assert_eq!(out["inReplyTo"], "m-1@example.org");
-    assert_eq!(out["references"], json!(["m-a@example.org", "m-0@example.org", "m-1@example.org"]));
+    assert_eq!(
+        out["references"],
+        json!(["m-a@example.org", "m-0@example.org", "m-1@example.org"])
+    );
     let eml = String::from_utf8(B64.decode(out["eml"].as_str().unwrap()).unwrap()).unwrap();
     assert!(eml.contains("Subject: =?UTF-8?B?"), "{eml}");
-    assert!(eml.contains("References: <m-a@example.org> <m-0@example.org> <m-1@example.org>\r\n"), "{eml}");
-    assert!(eml.contains("On 2026-11-26T09:00:00Z, Anna Beispiel wrote:"), "{eml}");
+    assert!(
+        eml.contains("References: <m-a@example.org> <m-0@example.org> <m-1@example.org>\r\n"),
+        "{eml}"
+    );
+    assert!(
+        eml.contains("On 2026-11-26T09:00:00Z, Anna Beispiel wrote:"),
+        "{eml}"
+    );
     assert!(host.orders.borrow().is_empty(), "reply writes nothing");
 }
 
@@ -881,8 +1339,14 @@ fn reply_without_reply_to_goes_to_from_and_needs_a_mail() {
     assert_eq!(out["to"], json!(["a@example.org"]));
     assert_eq!(out["subject"], "Re:");
     assert_eq!(out["inReplyTo"], Value::Null);
-    assert_eq!(err_id(&reply(&host, &json!({ "id": "mb1" })).unwrap_err()), "mail.not_a_mail");
-    assert_eq!(err_id(&reply(&host, &json!({})).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(&reply(&host, &json!({ "id": "mb1" })).unwrap_err()),
+        "mail.not_a_mail"
+    );
+    assert_eq!(
+        err_id(&reply(&host, &json!({})).unwrap_err()),
+        "mail.bad_params"
+    );
 }
 
 #[test]
@@ -905,7 +1369,13 @@ fn create_mailbox_makes_room_and_mailbox_in_one_call() {
     let mb = create(&ops, "mb");
     assert_eq!(mb["room"], "room-mail");
     assert_eq!(mb["types"][MAILBOX]["credentialRef"], "secret-1");
-    assert_eq!(ops.iter().filter(|o| o["reference"] == LINK_READERS).count(), 2, "readers without duplicates");
+    assert_eq!(
+        ops.iter()
+            .filter(|o| o["reference"] == LINK_READERS)
+            .count(),
+        2,
+        "readers without duplicates"
+    );
     // then, as carrier, room, parent and the move, in one order
     let sys = host.system_orders.borrow();
     assert_eq!(sys.len(), 1);
@@ -913,16 +1383,28 @@ fn create_mailbox_makes_room_and_mailbox_in_one_call() {
     assert_eq!(room_ops[0]["types"][ROOM]["name"], "Accounting inbox");
     assert_eq!(room_ops[1]["reference"], LINK_PARENT);
     assert_eq!(room_ops[1]["to"], "room-mail");
-    assert_eq!(room_ops[2], json!({ "op": "move", "id": "id-mb", "room": "r" }));
+    assert_eq!(
+        room_ops[2],
+        json!({ "op": "move", "id": "id-mb", "room": "r" })
+    );
     // and the mailbox points to its room: its readers read what lies there
-    assert_eq!(room_ops[3], json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "r" }));
+    assert_eq!(
+        room_ops[3],
+        json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "r" })
+    );
 }
 
 #[test]
 fn create_mailbox_limits_readers() {
     let host = Fake::new();
-    let many: Vec<String> = (0..=crate::mailbox::MAX_READERS).map(|i| format!("u{i}")).collect();
-    let e = create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a", "parent": "p", "readers": many })).unwrap_err();
+    let many: Vec<String> = (0..=crate::mailbox::MAX_READERS)
+        .map(|i| format!("u{i}"))
+        .collect();
+    let e = create_mailbox(
+        &host,
+        &json!({ "name": "n", "server": "s", "account": "a", "parent": "p", "readers": many }),
+    )
+    .unwrap_err();
     assert_eq!(err_id(&e), "mail.bad_params");
     assert!(host.orders.borrow().is_empty());
 }
@@ -931,18 +1413,38 @@ fn create_mailbox_limits_readers() {
 fn create_mailbox_refuses_an_existing_one_and_needs_parent() {
     let mut host = Fake::new();
     host.mailboxes.push(json!({ "id": "mbX", "room": "rX" }));
-    let e: Value = serde_json::from_str(&create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" })).unwrap_err()).unwrap();
+    let e: Value = serde_json::from_str(
+        &create_mailbox(
+            &host,
+            &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" }),
+        )
+        .unwrap_err(),
+    )
+    .unwrap();
     assert_eq!(e["error_id"], "mail.mailbox_exists");
     assert_eq!(e["params"]["existing"], "mbX");
     assert!(host.system_orders.borrow().is_empty());
     let host = Fake::new();
-    assert_eq!(err_id(&create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &create_mailbox(
+                &host,
+                &json!({ "name": "n", "server": "s", "account": "a" })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
 }
 
 #[test]
 fn create_mailbox_defaults_to_the_module_room() {
     let host = Fake::with_uploads(&[]);
-    create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a" })).unwrap();
+    create_mailbox(
+        &host,
+        &json!({ "name": "n", "server": "s", "account": "a" }),
+    )
+    .unwrap();
     assert_eq!(create(&host.ops(), "mb")["room"], "room-mail");
     assert_eq!(host.system_orders.borrow()[0][1]["to"], "room-mail");
 }
@@ -963,7 +1465,9 @@ fn admin_host() -> Fake {
     let mut h = Fake::with_uploads(&[]);
     h.may = true;
     h.views.borrow_mut()[0].1 = mailbox_view("r1");
-    h.views.borrow_mut().push(("r1".into(), room_view("r1", "2026-11-01T10:00:02Z", &[])));
+    h.views
+        .borrow_mut()
+        .push(("r1".into(), room_view("r1", "2026-11-01T10:00:02Z", &[])));
     h.hidden.push("r1".into());
     h
 }
@@ -972,18 +1476,30 @@ fn admin_host() -> Fake {
 fn link_mailbox_room_points_the_mailbox_to_its_room() {
     let mut h = admin_host();
     // the mailbox itself and mailboxes in other rooms do not count
-    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" }), json!({ "id": "mb2", "room": "r2" })];
+    h.mailboxes = vec![
+        json!({ "id": "mb1", "room": "r1" }),
+        json!({ "id": "mb2", "room": "r2" }),
+    ];
     let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
     assert_eq!(out, json!({ "mailbox": "mb1", "room": "r1" }));
     let so = h.system_orders.borrow();
     assert_eq!(so.len(), 1);
     // an earlier link ends in the same order, also one the caller cannot see
-    assert_eq!(so[0], json!([
-        { "op": "unlink", "id": "mb1", "end": "room", "reference": "mail:Mailbox.room" },
-        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "mb1", "to": "r1" },
-    ]));
+    assert_eq!(
+        so[0],
+        json!([
+            { "op": "unlink", "id": "mb1", "end": "room", "reference": "mail:Mailbox.room" },
+            { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "mb1", "to": "r1" },
+        ])
+    );
     assert!(h.orders.borrow().is_empty(), "written as the carrier only");
-    assert!(h.queries.borrow().iter().all(|(t, _)| t.starts_with("system:")), "the room is checked as the carrier");
+    assert!(
+        h.queries
+            .borrow()
+            .iter()
+            .all(|(t, _)| t.starts_with("system:")),
+        "the room is checked as the carrier"
+    );
 }
 
 #[test]
@@ -993,7 +1509,10 @@ fn link_mailbox_room_uses_the_kernels_id_and_keeps_a_link() {
     // the caller's spelling of the id differs from the kernel's
     let v = h.views.borrow()[0].1.clone();
     h.views.borrow_mut().push(("MB1".into(), v));
-    assert_eq!(link_mailbox_room(&h, &json!({ "id": "MB1" })).unwrap()["mailbox"], "mb1");
+    assert_eq!(
+        link_mailbox_room(&h, &json!({ "id": "MB1" })).unwrap()["mailbox"],
+        "mb1"
+    );
     // already linked: nothing written
     h.system_orders.borrow_mut().clear();
     h.views.borrow_mut()[1].1 = room_view("r1", "2026-11-01T10:00:02Z", &["mb1"]);
@@ -1003,11 +1522,21 @@ fn link_mailbox_room_uses_the_kernels_id_and_keeps_a_link() {
 
 #[test]
 fn link_mailbox_room_refuses_a_room_not_made_with_the_mailbox() {
-    for (created, linked) in [("2026-10-01T00:00:00Z", vec![]), ("2026-11-01T10:00:11Z", vec![]), ("2026-11-01T09:59:59.999Z", vec![]), ("2026-11-01T10:00:02Z", vec!["mbX"])] {
+    for (created, linked) in [
+        ("2026-10-01T00:00:00Z", vec![]),
+        ("2026-11-01T10:00:11Z", vec![]),
+        ("2026-11-01T09:59:59.999Z", vec![]),
+        ("2026-11-01T10:00:02Z", vec!["mbX"]),
+    ] {
         let h = admin_host();
         h.views.borrow_mut()[1].1 = room_view("r1", created, &linked);
-        let e: Value = serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
-        assert_eq!(e["error_id"], "mail.no_room_of_its_own", "{created} {linked:?}");
+        let e: Value =
+            serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err())
+                .unwrap();
+        assert_eq!(
+            e["error_id"], "mail.no_room_of_its_own",
+            "{created} {linked:?}"
+        );
         assert!(h.system_orders.borrow().is_empty());
     }
 }
@@ -1027,9 +1556,12 @@ fn link_mailbox_room_takes_a_room_of_the_same_transaction() {
 fn link_mailbox_room_refuses_a_shared_room_on_any_page() {
     let mut h = admin_host();
     // the other mailbox is on the third page; the caller need not be able to read it
-    h.mailboxes = (0..250).map(|i| json!({ "id": format!("m{i:03}"), "room": "rX" })).collect();
+    h.mailboxes = (0..250)
+        .map(|i| json!({ "id": format!("m{i:03}"), "room": "rX" }))
+        .collect();
     h.mailboxes.push(json!({ "id": "mb2", "room": "r1" }));
-    let e: Value = serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+    let e: Value =
+        serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
     assert_eq!(e["error_id"], "mail.room_shared");
     assert_eq!(e["params"]["other"], "mb2");
     assert_eq!(crate::status("mail.room_shared"), 409);
@@ -1040,17 +1572,30 @@ fn link_mailbox_room_refuses_a_shared_room_on_any_page() {
 fn link_mailbox_room_needs_write_and_a_room_of_its_own() {
     let mut h = admin_host();
     h.deny();
-    assert_eq!(err_id(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()), "mail.not_mailbox_admin");
+    assert_eq!(
+        err_id(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()),
+        "mail.not_mailbox_admin"
+    );
     assert_eq!(crate::status("mail.not_mailbox_admin"), 404);
     h.may = true;
-    assert_eq!(err_id(&link_mailbox_room(&h, &json!({ "id": "nope" })).unwrap_err()), "mail.not_a_mailbox");
-    assert_eq!(err_id(&link_mailbox_room(&h, &json!({})).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(&link_mailbox_room(&h, &json!({ "id": "nope" })).unwrap_err()),
+        "mail.not_a_mailbox"
+    );
+    assert_eq!(
+        err_id(&link_mailbox_room(&h, &json!({})).unwrap_err()),
+        "mail.bad_params"
+    );
     h.views.borrow_mut()[0].1 = mailbox_view("room-mail");
-    let e: Value = serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+    let e: Value =
+        serde_json::from_str(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
     assert_eq!(e["error_id"], "mail.no_room_of_its_own");
     assert_eq!(crate::status("mail.no_room_of_its_own"), 422);
     h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "parts": [] });
-    assert_eq!(err_id(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()), "mail.not_a_mailbox");
+    assert_eq!(
+        err_id(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()),
+        "mail.not_a_mailbox"
+    );
     assert!(h.system_orders.borrow().is_empty());
 }
 
@@ -1084,21 +1629,34 @@ fn hook_host(linked: &[&str]) -> Fake {
 fn check_mailbox_room_passes_the_own_room_and_no_link() {
     // as createMailbox and linkMailboxRoom leave it; the caller reads the mailbox but not the room
     check_mailbox_room(&hook_host(&["r1"]), &json!({ "phase": "commit", "on": "link", "reference": "mail:Mailbox.room", "id": "mb1", "end": "room", "other": "r1" })).unwrap();
-    check_mailbox_room(&hook_host(&[]), &json!({ "phase": "commit", "on": "create", "id": "mb1" })).unwrap();
+    check_mailbox_room(
+        &hook_host(&[]),
+        &json!({ "phase": "commit", "on": "create", "id": "mb1" }),
+    )
+    .unwrap();
     // gone by the end of the order, and not linked in it
     check_mailbox_room(&hook_host(&["r1"]), &json!({ "id": "gone" })).unwrap();
     // not a mailbox
     let h = hook_host(&["r1"]);
     check_mailbox_room(&h, &json!({ "id": "r1" })).unwrap();
-    assert_eq!(err_id(&check_mailbox_room(&h, &json!({})).unwrap_err()), "mail.bad_params");
-    assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty(), "the check writes nothing");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &json!({})).unwrap_err()),
+        "mail.bad_params"
+    );
+    assert!(
+        h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty(),
+        "the check writes nothing"
+    );
 }
 
 #[test]
 fn check_mailbox_room_refuses_attaching_a_mailbox() {
     let h = hook_host(&[]);
     let attach = json!({ "phase": "before", "on": "create", "id": "o1", "op": { "op": "attach", "id": "o1", "types": { MAILBOX: { "name": "n" } } } });
-    assert_eq!(err_id(&check_mailbox_room(&h, &attach).unwrap_err()), "mail.no_attach");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &attach).unwrap_err()),
+        "mail.no_attach"
+    );
     assert_eq!(crate::status("mail.no_attach"), 422);
     // a plain create passes phase before without reading anything
     let create = json!({ "phase": "before", "on": "create", "op": { "op": "create", "types": { MAILBOX: { "name": "n" } } } });
@@ -1110,40 +1668,66 @@ fn check_mailbox_room_refuses_attaching_a_mailbox() {
 fn check_mailbox_room_tells_nothing_about_a_mailbox_the_caller_cannot_read() {
     let mut h = hook_host(&["rX"]);
     h.may_read = Some(false);
-    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+    let e: Value =
+        serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err())
+            .unwrap();
     assert_eq!(e["error_id"], "mail.not_a_mailbox");
-    assert!(e["params"].get("room").is_none() && e["params"].get("id").is_none(), "{e}");
+    assert!(
+        e["params"].get("room").is_none() && e["params"].get("id").is_none(),
+        "{e}"
+    );
 }
 
 #[test]
 fn check_mailbox_room_refuses_a_foreign_room() {
     // linked to a room the mailbox does not lie in (another module's room, read by the admin)
     let h = hook_host(&["rX"]);
-    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+    let e: Value =
+        serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err())
+            .unwrap();
     assert_eq!(e["error_id"], "mail.no_room_of_its_own");
     assert_eq!(e["params"]["room"], "rX");
     // a mailbox made later in another mailbox's room (older than the mailbox), or a room made too late
     for created in ["2026-11-02T00:00:00Z", "2026-11-01T09:00:00Z"] {
         let h = hook_host(&["r1"]);
         h.views.borrow_mut()[0].1["created_at"] = json!(created);
-        let e: Value = serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+        let e: Value =
+            serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err())
+                .unwrap();
         assert_eq!(e["error_id"], "mail.no_room_of_its_own", "{created}");
-        assert!(e["params"]["hint"].as_str().unwrap().contains("do not link other rooms"));
+        assert!(
+            e["params"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("do not link other rooms")
+        );
     }
     // a room of the same time that another mailbox also points to
     let h = hook_host(&["r1"]);
     h.views.borrow_mut()[1].1 = room_view("r1", "2026-11-01T10:00:02Z", &["mb0", "mb1"]);
-    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+    let e: Value =
+        serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err())
+            .unwrap();
     assert_eq!(e["error_id"], "mail.no_room_of_its_own");
     assert_eq!(e["description"], "the room belongs to another mailbox");
     // the module room itself
     let h = hook_host(&["room-mail"]);
     h.views.borrow_mut()[0].1["room"] = json!("room-mail");
-    assert_eq!(err_id(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()), "mail.no_room_of_its_own");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()),
+        "mail.no_room_of_its_own"
+    );
     // the kernel does not say where the mailbox lies: refused, not passed
     let h = hook_host(&["r1"]);
-    h.views.borrow_mut()[0].1.as_object_mut().unwrap().remove("room");
-    assert_eq!(err_id(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()), "mail.order_result");
+    h.views.borrow_mut()[0]
+        .1
+        .as_object_mut()
+        .unwrap()
+        .remove("room");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()),
+        "mail.order_result"
+    );
 }
 
 #[test]
@@ -1153,7 +1737,10 @@ fn check_mailbox_room_refuses_a_link_outside_the_room_tree() {
     let mut h = hook_host(&["rF"]);
     h.system_hidden.push("mb1".into());
     h.hidden.push("mb1".into());
-    for p in [json!({ "phase": "commit", "on": "link", "reference": "mail:Mailbox.room", "id": "mb1", "end": "room" }), json!({ "phase": "commit", "on": "create", "id": "mb1", "triggers": [{ "on": "create" }, { "on": "link", "reference": "mail:Mailbox.room", "end": "room" }] })] {
+    for p in [
+        json!({ "phase": "commit", "on": "link", "reference": "mail:Mailbox.room", "id": "mb1", "end": "room" }),
+        json!({ "phase": "commit", "on": "create", "id": "mb1", "triggers": [{ "on": "create" }, { "on": "link", "reference": "mail:Mailbox.room", "end": "room" }] }),
+    ] {
         let e: Value = serde_json::from_str(&check_mailbox_room(&h, &p).unwrap_err()).unwrap();
         assert_eq!(e["error_id"], "mail.no_room_of_its_own", "{p}");
     }
@@ -1169,15 +1756,36 @@ fn check_mailbox_room_refuses_on_other_kernel_errors() {
     let h = hook_host(&["r1"]);
     struct Failing(Fake);
     impl Host for Failing {
-        fn get(&self, id: &str) -> Result<Value, String> { self.0.get(id) }
-        fn query(&self, t: &str, f: &Value) -> Result<Value, String> { self.0.query(t, f) }
-        fn order(&self, o: &Value) -> Result<Value, String> { self.0.order(o) }
-        fn order_as_system(&self, o: &Value) -> Result<Value, String> { self.0.order_as_system(o) }
-        fn get_as_system(&self, _: &str) -> Result<Value, String> { Err(error("kernel.internal", "database unavailable", json!({}))) }
-        fn may(&self, i: &str, a: &str) -> Result<bool, String> { self.0.may(i, a) }
+        fn get(&self, id: &str) -> Result<Value, String> {
+            self.0.get(id)
+        }
+        fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+            self.0.query(t, f)
+        }
+        fn order(&self, o: &Value) -> Result<Value, String> {
+            self.0.order(o)
+        }
+        fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+            self.0.order_as_system(o)
+        }
+        fn get_as_system(&self, _: &str) -> Result<Value, String> {
+            Err(error("kernel.internal", "database unavailable", json!({})))
+        }
+        fn may(&self, i: &str, a: &str) -> Result<bool, String> {
+            self.0.may(i, a)
+        }
     }
     let f = Failing(h);
-    assert_eq!(err_id(&check_mailbox_room(&f, &json!({ "phase": "commit", "on": "create", "id": "mb1" })).unwrap_err()), "kernel.internal");
+    assert_eq!(
+        err_id(
+            &check_mailbox_room(
+                &f,
+                &json!({ "phase": "commit", "on": "create", "id": "mb1" })
+            )
+            .unwrap_err()
+        ),
+        "kernel.internal"
+    );
 }
 
 #[test]
@@ -1192,7 +1800,11 @@ fn check_mailbox_room_refuses_a_linked_room_the_carrier_cannot_read() {
     // a link to the mailbox's own room (the location) passes, also when it was unlinked again
     check_mailbox_room(&h, &link("r1")).unwrap();
     // a link at another end does not count
-    check_mailbox_room(&h, &json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "readers", "other": "rX" })).unwrap();
+    check_mailbox_room(
+        &h,
+        &json!({ "phase": "commit", "on": "link", "id": "mb1", "end": "readers", "other": "rX" }),
+    )
+    .unwrap();
     // the own room, listed: the usual checks
     check_mailbox_room(&hook_host(&["r1"]), &link("r1")).unwrap();
 }
@@ -1201,10 +1813,15 @@ fn check_mailbox_room_refuses_a_linked_room_the_carrier_cannot_read() {
 fn check_mailbox_room_checks_every_linked_room_of_the_order() {
     // created and linked in one order: the link stands in `triggers` only
     let mut h = hook_host(&[]);
-    h.views.borrow_mut().push(("rX".into(), room_view("rX", "2026-11-01T10:00:02Z", &[])));
+    h.views
+        .borrow_mut()
+        .push(("rX".into(), room_view("rX", "2026-11-01T10:00:02Z", &[])));
     h.system_hidden.push("rX".into());
     let merged = json!({ "phase": "commit", "on": "create", "id": "mb1", "triggers": [{ "on": "create" }, { "on": "link", "reference": "mail:Mailbox.room", "end": "room", "other": "rX" }] });
-    assert_eq!(err_id(&check_mailbox_room(&h, &merged).unwrap_err()), "mail.no_room_of_its_own");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &merged).unwrap_err()),
+        "mail.no_room_of_its_own"
+    );
     // as an operation the events of an order do not count
     check_mailbox_room(&h, &json!({ "id": "mb1", "on": "link", "reference": "mail:Mailbox.room", "end": "room", "other": "rX" })).unwrap();
     // a link event without the room
@@ -1212,87 +1829,153 @@ fn check_mailbox_room_checks_every_linked_room_of_the_order() {
     assert_eq!(err_id(&e), "mail.bad_params");
     // several links, one listed and one hidden
     let mut h2 = hook_host(&["r1"]);
-    h2.views.borrow_mut().push(("rX".into(), room_view("rX", "2026-11-01T10:00:02Z", &[])));
+    h2.views
+        .borrow_mut()
+        .push(("rX".into(), room_view("rX", "2026-11-01T10:00:02Z", &[])));
     h2.system_hidden.push("rX".into());
     let two = json!({ "phase": "commit", "on": "link", "reference": "mail:Mailbox.room", "id": "mb1", "end": "room", "triggers": [{ "on": "link", "reference": "mail:Mailbox.room", "end": "room", "other": "r1" }, { "on": "link", "reference": "mail:Mailbox.room", "end": "room", "other": "rX" }] });
-    assert_eq!(err_id(&check_mailbox_room(&h2, &two).unwrap_err()), "mail.no_room_of_its_own");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h2, &two).unwrap_err()),
+        "mail.no_room_of_its_own"
+    );
 }
 
 #[test]
 fn check_mailbox_room_takes_the_links_from_the_order_events() {
     let lk = |other: &str| json!({ "on": "link", "reference": "mail:Mailbox.room", "end": "room", "other": other });
     let ul = |other: &str| json!({ "on": "unlink", "reference": "mail:Mailbox.room", "end": "room", "other": other });
-    let call = |t: Vec<Value>| json!({ "phase": "commit", "on": "link", "id": "mb1", "triggers": t });
+    let call =
+        |t: Vec<Value>| json!({ "phase": "commit", "on": "link", "id": "mb1", "triggers": t });
     // another type on the mailbox uses the end name `room`: the view lists nothing of mail, but
     // the link event names the foreign room, which is refused
     let h = hook_host(&[]);
-    h.views.borrow_mut().push(("rY".into(), room_view("rY", "2026-11-01T10:00:02Z", &[])));
-    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &call(vec![lk("rY")])).unwrap_err()).unwrap();
+    h.views
+        .borrow_mut()
+        .push(("rY".into(), room_view("rY", "2026-11-01T10:00:02Z", &[])));
+    let e: Value =
+        serde_json::from_str(&check_mailbox_room(&h, &call(vec![lk("rY")])).unwrap_err()).unwrap();
     assert_eq!(e["error_id"], "mail.no_room_of_its_own");
     // linked and unlinked again in the order: still refused (the kernel lists identical events
     // once, so a link made again would not show)
-    assert_eq!(err_id(&check_mailbox_room(&h, &call(vec![lk("rY"), ul("rY")])).unwrap_err()), "mail.no_room_of_its_own");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &call(vec![lk("rY"), ul("rY")])).unwrap_err()),
+        "mail.no_room_of_its_own"
+    );
     let mut h2 = hook_host(&["r1"]);
     h2.system_hidden.push("rX".into());
-    assert_eq!(err_id(&check_mailbox_room(&h2, &call(vec![ul("r1"), lk("rX"), ul("rX")])).unwrap_err()), "mail.no_room_of_its_own");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h2, &call(vec![ul("r1"), lk("rX"), ul("rX")])).unwrap_err()),
+        "mail.no_room_of_its_own"
+    );
     // the events of linkMailboxRoom: unlink a foreign room, link the own one
     check_mailbox_room(&h2, &call(vec![ul("rX"), lk("r1")])).unwrap();
     // unlinked and linked again: the link counts
-    assert_eq!(err_id(&check_mailbox_room(&h2, &call(vec![ul("rX"), lk("rX")])).unwrap_err()), "mail.no_room_of_its_own");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h2, &call(vec![ul("rX"), lk("rX")])).unwrap_err()),
+        "mail.no_room_of_its_own"
+    );
     // events of another reference with an end `room` do not count
     let foreign = json!({ "on": "link", "reference": "x:Tag.room", "end": "room", "other": "rX" });
     check_mailbox_room(&h2, &call(vec![foreign])).unwrap();
     // an unlink alone passes
-    check_mailbox_room(&h2, &json!({ "phase": "commit", "on": "unlink", "id": "mb1", "triggers": [ul("r1")] })).unwrap();
+    check_mailbox_room(
+        &h2,
+        &json!({ "phase": "commit", "on": "unlink", "id": "mb1", "triggers": [ul("r1")] }),
+    )
+    .unwrap();
     // a list the kernel cut off is refused
     let h = hook_host(&["r1"]);
     h.views.borrow_mut()[0].1["referencesTruncated"] = json!(["room"]);
-    assert_eq!(err_id(&check_mailbox_room(&h, &json!({ "phase": "commit", "on": "create", "id": "mb1" })).unwrap_err()), "mail.no_room_of_its_own");
+    assert_eq!(
+        err_id(
+            &check_mailbox_room(
+                &h,
+                &json!({ "phase": "commit", "on": "create", "id": "mb1" })
+            )
+            .unwrap_err()
+        ),
+        "mail.no_room_of_its_own"
+    );
 }
 
 #[test]
 fn check_mailbox_room_refuses_on_kernel_errors_reading_a_linked_room() {
     struct Failing(Fake);
     impl Host for Failing {
-        fn get(&self, id: &str) -> Result<Value, String> { self.0.get(id) }
-        fn query(&self, t: &str, f: &Value) -> Result<Value, String> { self.0.query(t, f) }
-        fn order(&self, o: &Value) -> Result<Value, String> { self.0.order(o) }
-        fn order_as_system(&self, o: &Value) -> Result<Value, String> { self.0.order_as_system(o) }
-        fn get_as_system(&self, id: &str) -> Result<Value, String> {
-            if id == "rX" { Err(error("kernel.internal", "database unavailable", json!({}))) } else { self.0.get_as_system(id) }
+        fn get(&self, id: &str) -> Result<Value, String> {
+            self.0.get(id)
         }
-        fn may(&self, i: &str, a: &str) -> Result<bool, String> { self.0.may(i, a) }
-        fn rooms(&self) -> Result<Value, String> { self.0.rooms() }
+        fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+            self.0.query(t, f)
+        }
+        fn order(&self, o: &Value) -> Result<Value, String> {
+            self.0.order(o)
+        }
+        fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+            self.0.order_as_system(o)
+        }
+        fn get_as_system(&self, id: &str) -> Result<Value, String> {
+            if id == "rX" {
+                Err(error("kernel.internal", "database unavailable", json!({})))
+            } else {
+                self.0.get_as_system(id)
+            }
+        }
+        fn may(&self, i: &str, a: &str) -> Result<bool, String> {
+            self.0.may(i, a)
+        }
+        fn rooms(&self) -> Result<Value, String> {
+            self.0.rooms()
+        }
     }
     let f = Failing(hook_host(&[]));
     let link = json!({ "phase": "commit", "on": "link", "reference": "mail:Mailbox.room", "id": "mb1", "end": "room", "other": "rX" });
-    assert_eq!(err_id(&check_mailbox_room(&f, &link).unwrap_err()), "kernel.internal");
+    assert_eq!(
+        err_id(&check_mailbox_room(&f, &link).unwrap_err()),
+        "kernel.internal"
+    );
 }
 
 #[test]
 fn check_mailbox_room_refuses_a_shared_room_and_too_many_mailboxes() {
     let mut h = hook_host(&["r1"]);
     h.mailboxes.push(json!({ "id": "mb2", "room": "r1" }));
-    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()).unwrap();
+    let e: Value =
+        serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err())
+            .unwrap();
     assert_eq!(e["error_id"], "mail.room_shared");
     assert_eq!(e["params"]["other"], "mb2");
     let mut h = hook_host(&["r1"]);
-    h.mailboxes = (0..5001).map(|i| json!({ "id": format!("m{i:05}"), "room": "rX" })).collect();
-    assert_eq!(err_id(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()), "mail.too_many_mailboxes");
+    h.mailboxes = (0..5001)
+        .map(|i| json!({ "id": format!("m{i:05}"), "room": "rX" }))
+        .collect();
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()),
+        "mail.too_many_mailboxes"
+    );
 }
 
 #[test]
 fn create_mailbox_links_the_room_also_below_a_given_parent() {
     let host = Fake::new();
-    create_mailbox(&host, &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" })).unwrap();
+    create_mailbox(
+        &host,
+        &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" }),
+    )
+    .unwrap();
     let sys = host.system_orders.borrow();
     assert_eq!(sys[0][1]["to"], "p");
-    assert_eq!(sys[0][3], json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "r" }));
+    assert_eq!(
+        sys[0][3],
+        json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "r" })
+    );
 }
 
 #[test]
 fn errors_carry_hint_on_top() {
-    let e: Value = serde_json::from_str(&import(&Fake::new(), &json!({ "base64": "x" })).unwrap_err()).unwrap();
+    let e: Value =
+        serde_json::from_str(&import(&Fake::new(), &json!({ "base64": "x" })).unwrap_err())
+            .unwrap();
     assert!(e["hint"].is_string() && e["hint"] == e["params"]["hint"]);
 }
 
@@ -1301,12 +1984,25 @@ fn errors_carry_hint_on_top() {
 #[test]
 fn cleaning_helpers() {
     assert_eq!(clean::line("  a\r\n\tb\u{0}c  "), "a b c");
-    assert_eq!(clean::line(&"x".repeat(3000)).chars().count(), clean::MAX_LINE);
-    assert_eq!(clean::content_id("<Logo%201@Example.org>"), "logo 1@example.org");
-    assert_eq!(clean::content_id("cid:Logo%201@Example.org"), "logo 1@example.org");
+    assert_eq!(
+        clean::line(&"x".repeat(3000)).chars().count(),
+        clean::MAX_LINE
+    );
+    assert_eq!(
+        clean::content_id("<Logo%201@Example.org>"),
+        "logo 1@example.org"
+    );
+    assert_eq!(
+        clean::content_id("cid:Logo%201@Example.org"),
+        "logo 1@example.org"
+    );
     assert_eq!(clean::percent("a b(1).pdf"), "a%20b%281%29.pdf");
     assert_eq!(clean::filename("Ü.pdf").unwrap(), "Ü.pdf");
-    assert_eq!(clean::filename("\u{55}\u{308}.pdf").unwrap(), "Ü.pdf", "NFC");
+    assert_eq!(
+        clean::filename("\u{55}\u{308}.pdf").unwrap(),
+        "Ü.pdf",
+        "NFC"
+    );
     assert_eq!(clean::filename(" .hidden").unwrap(), "hidden");
     assert!(clean::filename("..").is_none());
     let long = format!("{}.pdf", "ü".repeat(200));
@@ -1314,7 +2010,11 @@ fn cleaning_helpers() {
     assert!(f.len() <= clean::MAX_FILENAME && f.ends_with(".pdf"), "{f}");
     // the counter keeps the name within the limit, and case is compared beyond ASCII
     let u = clean::unique(&[f.clone(), f.clone(), "Ä.pdf".into(), "ä.pdf".into()]);
-    assert!(u[1].len() <= clean::MAX_FILENAME && u[1].ends_with("_2.pdf"), "{}", u[1]);
+    assert!(
+        u[1].len() <= clean::MAX_FILENAME && u[1].ends_with("_2.pdf"),
+        "{}",
+        u[1]
+    );
     assert_eq!(u[3], "ä_2.pdf");
 }
 
@@ -1328,14 +2028,26 @@ fn reply_draft_headers_are_safe_and_folded() {
     let eml = String::from_utf8(B64.decode(out["eml"].as_str().unwrap()).unwrap()).unwrap();
     let (header, _) = eml.split_once("\r\n\r\n").unwrap();
     assert!(header.contains("\r\nTo: ok@example.org\r\n"), "{header}");
-    assert!(header.starts_with("From: unknown@i3cm.invalid\r\n"), "no guess from the recipients: {header}");
-    assert!(!header.contains("Bcc") && !header.contains("In-Reply-To"), "{header}");
+    assert!(
+        header.starts_with("From: unknown@i3cm.invalid\r\n"),
+        "no guess from the recipients: {header}"
+    );
+    assert!(
+        !header.contains("Bcc") && !header.contains("In-Reply-To"),
+        "{header}"
+    );
     assert!(header.contains("References: <r1@x>\r\n"), "{header}");
     for line in header.split("\r\n") {
         assert!(line.len() <= 78, "header line too long: {line}");
     }
     let w = out["warnings"].as_array().unwrap();
-    assert_eq!(w.iter().filter(|x| x["error_id"] == "mail.address_dropped").count(), 4, "{out}");
+    assert_eq!(
+        w.iter()
+            .filter(|x| x["error_id"] == "mail.address_dropped")
+            .count(),
+        4,
+        "{out}"
+    );
     assert!(w.iter().any(|x| x["error_id"] == "mail.no_sender"), "{out}");
 }
 
@@ -1349,9 +2061,15 @@ fn import_by_upload_handle_uses_handles_everywhere() {
     assert_eq!(out["attachments"].as_array().unwrap().len(), 2);
     let ops = host.ops();
     let contents: Vec<&Value> = ops.iter().filter(|o| o["op"] == "content").collect();
-    assert!(contents.iter().all(|c| c.get("base64").is_none()), "no base64 when the kernel offers uploads");
+    assert!(
+        contents.iter().all(|c| c.get("base64").is_none()),
+        "no base64 when the kernel offers uploads"
+    );
     let main = contents.iter().find(|c| c["id"] == "m").unwrap();
-    assert_eq!(main["upload"], "up-1", "the original keeps the importer's handle");
+    assert_eq!(
+        main["upload"], "up-1",
+        "the original keeps the importer's handle"
+    );
     let a1 = contents.iter().find(|c| c["id"] == "m_a1").unwrap();
     assert!(a1["upload"].as_str().unwrap().starts_with("put-"));
     assert_eq!(a1["filename"], "a.pdf");
@@ -1362,28 +2080,71 @@ fn base64_with_upload_support_stores_contents_by_put_upload() {
     let host = Fake::with_uploads(&[]);
     import_eml(&host, &with_files(&["a.pdf"])).unwrap();
     let ops = host.ops();
-    assert!(ops.iter().filter(|o| o["op"] == "content").all(|c| c["upload"].as_str().is_some_and(|h| h.starts_with("put-"))));
+    assert!(
+        ops.iter()
+            .filter(|o| o["op"] == "content")
+            .all(|c| c["upload"].as_str().is_some_and(|h| h.starts_with("put-")))
+    );
 }
 
 #[test]
 fn upload_errors() {
     // the kernel does not offer uploads yet
     let host = Fake::new();
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "up-1" })).unwrap_err()), "mail.upload");
+    assert_eq!(
+        err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "up-1" })).unwrap_err()),
+        "mail.upload"
+    );
     // an unknown handle: the kernel's error comes back unchanged (it keeps its status)
     let host = Fake::with_uploads(&[]);
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "nope" })).unwrap_err()), "upload.not_found");
+    assert_eq!(
+        err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "nope" })).unwrap_err()),
+        "upload.not_found"
+    );
     // larger than module code may read: mail.too_large with the way out
-    let e: Value = serde_json::from_str(&import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap_err()).unwrap();
+    let e: Value = serde_json::from_str(
+        &import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap_err(),
+    )
+    .unwrap();
     assert_eq!(e["error_id"], "mail.too_large");
     assert!(e["hint"].as_str().unwrap().contains("stripped"));
     // stripped and parts need each other and upload
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "u", "parts": [] , "stripped": null, "x": 1 })).unwrap_err()), "upload.not_found");
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "upload": "u", "parts": [] , "stripped": null, "x": 1 })
+            )
+            .unwrap_err()
+        ),
+        "upload.not_found"
+    );
     let part = json!([{ "part": "2", "upload": "big", "size": 3, "sha256": "a".repeat(64) }]);
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "u", "parts": part })).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "stripped": "s" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "upload": "u", "parts": part })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(&import(&host, &json!({ "mailbox": "mb1", "stripped": "s" })).unwrap_err()),
+        "mail.bad_params"
+    );
     let bad_part = json!([{ "part": "2.x", "upload": "big", "size": 3, "sha256": "a".repeat(64) }]);
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "u", "stripped": "s", "parts": bad_part })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "upload": "u", "stripped": "s", "parts": bad_part })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
 }
 
 /// A message with a large PDF as part 2, and the same message with that body left empty.
@@ -1399,33 +2160,90 @@ fn large_and_stripped() -> (String, String, Vec<u8>) {
 #[test]
 fn large_mail_by_stripped_and_parts() {
     let (full, stripped, pdf) = large_and_stripped();
-    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes()), ("big", &pdf)]);
+    let host = Fake::with_uploads(&[
+        ("orig", full.as_bytes()),
+        ("strip", stripped.as_bytes()),
+        ("big", &pdf),
+    ]);
     let part = json!([{ "part": "2", "upload": "big", "size": pdf.len(), "sha256": crate::hash::sha256_hex(&pdf) }]);
-    import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap();
+    import(
+        &host,
+        &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part }),
+    )
+    .unwrap();
     let ops = host.ops();
     // content of the mail: the complete original; of the attachment: the importer's handle
-    assert_eq!(ops.iter().find(|o| o["op"] == "content" && o["id"] == "m").unwrap()["upload"], "orig");
-    assert_eq!(ops.iter().find(|o| o["op"] == "content" && o["id"] == "m_a1").unwrap()["upload"], "big");
+    assert_eq!(
+        ops.iter()
+            .find(|o| o["op"] == "content" && o["id"] == "m")
+            .unwrap()["upload"],
+        "orig"
+    );
+    assert_eq!(
+        ops.iter()
+            .find(|o| o["op"] == "content" && o["id"] == "m_a1")
+            .unwrap()["upload"],
+        "big"
+    );
     let a = &create(&ops, "m_a1")["types"][ATTACHMENT];
-    assert_eq!(a["contentHash"], format!("sha256:{}", crate::hash::sha256_hex(&pdf)));
+    assert_eq!(
+        a["contentHash"],
+        format!("sha256:{}", crate::hash::sha256_hex(&pdf))
+    );
     // the duplicate key equals the key of the complete message
-    assert_eq!(create(&ops, "m")["types"][MAIL]["contentHash"].as_str().unwrap(), key_of(&full));
+    assert_eq!(
+        create(&ops, "m")["types"][MAIL]["contentHash"]
+            .as_str()
+            .unwrap(),
+        key_of(&full)
+    );
 }
 
 #[test]
 fn parts_must_be_empty_leaves_of_stripped() {
     let (full, stripped, pdf) = large_and_stripped();
-    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes()), ("full", full.as_bytes())]);
+    let host = Fake::with_uploads(&[
+        ("orig", full.as_bytes()),
+        ("strip", stripped.as_bytes()),
+        ("full", full.as_bytes()),
+    ]);
     let sha = crate::hash::sha256_hex(&pdf);
     // the body is still there
     let part = json!([{ "part": "2", "upload": "big", "size": pdf.len(), "sha256": sha }]);
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "full", "parts": part })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "full", "parts": part })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
     // no such part
     let part = json!([{ "part": "7", "upload": "big", "size": pdf.len(), "sha256": sha }]);
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
     // the text body is no attachment
     let part = json!([{ "part": "1", "upload": "big", "size": pdf.len(), "sha256": sha }]);
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
     assert!(host.orders.borrow().is_empty());
 }
 
@@ -1441,11 +2259,26 @@ fn mime_paths_follow_imap() {
 --M\r\nContent-Type: message/rfc822\r\n\r\nFrom: s@example.org\r\nSubject: single\r\nContent-Type: application/pdf; name=\"five.pdf\"\r\n\r\nz\r\n\r\n\
 --M--\r\n";
     let p = parse(eml.as_bytes(), None).unwrap();
-    let top: Vec<(&str, &str)> = p.mail.attachments.iter().map(|a| (a.name.as_str(), a.path.as_str())).collect();
+    let top: Vec<(&str, &str)> = p
+        .mail
+        .attachments
+        .iter()
+        .map(|a| (a.name.as_str(), a.path.as_str()))
+        .collect();
     assert_eq!(top, vec![("three.pdf", "3")]);
-    let nested: Vec<(&str, &str)> = p.mail.embedded[0].mail.attachments.iter().map(|a| (a.name.as_str(), a.path.as_str())).collect();
+    let nested: Vec<(&str, &str)> = p.mail.embedded[0]
+        .mail
+        .attachments
+        .iter()
+        .map(|a| (a.name.as_str(), a.path.as_str()))
+        .collect();
     assert_eq!(nested, vec![("four.pdf", "4.2")]);
-    let single: Vec<(&str, &str)> = p.mail.embedded[1].mail.attachments.iter().map(|a| (a.name.as_str(), a.path.as_str())).collect();
+    let single: Vec<(&str, &str)> = p.mail.embedded[1]
+        .mail
+        .attachments
+        .iter()
+        .map(|a| (a.name.as_str(), a.path.as_str()))
+        .collect();
     assert_eq!(single, vec![("five.pdf", "5.1")]);
 }
 
@@ -1455,7 +2288,11 @@ fn media_types_are_lower_case_without_parameters() {
     let host = Fake::new();
     import_eml(&host, eml).unwrap();
     let ops = host.ops();
-    let types: Vec<&str> = ops.iter().filter(|o| o["op"] == "content" && o["id"] != "m").map(|o| o["mediaType"].as_str().unwrap()).collect();
+    let types: Vec<&str> = ops
+        .iter()
+        .filter(|o| o["op"] == "content" && o["id"] != "m")
+        .map(|o| o["mediaType"].as_str().unwrap())
+        .collect();
     assert_eq!(types, vec!["application/pdf", "image/png"]);
 }
 
@@ -1469,39 +2306,102 @@ fn a_cut_nested_mail_becomes_an_attachment() {
     let sha = crate::hash::sha256_hex(NESTED.as_bytes());
     let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes())]);
     let part = json!([{ "part": "2", "upload": "big", "size": NESTED.len(), "sha256": sha }]);
-    let out = import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap();
+    let out = import(
+        &host,
+        &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part }),
+    )
+    .unwrap();
     let ops = host.ops();
     assert_eq!(out["attachments"].as_array().unwrap().len(), 1, "{out}");
-    assert_eq!(ops.iter().find(|o| o["op"] == "content" && o["id"] == "m_a1").unwrap()["upload"], "big");
-    assert_eq!(create(&ops, "m_a1")["types"][ATTACHMENT]["title"], "fwd.eml");
+    assert_eq!(
+        ops.iter()
+            .find(|o| o["op"] == "content" && o["id"] == "m_a1")
+            .unwrap()["upload"],
+        "big"
+    );
+    assert_eq!(
+        create(&ops, "m_a1")["types"][ATTACHMENT]["title"],
+        "fwd.eml"
+    );
     // and the full message read directly makes it a nested mail, with the same key
     let p = parse(full.as_bytes(), None).unwrap();
     assert_eq!(p.mail.embedded.len(), 1);
-    assert_eq!(create(&ops, "m")["types"][MAIL]["contentHash"].as_str().unwrap(), p.mail.key.unwrap());
+    assert_eq!(
+        create(&ops, "m")["types"][MAIL]["contentHash"]
+            .as_str()
+            .unwrap(),
+        p.mail.key.unwrap()
+    );
 }
 
 #[test]
 fn declared_size_and_hash_of_parts_are_checked() {
     let (full, stripped, pdf) = large_and_stripped();
-    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes()), ("big", &pdf)]);
-    let part = json!([{ "part": "2", "upload": "big", "size": pdf.len(), "sha256": "0".repeat(64) }]);
-    let e: Value = serde_json::from_str(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap_err()).unwrap();
+    let host = Fake::with_uploads(&[
+        ("orig", full.as_bytes()),
+        ("strip", stripped.as_bytes()),
+        ("big", &pdf),
+    ]);
+    let part =
+        json!([{ "part": "2", "upload": "big", "size": pdf.len(), "sha256": "0".repeat(64) }]);
+    let e: Value = serde_json::from_str(
+        &import(
+            &host,
+            &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part }),
+        )
+        .unwrap_err(),
+    )
+    .unwrap();
     assert_eq!(e["error_id"], "mail.bad_params");
-    assert_eq!(e["params"]["stored"]["sha256"], crate::hash::sha256_hex(&pdf));
+    assert_eq!(
+        e["params"]["stored"]["sha256"],
+        crate::hash::sha256_hex(&pdf)
+    );
 }
 
 #[test]
 fn upload_parameters_are_consistent() {
     let (full, stripped, pdf) = large_and_stripped();
-    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes()), ("big", &pdf)]);
+    let host = Fake::with_uploads(&[
+        ("orig", full.as_bytes()),
+        ("strip", stripped.as_bytes()),
+        ("big", &pdf),
+    ]);
     let sha = crate::hash::sha256_hex(&pdf);
     // upload and base64 together
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "base64": b64(PLAIN) })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "upload": "orig", "base64": b64(PLAIN) })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
     // stripped without parts
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip" })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
     // the same handle twice
     let part = json!([{ "part": "2", "upload": "orig", "size": pdf.len(), "sha256": sha }]);
-    assert_eq!(err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &import(
+                &host,
+                &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
     assert!(host.orders.borrow().is_empty());
 }
 
@@ -1511,7 +2411,14 @@ fn parts_inside_a_forwarded_mail_are_refused() {
     let head = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nx\r\n--M\r\nContent-Type: message/rfc822\r\n\r\nFrom: n@example.org\r\nSubject: n\r\nContent-Type: multipart/mixed; boundary=\"N\"\r\n\r\n--N\r\nContent-Type: text/plain\r\n\r\nnested\r\n--N\r\nContent-Type: application/pdf; name=\"four.pdf\"\r\n\r\n\r\n--N--\r\n\r\n--M--\r\n";
     let host = Fake::with_uploads(&[("orig", head.as_bytes()), ("strip", head.as_bytes())]);
     let part = json!([{ "part": "2.2", "upload": "big", "size": 3, "sha256": "a".repeat(64) }]);
-    let e: Value = serde_json::from_str(&import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap_err()).unwrap();
+    let e: Value = serde_json::from_str(
+        &import(
+            &host,
+            &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part }),
+        )
+        .unwrap_err(),
+    )
+    .unwrap();
     assert_eq!(e["error_id"], "mail.bad_params");
     assert!(e["hint"].as_str().unwrap().contains("message/rfc822"));
 }
@@ -1522,36 +2429,93 @@ fn a_cut_unencoded_nested_mail_becomes_an_attachment() {
     let head = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nMessage-ID: <d@x>\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nsee forwarded\r\n--M\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"fwd.eml\"\r\n\r\n";
     let full = format!("{head}{NESTED}\r\n--M--\r\n");
     let stripped = format!("{head}\r\n--M--\r\n");
-    let host = Fake::with_uploads(&[("orig", full.as_bytes()), ("strip", stripped.as_bytes()), ("big", NESTED.as_bytes())]);
+    let host = Fake::with_uploads(&[
+        ("orig", full.as_bytes()),
+        ("strip", stripped.as_bytes()),
+        ("big", NESTED.as_bytes()),
+    ]);
     let part = json!([{ "part": "2", "upload": "big", "size": NESTED.len(), "sha256": crate::hash::sha256_hex(NESTED.as_bytes()) }]);
-    let out = import(&host, &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part })).unwrap();
+    let out = import(
+        &host,
+        &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part }),
+    )
+    .unwrap();
     assert_eq!(out["attachments"].as_array().unwrap().len(), 1, "{out}");
     let ops = host.ops();
-    assert_eq!(create(&ops, "m_a1")["types"][ATTACHMENT]["title"], "fwd.eml");
-    assert_eq!(create(&ops, "m")["types"][MAIL]["contentHash"].as_str().unwrap(), key_of(&full));
+    assert_eq!(
+        create(&ops, "m_a1")["types"][ATTACHMENT]["title"],
+        "fwd.eml"
+    );
+    assert_eq!(
+        create(&ops, "m")["types"][MAIL]["contentHash"]
+            .as_str()
+            .unwrap(),
+        key_of(&full)
+    );
 }
 
 #[test]
 fn errors_carry_their_http_status() {
     let host = Fake::new();
     let mut h = Fake::new();
-    h.docs.push(doc("d1", "r1", &key_of(PLAIN), "2026-11-01T00:00:00Z", None));
-    let status = |e: String| serde_json::from_str::<Value>(&e).unwrap()["status"].as_u64().unwrap();
+    h.docs.push(doc(
+        "d1",
+        "r1",
+        &key_of(PLAIN),
+        "2026-11-01T00:00:00Z",
+        None,
+    ));
+    let status = |e: String| {
+        serde_json::from_str::<Value>(&e).unwrap()["status"]
+            .as_u64()
+            .unwrap()
+    };
     assert_eq!(status(import_eml(&h, PLAIN).unwrap_err()), 409, "duplicate");
-    assert_eq!(status(import(&host, &json!({ "mailbox": "nope", "base64": b64(PLAIN) })).unwrap_err()), 404, "not a mailbox");
-    assert_eq!(status(reply(&host, &json!({ "id": "mb1" })).unwrap_err()), 404, "not a mail");
+    assert_eq!(
+        status(import(&host, &json!({ "mailbox": "nope", "base64": b64(PLAIN) })).unwrap_err()),
+        404,
+        "not a mailbox"
+    );
+    assert_eq!(
+        status(reply(&host, &json!({ "id": "mb1" })).unwrap_err()),
+        404,
+        "not a mail"
+    );
     assert_eq!(status(import(&host, &json!({ "mailbox": "mb1", "base64": "A".repeat(crate::import::MAX_ORIGINAL / 3 * 4 + 400) })).unwrap_err()), 422, "too large");
-    assert_eq!(status(import(&host, &json!({ "base64": b64(PLAIN) })).unwrap_err()), 400, "bad params");
+    assert_eq!(
+        status(import(&host, &json!({ "base64": b64(PLAIN) })).unwrap_err()),
+        400,
+        "bad params"
+    );
     let names: Vec<String> = (0..=MAX_OBJECTS).map(|i| format!("f{i}.pdf")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    assert_eq!(status(import_eml(&host, &with_files(&refs)).unwrap_err()), 400, "too many parts: a limit");
-    for limit in ["mail.too_many_items", "mail.too_many_parts", "mail.bad_send_window", "mail.bad_send_rate"] {
+    assert_eq!(
+        status(import_eml(&host, &with_files(&refs)).unwrap_err()),
+        400,
+        "too many parts: a limit"
+    );
+    for limit in [
+        "mail.too_many_items",
+        "mail.too_many_parts",
+        "mail.bad_send_window",
+        "mail.bad_send_rate",
+    ] {
         assert_eq!(crate::status(limit), 400, "{limit}");
     }
     assert_eq!(crate::status("mail.unknown_operation"), 400);
     let mut m = Fake::new();
     m.mailboxes.push(json!({ "id": "mbX" }));
-    assert_eq!(status(create_mailbox(&m, &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" })).unwrap_err()), 409, "mailbox exists");
+    assert_eq!(
+        status(
+            create_mailbox(
+                &m,
+                &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" })
+            )
+            .unwrap_err()
+        ),
+        409,
+        "mailbox exists"
+    );
     // the status is not repeated in params
     let e: Value = serde_json::from_str(&import_eml(&h, PLAIN).unwrap_err()).unwrap();
     assert!(e["params"].get("status").is_none());
@@ -1564,15 +2528,28 @@ fn a_concurrent_duplicate_comes_back_as_the_kernel_reports_it() {
     // Here the fake order fails as the commit would, and the error passes through unchanged.
     struct Committing(Fake);
     impl Host for Committing {
-        fn get(&self, id: &str) -> Result<Value, String> { self.0.get(id) }
-        fn query(&self, t: &str, f: &Value) -> Result<Value, String> { self.0.query(t, f) }
+        fn get(&self, id: &str) -> Result<Value, String> {
+            self.0.get(id)
+        }
+        fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+            self.0.query(t, f)
+        }
         fn order(&self, _: &Value) -> Result<Value, String> {
             Err(json!({ "error_id": "integrity.not_unique", "description": "another object in this room has the value", "status": 409,
                 "params": { "type": MAIL, "attribute": "contentHash", "id": "new", "existing": "d7" }, "hint": "choose another value" }).to_string())
         }
-        fn order_as_system(&self, o: &Value) -> Result<Value, String> { self.0.order_as_system(o) }
+        fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+            self.0.order_as_system(o)
+        }
     }
-    let e: Value = serde_json::from_str(&import(&Committing(Fake::new()), &json!({ "mailbox": "mb1", "base64": b64(PLAIN) })).unwrap_err()).unwrap();
+    let e: Value = serde_json::from_str(
+        &import(
+            &Committing(Fake::new()),
+            &json!({ "mailbox": "mb1", "base64": b64(PLAIN) }),
+        )
+        .unwrap_err(),
+    )
+    .unwrap();
     assert_eq!(e["error_id"], "integrity.not_unique");
     assert_eq!(e["status"], 409);
 }
@@ -1583,10 +2560,18 @@ fn sending_host() -> Fake {
     let mut h = Fake::with_uploads(&[("u1", b"%PDF-1.4 offer")]);
     h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org" } } ] });
     h.contents.push(("att1".into(), b"%PDF-1.4 offer".to_vec()));
-    h.texts.push(("d1".into(), TEXT_MD.into(), "Hello Bob,\n\nthe offer is attached.".into()));
+    h.texts.push((
+        "d1".into(),
+        TEXT_MD.into(),
+        "Hello Bob,\n\nthe offer is attached.".into(),
+    ));
     // the caller may write the draft and send from its mailbox (send asks before the module queues
     // it as the carrier)
-    for (i, a) in [("d1", "write@mail:Mail"), ("d1", "write@dms:Document"), ("mb1", "create@mail:Mail")] {
+    for (i, a) in [
+        ("d1", "write@mail:Mail"),
+        ("d1", "write@dms:Document"),
+        ("mb1", "create@mail:Mail"),
+    ] {
         h.grants.push((i.into(), a.into(), true));
     }
     h
@@ -1606,7 +2591,11 @@ fn add_view(h: &Fake, id: &str, v: Value) {
 #[test]
 fn draft_is_stored_in_the_room_of_the_mailbox() {
     let h = sending_host();
-    add_view(&h, "m9", json!({ "id": "m9", "parts": [ { "type": MAIL, "attributes": { "messageId": "m-9@example.com", "references": ["m-8@example.com"] } } ] }));
+    add_view(
+        &h,
+        "m9",
+        json!({ "id": "m9", "parts": [ { "type": MAIL, "attributes": { "messageId": "m-9@example.com", "references": ["m-8@example.com"] } } ] }),
+    );
     let out = draft(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com", "bob@example.com"], "bcc": ["dave@example.com"], "subject": "Re: Offer", "markdown": "Hello", "answering": "m9", "replyTo": ["office@example.org"], "fromName": "Office",
         "attachments": [ { "upload": "u1", "filename": "offer.pdf", "mediaType": "application/pdf" } ] })).unwrap();
     assert_eq!(out["mail"], "id-m");
@@ -1619,29 +2608,62 @@ fn draft_is_stored_in_the_room_of_the_mailbox() {
     assert_eq!(m["folder"], "Drafts");
     assert_eq!(m["from"], "office@example.org");
     assert_eq!(m["to"], json!(["bob@example.com"]), "addresses once");
-    assert_eq!(m["recipients"], json!(["bob@example.com", "dave@example.com"]));
+    assert_eq!(
+        m["recipients"],
+        json!(["bob@example.com", "dave@example.com"])
+    );
     assert_eq!(m["replyTo"], json!(["office@example.org"]));
     assert_eq!(m["sender"], "Office");
     assert_eq!(m["inReplyTo"], "m-9@example.com");
-    assert_eq!(m["references"], json!(["m-8@example.com", "m-9@example.com"]));
+    assert_eq!(
+        m["references"],
+        json!(["m-8@example.com", "m-9@example.com"])
+    );
     assert_eq!(m["receivedAt"], "2026-11-29T18:00:00Z");
     assert_eq!(text_of(&ops, "m", TEXT_MD).as_deref(), Some("Hello"));
     let a = create(&ops, "a1");
     assert_eq!(a["types"][ATTACHMENT]["inline"], false);
-    assert!(ops.iter().any(|o| o["op"] == "content" && o["id"] == "a1" && o["upload"] == "u1"));
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["from"] == "m"));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "content" && o["id"] == "a1" && o["upload"] == "u1")
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["from"] == "m")
+    );
 }
 
 #[test]
 fn draft_refuses_bad_input() {
     let h = sending_host();
-    assert_eq!(err_id(&draft(&h, &json!({ "mailbox": "mb1" })).unwrap_err()), "mail.no_recipient");
-    assert_eq!(err_id(&draft(&h, &json!({ "mailbox": "mb1", "to": ["Bob <bob@example.com>"] })).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&draft(&h, &json!({ "to": ["bob@example.com"] })).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&draft(&h, &json!({ "mailbox": "nope", "to": ["bob@example.com"] })).unwrap_err()), "mail.not_a_mailbox");
+    assert_eq!(
+        err_id(&draft(&h, &json!({ "mailbox": "mb1" })).unwrap_err()),
+        "mail.no_recipient"
+    );
+    assert_eq!(
+        err_id(
+            &draft(
+                &h,
+                &json!({ "mailbox": "mb1", "to": ["Bob <bob@example.com>"] })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(&draft(&h, &json!({ "to": ["bob@example.com"] })).unwrap_err()),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(&draft(&h, &json!({ "mailbox": "nope", "to": ["bob@example.com"] })).unwrap_err()),
+        "mail.not_a_mailbox"
+    );
     // a mailbox whose account is no address cannot send
     let f = Fake::new();
-    assert_eq!(err_id(&draft(&f, &json!({ "mailbox": "mb1", "to": ["bob@example.com"] })).unwrap_err()), "mail.no_sender");
+    assert_eq!(
+        err_id(&draft(&f, &json!({ "mailbox": "mb1", "to": ["bob@example.com"] })).unwrap_err()),
+        "mail.no_sender"
+    );
     assert!(h.orders.borrow().is_empty());
 }
 
@@ -1649,31 +2671,54 @@ fn draft_refuses_bad_input() {
 fn send_builds_the_message_and_queues_it() {
     let h = sending_host();
     add_view(&h, "d1", draft_view("draft"));
-    add_view(&h, "att1", json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }));
+    add_view(
+        &h,
+        "att1",
+        json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }),
+    );
     let out = send(&h, &json!({ "id": "d1" })).unwrap();
     assert_eq!(out["sendStatus"], "queued");
     let mid = out["messageId"].as_str().unwrap();
-    assert!(mid.starts_with("i3cm.") && mid.ends_with("@example.org"), "{mid}");
+    assert!(
+        mid.starts_with("i3cm.") && mid.ends_with("@example.org"),
+        "{mid}"
+    );
     let ops = sys_ops(&h);
     let up = ops.iter().find(|o| o["op"] == "update").unwrap();
     let m = &up["types"][MAIL];
     assert_eq!(m["sendStatus"], "queued");
     assert_eq!(m["folder"], "Sent");
     assert_eq!(m["queuedAt"], "2026-11-29T18:00:00Z");
-    assert!(m.get("sentAt").is_none(), "sentAt only when the drone reports");
+    assert!(
+        m.get("sentAt").is_none(),
+        "sentAt only when the drone reports"
+    );
     assert_eq!(m["messageId"], mid);
-    assert_eq!(m["bcc"], json!(["dave@example.com"]), "bcc kept at the mail");
-    assert_eq!(m["recipients"], json!(["bob@example.com", "carol@example.com", "dave@example.com"]));
+    assert_eq!(
+        m["bcc"],
+        json!(["dave@example.com"]),
+        "bcc kept at the mail"
+    );
+    assert_eq!(
+        m["recipients"],
+        json!(["bob@example.com", "carol@example.com", "dave@example.com"])
+    );
     assert!(m["contentHash"].as_str().unwrap().starts_with("mailv2:"));
     assert_eq!(m["contentHash"], out["contentHash"]);
     // the stored message: no Bcc, the attachment, threading headers
-    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d1").unwrap();
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "d1")
+        .unwrap();
     let handle = c["upload"].as_str().unwrap();
     let eml = h.upload(handle).unwrap();
     let text = String::from_utf8(eml.clone()).unwrap();
     assert!(text.contains("From: office@example.org\r\n"));
     assert!(text.contains("To: bob@example.com\r\n") && text.contains("Cc: carol@example.com\r\n"));
-    assert!(!text.to_lowercase().contains("bcc") && !text.contains("dave@example.com"), "{text}");
+    assert!(
+        !text.to_lowercase().contains("bcc") && !text.contains("dave@example.com"),
+        "{text}"
+    );
     assert!(text.contains("In-Reply-To: <m-1@example.org>\r\n"));
     assert!(text.contains("filename=\"offer.pdf\""));
     // importing the stored message gives the same key, so a fetched sent copy is a duplicate
@@ -1681,7 +2726,14 @@ fn send_builds_the_message_and_queues_it() {
     assert_eq!(parsed.mail.key.as_deref(), m["contentHash"].as_str());
     assert_eq!(parsed.mail.attachments.len(), 1);
     assert_eq!(parsed.mail.attachments[0].data, b"%PDF-1.4 offer");
-    assert!(parsed.mail.txt.as_deref().unwrap().contains("the offer is attached."));
+    assert!(
+        parsed
+            .mail
+            .txt
+            .as_deref()
+            .unwrap()
+            .contains("the offer is attached.")
+    );
     assert!(text_of(&ops, "d1", TEXT_MDPLAIN).is_some());
 }
 
@@ -1694,30 +2746,72 @@ fn send_only_drafts_and_failed() {
     assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
     let g = sending_host();
     add_view(&g, "d1", draft_view("failed"));
-    add_view(&g, "att1", json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }));
-    assert_eq!(send(&g, &json!({ "id": "d1" })).unwrap()["sendStatus"], "queued");
+    add_view(
+        &g,
+        "att1",
+        json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }),
+    );
+    assert_eq!(
+        send(&g, &json!({ "id": "d1" })).unwrap()["sendStatus"],
+        "queued"
+    );
 }
 
 #[test]
 fn message_text_and_names_are_encoded() {
-    let files = [File { name: "Offer Müller.pdf".into(), media_type: Some("application/pdf".into()), data: vec![0, 1, 2] }];
-    let eml = crate::send::build_message(&crate::send::Outgoing { bcc: &[], extra: &[], write_bcc: false, frame: None,
-        from: "office@example.org", from_name: Some("Example Club, Office"), reply_to: &["kasse@example.org".into()], to: &["bob@example.com".into()], cc: &[], subject: "Grüße", date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
-        message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "Grüße aus Köln", files: &files,
-    }).unwrap().eml;
+    let files = [File {
+        name: "Offer Müller.pdf".into(),
+        media_type: Some("application/pdf".into()),
+        data: vec![0, 1, 2],
+    }];
+    let eml = crate::send::build_message(&crate::send::Outgoing {
+        bcc: &[],
+        extra: &[],
+        write_bcc: false,
+        frame: None,
+        from: "office@example.org",
+        from_name: Some("Example Club, Office"),
+        reply_to: &["kasse@example.org".into()],
+        to: &["bob@example.com".into()],
+        cc: &[],
+        subject: "Grüße",
+        date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org",
+        in_reply_to: None,
+        references: &[],
+        body: "Grüße aus Köln",
+        files: &files,
+    })
+    .unwrap()
+    .eml;
     let text = String::from_utf8(eml.clone()).unwrap();
     assert!(text.contains("Subject: =?UTF-8?B?"));
     assert!(text.contains("filename*=UTF-8''Offer%20M%C3%BCller.pdf"));
     assert!(text.is_ascii(), "the message is 7-bit");
-    assert!(text.contains("From: \"Example Club, Office\" <office@example.org>\r\n"), "{text}");
+    assert!(
+        text.contains("From: \"Example Club, Office\" <office@example.org>\r\n"),
+        "{text}"
+    );
     assert!(text.contains("Reply-To: kasse@example.org\r\n"));
     let parsed = crate::parse::parse(&eml, None).unwrap();
     assert_eq!(parsed.mail.header.subject.as_deref(), Some("Grüße"));
-    assert_eq!(parsed.mail.txt.as_deref().map(str::trim), Some("Grüße aus Köln"));
+    assert_eq!(
+        parsed.mail.txt.as_deref().map(str::trim),
+        Some("Grüße aus Köln")
+    );
     assert_eq!(parsed.mail.attachments[0].name, "Offer Müller.pdf");
-    assert_eq!(parsed.mail.header.from.as_deref(), Some("office@example.org"));
-    assert_eq!(parsed.mail.header.sender().as_deref(), Some("Example Club, Office"));
-    assert_eq!(parsed.mail.header.reply_to, vec!["kasse@example.org".to_string()]);
+    assert_eq!(
+        parsed.mail.header.from.as_deref(),
+        Some("office@example.org")
+    );
+    assert_eq!(
+        parsed.mail.header.sender().as_deref(),
+        Some("Example Club, Office")
+    );
+    assert_eq!(
+        parsed.mail.header.reply_to,
+        vec!["kasse@example.org".to_string()]
+    );
 }
 
 fn queued_host(may: bool) -> Fake {
@@ -1747,26 +2841,59 @@ fn sent_records_the_report_of_the_drone() {
     assert!(m.as_object().unwrap().contains_key("sendError") && m["sendError"].is_null());
     drop(so);
     let f = queued_host(true);
-    sent(&f, &json!({ "id": "d1", "status": "failed", "error": "550 no such user" })).unwrap();
+    sent(
+        &f,
+        &json!({ "id": "d1", "status": "failed", "error": "550 no such user" }),
+    )
+    .unwrap();
     let so = f.system_orders.borrow();
     let m = &so[0][0]["types"][MAIL];
     assert!(m.as_object().unwrap().contains_key("retryAfter") && m["retryAfter"].is_null());
     assert_eq!(m["sendError"], "550 no such user", "a given error is kept");
     drop(so);
     let g = queued_host(true);
-    sent(&g, &json!({ "id": "d1", "status": "sent", "error": "250 after 2 tries" })).unwrap();
-    assert_eq!(g.system_orders.borrow()[0][0]["types"][MAIL]["sendError"], "250 after 2 tries", "a new error replaces the cleared one");
-    assert!(g.system_orders.borrow()[0][0]["types"][MAIL]["smtpResponse"].is_null(), "the answer of an earlier try is cleared");
+    sent(
+        &g,
+        &json!({ "id": "d1", "status": "sent", "error": "250 after 2 tries" }),
+    )
+    .unwrap();
+    assert_eq!(
+        g.system_orders.borrow()[0][0]["types"][MAIL]["sendError"],
+        "250 after 2 tries",
+        "a new error replaces the cleared one"
+    );
+    assert!(
+        g.system_orders.borrow()[0][0]["types"][MAIL]["smtpResponse"].is_null(),
+        "the answer of an earlier try is cleared"
+    );
     let n = queued_host(true);
-    sent(&n, &json!({ "id": "d1", "status": "sent", "smtpResponse": "250 ok id=7" })).unwrap();
-    assert_eq!(n.system_orders.borrow()[0][0]["types"][MAIL]["smtpResponse"], "250 ok id=7", "a new answer replaces the cleared one");
+    sent(
+        &n,
+        &json!({ "id": "d1", "status": "sent", "smtpResponse": "250 ok id=7" }),
+    )
+    .unwrap();
+    assert_eq!(
+        n.system_orders.borrow()[0][0]["types"][MAIL]["smtpResponse"],
+        "250 ok id=7",
+        "a new answer replaces the cleared one"
+    );
     let r = queued_host(true);
-    let out = sent(&r, &json!({ "id": "d1", "status": "retry", "error": "421 try later" })).unwrap();
+    let out = sent(
+        &r,
+        &json!({ "id": "d1", "status": "retry", "error": "421 try later" }),
+    )
+    .unwrap();
     assert_eq!(out["sendStatus"], "queued");
     let so = r.system_orders.borrow();
-    assert!(so[0][0]["types"][MAIL].get("sendStatus").is_none(), "retry keeps the status");
+    assert!(
+        so[0][0]["types"][MAIL].get("sendStatus").is_none(),
+        "retry keeps the status"
+    );
     // sendAttempts was 1, this report makes 2: the next try after 5 minutes
-    assert_eq!(so[0][0]["types"][MAIL]["retryAfter"], "2026-11-29T18:05:00Z");
+    assert_eq!(
+        so[0][0]["types"][MAIL]["retryAfter"],
+        "2026-11-29T18:05:00Z"
+    );
     assert_eq!(so[0][0]["types"][MAIL]["sendError"], "421 try later");
 }
 
@@ -1779,47 +2906,84 @@ fn sent_checks_status_and_caller() {
     let mut d = sending_host();
     d.may = true;
     add_view(&d, "d1", draft_view("draft"));
-    assert_eq!(err_id(&sent(&d, &json!({ "id": "d1", "status": "sent" })).unwrap_err()), "mail.not_queued");
-    assert_eq!(err_id(&sent(&d, &json!({ "id": "d1", "status": "finished" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(&sent(&d, &json!({ "id": "d1", "status": "sent" })).unwrap_err()),
+        "mail.not_queued"
+    );
+    assert_eq!(
+        err_id(&sent(&d, &json!({ "id": "d1", "status": "finished" })).unwrap_err()),
+        "mail.bad_params"
+    );
 }
 
 #[test]
 fn send_job_hands_the_message_to_the_drone() {
     let mut h = queued_host(true);
-    h.contents.push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
+    h.contents
+        .push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
     let job = send_job(&h, &json!({ "id": "d1" })).unwrap();
-    assert_eq!(B64.decode(job["eml"].as_str().unwrap()).unwrap(), b"From: office@example.org\r\n\r\nHi");
-    assert_eq!(job["rcpt"], json!(["bob@example.com", "carol@example.com", "dave@example.com"]));
+    assert_eq!(
+        B64.decode(job["eml"].as_str().unwrap()).unwrap(),
+        b"From: office@example.org\r\n\r\nHi"
+    );
+    assert_eq!(
+        job["rcpt"],
+        json!(["bob@example.com", "carol@example.com", "dave@example.com"])
+    );
     assert_eq!(job["mailbox"], "mb1");
     assert!(job.get("copy").is_none());
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["appendSent"] = json!(true);
-    assert_eq!(send_job(&h, &json!({ "id": "d1" })).unwrap()["copy"], json!({ "mailbox": "mb1", "append": true }));
-    assert!(h.orders.borrow().is_empty() && h.system_orders.borrow().is_empty(), "reads only");
+    assert_eq!(
+        send_job(&h, &json!({ "id": "d1" })).unwrap()["copy"],
+        json!({ "mailbox": "mb1", "append": true })
+    );
+    assert!(
+        h.orders.borrow().is_empty() && h.system_orders.borrow().is_empty(),
+        "reads only"
+    );
     let d = sending_host();
     add_view(&d, "d1", draft_view("draft"));
-    assert_eq!(err_id(&send_job(&d, &json!({ "id": "d1" })).unwrap_err()), "mail.not_queued");
+    assert_eq!(
+        err_id(&send_job(&d, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_queued"
+    );
 }
 
 #[test]
 fn compose_builds_a_message_and_stores_nothing() {
     let mut h = sending_host();
     h.may = true;
-    add_view(&h, "doc1", json!({ "id": "doc1", "parts": [], "content": { "filename": "letter.pdf", "mediaType": "application/pdf" } }));
+    add_view(
+        &h,
+        "doc1",
+        json!({ "id": "doc1", "parts": [], "content": { "filename": "letter.pdf", "mediaType": "application/pdf" } }),
+    );
     h.contents.push(("doc1".into(), b"%PDF letter".to_vec()));
     let out = compose(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "bcc": ["dave@example.com"], "subject": "Reminder", "markdown": "Please pay.",
         "inReplyTo": "<m-1@example.org>", "references": ["m-0@example.org"],
         "attachments": [ { "document": "doc1" }, { "upload": "u1", "filename": "letter.pdf", "mediaType": "application/pdf" } ] })).unwrap();
-    assert!(h.orders.borrow().is_empty() && h.system_orders.borrow().is_empty(), "nothing stored");
+    assert!(
+        h.orders.borrow().is_empty() && h.system_orders.borrow().is_empty(),
+        "nothing stored"
+    );
     assert_eq!(out["rcpt"], json!(["bob@example.com", "dave@example.com"]));
     assert_eq!(out["from"], "office@example.org");
     let eml = B64.decode(out["eml"].as_str().unwrap()).unwrap();
     let text = String::from_utf8(eml.clone()).unwrap();
     assert!(!text.contains("dave@example.com"), "no Bcc in the message");
-    assert!(text.contains(&format!("Message-ID: <{}>", out["messageId"].as_str().unwrap())));
+    assert!(text.contains(&format!(
+        "Message-ID: <{}>",
+        out["messageId"].as_str().unwrap()
+    )));
     assert!(text.contains("In-Reply-To: <m-1@example.org>"));
     let parsed = crate::parse::parse(&eml, None).unwrap();
     assert_eq!(parsed.mail.key.as_deref(), out["contentHash"].as_str());
-    let names: Vec<&str> = parsed.mail.attachments.iter().map(|a| a.name.as_str()).collect();
+    let names: Vec<&str> = parsed
+        .mail
+        .attachments
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
     assert_eq!(names.len(), 2);
     assert_ne!(names[0], names[1], "names made unique");
 }
@@ -1827,7 +2991,11 @@ fn compose_builds_a_message_and_stores_nothing() {
 #[test]
 fn compose_checks_the_callers_right_on_attachments() {
     let h = sending_host();
-    add_view(&h, "doc1", json!({ "id": "doc1", "parts": [], "content": { "filename": "a.pdf", "mediaType": "application/pdf" } }));
+    add_view(
+        &h,
+        "doc1",
+        json!({ "id": "doc1", "parts": [], "content": { "filename": "a.pdf", "mediaType": "application/pdf" } }),
+    );
     let e = compose(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc1" } ] })).unwrap_err();
     assert_eq!(err_id(&e), "mail.not_readable");
     let mut g = sending_host();
@@ -1835,7 +3003,10 @@ fn compose_checks_the_callers_right_on_attachments() {
     add_view(&g, "doc2", json!({ "id": "doc2", "parts": [] }));
     assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc2" } ] })).unwrap_err()), "mail.no_content");
     assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc2", "upload": "u1" } ] })).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1" })).unwrap_err()), "mail.no_recipient");
+    assert_eq!(
+        err_id(&compose(&g, &json!({ "mailbox": "mb1" })).unwrap_err()),
+        "mail.no_recipient"
+    );
 }
 
 #[test]
@@ -1843,14 +3014,20 @@ fn draft_recipients_once_and_send_without_text() {
     let h = sending_host();
     draft(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "cc": ["BOB@example.com", "carol@example.com"] })).unwrap();
     let ops = h.ops();
-    assert_eq!(create(&ops, "m")["types"][MAIL]["recipients"], json!(["bob@example.com", "carol@example.com"]));
+    assert_eq!(
+        create(&ops, "m")["types"][MAIL]["recipients"],
+        json!(["bob@example.com", "carol@example.com"])
+    );
     // a draft without md is sent with an empty body; a failing text read is an error
     let g = sending_host();
     let mut v = draft_view("draft");
     v.as_object_mut().unwrap().remove("texts");
     v["references"]["attachments"] = json!([]);
     add_view(&g, "d1", v);
-    assert_eq!(send(&g, &json!({ "id": "d1" })).unwrap()["sendStatus"], "queued");
+    assert_eq!(
+        send(&g, &json!({ "id": "d1" })).unwrap()["sendStatus"],
+        "queued"
+    );
     let mut f = sending_host();
     f.texts.clear();
     let mut w = draft_view("draft");
@@ -1862,8 +3039,15 @@ fn draft_recipients_once_and_send_without_text() {
 #[test]
 fn addresses_once_per_list_and_smtp_at_create_mailbox() {
     let h = sending_host();
-    draft(&h, &json!({ "mailbox": "mb1", "to": ["Bob@example.com", "bob@example.com"] })).unwrap();
-    assert_eq!(create(&h.ops(), "m")["types"][MAIL]["to"], json!(["Bob@example.com"]));
+    draft(
+        &h,
+        &json!({ "mailbox": "mb1", "to": ["Bob@example.com", "bob@example.com"] }),
+    )
+    .unwrap();
+    assert_eq!(
+        create(&h.ops(), "m")["types"][MAIL]["to"],
+        json!(["Bob@example.com"])
+    );
     let f = Fake::new();
     create_mailbox(&f, &json!({ "name": "Office", "server": "imap.example.org:993", "account": "office@example.org", "parent": "p",
         "smtpServer": "smtp.example.org:465", "smtpSecurity": "tls", "appendSent": true })).unwrap();
@@ -1879,8 +3063,14 @@ fn addresses_once_per_list_and_smtp_at_create_mailbox() {
 #[test]
 fn sent_takes_done_for_sent() {
     let h = queued_host(true);
-    assert_eq!(sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap()["sendStatus"], "sent");
-    assert_eq!(h.system_orders.borrow()[0][0]["types"][MAIL]["sendStatus"], "sent");
+    assert_eq!(
+        sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap()["sendStatus"],
+        "sent"
+    );
+    assert_eq!(
+        h.system_orders.borrow()[0][0]["types"][MAIL]["sendStatus"],
+        "sent"
+    );
 }
 
 #[test]
@@ -1895,8 +3085,12 @@ fn retry_waits_grow() {
 fn archive_host(may: bool) -> Fake {
     let mut h = Fake::with_uploads(&[("pdf1", b"%PDF-1.7 archive"), ("txt1", b"hello")]);
     h.may = may;
-    add_view(&h, "m1", json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Hi", "archiveTries": 1 } } ],
-        "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "archivePdf": ["old1"] } }));
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Hi", "archiveTries": 1 } } ],
+        "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "archivePdf": ["old1"] } }),
+    );
     h
 }
 
@@ -1904,9 +3098,19 @@ fn archive_host(may: bool) -> Fake {
 fn archive_job_names_the_original() {
     let h = archive_host(false);
     let job = archive_job(&h, &json!({ "id": "m1" })).unwrap();
-    assert_eq!(job, json!({ "worker": "archive-pdf", "task": {}, "inputs": [ { "name": "eml", "object": "m1", "sha256": "ab".repeat(32) } ] }));
-    add_view(&h, "m2", json!({ "id": "m2", "parts": [ { "type": MAIL, "attributes": {} } ] }));
-    assert_eq!(err_id(&archive_job(&h, &json!({ "id": "m2" })).unwrap_err()), "mail.no_content");
+    assert_eq!(
+        job,
+        json!({ "worker": "archive-pdf", "task": {}, "inputs": [ { "name": "eml", "object": "m1", "sha256": "ab".repeat(32) } ] })
+    );
+    add_view(
+        &h,
+        "m2",
+        json!({ "id": "m2", "parts": [ { "type": MAIL, "attributes": {} } ] }),
+    );
+    assert_eq!(
+        err_id(&archive_job(&h, &json!({ "id": "m2" })).unwrap_err()),
+        "mail.no_content"
+    );
 }
 
 #[test]
@@ -1924,20 +3128,69 @@ fn store_archive_pdf_replaces_and_marks_the_mail() {
     assert_eq!(p["pages"], 2);
     assert_eq!(p["fromSha256"], "ab".repeat(32));
     // the worker's own upload is assigned (and so used up), not a copy
-    assert!(ops.iter().any(|o| o["op"] == "content" && o["id"] == "p" && o["upload"] == "pdf1"));
-    assert_eq!(h.uploads.as_ref().unwrap().borrow().len(), 2, "no upload made by the module");
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_ARCHIVE && o["to"] == "m1"));
-    assert_eq!(ops.iter().find(|o| o["op"] == "update").unwrap()["types"][MAIL]["archivePdfAt"], "2026-11-29T18:00:00Z");
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "content" && o["id"] == "p" && o["upload"] == "pdf1")
+    );
+    assert_eq!(
+        h.uploads.as_ref().unwrap().borrow().len(),
+        2,
+        "no upload made by the module"
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "link" && o["reference"] == LINK_ARCHIVE && o["to"] == "m1")
+    );
+    assert_eq!(
+        ops.iter().find(|o| o["op"] == "update").unwrap()["types"][MAIL]["archivePdfAt"],
+        "2026-11-29T18:00:00Z"
+    );
 }
 
 #[test]
 fn store_archive_pdf_checks_caller_and_file() {
     let h = archive_host(false);
-    assert_eq!(err_id(&store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1" })).unwrap_err()), "mail.not_archiver");
+    assert_eq!(
+        err_id(
+            &store_archive_pdf(
+                &h,
+                &json!({ "id": "m1", "status": "done", "upload": "pdf1" })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_archiver"
+    );
     let g = archive_host(true);
-    assert_eq!(err_id(&store_archive_pdf(&g, &json!({ "id": "m1", "status": "done", "upload": "txt1" })).unwrap_err()), "mail.not_a_pdf");
-    assert_eq!(err_id(&store_archive_pdf(&g, &json!({ "id": "m1", "status": "failed", "upload": "pdf1" })).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&store_archive_pdf(&g, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "mediaType": "image/png" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &store_archive_pdf(
+                &g,
+                &json!({ "id": "m1", "status": "done", "upload": "txt1" })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_a_pdf"
+    );
+    assert_eq!(
+        err_id(
+            &store_archive_pdf(
+                &g,
+                &json!({ "id": "m1", "status": "failed", "upload": "pdf1" })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(
+            &store_archive_pdf(
+                &g,
+                &json!({ "id": "m1", "status": "done", "upload": "pdf1", "mediaType": "image/png" })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
     assert!(g.system_orders.borrow().is_empty());
 }
 
@@ -1951,23 +3204,43 @@ fn fail_archive_pdf_counts_and_waits() {
     assert_eq!(m["archiveError"], "archive.soffice: timeout");
     assert_eq!(m["archiveRetryAfter"], "2026-11-29T18:05:00Z");
     let g = archive_host(true);
-    let out = fail_archive_pdf(&g, &json!({ "id": "m1", "status": "failed", "error": "broken" })).unwrap();
+    let out = fail_archive_pdf(
+        &g,
+        &json!({ "id": "m1", "status": "failed", "error": "broken" }),
+    )
+    .unwrap();
     assert_eq!(out["archiveTries"], 3, "failed ends the tries");
     assert!(g.system_orders.borrow()[0][0]["types"][MAIL]["archiveRetryAfter"].is_null());
     let f = archive_host(false);
-    assert_eq!(err_id(&fail_archive_pdf(&f, &json!({ "id": "m1", "status": "retry" })).unwrap_err()), "mail.not_archiver");
+    assert_eq!(
+        err_id(&fail_archive_pdf(&f, &json!({ "id": "m1", "status": "retry" })).unwrap_err()),
+        "mail.not_archiver"
+    );
 }
 
 #[test]
 fn fail_archive_pdf_only_while_waiting() {
     let h = archive_host(true);
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["parts"][0]["attributes"]["archivePdfAt"] = json!("2026-11-29T17:00:00Z");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["archivePdfAt"] = json!("2026-11-29T17:00:00Z");
     let e = fail_archive_pdf(&h, &json!({ "id": "m1", "status": "retry" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.not_waiting");
     assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
     let g = archive_host(true);
-    g.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["parts"][0]["attributes"]["archiveTries"] = json!(3);
-    assert_eq!(err_id(&fail_archive_pdf(&g, &json!({ "id": "m1", "status": "retry" })).unwrap_err()), "mail.not_waiting");
+    g.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["archiveTries"] = json!(3);
+    assert_eq!(
+        err_id(&fail_archive_pdf(&g, &json!({ "id": "m1", "status": "retry" })).unwrap_err()),
+        "mail.not_waiting"
+    );
     // a media type with parameters is a PDF too
     let f = archive_host(true);
     assert!(store_archive_pdf(&f, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "mediaType": "application/pdf; version=1.7" })).is_ok());
@@ -1978,38 +3251,80 @@ fn store_archive_pdf_takes_pages_from_metrics() {
     let h = archive_host(true);
     store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "toolVersion": "archive-pdf 0.1.0 (pdfA 2b)", "metrics": { "pages": 4, "bytes": 1200 } })).unwrap();
     let so = h.system_orders.borrow();
-    assert_eq!(create(so[0].as_array().unwrap(), "p")["types"][ARCHIVE]["pages"], 4);
+    assert_eq!(
+        create(so[0].as_array().unwrap(), "p")["types"][ARCHIVE]["pages"],
+        4
+    );
 }
 
 fn set_mail_attr(h: &Fake, key: &str, v: Value) {
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["parts"][0]["attributes"][key] = v;
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1["parts"][0]["attributes"][key] = v;
 }
 
 #[test]
 fn store_archive_pdf_ends_the_tries_and_expects_the_version() {
     let h = archive_host(true);
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["_version"] = json!(5);
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1["_version"] = json!(5);
     store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "sha256": "ab".repeat(32), "pages": 4.0 })).unwrap();
     let so = h.system_orders.borrow();
     assert_eq!(so[0]["expectVersions"]["m1"], 5);
     let ops = so[0]["ops"].as_array().unwrap();
     let m = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][MAIL];
-    assert!(m["archiveTries"].is_null() && m["archiveError"].is_null() && m["archiveRetryAfter"].is_null());
-    assert!(m.as_object().unwrap().contains_key("archiveTries"), "cleared, not left out");
-    assert_eq!(create(ops, "p")["types"][ARCHIVE]["pages"], 4, "4.0 is a page count");
+    assert!(
+        m["archiveTries"].is_null()
+            && m["archiveError"].is_null()
+            && m["archiveRetryAfter"].is_null()
+    );
+    assert!(
+        m.as_object().unwrap().contains_key("archiveTries"),
+        "cleared, not left out"
+    );
+    assert_eq!(
+        create(ops, "p")["types"][ARCHIVE]["pages"],
+        4,
+        "4.0 is a page count"
+    );
 }
 
 #[test]
 fn store_archive_pdf_repeated_after_a_lost_answer() {
     // the worker: the mail no longer waits for it
     let h = archive_host(false);
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["parts"][0]["attributes"]["archivePdfAt"] = json!("2026-11-29T17:00:00Z");
-    let e = store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "used" })).unwrap_err();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["archivePdfAt"] = json!("2026-11-29T17:00:00Z");
+    let e = store_archive_pdf(
+        &h,
+        &json!({ "id": "m1", "status": "done", "upload": "used" }),
+    )
+    .unwrap_err();
     assert_eq!(err_id(&e), "mail.not_waiting");
     // a clerk (who may replace the PDF): the kernel's own error about the used-up upload
     let c = archive_host(true);
-    c.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["parts"][0]["attributes"]["archivePdfAt"] = json!("2026-11-29T17:00:00Z");
-    let e = store_archive_pdf(&c, &json!({ "id": "m1", "status": "done", "upload": "used" })).unwrap_err();
+    c.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["archivePdfAt"] = json!("2026-11-29T17:00:00Z");
+    let e = store_archive_pdf(
+        &c,
+        &json!({ "id": "m1", "status": "done", "upload": "used" }),
+    )
+    .unwrap_err();
     assert_eq!(err_id(&e), "upload.consumed");
     assert!(c.system_orders.borrow().is_empty());
 }
@@ -2017,25 +3332,49 @@ fn store_archive_pdf_repeated_after_a_lost_answer() {
 #[test]
 fn store_archive_pdf_names_an_old_kernel_and_takes_the_handle_as_given() {
     let mut h = archive_host(true);
-    h.fail_system_order = Some(error("upload.not_found", "no such upload", json!({ "id": "pdf1" })));
-    let e = store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1" })).unwrap_err();
+    h.fail_system_order = Some(error(
+        "upload.not_found",
+        "no such upload",
+        json!({ "id": "pdf1" }),
+    ));
+    let e = store_archive_pdf(
+        &h,
+        &json!({ "id": "m1", "status": "done", "upload": "pdf1" }),
+    )
+    .unwrap_err();
     assert_eq!(err_id(&e), "mail.kernel_too_old");
     let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!(v["status"], 400, "the kernel passes on no other status");
     assert_eq!(v["params"]["cause"]["error_id"], "upload.not_found");
     // an upload gone meanwhile keeps the kernel's error
     let mut g = archive_host(true);
-    g.fail_system_order = Some(error("upload.not_found", "no such upload", json!({ "id": "pdf1" })));
+    g.fail_system_order = Some(error(
+        "upload.not_found",
+        "no such upload",
+        json!({ "id": "pdf1" }),
+    ));
     g.uploads_gone = true;
-    let e = store_archive_pdf(&g, &json!({ "id": "m1", "status": "done", "upload": "pdf1" })).unwrap_err();
+    let e = store_archive_pdf(
+        &g,
+        &json!({ "id": "m1", "status": "done", "upload": "pdf1" }),
+    )
+    .unwrap_err();
     assert_eq!(err_id(&e), "upload.not_found");
     // other errors of the order pass unchanged
     let mut c = archive_host(true);
     c.fail_system_order = Some(error("version.changed", "changed", json!({ "id": "m1" })));
-    let e = store_archive_pdf(&c, &json!({ "id": "m1", "status": "done", "upload": "pdf1" })).unwrap_err();
+    let e = store_archive_pdf(
+        &c,
+        &json!({ "id": "m1", "status": "done", "upload": "pdf1" }),
+    )
+    .unwrap_err();
     assert_eq!(err_id(&e), "version.changed");
     let h = archive_host(true);
-    let e = store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": " pdf1" })).unwrap_err();
+    let e = store_archive_pdf(
+        &h,
+        &json!({ "id": "m1", "status": "done", "upload": " pdf1" }),
+    )
+    .unwrap_err();
     assert_eq!(err_id(&e), "mail.bad_params");
     assert!(h.system_orders.borrow().is_empty());
 }
@@ -2043,13 +3382,21 @@ fn store_archive_pdf_names_an_old_kernel_and_takes_the_handle_as_given() {
 #[test]
 fn store_archive_pdf_refuses_a_changed_original_and_odd_pages() {
     let h = archive_host(true);
-    let e = store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "sha256": "cd".repeat(32) })).unwrap_err();
+    let e = store_archive_pdf(
+        &h,
+        &json!({ "id": "m1", "status": "done", "upload": "pdf1", "sha256": "cd".repeat(32) }),
+    )
+    .unwrap_err();
     assert_eq!(err_id(&e), "mail.content_changed");
     assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
     assert!(h.system_orders.borrow().is_empty());
     let g = archive_host(true);
     store_archive_pdf(&g, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "pages": 1.5, "metrics": { "pages": 99_999_999_999u64 } })).unwrap();
-    assert!(create(g.system_orders.borrow()[0].as_array().unwrap(), "p")["types"][ARCHIVE].get("pages").is_none());
+    assert!(
+        create(g.system_orders.borrow()[0].as_array().unwrap(), "p")["types"][ARCHIVE]
+            .get("pages")
+            .is_none()
+    );
 }
 
 #[test]
@@ -2057,7 +3404,16 @@ fn repeated_store_says_not_waiting() {
     // the worker lost its write right with the first store; its second report is no rights problem
     let h = archive_host(false);
     set_mail_attr(&h, "archivePdfAt", json!("2026-11-29T17:00:00Z"));
-    assert_eq!(err_id(&store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1" })).unwrap_err()), "mail.not_waiting");
+    assert_eq!(
+        err_id(
+            &store_archive_pdf(
+                &h,
+                &json!({ "id": "m1", "status": "done", "upload": "pdf1" })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_waiting"
+    );
 }
 
 #[test]
@@ -2071,45 +3427,112 @@ fn last_retry_sets_no_wait() {
 }
 
 fn attachment_view(h: &Fake) {
-    add_view(h, "att1", json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }));
+    add_view(
+        h,
+        "att1",
+        json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }),
+    );
 }
 
 fn sent_text(h: &Fake) -> String {
     let ops = sys_ops(h);
-    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d1").unwrap();
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "d1")
+        .unwrap();
     String::from_utf8(h.upload(c["upload"].as_str().unwrap()).unwrap()).unwrap()
 }
 
 #[test]
 fn long_headers_are_folded() {
-    let to: Vec<String> = (0..100).map(|i| format!("recipient.number.{i}@example.com")).collect();
-    let refs: Vec<String> = (0..40).map(|i| format!("message-{i}.abcdef@example.org")).collect();
+    let to: Vec<String> = (0..100)
+        .map(|i| format!("recipient.number.{i}@example.com"))
+        .collect();
+    let refs: Vec<String> = (0..40)
+        .map(|i| format!("message-{i}.abcdef@example.org"))
+        .collect();
     let subject = format!("{} {}", "word ".repeat(300), "x".repeat(1500));
-    let eml = crate::send::build_message(&crate::send::Outgoing { bcc: &[], extra: &[], write_bcc: false, frame: None,
-        from: "office@example.org", from_name: None, reply_to: &[], to: &to, cc: &[], subject: &subject, date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
-        message_id: "i3cm.1@example.org", in_reply_to: None, references: &refs, body: "Hi", files: &[],
-    }).unwrap().eml;
+    let eml = crate::send::build_message(&crate::send::Outgoing {
+        bcc: &[],
+        extra: &[],
+        write_bcc: false,
+        frame: None,
+        from: "office@example.org",
+        from_name: None,
+        reply_to: &[],
+        to: &to,
+        cc: &[],
+        subject: &subject,
+        date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org",
+        in_reply_to: None,
+        references: &refs,
+        body: "Hi",
+        files: &[],
+    })
+    .unwrap()
+    .eml;
     let text = String::from_utf8(eml.clone()).unwrap();
-    assert!(text.split("\r\n").all(|l| l.len() <= 998), "no line above 998");
+    assert!(
+        text.split("\r\n").all(|l| l.len() <= 998),
+        "no line above 998"
+    );
     let head = text.split("\r\n\r\n").next().unwrap();
     // the unbreakable word of the subject goes as encoded words: no header line is longer than a folded one
     let long: Vec<&str> = head.split("\r\n").filter(|l| l.len() > 78).collect();
     assert!(long.is_empty(), "{long:?}");
     let parsed = crate::parse::parse(&eml, None).unwrap();
-    assert_eq!(parsed.mail.header.to.len(), 100, "all recipients survive folding");
+    assert_eq!(
+        parsed.mail.header.to.len(),
+        100,
+        "all recipients survive folding"
+    );
     assert_eq!(parsed.mail.header.references.len(), 40);
 }
 
 #[test]
 fn bcc_only_says_undisclosed_recipients() {
-    let eml = crate::send::build_message(&crate::send::Outgoing { bcc: &["eve@example.com".into()], extra: &[], write_bcc: false, frame: None,
-        from: "office@example.org", from_name: None, reply_to: &[], to: &[], cc: &[], subject: "Hi", date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
-        message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "Hi", files: &[File { name: "a.pdf".into(), media_type: Some("application/pdf; name=a.pdf".into()), data: vec![1] }, File { name: "b".into(), media_type: Some("text/\"x".into()), data: vec![1] }],
-    }).unwrap().eml;
+    let eml = crate::send::build_message(&crate::send::Outgoing {
+        bcc: &["eve@example.com".into()],
+        extra: &[],
+        write_bcc: false,
+        frame: None,
+        from: "office@example.org",
+        from_name: None,
+        reply_to: &[],
+        to: &[],
+        cc: &[],
+        subject: "Hi",
+        date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org",
+        in_reply_to: None,
+        references: &[],
+        body: "Hi",
+        files: &[
+            File {
+                name: "a.pdf".into(),
+                media_type: Some("application/pdf; name=a.pdf".into()),
+                data: vec![1],
+            },
+            File {
+                name: "b".into(),
+                media_type: Some("text/\"x".into()),
+                data: vec![1],
+            },
+        ],
+    })
+    .unwrap()
+    .eml;
     let text = String::from_utf8(eml).unwrap();
     assert!(text.contains("To: undisclosed-recipients:;\r\n"), "{text}");
-    assert!(text.contains("Content-Type: application/pdf\r\n"), "parameters dropped");
-    assert!(text.contains("Content-Type: application/octet-stream\r\n"), "a broken media type is replaced");
+    assert!(
+        text.contains("Content-Type: application/pdf\r\n"),
+        "parameters dropped"
+    );
+    assert!(
+        text.contains("Content-Type: application/octet-stream\r\n"),
+        "a broken media type is replaced"
+    );
 }
 
 #[test]
@@ -2123,9 +3546,16 @@ fn send_refuses_edited_bad_recipients() {
     assert_eq!(e["params"]["address"], "Anna <anna@example.org>", "{e}");
     let g = sending_host();
     let mut v = draft_view("draft");
-    v["parts"][0]["attributes"]["to"] = json!((0..101).map(|i| format!("r{i}@example.com")).collect::<Vec<_>>());
+    v["parts"][0]["attributes"]["to"] = json!(
+        (0..101)
+            .map(|i| format!("r{i}@example.com"))
+            .collect::<Vec<_>>()
+    );
     add_view(&g, "d1", v);
-    assert_eq!(err_id(&send(&g, &json!({ "id": "d1" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(&send(&g, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.bad_params"
+    );
     assert!(h.orders.borrow().is_empty() && g.orders.borrow().is_empty());
 }
 
@@ -2165,7 +3595,10 @@ fn resend_starts_a_new_sending() {
     let m = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][MAIL];
     assert_eq!(m["sendAttempts"], 0);
     assert!(m["retryAfter"].is_null() && m["sendError"].is_null() && m["smtpResponse"].is_null());
-    assert!(m.as_object().unwrap().contains_key("retryAfter"), "cleared, not left out");
+    assert!(
+        m.as_object().unwrap().contains_key("retryAfter"),
+        "cleared, not left out"
+    );
     // an address in `sender` is no display name
     assert!(sent_text(&h).contains("From: office@example.org\r\n"));
 }
@@ -2177,10 +3610,17 @@ fn sent_waits_from_now_and_expects_the_version_read() {
     let mut v = draft_view("queued");
     v["_version"] = json!(7);
     add_view(&h, "d1", v);
-    sent(&h, &json!({ "id": "d1", "status": "retry", "at": "2030-01-01T00:00:00Z" })).unwrap();
+    sent(
+        &h,
+        &json!({ "id": "d1", "status": "retry", "at": "2030-01-01T00:00:00Z" }),
+    )
+    .unwrap();
     let so = h.system_orders.borrow();
     assert_eq!(so[0]["expectVersions"]["d1"], 7);
-    assert_eq!(so[0]["ops"][0]["types"][MAIL]["retryAfter"], "2026-11-29T18:05:00Z", "from now, not from at");
+    assert_eq!(
+        so[0]["ops"][0]["types"][MAIL]["retryAfter"], "2026-11-29T18:05:00Z",
+        "from now, not from at"
+    );
 }
 
 #[test]
@@ -2192,7 +3632,10 @@ fn send_job_takes_the_envelope_fixed_by_send() {
     v["parts"][0]["attributes"]["to"] = json!(["bob@example.com", "eve@example.com"]);
     add_view(&h, "d1", v);
     h.contents.push(("d1".into(), b"x".to_vec()));
-    assert_eq!(send_job(&h, &json!({ "id": "d1" })).unwrap()["rcpt"], json!(["bob@example.com"]));
+    assert_eq!(
+        send_job(&h, &json!({ "id": "d1" })).unwrap()["rcpt"],
+        json!(["bob@example.com"])
+    );
 }
 
 #[test]
@@ -2205,38 +3648,93 @@ fn resend_without_text_ends_the_old_texts() {
     add_view(&h, "d1", v);
     send(&h, &json!({ "id": "d1" })).unwrap();
     let ops = sys_ops(&h);
-    let ended: Vec<&Value> = ops.iter().filter(|o| o["op"] == "text" && o["content"].is_null()).collect();
+    let ended: Vec<&Value> = ops
+        .iter()
+        .filter(|o| o["op"] == "text" && o["content"].is_null())
+        .collect();
     assert_eq!(ended.len(), 2, "{ops:?}");
-    assert!(ended.iter().any(|o| o["textType"] == TEXT_TXT) && ended.iter().any(|o| o["textType"] == TEXT_MDPLAIN));
+    assert!(
+        ended.iter().any(|o| o["textType"] == TEXT_TXT)
+            && ended.iter().any(|o| o["textType"] == TEXT_MDPLAIN)
+    );
 }
 
 #[test]
 fn media_types_of_attachments() {
     let subject = format!("Grüße {}", "lang ".repeat(30));
-    let eml = crate::send::build_message(&crate::send::Outgoing { bcc: &[], extra: &[], write_bcc: false, frame: None,
-        from: "office@example.org", from_name: Some("Bärbel Office"), reply_to: &[], to: &["bob@example.com".into()], cc: &[], subject: &subject, date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
-        message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "Hi",
+    let eml = crate::send::build_message(&crate::send::Outgoing {
+        bcc: &[],
+        extra: &[],
+        write_bcc: false,
+        frame: None,
+        from: "office@example.org",
+        from_name: Some("Bärbel Office"),
+        reply_to: &[],
+        to: &["bob@example.com".into()],
+        cc: &[],
+        subject: &subject,
+        date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org",
+        in_reply_to: None,
+        references: &[],
+        body: "Hi",
         files: &[
-            File { name: "fwd.eml".into(), media_type: Some("message/rfc822".into()), data: vec![1] },
-            File { name: "a.txt".into(), media_type: Some("Text/Plain; format=flowed; charset=\"iso-8859-1\"".into()), data: vec![1] },
-            File { name: "b".into(), media_type: Some("a/b/c".into()), data: vec![1] },
+            File {
+                name: "fwd.eml".into(),
+                media_type: Some("message/rfc822".into()),
+                data: vec![1],
+            },
+            File {
+                name: "a.txt".into(),
+                media_type: Some("Text/Plain; format=flowed; charset=\"iso-8859-1\"".into()),
+                data: vec![1],
+            },
+            File {
+                name: "b".into(),
+                media_type: Some("a/b/c".into()),
+                data: vec![1],
+            },
         ],
-    }).unwrap().eml;
+    })
+    .unwrap()
+    .eml;
     let text = String::from_utf8(eml.clone()).unwrap();
     assert!(!text.contains("message/rfc822"), "no base64 message part");
-    assert!(text.contains("Content-Type: text/plain; charset=iso-8859-1\r\n"), "{text}");
-    assert_eq!(text.matches("Content-Type: application/octet-stream\r\n").count(), 2);
+    assert!(
+        text.contains("Content-Type: text/plain; charset=iso-8859-1\r\n"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("Content-Type: application/octet-stream\r\n")
+            .count(),
+        2
+    );
     let parsed = crate::parse::parse(&eml, None).unwrap();
-    assert_eq!(parsed.mail.header.subject.as_deref().map(str::trim_end), Some(subject.trim_end()), "folded subject comes back");
-    assert_eq!(parsed.mail.header.sender().as_deref(), Some("Bärbel Office"));
+    assert_eq!(
+        parsed.mail.header.subject.as_deref().map(str::trim_end),
+        Some(subject.trim_end()),
+        "folded subject comes back"
+    );
+    assert_eq!(
+        parsed.mail.header.sender().as_deref(),
+        Some("Bärbel Office")
+    );
 }
 
 #[test]
 fn compose_ids_keep_bcc_out() {
     let mut h = sending_host();
     h.may = true;
-    let a = compose(&h, &json!({ "mailbox": "mb1", "bcc": ["a@example.com"], "subject": "Hi", "markdown": "x" })).unwrap();
-    let b = compose(&h, &json!({ "mailbox": "mb1", "bcc": ["b@example.com"], "subject": "Hi", "markdown": "x" })).unwrap();
+    let a = compose(
+        &h,
+        &json!({ "mailbox": "mb1", "bcc": ["a@example.com"], "subject": "Hi", "markdown": "x" }),
+    )
+    .unwrap();
+    let b = compose(
+        &h,
+        &json!({ "mailbox": "mb1", "bcc": ["b@example.com"], "subject": "Hi", "markdown": "x" }),
+    )
+    .unwrap();
     // the fake clock stands still: equal ids show that Bcc does not reach the id
     assert_eq!(a["messageId"], b["messageId"]);
 }
@@ -2244,23 +3742,46 @@ fn compose_ids_keep_bcc_out() {
 #[test]
 fn fail_archive_pdf_expects_the_version_and_ends_the_wait() {
     let h = archive_host(true);
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "m1").unwrap().1["_version"] = json!(9);
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1["_version"] = json!(9);
     set_mail_attr(&h, "archiveRetryAfter", json!("2026-11-29T18:05:00Z"));
     let out = fail_archive_pdf(&h, &json!({ "id": "m1", "status": "failed" })).unwrap();
     assert_eq!(out["waiting"], false);
     let so = h.system_orders.borrow();
     assert_eq!(so[0]["expectVersions"]["m1"], 9);
     let m = &so[0]["ops"][0]["types"][MAIL];
-    assert!(m["archiveRetryAfter"].is_null() && m.as_object().unwrap().contains_key("archiveRetryAfter"));
+    assert!(
+        m["archiveRetryAfter"].is_null()
+            && m.as_object().unwrap().contains_key("archiveRetryAfter")
+    );
 }
 
 #[test]
 fn store_after_the_last_try_says_not_waiting_and_sha_ignores_case() {
     let h = archive_host(false);
     set_mail_attr(&h, "archiveTries", json!(3));
-    assert_eq!(err_id(&store_archive_pdf(&h, &json!({ "id": "m1", "status": "done", "upload": "pdf1" })).unwrap_err()), "mail.not_waiting");
+    assert_eq!(
+        err_id(
+            &store_archive_pdf(
+                &h,
+                &json!({ "id": "m1", "status": "done", "upload": "pdf1" })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_waiting"
+    );
     let g = archive_host(true);
-    assert!(store_archive_pdf(&g, &json!({ "id": "m1", "status": "done", "upload": "pdf1", "sha256": "AB".repeat(32) })).is_ok());
+    assert!(
+        store_archive_pdf(
+            &g,
+            &json!({ "id": "m1", "status": "done", "upload": "pdf1", "sha256": "AB".repeat(32) })
+        )
+        .is_ok()
+    );
 }
 
 // ---------------------------------------------------------------- TNEF
@@ -2268,13 +3789,25 @@ fn store_after_the_last_try_says_not_waiting_and_sha_ignores_case() {
 fn tnef_host(may: bool) -> Fake {
     let mut h = Fake::with_uploads(&[("u1", b"PDF bytes"), ("u2", b"XLSX bytes")]);
     h.may = may;
-    add_view(&h, "t1", json!({ "id": "t1", "room": "r1", "_version": 4,
+    add_view(
+        &h,
+        "t1",
+        json!({ "id": "t1", "room": "r1", "_version": 4,
         "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false, "tnefTries": 1 } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat", "documentDate": "2026-12-01" } } ],
         "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef", "filename": "winmail.dat" },
-        "references": { "mail": ["m1"], "tnefParts": ["p0"] } }));
-    add_view(&h, "p0", json!({ "id": "p0", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "a.pdf", "inline": false, "tnefDepth": 1 } } ],
-        "content": { "sha256": "11".repeat(32), "mediaType": "application/pdf", "filename": "a.pdf" } }));
-    add_view(&h, "m1", json!({ "id": "m1", "room": "r1", "_version": 7, "parts": [ { "type": MAIL, "attributes": { "subject": "Hi" } } ] }));
+        "references": { "mail": ["m1"], "tnefParts": ["p0"] } }),
+    );
+    add_view(
+        &h,
+        "p0",
+        json!({ "id": "p0", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "a.pdf", "inline": false, "tnefDepth": 1 } } ],
+        "content": { "sha256": "11".repeat(32), "mediaType": "application/pdf", "filename": "a.pdf" } }),
+    );
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "room": "r1", "_version": 7, "parts": [ { "type": MAIL, "attributes": { "subject": "Hi" } } ] }),
+    );
     h
 }
 
@@ -2286,10 +3819,23 @@ fn tnef_part(upload: &str, name: &str, sha: &str) -> Value {
 fn tnef_job_names_the_tnef() {
     let h = tnef_host(false);
     let job = tnef_job(&h, &json!({ "id": "t1" })).unwrap();
-    assert_eq!(job, json!({ "worker": "tnef", "task": {}, "inputs": [ { "name": "tnef", "object": "t1", "sha256": "cd".repeat(32) } ] }));
-    assert_eq!(err_id(&tnef_job(&h, &json!({ "id": "p0" })).unwrap_err()), "mail.not_tnef");
-    add_view(&h, "t9", json!({ "id": "t9", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "Winmail.dat", "tnefStatus": "skipped" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/octet-stream" } }));
-    assert_eq!(err_id(&tnef_job(&h, &json!({ "id": "t9" })).unwrap_err()), "mail.not_waiting");
+    assert_eq!(
+        job,
+        json!({ "worker": "tnef", "task": {}, "inputs": [ { "name": "tnef", "object": "t1", "sha256": "cd".repeat(32) } ] })
+    );
+    assert_eq!(
+        err_id(&tnef_job(&h, &json!({ "id": "p0" })).unwrap_err()),
+        "mail.not_tnef"
+    );
+    add_view(
+        &h,
+        "t9",
+        json!({ "id": "t9", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "Winmail.dat", "tnefStatus": "skipped" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/octet-stream" } }),
+    );
+    assert_eq!(
+        err_id(&tnef_job(&h, &json!({ "id": "t9" })).unwrap_err()),
+        "mail.not_waiting"
+    );
 }
 
 #[test]
@@ -2298,22 +3844,41 @@ fn add_tnef_parts_stores_new_parts_once() {
     let params = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "ok",
         "parts": [ tnef_part("u1", "a.pdf", &"11".repeat(32)), tnef_part("u2", "b.xlsx", &"22".repeat(32)), tnef_part("u3", "b.xlsx", &"22".repeat(32)) ] });
     let out = add_tnef_parts(&h, &params).unwrap();
-    assert_eq!(out["skipped"], 2, "the part there already and the repeated one");
+    assert_eq!(
+        out["skipped"], 2,
+        "the part there already and the repeated one"
+    );
     assert_eq!(out["parts"], json!(["id-t2"]));
     assert!(h.orders.borrow().is_empty(), "written as the carrier only");
     let so = h.system_orders.borrow();
     let ops = so[0]["ops"].as_array().unwrap();
-    assert_eq!(so[0]["expectVersions"], json!({ "t1": 4, "m1": 7 }), "parts link to the mail: its version is expected too");
+    assert_eq!(
+        so[0]["expectVersions"],
+        json!({ "t1": 4, "m1": 7 }),
+        "parts link to the mail: its version is expected too"
+    );
     let a = &create(ops, "t2")["types"][ATTACHMENT];
     assert_eq!(a["title"], "b.xlsx");
     assert_eq!(a["tnefDepth"], 1);
     assert_eq!(a["inline"], false);
     assert_eq!(a["documentDate"], "2026-12-01");
-    assert!(a.get("contentHash").is_none(), "no hash taken from the worker's word");
+    assert!(
+        a.get("contentHash").is_none(),
+        "no hash taken from the worker's word"
+    );
     assert_eq!(create(ops, "t2")["room"], "r1");
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_ATTACHMENT && o["from"] == "t2" && o["to"] == "m1"));
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_FROM_TNEF && o["from"] == "t2" && o["to"] == "t1"));
-    assert!(ops.iter().any(|o| o["op"] == "content" && o["id"] == "t2" && o["upload"] == "u2" && o["filename"] == "b.xlsx"));
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_ATTACHMENT
+        && o["from"] == "t2"
+        && o["to"] == "m1"));
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_FROM_TNEF
+        && o["from"] == "t2"
+        && o["to"] == "t1"));
+    assert!(ops.iter().any(|o| o["op"] == "content"
+        && o["id"] == "t2"
+        && o["upload"] == "u2"
+        && o["filename"] == "b.xlsx"));
     let u = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][ATTACHMENT];
     assert_eq!(u["tnefStatus"], "ok");
     assert_eq!(u["tnefTries"], Value::Null);
@@ -2327,44 +3892,118 @@ fn add_tnef_parts_puts_the_body_on_a_mail_without_one() {
     let out = add_tnef_parts(&h, &params).unwrap();
     assert_eq!(out["bodyToMail"], true);
     let so = h.system_orders.borrow();
-    assert_eq!(so[0]["expectVersions"], json!({ "t1": 4, "m1": 7 }), "the mail's body is written once");
+    assert_eq!(
+        so[0]["expectVersions"],
+        json!({ "t1": 4, "m1": 7 }),
+        "the mail's body is written once"
+    );
     let ops = so[0]["ops"].as_array().unwrap();
-    assert!(ops.iter().any(|o| o["op"] == "text" && o["id"] == "t1" && o["textType"] == TEXT_MD));
-    assert!(ops.iter().any(|o| o["op"] == "text" && o["id"] == "m1" && o["textType"] == TEXT_MDPLAIN));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "text" && o["id"] == "t1" && o["textType"] == TEXT_MD)
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "text" && o["id"] == "m1" && o["textType"] == TEXT_MDPLAIN)
+    );
     let u = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][ATTACHMENT];
     assert_eq!(u["tnefStatus"], "partial");
     assert_eq!(u["tnefNote"], "one part unreadable");
     drop(so);
     // a mail with a body of its own keeps it
     let mut g = tnef_host(true);
-    g.texts.push(("m1".into(), TEXT_TXT.into(), "plain body".into()));
+    g.texts
+        .push(("m1".into(), TEXT_TXT.into(), "plain body".into()));
     let out = add_tnef_parts(&g, &params).unwrap();
     assert_eq!(out["bodyToMail"], false);
     let so = g.system_orders.borrow();
-    assert!(!so[0]["ops"].as_array().unwrap().iter().any(|o| o["op"] == "text" && o["id"] == "m1"));
+    assert!(
+        !so[0]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["op"] == "text" && o["id"] == "m1")
+    );
 }
 
 #[test]
 fn add_tnef_parts_checks_caller_content_and_params() {
-    let ok = |extra: Value| { let mut p = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "ok", "parts": [] }); for (k, v) in extra.as_object().unwrap() { p[k] = v.clone(); } p };
-    assert_eq!(err_id(&add_tnef_parts(&tnef_host(false), &ok(json!({}))).unwrap_err()), "mail.not_tnef_worker");
+    let ok = |extra: Value| {
+        let mut p = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "ok", "parts": [] });
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        p
+    };
+    assert_eq!(
+        err_id(&add_tnef_parts(&tnef_host(false), &ok(json!({}))).unwrap_err()),
+        "mail.not_tnef_worker"
+    );
     let h = tnef_host(true);
-    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "sha256": "ef".repeat(32) }))).unwrap_err()), "mail.content_changed");
-    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "outcome": "done" }))).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "status": "failed" }))).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "parts": [ { "upload": "u1", "filename": "x" } ] }))).unwrap_err()), "mail.bad_params");
-    let many: Vec<Value> = (0..101).map(|i| tnef_part("u1", &format!("f{i}"), &"11".repeat(32))).collect();
-    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "parts": many }))).unwrap_err()), "mail.too_many_parts");
-    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "p0" }))).unwrap_err()), "mail.not_tnef");
+    assert_eq!(
+        err_id(&add_tnef_parts(&h, &ok(json!({ "sha256": "ef".repeat(32) }))).unwrap_err()),
+        "mail.content_changed"
+    );
+    assert_eq!(
+        err_id(&add_tnef_parts(&h, &ok(json!({ "outcome": "done" }))).unwrap_err()),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(&add_tnef_parts(&h, &ok(json!({ "status": "failed" }))).unwrap_err()),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(
+            &add_tnef_parts(
+                &h,
+                &ok(json!({ "parts": [ { "upload": "u1", "filename": "x" } ] }))
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
+    let many: Vec<Value> = (0..101)
+        .map(|i| tnef_part("u1", &format!("f{i}"), &"11".repeat(32)))
+        .collect();
+    assert_eq!(
+        err_id(&add_tnef_parts(&h, &ok(json!({ "parts": many }))).unwrap_err()),
+        "mail.too_many_parts"
+    );
+    assert_eq!(
+        err_id(&add_tnef_parts(&h, &ok(json!({ "id": "p0" }))).unwrap_err()),
+        "mail.not_tnef"
+    );
     assert!(h.system_orders.borrow().is_empty());
     // done or too deep: not waiting
-    add_view(&h, "t2", json!({ "id": "t2", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.tnef", "tnefStatus": "ok" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/vnd.ms-tnef" }, "references": { "mail": ["m1"] } }));
-    add_view(&h, "t3", json!({ "id": "t3", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.tnef", "tnefDepth": 2 } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/vnd.ms-tnef" }, "references": { "mail": ["m1"] } }));
-    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "t2" }))).unwrap_err()), "mail.not_waiting");
-    assert_eq!(err_id(&add_tnef_parts(&h, &ok(json!({ "id": "t3" }))).unwrap_err()), "mail.not_waiting");
+    add_view(
+        &h,
+        "t2",
+        json!({ "id": "t2", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.tnef", "tnefStatus": "ok" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/vnd.ms-tnef" }, "references": { "mail": ["m1"] } }),
+    );
+    add_view(
+        &h,
+        "t3",
+        json!({ "id": "t3", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.tnef", "tnefDepth": 2 } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/vnd.ms-tnef" }, "references": { "mail": ["m1"] } }),
+    );
+    assert_eq!(
+        err_id(&add_tnef_parts(&h, &ok(json!({ "id": "t2" }))).unwrap_err()),
+        "mail.not_waiting"
+    );
+    assert_eq!(
+        err_id(&add_tnef_parts(&h, &ok(json!({ "id": "t3" }))).unwrap_err()),
+        "mail.not_waiting"
+    );
     // winmail.dat sent as octet-stream counts as TNEF
-    add_view(&h, "t4", json!({ "id": "t4", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/octet-stream" }, "references": { "mail": ["m1"] } }));
-    add_tnef_parts(&h, &ok(json!({ "id": "t4", "outcome": "skipped", "note": "tnef.invalid" }))).unwrap();
+    add_view(
+        &h,
+        "t4",
+        json!({ "id": "t4", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/octet-stream" }, "references": { "mail": ["m1"] } }),
+    );
+    add_tnef_parts(
+        &h,
+        &ok(json!({ "id": "t4", "outcome": "skipped", "note": "tnef.invalid" })),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -2378,39 +4017,90 @@ fn fail_tnef_counts_and_waits() {
     assert!(u["tnefRetryAfter"].is_string());
     drop(so);
     let g = tnef_host(true);
-    assert_eq!(fail_tnef(&g, &json!({ "id": "t1", "status": "failed" })).unwrap()["tnefTries"], 3);
-    assert_eq!(err_id(&fail_tnef(&tnef_host(false), &json!({ "id": "t1", "status": "retry" })).unwrap_err()), "mail.not_tnef_worker");
-    assert_eq!(err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "done" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        fail_tnef(&g, &json!({ "id": "t1", "status": "failed" })).unwrap()["tnefTries"],
+        3
+    );
+    assert_eq!(
+        err_id(
+            &fail_tnef(&tnef_host(false), &json!({ "id": "t1", "status": "retry" })).unwrap_err()
+        ),
+        "mail.not_tnef_worker"
+    );
+    assert_eq!(
+        err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "done" })).unwrap_err()),
+        "mail.bad_params"
+    );
 }
 
 #[test]
 fn add_tnef_parts_waits_counts_and_rearchives() {
-    let p = |extra: Value| { let mut p = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [] }); for (k, v) in extra.as_object().unwrap() { p[k] = v.clone(); } p };
+    let p = |extra: Value| {
+        let mut p = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [] });
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        p
+    };
     // a partial report that adds nothing is a try and waits
     let h = tnef_host(true);
     add_tnef_parts(&h, &p(json!({}))).unwrap();
     let so = h.system_orders.borrow();
-    let u = &so[0]["ops"].as_array().unwrap().iter().find(|o| o["op"] == "update").unwrap()["types"][ATTACHMENT];
+    let u = &so[0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["op"] == "update")
+        .unwrap()["types"][ATTACHMENT];
     assert_eq!(u["tnefTries"], 2);
     assert!(u["tnefRetryAfter"].is_string());
     drop(so);
     // the same upload twice
-    let two = json!([ tnef_part("u1", "x.pdf", &"33".repeat(32)), tnef_part("u1", "y.pdf", &"44".repeat(32)) ]);
-    assert_eq!(err_id(&add_tnef_parts(&h, &p(json!({ "parts": two }))).unwrap_err()), "mail.bad_params");
+    let two = json!([
+        tnef_part("u1", "x.pdf", &"33".repeat(32)),
+        tnef_part("u1", "y.pdf", &"44".repeat(32))
+    ]);
+    assert_eq!(
+        err_id(&add_tnef_parts(&h, &p(json!({ "parts": two }))).unwrap_err()),
+        "mail.bad_params"
+    );
     // a draft's TNEF is not unpacked
     let d = tnef_host(true);
     d.views.borrow_mut().retain(|(i, _)| i != "m1");
-    add_view(&d, "m1", json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft" } } ] }));
-    assert_eq!(err_id(&add_tnef_parts(&d, &p(json!({}))).unwrap_err()), "mail.not_waiting");
+    add_view(
+        &d,
+        "m1",
+        json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft" } } ] }),
+    );
+    assert_eq!(
+        err_id(&add_tnef_parts(&d, &p(json!({}))).unwrap_err()),
+        "mail.not_waiting"
+    );
     // an archived mail that gains a part is archived again
     let r = tnef_host(true);
     r.views.borrow_mut().retain(|(i, _)| i != "m1");
-    add_view(&r, "m1", json!({ "id": "m1", "room": "r1", "_version": 9, "parts": [ { "type": MAIL, "attributes": { "archivePdfAt": "2026-12-01T10:00:00Z" } } ] }));
-    let out = add_tnef_parts(&r, &p(json!({ "outcome": "ok", "parts": [ tnef_part("u2", "b.xlsx", &"22".repeat(32)) ] }))).unwrap();
+    add_view(
+        &r,
+        "m1",
+        json!({ "id": "m1", "room": "r1", "_version": 9, "parts": [ { "type": MAIL, "attributes": { "archivePdfAt": "2026-12-01T10:00:00Z" } } ] }),
+    );
+    let out = add_tnef_parts(
+        &r,
+        &p(json!({ "outcome": "ok", "parts": [ tnef_part("u2", "b.xlsx", &"22".repeat(32)) ] })),
+    )
+    .unwrap();
     assert_eq!(out["rearchive"], true);
     let so = r.system_orders.borrow();
     assert_eq!(so[0]["expectVersions"]["m1"], 9);
-    assert!(so[0]["ops"].as_array().unwrap().iter().any(|o| o["op"] == "update" && o["id"] == "m1" && o["types"][MAIL]["archivePdfAt"].is_null()));
+    assert!(
+        so[0]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["op"] == "update"
+                && o["id"] == "m1"
+                && o["types"][MAIL]["archivePdfAt"].is_null())
+    );
 }
 
 #[test]
@@ -2419,28 +4109,53 @@ fn add_tnef_parts_counts_a_repeated_body_and_fail_tnef_skips_drafts() {
     h.texts.push(("t1".into(), TEXT_MD.into(), "# Same".into()));
     add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [], "body": { "md": "# Same" } })).unwrap();
     let so = h.system_orders.borrow();
-    let u = &so[0]["ops"].as_array().unwrap().iter().find(|o| o["op"] == "update" && o["id"] == "t1").unwrap()["types"][ATTACHMENT];
+    let u = &so[0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["op"] == "update" && o["id"] == "t1")
+        .unwrap()["types"][ATTACHMENT];
     assert_eq!(u["tnefTries"], 2, "the same body again is no progress");
     drop(so);
     let d = tnef_host(true);
     d.views.borrow_mut().retain(|(i, _)| i != "m1");
-    add_view(&d, "m1", json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }));
-    assert_eq!(err_id(&fail_tnef(&d, &json!({ "id": "t1", "status": "failed" })).unwrap_err()), "mail.not_waiting");
-    assert_eq!(err_id(&tnef_job(&d, &json!({ "id": "t1" })).unwrap_err()), "mail.not_waiting");
+    add_view(
+        &d,
+        "m1",
+        json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }),
+    );
+    assert_eq!(
+        err_id(&fail_tnef(&d, &json!({ "id": "t1", "status": "failed" })).unwrap_err()),
+        "mail.not_waiting"
+    );
+    assert_eq!(
+        err_id(&tnef_job(&d, &json!({ "id": "t1" })).unwrap_err()),
+        "mail.not_waiting"
+    );
 }
 
 fn tnef_order(h: &Fake) -> Vec<Value> {
-    h.system_orders.borrow()[0]["ops"].as_array().unwrap().clone()
+    h.system_orders.borrow()[0]["ops"]
+        .as_array()
+        .unwrap()
+        .clone()
 }
 
 #[test]
 fn add_tnef_parts_names_types_and_depth() {
     let h = tnef_host(true);
-    h.uploads.as_ref().unwrap().borrow_mut().extend([("u3".to_string(), b"C".to_vec()), ("u4".to_string(), b"D".to_vec())]);
+    h.uploads.as_ref().unwrap().borrow_mut().extend([
+        ("u3".to_string(), b"C".to_vec()),
+        ("u4".to_string(), b"D".to_vec()),
+    ]);
     h.views.borrow_mut().retain(|(i, _)| i != "t1");
-    add_view(&h, "t1", json!({ "id": "t1", "room": "r1", "_version": 4,
+    add_view(
+        &h,
+        "t1",
+        json!({ "id": "t1", "room": "r1", "_version": 4,
         "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1 } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } } ],
-        "content": { "sha256": "cd".repeat(32), "mediaType": "application/x-tnef" }, "references": { "mail": ["m1"], "tnefParts": ["p0"] } }));
+        "content": { "sha256": "cd".repeat(32), "mediaType": "application/x-tnef" }, "references": { "mail": ["m1"], "tnefParts": ["p0"] } }),
+    );
     let out = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [
         { "upload": "u1", "filename": "a.pdf", "mediaType": "Application/PDF; name=a.pdf", "sha256": "22".repeat(32) },
         { "upload": "u2", "filename": "invoice\u{202E}fdp.exe", "sha256": "33".repeat(32) },
@@ -2448,7 +4163,10 @@ fn add_tnef_parts_names_types_and_depth() {
     assert_eq!(out["parts"].as_array().unwrap().len(), 3);
     let ops = tnef_order(&h);
     let contents: Vec<&Value> = ops.iter().filter(|o| o["op"] == "content").collect();
-    assert_eq!(contents[0]["filename"], "a_2.pdf", "a.pdf is taken by an earlier part with other bytes");
+    assert_eq!(
+        contents[0]["filename"], "a_2.pdf",
+        "a.pdf is taken by an earlier part with other bytes"
+    );
     assert_eq!(contents[0]["mediaType"], "application/pdf");
     assert_eq!(contents[1]["filename"], "invoicefdp.exe");
     assert_eq!(contents[1]["mediaType"], "application/octet-stream");
@@ -2458,10 +4176,18 @@ fn add_tnef_parts_names_types_and_depth() {
     assert_eq!(made["types"][ATTACHMENT]["title"], "a_2.pdf");
     // the same call again: a_2.pdf stands for a.pdf, nothing new
     h.views.borrow_mut().retain(|(i, _)| i != "t1");
-    add_view(&h, "t1", json!({ "id": "t1", "room": "r1", "_version": 5,
+    add_view(
+        &h,
+        "t1",
+        json!({ "id": "t1", "room": "r1", "_version": 5,
         "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1, "tnefStatus": "partial" } } ],
-        "content": { "sha256": "cd".repeat(32), "mediaType": "application/x-tnef" }, "references": { "mail": ["m1"], "tnefParts": ["p0", "q1"] } }));
-    add_view(&h, "q1", json!({ "id": "q1", "parts": [], "content": { "sha256": "22".repeat(32), "filename": "a_2.pdf" } }));
+        "content": { "sha256": "cd".repeat(32), "mediaType": "application/x-tnef" }, "references": { "mail": ["m1"], "tnefParts": ["p0", "q1"] } }),
+    );
+    add_view(
+        &h,
+        "q1",
+        json!({ "id": "q1", "parts": [], "content": { "sha256": "22".repeat(32), "filename": "a_2.pdf" } }),
+    );
     let again = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [ { "upload": "u4", "filename": "a.pdf", "sha256": "22".repeat(32) } ] })).unwrap();
     assert_eq!(again["skipped"], 1);
 }
@@ -2471,17 +4197,40 @@ fn add_tnef_parts_stops_at_the_mail_limit() {
     let h = tnef_host(true);
     h.views.borrow_mut().retain(|(i, _)| i != "m1");
     let many: Vec<String> = (0..99).map(|i| format!("x{i}")).collect();
-    add_view(&h, "m1", json!({ "id": "m1", "room": "r1", "_version": 7, "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "attachments": many } }));
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "room": "r1", "_version": 7, "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "attachments": many } }),
+    );
     let out = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial",
         "parts": [ tnef_part("u1", "b.pdf", &"22".repeat(32)), tnef_part("u2", "c.pdf", &"33".repeat(32)) ] })).unwrap();
-    assert_eq!((out["parts"].as_array().unwrap().len(), out["dropped"].clone(), out["outcome"].clone()), (1, json!(1), json!("ok")));
-    let u = tnef_order(&h).into_iter().find(|o| o["op"] == "update" && o["id"] == "t1").unwrap();
-    assert!(u["types"][ATTACHMENT]["tnefNote"].as_str().unwrap().contains("1 parts not stored"));
+    assert_eq!(
+        (
+            out["parts"].as_array().unwrap().len(),
+            out["dropped"].clone(),
+            out["outcome"].clone()
+        ),
+        (1, json!(1), json!("ok"))
+    );
+    let u = tnef_order(&h)
+        .into_iter()
+        .find(|o| o["op"] == "update" && o["id"] == "t1")
+        .unwrap();
+    assert!(
+        u["types"][ATTACHMENT]["tnefNote"]
+            .as_str()
+            .unwrap()
+            .contains("1 parts not stored")
+    );
     // a list the kernel cut: nothing can be added
     let g = tnef_host(true);
     g.views.borrow_mut().retain(|(i, _)| i != "t1");
-    add_view(&g, "t1", json!({ "id": "t1", "room": "r1", "_version": 4, "parts": [ { "type": ATTACHMENT, "attributes": {} } ],
-        "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef" }, "references": { "mail": ["m1"], "tnefParts": [] }, "referencesTruncated": ["tnefParts"] }));
+    add_view(
+        &g,
+        "t1",
+        json!({ "id": "t1", "room": "r1", "_version": 4, "parts": [ { "type": ATTACHMENT, "attributes": {} } ],
+        "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef" }, "references": { "mail": ["m1"], "tnefParts": [] }, "referencesTruncated": ["tnefParts"] }),
+    );
     assert_eq!(add_tnef_parts(&g, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [ tnef_part("u1", "b.pdf", &"22".repeat(32)) ] })).unwrap()["dropped"], 1);
 }
 
@@ -2489,24 +4238,53 @@ fn add_tnef_parts_stops_at_the_mail_limit() {
 fn add_tnef_parts_body_cases_and_non_tnef_with_mail() {
     // the mail has an HTML body: the RTF body stays at the attachment
     let mut h = tnef_host(true);
-    h.texts.push(("m1".into(), TEXT_HTML.into(), "<p>Hi</p>".into()));
+    h.texts
+        .push(("m1".into(), TEXT_HTML.into(), "<p>Hi</p>".into()));
     let out = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [], "body": { "md": "x".repeat(MAX_BODY_TEST + 10) } })).unwrap();
     assert_eq!(out["bodyToMail"], false);
     let ops = tnef_order(&h);
     let texts: Vec<&Value> = ops.iter().filter(|o| o["op"] == "text").collect();
     assert!(texts.iter().all(|o| o["id"] == "t1"));
-    assert!(texts.iter().any(|o| o["content"].as_str().is_some_and(|c| c.len() == MAX_BODY_TEST)), "the body is cut at 4 MiB");
+    assert!(
+        texts.iter().any(|o| o["content"]
+            .as_str()
+            .is_some_and(|c| c.len() == MAX_BODY_TEST)),
+        "the body is cut at 4 MiB"
+    );
     // an archived mail without a body gets the body and is archived again
     let g = tnef_host(true);
     g.views.borrow_mut().retain(|(i, _)| i != "m1");
-    add_view(&g, "m1", json!({ "id": "m1", "room": "r1", "_version": 7, "parts": [ { "type": MAIL, "attributes": { "archivePdfAt": "2026-12-01T00:00:00Z" } } ] }));
+    add_view(
+        &g,
+        "m1",
+        json!({ "id": "m1", "room": "r1", "_version": 7, "parts": [ { "type": MAIL, "attributes": { "archivePdfAt": "2026-12-01T00:00:00Z" } } ] }),
+    );
     let out = add_tnef_parts(&g, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [], "body": { "md": "# Hi" } })).unwrap();
-    assert_eq!((out["bodyToMail"].clone(), out["rearchive"].clone()), (json!(true), json!(true)));
+    assert_eq!(
+        (out["bodyToMail"].clone(), out["rearchive"].clone()),
+        (json!(true), json!(true))
+    );
     // a PDF attachment of a mail is not TNEF
     let p = tnef_host(true);
-    add_view(&p, "pdf", json!({ "id": "pdf", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} }, { "type": DOCUMENT, "attributes": { "title": "a.pdf" } } ], "content": { "sha256": "11".repeat(32), "mediaType": "application/pdf" }, "references": { "mail": ["m1"] } }));
-    assert_eq!(err_id(&add_tnef_parts(&p, &json!({ "id": "pdf", "status": "done", "sha256": "11".repeat(32), "parts": [] })).unwrap_err()), "mail.not_tnef");
-    assert_eq!(err_id(&tnef_job(&p, &json!({ "id": "pdf" })).unwrap_err()), "mail.not_tnef");
+    add_view(
+        &p,
+        "pdf",
+        json!({ "id": "pdf", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} }, { "type": DOCUMENT, "attributes": { "title": "a.pdf" } } ], "content": { "sha256": "11".repeat(32), "mediaType": "application/pdf" }, "references": { "mail": ["m1"] } }),
+    );
+    assert_eq!(
+        err_id(
+            &add_tnef_parts(
+                &p,
+                &json!({ "id": "pdf", "status": "done", "sha256": "11".repeat(32), "parts": [] })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_tnef"
+    );
+    assert_eq!(
+        err_id(&tnef_job(&p, &json!({ "id": "pdf" })).unwrap_err()),
+        "mail.not_tnef"
+    );
 }
 
 const MAX_BODY_TEST: usize = 4 * 1024 * 1024;
@@ -2515,42 +4293,111 @@ const MAX_BODY_TEST: usize = 4 * 1024 * 1024;
 fn fail_tnef_third_try_ends_and_rights_per_object() {
     let h = tnef_host(true);
     h.views.borrow_mut().retain(|(i, _)| i != "t1");
-    add_view(&h, "t1", json!({ "id": "t1", "room": "r1", "_version": 4, "parts": [ { "type": ATTACHMENT, "attributes": { "tnefTries": 2 } } ],
-        "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef" }, "references": { "mail": ["m1"] } }));
-    assert_eq!(fail_tnef(&h, &json!({ "id": "t1", "status": "retry" })).unwrap(), json!({ "id": "t1", "tnefTries": 3, "waiting": false }));
+    add_view(
+        &h,
+        "t1",
+        json!({ "id": "t1", "room": "r1", "_version": 4, "parts": [ { "type": ATTACHMENT, "attributes": { "tnefTries": 2 } } ],
+        "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef" }, "references": { "mail": ["m1"] } }),
+    );
+    assert_eq!(
+        fail_tnef(&h, &json!({ "id": "t1", "status": "retry" })).unwrap(),
+        json!({ "id": "t1", "tnefTries": 3, "waiting": false })
+    );
     // the right is asked for the attachment itself
     let mut g = tnef_host(true);
-    g.grants.push(("t1".into(), "write@mail:MailAttachment".into(), false));
-    assert_eq!(err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "retry" })).unwrap_err()), "mail.not_tnef_worker");
+    g.grants
+        .push(("t1".into(), "write@mail:MailAttachment".into(), false));
+    assert_eq!(
+        err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "retry" })).unwrap_err()),
+        "mail.not_tnef_worker"
+    );
 }
 
 #[test]
 fn check_attachment_guards_the_worker() {
     let mut h = tnef_host(true);
-    h.grants.push(("m1".into(), "write@mail:Mail".into(), false));
+    h.grants
+        .push(("m1".into(), "write@mail:Mail".into(), false));
     let upd = |attrs: Value| json!({ "phase": "before", "on": "update", "id": "t1", "op": { "op": "update", "id": "t1", "types": { ATTACHMENT: attrs } } });
-    assert_eq!(err_id(&check_attachment(&h, &upd(json!({ "tnefTries": null }))).unwrap_err()), "mail.tnef_fields");
-    assert_eq!(err_id(&check_attachment(&h, &upd(json!({ "tnefDepth": 0 }))).unwrap_err()), "mail.tnef_fields");
+    assert_eq!(
+        err_id(&check_attachment(&h, &upd(json!({ "tnefTries": null }))).unwrap_err()),
+        "mail.tnef_fields"
+    );
+    assert_eq!(
+        err_id(&check_attachment(&h, &upd(json!({ "tnefDepth": 0 }))).unwrap_err()),
+        "mail.tnef_fields"
+    );
     assert!(check_attachment(&h, &upd(json!({ "inline": true }))).is_ok());
-    let commit = |on: &str, reference: &str, id: &str| { let t = json!({ "phase": "commit", "on": on, "id": id, "reference": reference }); let mut p = t.clone(); p["triggers"] = json!([t]); p };
-    assert_eq!(err_id(&check_attachment(&h, &commit("unlink", "mail:MailAttachment.mail", "t1")).unwrap_err()), "mail.attachment_fixed");
-    let part_link = |on: &str, id: &str, other: &str| { let t = json!({ "phase": "commit", "on": on, "id": id, "other": other, "reference": "mail:MailAttachment.fromTnef" }); let mut p = t.clone(); p["triggers"] = json!([t]); p };
+    let commit = |on: &str, reference: &str, id: &str| {
+        let t = json!({ "phase": "commit", "on": on, "id": id, "reference": reference });
+        let mut p = t.clone();
+        p["triggers"] = json!([t]);
+        p
+    };
+    assert_eq!(
+        err_id(
+            &check_attachment(&h, &commit("unlink", "mail:MailAttachment.mail", "t1")).unwrap_err()
+        ),
+        "mail.attachment_fixed"
+    );
+    let part_link = |on: &str, id: &str, other: &str| {
+        let t = json!({ "phase": "commit", "on": on, "id": id, "other": other, "reference": "mail:MailAttachment.fromTnef" });
+        let mut p = t.clone();
+        p["triggers"] = json!([t]);
+        p
+    };
     // p0 made by the module (tnefDepth 1, same mail) may be linked; an import attachment may not
-    add_view(&h, "p5", json!({ "id": "p5", "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1 } } ], "references": { "mail": ["m1"], "fromTnef": ["t1"] } }));
-    add_view(&h, "p6", json!({ "id": "p6", "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "references": { "mail": ["m1"], "fromTnef": ["t1"] } }));
-    add_view(&h, "p7", json!({ "id": "p7", "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1 } } ], "references": { "mail": ["m9"], "fromTnef": ["t1"] } }));
+    add_view(
+        &h,
+        "p5",
+        json!({ "id": "p5", "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1 } } ], "references": { "mail": ["m1"], "fromTnef": ["t1"] } }),
+    );
+    add_view(
+        &h,
+        "p6",
+        json!({ "id": "p6", "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "references": { "mail": ["m1"], "fromTnef": ["t1"] } }),
+    );
+    add_view(
+        &h,
+        "p7",
+        json!({ "id": "p7", "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1 } } ], "references": { "mail": ["m9"], "fromTnef": ["t1"] } }),
+    );
     assert!(check_attachment(&h, &part_link("link", "p5", "t1")).is_ok());
-    assert!(check_attachment(&h, &part_link("link", "t1", "p5")).is_ok(), "seen from the TNEF end");
-    assert_eq!(err_id(&check_attachment(&h, &part_link("link", "p6", "t1")).unwrap_err()), "mail.tnef_fields");
-    assert_eq!(err_id(&check_attachment(&h, &part_link("link", "p7", "t1")).unwrap_err()), "mail.tnef_fields");
-    assert_eq!(err_id(&check_attachment(&h, &part_link("unlink", "t1", "p5")).unwrap_err()), "mail.tnef_fields");
-    assert!(check_attachment(&h, &part_link("unlink", "t1", "gone")).is_ok(), "the part is deleted");
+    assert!(
+        check_attachment(&h, &part_link("link", "t1", "p5")).is_ok(),
+        "seen from the TNEF end"
+    );
+    assert_eq!(
+        err_id(&check_attachment(&h, &part_link("link", "p6", "t1")).unwrap_err()),
+        "mail.tnef_fields"
+    );
+    assert_eq!(
+        err_id(&check_attachment(&h, &part_link("link", "p7", "t1")).unwrap_err()),
+        "mail.tnef_fields"
+    );
+    assert_eq!(
+        err_id(&check_attachment(&h, &part_link("unlink", "t1", "p5")).unwrap_err()),
+        "mail.tnef_fields"
+    );
+    assert!(
+        check_attachment(&h, &part_link("unlink", "t1", "gone")).is_ok(),
+        "the part is deleted"
+    );
     // called directly about an object the caller cannot read: nothing to tell
     let mut q = tnef_host(true);
     q.hidden.push("t1".into());
-    assert_eq!(check_attachment(&q, &commit("unlink", "mail:MailAttachment.mail", "t1")).unwrap(), json!({}));
-    assert!(check_attachment(&h, &commit("unlink", "other:Thing.mail", "t1")).is_ok(), "another reference with an end mail");
-    assert!(check_attachment(&h, &commit("unlink", "mail:MailAttachment.mail", "gone")).is_ok(), "deleted in the same order");
+    assert_eq!(
+        check_attachment(&q, &commit("unlink", "mail:MailAttachment.mail", "t1")).unwrap(),
+        json!({})
+    );
+    assert!(
+        check_attachment(&h, &commit("unlink", "other:Thing.mail", "t1")).is_ok(),
+        "another reference with an end mail"
+    );
+    assert!(
+        check_attachment(&h, &commit("unlink", "mail:MailAttachment.mail", "gone")).is_ok(),
+        "deleted in the same order"
+    );
     // whoever may write the mail (the module as system, a clerk) may set them
     let g = tnef_host(true);
     assert!(check_attachment(&g, &upd(json!({ "tnefStatus": "ok" }))).is_ok());
@@ -2566,7 +4413,6 @@ fn same_name_finds_cut_and_numbered_names() {
     assert!(!crate::tnef::same_name_for_tests("ab_2.pdf", "a.pdf"));
 }
 
-
 // ---- deposit in the drafts folder ----
 
 fn deposit_host() -> Fake {
@@ -2574,14 +4420,36 @@ fn deposit_host() -> Fake {
     h.may = true;
     h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Entwürfe", "draftsUidValidity": 17 } } ] });
     add_view(&h, "d1", draft_view("draft"));
-    add_view(&h, "att1", json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }));
-    add_view(&h, "acct-person", json!({ "id": "acct-person", "parts": [ { "type": "base:Account", "attributes": {} }, { "type": "base:PersonAccount", "attributes": {} } ] }));
-    add_view(&h, "acct-agent", json!({ "id": "acct-agent", "parts": [ { "type": "base:Account", "attributes": {} }, { "type": "base:AgentAccount", "attributes": {} } ] }));
+    add_view(
+        &h,
+        "att1",
+        json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }),
+    );
+    add_view(
+        &h,
+        "acct-person",
+        json!({ "id": "acct-person", "parts": [ { "type": "base:Account", "attributes": {} }, { "type": "base:PersonAccount", "attributes": {} } ] }),
+    );
+    add_view(
+        &h,
+        "acct-agent",
+        json!({ "id": "acct-agent", "parts": [ { "type": "base:Account", "attributes": {} }, { "type": "base:AgentAccount", "attributes": {} } ] }),
+    );
     h
 }
 
 fn sys_ops(h: &Fake) -> Vec<Value> {
-    h.system_orders.borrow().iter().flat_map(|o| o.get("ops").unwrap_or(o).as_array().cloned().unwrap_or_default()).collect()
+    h.system_orders
+        .borrow()
+        .iter()
+        .flat_map(|o| {
+            o.get("ops")
+                .unwrap_or(o)
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 /// The draft d1 with deposit dep1 in the given state, made from a real preview.
@@ -2589,7 +4457,11 @@ fn with_deposit(h: &mut Fake, status: &str) -> (String, String) {
     let out = deposit_preview(h, &json!({ "id": "d1" })).unwrap();
     let ops = sys_ops(h);
     // the frozen message as the kernel stores it, readable as the deposit's content
-    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d").unwrap().clone();
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "d")
+        .unwrap()
+        .clone();
     let eml = h.upload(c["upload"].as_str().unwrap()).unwrap();
     h.contents.push(("dep1".into(), eml));
     let a = create(&ops, "d")["types"][DEPOSIT].clone();
@@ -2601,7 +4473,11 @@ fn with_deposit(h: &mut Fake, status: &str) -> (String, String) {
         // as the kernel gives it back
         a.insert("confirmedAt".into(), json!("2026-11-29T17:00:00+00:00"));
     }
-    add_view(h, "dep1", json!({ "id": "dep1", "_version": 5, "parts": [ { "type": DEPOSIT, "attributes": a } ] }));
+    add_view(
+        h,
+        "dep1",
+        json!({ "id": "dep1", "_version": 5, "parts": [ { "type": DEPOSIT, "attributes": a } ] }),
+    );
     // the draft now points to its deposit
     let mut v = draft_view("draft");
     v["references"]["deposit"] = json!(["dep1"]);
@@ -2622,38 +4498,76 @@ fn preview_freezes_the_message_with_bcc_and_the_target() {
     let ops = sys_ops(&h);
     let d = &create(&ops, "d")["types"][DEPOSIT];
     assert_eq!(d["depositStatus"], "preview");
-    assert_eq!(d["access"], "imap-password", "no access means a password over IMAP");
+    assert_eq!(
+        d["access"], "imap-password",
+        "no access means a password over IMAP"
+    );
     let target = d["target"].as_str().unwrap();
-    assert_eq!(target, r#"{"access":"imap-password","account":"office@example.org","credentialRef":"office","flags":["\\Draft"],"folder":"Entwürfe","mail":"d1","mailbox":"mb1","server":"imap.example.org","uidValidity":17}"#);
-    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d").unwrap();
+    assert_eq!(
+        target,
+        r#"{"access":"imap-password","account":"office@example.org","credentialRef":"office","flags":["\\Draft"],"folder":"Entwürfe","mail":"d1","mailbox":"mb1","server":"imap.example.org","uidValidity":17}"#
+    );
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "d")
+        .unwrap();
     let eml = h.upload(c["upload"].as_str().unwrap()).unwrap();
     let text = String::from_utf8(eml.clone()).unwrap();
     assert!(text.contains("Bcc: dave@example.com\r\n"), "{text}");
-    assert!(text.contains(&format!("X-I3cm-Deposit-Id: {}\r\n", d["depositId"].as_str().unwrap())));
-    assert_eq!(out["fingerprint"], json!(crate::deposit::fingerprint(&eml, target)));
+    assert!(text.contains(&format!(
+        "X-I3cm-Deposit-Id: {}\r\n",
+        d["depositId"].as_str().unwrap()
+    )));
+    assert_eq!(
+        out["fingerprint"],
+        json!(crate::deposit::fingerprint(&eml, target))
+    );
     assert_eq!(out["fingerprint"], d["fingerprint"]);
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_DEPOSIT && o["from"] == "d" && o["to"] == "d1"));
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_DEPOSIT
+        && o["from"] == "d"
+        && o["to"] == "d1"));
     // the message to send still carries no Bcc
     send(&h, &json!({ "id": "d1" })).unwrap();
-    let sc = sys_ops(&h).into_iter().find(|o| o["op"] == "content" && o["id"] == "d1").unwrap();
-    assert!(!String::from_utf8(h.upload(sc["upload"].as_str().unwrap()).unwrap()).unwrap().contains("Bcc"));
+    let sc = sys_ops(&h)
+        .into_iter()
+        .find(|o| o["op"] == "content" && o["id"] == "d1")
+        .unwrap();
+    assert!(
+        !String::from_utf8(h.upload(sc["upload"].as_str().unwrap()).unwrap())
+            .unwrap()
+            .contains("Bcc")
+    );
 }
 
 #[test]
 fn preview_needs_a_known_drafts_folder_and_a_writable_draft() {
     let h = deposit_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["draftsFolderName"] = Value::Null;
-    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.no_drafts_folder");
+    assert_eq!(
+        err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.no_drafts_folder"
+    );
     let h = deposit_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["draftsFolder"] = json!("Drafts");
-    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.no_drafts_folder", "folder found differs from the one set");
+    assert_eq!(
+        err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.no_drafts_folder",
+        "folder found differs from the one set"
+    );
     let mut h = deposit_host();
     h.deny();
-    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.not_a_mail");
+    assert_eq!(
+        err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_a_mail"
+    );
     let h = deposit_host();
     h.views.borrow_mut().retain(|(i, _)| i != "d1");
     add_view(&h, "d1", draft_view("queued"));
-    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.not_a_draft");
+    assert_eq!(
+        err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_a_draft"
+    );
     assert!(h.system_orders.borrow().is_empty());
 }
 
@@ -2664,11 +4578,18 @@ fn a_new_preview_replaces_one_not_yet_queued() {
     deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
     let ops = sys_ops(&h);
     assert_eq!(ops[0], json!({ "op": "delete", "id": "dep1" }));
-    assert_eq!(h.system_orders.borrow()[0]["expectVersions"]["dep1"], 5, "deleted only as read");
+    assert_eq!(
+        h.system_orders.borrow()[0]["expectVersions"]["dep1"],
+        5,
+        "deleted only as read"
+    );
     for st in ["queued", "deposited"] {
         let mut h = deposit_host();
         with_deposit(&mut h, st);
-        assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.deposit_busy");
+        assert_eq!(
+            err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+            "mail.deposit_busy"
+        );
     }
 }
 
@@ -2680,21 +4601,36 @@ fn any_account_writing_the_draft_confirms_only_the_previewed_fingerprint() {
     h.me = "acct-agent".into();
     let out = confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap();
     assert_eq!(out["confirmedBy"], "acct-agent");
-    assert_eq!(h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]["confirmedBy"], "acct-agent");
+    assert_eq!(
+        h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]["confirmedBy"],
+        "acct-agent"
+    );
     // the carrier need not read the caller's account (any account type)
     let mut h = deposit_host();
     let (fp, _) = with_deposit(&mut h, "preview");
     h.me = "acct-unknown".into();
-    assert_eq!(confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap()["confirmedBy"], "acct-unknown");
+    assert_eq!(
+        confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap()["confirmedBy"],
+        "acct-unknown"
+    );
     // an account that may not write the draft does not, person or not
     let mut h = deposit_host();
     let (fp, _) = with_deposit(&mut h, "preview");
-    h.grants.push(("d1".into(), "write@mail:Mail".into(), false));
-    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.not_a_mail");
+    h.grants
+        .push(("d1".into(), "write@mail:Mail".into(), false));
+    assert_eq!(
+        err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()),
+        "mail.not_a_mail"
+    );
     assert!(h.system_orders.borrow().is_empty());
     let mut h = deposit_host();
     let (fp, _) = with_deposit(&mut h, "preview");
-    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": "sha256:00" })).unwrap_err()), "mail.preview_stale");
+    assert_eq!(
+        err_id(
+            &confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": "sha256:00" })).unwrap_err()
+        ),
+        "mail.preview_stale"
+    );
     assert!(h.system_orders.borrow().is_empty());
     let out = confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap();
     assert_eq!(out["confirmedBy"], "acct-person");
@@ -2709,26 +4645,46 @@ fn any_account_writing_the_draft_confirms_only_the_previewed_fingerprint() {
 fn deposit_needs_the_confirmation_and_an_unchanged_mailbox() {
     let mut h = deposit_host();
     let (fp, _) = with_deposit(&mut h, "preview");
-    assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.not_confirmed");
+    assert_eq!(
+        err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()),
+        "mail.not_confirmed"
+    );
     let mut h = deposit_host();
     with_deposit(&mut h, "confirmed");
-    assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": "sha256:00" })).unwrap_err()), "mail.preview_stale");
-    for (k, v) in [("server", json!("imap.other.org")), ("account", json!("x@example.org")), ("access", json!("davmail")), ("draftsFolderName", json!("Drafts")), ("credentialRef", json!("other"))] {
+    assert_eq!(
+        err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": "sha256:00" })).unwrap_err()),
+        "mail.preview_stale"
+    );
+    for (k, v) in [
+        ("server", json!("imap.other.org")),
+        ("account", json!("x@example.org")),
+        ("access", json!("davmail")),
+        ("draftsFolderName", json!("Drafts")),
+        ("credentialRef", json!("other")),
+    ] {
         let mut h = deposit_host();
         let (fp, _) = with_deposit(&mut h, "confirmed");
         h.views.borrow_mut()[0].1["parts"][0]["attributes"][k] = v;
-        assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.preview_stale", "{k}");
+        assert_eq!(
+            err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()),
+            "mail.preview_stale",
+            "{k}"
+        );
     }
     // a message changed behind the module's back is not queued
     let mut h = deposit_host();
     let (fp, _) = with_deposit(&mut h, "confirmed");
     h.contents.retain(|(i, _)| i != "dep1");
     h.contents.push(("dep1".into(), b"other".to_vec()));
-    assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.preview_stale");
+    assert_eq!(
+        err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()),
+        "mail.preview_stale"
+    );
     // the drone recording the folder again (same name and UIDVALIDITY) leaves the confirmation valid
     let mut h = deposit_host();
     let (fp, _) = with_deposit(&mut h, "confirmed");
-    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["draftsResolvedAt"] = json!("2026-12-04T08:00:00Z");
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["draftsResolvedAt"] =
+        json!("2026-12-04T08:00:00Z");
     h.views.borrow_mut()[0].1["_version"] = json!(9);
     let out = deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap();
     assert_eq!(out["depositStatus"], "queued");
@@ -2748,7 +4704,11 @@ fn deposit_job_hands_the_frozen_message_to_the_drone() {
     let mut h = queued_deposit_host();
     let job = deposit_job(&h, &json!({ "id": "dep1" })).unwrap();
     let eml = B64.decode(job["eml"].as_str().unwrap()).unwrap();
-    assert!(String::from_utf8(eml).unwrap().contains("Bcc: dave@example.com"));
+    assert!(
+        String::from_utf8(eml)
+            .unwrap()
+            .contains("Bcc: dave@example.com")
+    );
     assert_eq!(job["fingerprint"].as_str().unwrap().len(), 71);
     assert_eq!(job["target"]["folder"], "Entwürfe");
     assert_eq!(job["mailbox"], "mb1");
@@ -2756,10 +4716,16 @@ fn deposit_job_hands_the_frozen_message_to_the_drone() {
     // a message changed behind the module's back no longer gives the fingerprint
     h.contents.retain(|(i, _)| i != "dep1");
     h.contents.push(("dep1".into(), b"other".to_vec()));
-    assert_eq!(err_id(&deposit_job(&h, &json!({ "id": "dep1" })).unwrap_err()), "mail.preview_stale");
+    assert_eq!(
+        err_id(&deposit_job(&h, &json!({ "id": "dep1" })).unwrap_err()),
+        "mail.preview_stale"
+    );
     let mut h2 = deposit_host();
     with_deposit(&mut h2, "confirmed");
-    assert_eq!(err_id(&deposit_job(&h2, &json!({ "id": "dep1" })).unwrap_err()), "mail.not_deposit_queued");
+    assert_eq!(
+        err_id(&deposit_job(&h2, &json!({ "id": "dep1" })).unwrap_err()),
+        "mail.not_deposit_queued"
+    );
 }
 
 #[test]
@@ -2771,13 +4737,21 @@ fn deposited_records_the_report() {
     assert_eq!(u["uid"], 42);
     assert_eq!(u["depositedAt"], "2026-11-29T18:00:00Z");
     // another folder, or another UIDVALIDITY: failed, whatever the drone says
-    for p in [json!({ "id": "dep1", "status": "deposited", "folder": "Drafts", "uidValidity": 17 }), json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 18 })] {
+    for p in [
+        json!({ "id": "dep1", "status": "deposited", "folder": "Drafts", "uidValidity": 17 }),
+        json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 18 }),
+    ] {
         let h = queued_deposit_host();
         let out = deposited(&h, &p).unwrap();
         assert_eq!(out["depositStatus"], "failed");
         let u = h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT].clone();
         assert_eq!(u["depositStatus"], "failed");
-        assert!(u["depositError"].as_str().unwrap().contains("mail.folder_mismatch"));
+        assert!(
+            u["depositError"]
+                .as_str()
+                .unwrap()
+                .contains("mail.folder_mismatch")
+        );
     }
 }
 
@@ -2788,35 +4762,95 @@ fn deposited_retry_waits_and_gives_up() {
     assert_eq!(out["depositStatus"], "queued");
     let u = h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT].clone();
     assert_eq!(u["retryAfter"], "2026-11-29T18:01:00Z");
-    assert_eq!(u["depositError"], json!({ "class": "network", "code": "timeout" }).to_string(), "no server text kept");
+    assert_eq!(
+        u["depositError"],
+        json!({ "class": "network", "code": "timeout" }).to_string(),
+        "no server text kept"
+    );
     // a longer wait asked by the drone counts
     let h = queued_deposit_host();
-    deposited(&h, &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe", "retryAfter": 600 })).unwrap();
-    assert_eq!(h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]["retryAfter"], "2026-11-29T18:10:00Z");
+    deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe", "retryAfter": 600 }),
+    )
+    .unwrap();
+    assert_eq!(
+        h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]["retryAfter"],
+        "2026-11-29T18:10:00Z"
+    );
     // a shorter one does not
     let h = queued_deposit_host();
-    deposited(&h, &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe", "retryAfter": 5 })).unwrap();
-    assert_eq!(h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]["retryAfter"], "2026-11-29T18:01:00Z");
+    deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe", "retryAfter": 5 }),
+    )
+    .unwrap();
+    assert_eq!(
+        h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]["retryAfter"],
+        "2026-11-29T18:01:00Z"
+    );
     // the 8th report gives up
     let h = queued_deposit_host();
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "dep1").unwrap().1["parts"][0]["attributes"]["depositAttempts"] = json!(7);
-    let out = deposited(&h, &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe" })).unwrap();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "dep1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["depositAttempts"] = json!(7);
+    let out = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe" }),
+    )
+    .unwrap();
     assert_eq!(out["depositStatus"], "failed");
     // an error with words outside the allowed set is dropped
     let h = queued_deposit_host();
     deposited(&h, &json!({ "id": "dep1", "status": "failed", "folder": "Entwürfe", "error": { "class": "auth", "code": "LOGIN failed: pw=x" } })).unwrap();
-    assert!(h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT].get("depositError").is_none());
+    assert!(
+        h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]
+            .get("depositError")
+            .is_none()
+    );
 }
 
 #[test]
 fn deposited_only_for_the_depositor_and_queued() {
     let mut h = queued_deposit_host();
-    h.grants.push(("dep1".into(), "write@mail:Deposit".into(), false));
+    h.grants
+        .push(("dep1".into(), "write@mail:Deposit".into(), false));
     assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 })).unwrap_err()), "mail.not_depositor");
     h.grants.clear();
-    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "maybe", "folder": "Entwürfe" })).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uidValidity": 17 })).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe" })).unwrap_err()), "mail.bad_params", "uidValidity needed");
+    assert_eq!(
+        err_id(
+            &deposited(
+                &h,
+                &json!({ "id": "dep1", "status": "maybe", "folder": "Entwürfe" })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(
+            &deposited(
+                &h,
+                &json!({ "id": "dep1", "status": "deposited", "uidValidity": 17 })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(
+            &deposited(
+                &h,
+                &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe" })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params",
+        "uidValidity needed"
+    );
     let mut h = deposit_host();
     with_deposit(&mut h, "deposited");
     assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 })).unwrap_err()), "mail.not_deposit_queued");
@@ -2825,48 +4859,114 @@ fn deposited_only_for_the_depositor_and_queued() {
 #[test]
 fn the_drone_records_the_drafts_folder() {
     let h = deposit_host();
-    let out = drafts_folder_found(&h, &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 })).unwrap();
+    let out = drafts_folder_found(
+        &h,
+        &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 }),
+    )
+    .unwrap();
     assert_eq!(out["draftsFolderName"], "Drafts");
     let o = h.system_orders.borrow()[0].clone();
     assert_eq!(o["expectVersions"]["mb1"], 3);
     assert_eq!(o["ops"][0]["types"][MAILBOX]["draftsUidValidity"], 99);
     // the same folder again: nothing written
     let h = deposit_host();
-    let out = drafts_folder_found(&h, &json!({ "mailbox": "mb1", "name": "Entwürfe", "uidValidity": 17 })).unwrap();
+    let out = drafts_folder_found(
+        &h,
+        &json!({ "mailbox": "mb1", "name": "Entwürfe", "uidValidity": 17 }),
+    )
+    .unwrap();
     assert_eq!(out["unchanged"], true);
     assert!(h.system_orders.borrow().is_empty());
     let mut h = deposit_host();
-    h.grants.push(("mb1".into(), "create@mail:Deposit".into(), false));
-    assert_eq!(err_id(&drafts_folder_found(&h, &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 })).unwrap_err()), "mail.not_depositor", "known by its create right on deposits");
+    h.grants
+        .push(("mb1".into(), "create@mail:Deposit".into(), false));
+    assert_eq!(
+        err_id(
+            &drafts_folder_found(
+                &h,
+                &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_depositor",
+        "known by its create right on deposits"
+    );
     let h = deposit_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["draftsFolder"] = json!("Entwürfe");
-    assert_eq!(err_id(&drafts_folder_found(&h, &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 })).unwrap_err()), "mail.folder_mismatch");
+    assert_eq!(
+        err_id(
+            &drafts_folder_found(
+                &h,
+                &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 })
+            )
+            .unwrap_err()
+        ),
+        "mail.folder_mismatch"
+    );
     let mut h = deposit_host();
     h.deny();
-    assert_eq!(err_id(&drafts_folder_found(&h, &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 })).unwrap_err()), "mail.not_depositor");
-    assert_eq!(err_id(&drafts_folder_found(&deposit_host(), &json!({ "mailbox": "mb1", "name": "Drafts" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &drafts_folder_found(
+                &h,
+                &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_depositor"
+    );
+    assert_eq!(
+        err_id(
+            &drafts_folder_found(
+                &deposit_host(),
+                &json!({ "mailbox": "mb1", "name": "Drafts" })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
 }
-
 
 #[test]
 fn only_the_module_writes_deposits() {
     let mut h = deposit_host();
     with_deposit(&mut h, "queued");
     let before = json!({ "id": "dep1", "phase": "before", "on": "update" });
-    assert_eq!(err_id(&check_deposit(&h, &before).unwrap_err()), "mail.deposit_fixed");
-    assert_eq!(err_id(&check_deposit(&h, &json!({ "id": "dep1", "phase": "before", "on": "create" })).unwrap_err()), "mail.deposit_fixed");
+    assert_eq!(
+        err_id(&check_deposit(&h, &before).unwrap_err()),
+        "mail.deposit_fixed"
+    );
+    assert_eq!(
+        err_id(
+            &check_deposit(
+                &h,
+                &json!({ "id": "dep1", "phase": "before", "on": "create" })
+            )
+            .unwrap_err()
+        ),
+        "mail.deposit_fixed"
+    );
     h.system = true;
     assert!(check_deposit(&h, &before).is_ok());
     // linked only to the mail its target names, unlinked only when one end is gone
     let link = |other: &str| json!({ "id": "dep1", "phase": "commit", "triggers": [ { "on": "link", "end": "mail", "other": other } ] });
     assert!(check_deposit(&h, &link("d1")).is_ok());
-    assert_eq!(err_id(&check_deposit(&h, &link("d2")).unwrap_err()), "mail.deposit_fixed");
+    assert_eq!(
+        err_id(&check_deposit(&h, &link("d2")).unwrap_err()),
+        "mail.deposit_fixed"
+    );
     let unlink = json!({ "id": "dep1", "phase": "commit", "triggers": [ { "on": "unlink", "end": "mail", "other": "d1" } ] });
-    assert_eq!(err_id(&check_deposit(&h, &unlink).unwrap_err()), "mail.deposit_fixed");
+    assert_eq!(
+        err_id(&check_deposit(&h, &unlink).unwrap_err()),
+        "mail.deposit_fixed"
+    );
     h.system_hidden.push("d1".into());
     assert!(check_deposit(&h, &unlink).is_ok(), "the mail is gone");
     h.system_hidden.push("dep1".into());
-    assert!(check_deposit(&h, &link("d2")).is_ok(), "the deposit is gone");
+    assert!(
+        check_deposit(&h, &link("d2")).is_ok(),
+        "the deposit is gone"
+    );
 }
 
 #[test]
@@ -2878,26 +4978,68 @@ fn a_deposit_moved_to_another_draft_is_stale_there() {
     v["id"] = json!("d2");
     v["references"]["deposit"] = json!(["dep1"]);
     add_view(&h, "d2", v);
-    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d2", "fingerprint": fp })).unwrap_err()), "mail.preview_stale");
+    assert_eq!(
+        err_id(&confirm_deposit(&h, &json!({ "id": "d2", "fingerprint": fp })).unwrap_err()),
+        "mail.preview_stale"
+    );
 }
 
 #[test]
 fn header_injection_is_not_possible_on_the_deposit_path() {
-    let eml = crate::send::build_message(&crate::send::Outgoing { write_bcc: true, frame: None, bcc: &["dave@example.com\r\nX-Evil: 1".into(), "eve@example.com".into()], extra: &[("X-Ok".into(), "a\r\nX-Evil: 2".into())],
-        from: "office@example.org", from_name: None, reply_to: &[], to: &[], cc: &[], subject: "s", date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
-        message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "b", files: &[] }).unwrap().eml;
+    let eml = crate::send::build_message(&crate::send::Outgoing {
+        write_bcc: true,
+        frame: None,
+        bcc: &[
+            "dave@example.com\r\nX-Evil: 1".into(),
+            "eve@example.com".into(),
+        ],
+        extra: &[("X-Ok".into(), "a\r\nX-Evil: 2".into())],
+        from: "office@example.org",
+        from_name: None,
+        reply_to: &[],
+        to: &[],
+        cc: &[],
+        subject: "s",
+        date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org",
+        in_reply_to: None,
+        references: &[],
+        body: "b",
+        files: &[],
+    })
+    .unwrap()
+    .eml;
     let text = String::from_utf8(eml).unwrap();
     assert!(!text.contains("\r\nX-Evil"), "{text}");
     assert!(text.contains("Bcc: eve@example.com\r\n"));
-    assert!(text.contains("To: undisclosed-recipients:;\r\n"), "only Bcc: the To header says so");
+    assert!(
+        text.contains("To: undisclosed-recipients:;\r\n"),
+        "only Bcc: the To header says so"
+    );
     // a header name that is none is refused, naming the header
-    let e = crate::send::build_message(&crate::send::Outgoing { write_bcc: false, frame: None, bcc: &[], extra: &[("Bad Name:".into(), "x".into())],
-        from: "office@example.org", from_name: None, reply_to: &[], to: &["bob@example.com".into()], cc: &[], subject: "s", date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
-        message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "b", files: &[] }).err().unwrap();
+    let e = crate::send::build_message(&crate::send::Outgoing {
+        write_bcc: false,
+        frame: None,
+        bcc: &[],
+        extra: &[("Bad Name:".into(), "x".into())],
+        from: "office@example.org",
+        from_name: None,
+        reply_to: &[],
+        to: &["bob@example.com".into()],
+        cc: &[],
+        subject: "s",
+        date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org",
+        in_reply_to: None,
+        references: &[],
+        body: "b",
+        files: &[],
+    })
+    .err()
+    .unwrap();
     assert_eq!(err_id(&e), "mail.bad_params");
     assert!(e.contains("Bad Name:"), "{e}");
 }
-
 
 #[test]
 fn a_folder_mismatch_forgets_the_drafts_folder() {
@@ -2907,7 +5049,10 @@ fn a_folder_mismatch_forgets_the_drafts_folder() {
     let orders = h.system_orders.borrow();
     let last = orders.last().unwrap();
     assert_eq!(last["ops"][0]["id"], "mb1");
-    assert_eq!(last["ops"][0]["types"]["mail:Mailbox"]["draftsFolderName"], Value::Null);
+    assert_eq!(
+        last["ops"][0]["types"]["mail:Mailbox"]["draftsFolderName"],
+        Value::Null
+    );
     assert!(last["expectVersions"]["mb1"].is_i64());
 }
 
@@ -2918,7 +5063,11 @@ fn retry_and_failed_need_no_folder() {
     let out = deposited(&h, &json!({ "id": "dep1", "status": "retry", "error": { "class": "job", "code": "unreadable" } })).unwrap();
     assert_eq!(out["depositStatus"], "queued");
     assert_eq!(out["folderMismatch"], false);
-    assert_eq!(h.system_orders.borrow().len(), before + 1, "no mailbox change");
+    assert_eq!(
+        h.system_orders.borrow().len(),
+        before + 1,
+        "no mailbox change"
+    );
     let out = deposited(&h, &json!({ "id": "dep1", "status": "failed" })).unwrap();
     assert_eq!(out["depositStatus"], "failed");
 }
@@ -2937,37 +5086,70 @@ fn connection_host() -> Fake {
 }
 
 fn set_conn(h: &Fake, v: Value) {
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "conn1").unwrap().1 = v;
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "conn1")
+        .unwrap()
+        .1 = v;
 }
 
 #[test]
 fn preview_over_a_connection_freezes_connection_generation_and_address() {
     let h = connection_host();
     let out = deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
-    let t: Value = serde_json::from_str(create(&sys_ops(&h), "d")["types"][DEPOSIT]["target"].as_str().unwrap()).unwrap();
+    let t: Value = serde_json::from_str(
+        create(&sys_ops(&h), "d")["types"][DEPOSIT]["target"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(t["connection"], "conn1");
     assert_eq!(t["generation"], 3);
     assert_eq!(t["address"], "pia@example.org");
     assert!(t.get("credentialRef").is_none());
     assert!(t.get("owner").is_none());
     assert_eq!(out["access"], "davmail");
-    assert_eq!((out["connection"].clone(), out["generation"].clone(), out["address"].clone()), (json!("conn1"), json!(3), json!("pia@example.org")), "shown to the person");
+    assert_eq!(
+        (
+            out["connection"].clone(),
+            out["generation"].clone(),
+            out["address"].clone()
+        ),
+        (json!("conn1"), json!(3), json!("pia@example.org")),
+        "shown to the person"
+    );
     // unreadable, not connected, another account, or credentials beside the connection
     let mut h = connection_host();
     h.hidden.push("conn1".into());
-    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.connection_unavailable");
+    assert_eq!(
+        err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.connection_unavailable"
+    );
     let h = connection_host();
     set_conn(&h, conn_view("abgelaufen", "pia@example.org", 3));
-    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.connection_not_ready");
+    assert_eq!(
+        err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.connection_not_ready"
+    );
     let h = connection_host();
     set_conn(&h, conn_view("verbunden", "other@example.org", 3));
-    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.connection_mismatch");
+    assert_eq!(
+        err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.connection_mismatch"
+    );
     let h = connection_host();
     set_conn(&h, conn_view("verbunden", "", 3));
-    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.connection_mismatch");
+    assert_eq!(
+        err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.connection_mismatch"
+    );
     let h = connection_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["credentialRef"] = json!("office");
-    assert_eq!(err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.mailbox_access");
+    assert_eq!(
+        err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.mailbox_access"
+    );
     assert!(h.system_orders.borrow().is_empty());
 }
 
@@ -2978,10 +5160,17 @@ fn confirming_over_a_connection_needs_it_readable_and_unchanged() {
     h.me = "acct-agent".into();
     let (fp, _) = with_deposit(&mut h, "preview");
     h.hidden.push("conn1".into());
-    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.connection_unavailable");
+    assert_eq!(
+        err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()),
+        "mail.connection_unavailable"
+    );
     h.hidden.clear();
     set_conn(&h, conn_view("verbunden", "pia@example.org", 4));
-    assert_eq!(err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.preview_stale", "signed in again since the preview");
+    assert_eq!(
+        err_id(&confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()),
+        "mail.preview_stale",
+        "signed in again since the preview"
+    );
     set_conn(&h, conn_view("verbunden", "pia@example.org", 3));
     assert!(h.system_orders.borrow().is_empty());
     let out = confirm_deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap();
@@ -2994,7 +5183,10 @@ fn deposit_over_a_connection_and_the_job_for_the_drone() {
     let (fp, _) = with_deposit(&mut h, "confirmed");
     // an agent queues it without reading the connection
     h.hidden.push("conn1".into());
-    assert_eq!(deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap()["depositStatus"], "queued");
+    assert_eq!(
+        deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap()["depositStatus"],
+        "queued"
+    );
     let h = {
         let mut h = connection_host();
         with_deposit(&mut h, "queued");
@@ -3011,14 +5203,37 @@ fn deposit_over_a_connection_and_the_job_for_the_drone() {
 fn a_confirmation_older_than_seven_days_is_stale() {
     let mut h = deposit_host();
     let (fp, _) = with_deposit(&mut h, "confirmed");
-    let set = |h: &Fake, v: Value| h.views.borrow_mut().iter_mut().find(|(i, _)| i == "dep1").unwrap().1["parts"][0]["attributes"]["confirmedAt"] = v;
+    let set = |h: &Fake, v: Value| {
+        h.views
+            .borrow_mut()
+            .iter_mut()
+            .find(|(i, _)| i == "dep1")
+            .unwrap()
+            .1["parts"][0]["attributes"]["confirmedAt"] = v
+    };
     set(&h, json!("2026-11-22T17:59:00Z"));
-    assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.preview_stale");
+    assert_eq!(
+        err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()),
+        "mail.preview_stale"
+    );
     set(&h, Value::Null);
-    assert_eq!(err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()), "mail.preview_stale", "no time, no confirmation");
+    assert_eq!(
+        err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()),
+        "mail.preview_stale",
+        "no time, no confirmation"
+    );
     set(&h, json!("2026-11-22T18:00:00Z"));
-    assert_eq!(deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap()["depositStatus"], "queued");
-    assert!(h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT].as_object().unwrap().contains_key("pendingSince"), "cleared on queueing");
+    assert_eq!(
+        deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap()["depositStatus"],
+        "queued"
+    );
+    assert!(
+        h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]
+            .as_object()
+            .unwrap()
+            .contains_key("pendingSince"),
+        "cleared on queueing"
+    );
 }
 
 #[test]
@@ -3040,8 +5255,16 @@ fn a_pending_drone_uses_up_no_attempts_for_thirty_minutes() {
         a["pendingSince"] = json!("2026-11-29T17:30:00Z");
     }
     let out = deposited(&h, &pending).unwrap();
-    assert_eq!((out["depositStatus"].clone(), out["depositAttempts"].clone()), (json!("queued"), json!(7)));
-    assert!(h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT].get("pendingSince").is_none(), "the first time is kept");
+    assert_eq!(
+        (out["depositStatus"].clone(), out["depositAttempts"].clone()),
+        (json!("queued"), json!(7))
+    );
+    assert!(
+        h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]
+            .get("pendingSince")
+            .is_none(),
+        "the first time is kept"
+    );
     // later it counts again
     let h = queued_deposit_host();
     {
@@ -3053,7 +5276,11 @@ fn a_pending_drone_uses_up_no_attempts_for_thirty_minutes() {
     assert_eq!(deposited(&h, &pending).unwrap()["depositStatus"], "failed");
     // a failed report of class pending is failed
     let h = queued_deposit_host();
-    let out = deposited(&h, &json!({ "id": "dep1", "status": "failed", "error": { "class": "pending", "code": "x" } })).unwrap();
+    let out = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "failed", "error": { "class": "pending", "code": "x" } }),
+    )
+    .unwrap();
     assert_eq!(out["depositStatus"], "failed");
 }
 
@@ -3063,7 +5290,11 @@ fn connection_mailbox_host() -> Fake {
     h.me = "acct-drone".into();
     add_view(&h, "conn1", conn_view("verbunden", "Pia@Example.org", 1));
     for acct in ["acct-person", "acct-old"] {
-        add_view(&h, acct, json!({ "id": acct, "parts": [ { "type": "base:PersonAccount", "attributes": {} } ] }));
+        add_view(
+            &h,
+            acct,
+            json!({ "id": acct, "parts": [ { "type": "base:PersonAccount", "attributes": {} } ] }),
+        );
     }
     h
 }
@@ -3072,28 +5303,56 @@ fn connection_mailbox_host() -> Fake {
 fn create_connection_mailbox_makes_one_mailbox_per_connection() {
     let h = connection_mailbox_host();
     let out = create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
-    assert_eq!(out, json!({ "mailbox": "id-mb", "room": "id-r", "created": true, "reader": "acct-person" }));
+    assert_eq!(
+        out,
+        json!({ "mailbox": "id-mb", "room": "id-r", "created": true, "reader": "acct-person" })
+    );
     assert!(h.orders.borrow().is_empty(), "written only as the carrier");
     let ops = sys_ops(&h);
     let mb = create(&ops, "mb");
     assert_eq!(mb["room"], "room-mail");
-    assert_eq!(mb["types"][MAILBOX], json!({ "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1" }));
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_READERS && o["to"] == "acct-person"));
+    assert_eq!(
+        mb["types"][MAILBOX],
+        json!({ "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1" })
+    );
+    assert!(
+        ops.iter().any(|o| o["op"] == "link"
+            && o["reference"] == LINK_READERS
+            && o["to"] == "acct-person")
+    );
     // older connections: ownerId, or the reference when the caller reads accounts
-    for (attr, refs) in [(json!({ "ownerId": "acct-old" }), json!({})), (json!({}), json!({ "owner": ["acct-old"] }))] {
+    for (attr, refs) in [
+        (json!({ "ownerId": "acct-old" }), json!({})),
+        (json!({}), json!({ "owner": ["acct-old"] })),
+    ] {
         let h = connection_mailbox_host();
         let mut v = conn_view("verbunden", "pia@example.org", 1);
-        v["parts"][0]["attributes"].as_object_mut().unwrap().remove("createdById");
+        v["parts"][0]["attributes"]
+            .as_object_mut()
+            .unwrap()
+            .remove("createdById");
         for (k, x) in attr.as_object().unwrap() {
             v["parts"][0]["attributes"][k] = x.clone();
         }
         v["references"] = refs;
         set_conn(&h, v);
         create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
-        assert!(sys_ops(&h).iter().any(|o| o["reference"] == LINK_READERS && o["to"] == "acct-old"));
+        assert!(
+            sys_ops(&h)
+                .iter()
+                .any(|o| o["reference"] == LINK_READERS && o["to"] == "acct-old")
+        );
     }
-    assert!(ops.iter().any(|o| o["op"] == "move" && o["id"] == "id-mb" && o["room"] == "r"));
-    assert!(h.queries.borrow().iter().any(|(t, f)| t == "system:mail:Mailbox" && f == &json!({ "connection": "conn1" })));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "move" && o["id"] == "id-mb" && o["room"] == "r")
+    );
+    assert!(
+        h.queries
+            .borrow()
+            .iter()
+            .any(|(t, f)| t == "system:mail:Mailbox" && f == &json!({ "connection": "conn1" }))
+    );
     // a creator id that names no account names no reader
     let h2 = connection_mailbox_host();
     let mut v = conn_view("verbunden", "pia@example.org", 1);
@@ -3103,33 +5362,70 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
     assert!(!sys_ops(&h2).iter().any(|o| o["reference"] == LINK_READERS));
     // an existing one is returned
     let mut h = connection_mailbox_host();
-    h.mailboxes.push(json!({ "id": "mb7", "connection": "conn1" }));
-    add_view(&h, "mb7", json!({ "id": "mb7", "parts": [ { "type": MAILBOX, "attributes": { "server": "postzugang", "access": "davmail", "account": "pia@example.org", "connection": "conn1" } } ] }));
-    assert_eq!(create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap(), json!({ "mailbox": "mb7", "created": false }));
+    h.mailboxes
+        .push(json!({ "id": "mb7", "connection": "conn1" }));
+    add_view(
+        &h,
+        "mb7",
+        json!({ "id": "mb7", "parts": [ { "type": MAILBOX, "attributes": { "server": "postzugang", "access": "davmail", "account": "pia@example.org", "connection": "conn1" } } ] }),
+    );
+    assert_eq!(
+        create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap(),
+        json!({ "mailbox": "mb7", "created": false })
+    );
     assert!(h.system_orders.borrow().is_empty());
     // one that does not fit the connection (another account) is not handed out
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "mb7").unwrap().1["parts"][0]["attributes"]["account"] = json!("eve@example.org");
-    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.connection_mismatch");
-    h.grants.push(("mb7".into(), "create@mail:Deposit".into(), false));
-    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.not_depositor", "no id for others");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "mb7")
+        .unwrap()
+        .1["parts"][0]["attributes"]["account"] = json!("eve@example.org");
+    assert_eq!(
+        err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
+        "mail.connection_mismatch"
+    );
+    h.grants
+        .push(("mb7".into(), "create@mail:Deposit".into(), false));
+    assert_eq!(
+        err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
+        "mail.not_depositor",
+        "no id for others"
+    );
 }
 
 #[test]
 fn create_connection_mailbox_only_for_the_drone_and_a_connected_connection() {
     let mut h = connection_mailbox_host();
-    h.grants.push(("id-r".into(), "create@mail:Deposit".into(), false));
-    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.not_depositor");
+    h.grants
+        .push(("id-r".into(), "create@mail:Deposit".into(), false));
+    assert_eq!(
+        err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
+        "mail.not_depositor"
+    );
     let mut h = connection_mailbox_host();
     h.hidden.push("conn1".into());
-    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.connection_unavailable");
+    assert_eq!(
+        err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
+        "mail.connection_unavailable"
+    );
     let h = connection_mailbox_host();
     set_conn(&h, conn_view("anmeldung", "pia@example.org", 1));
-    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.connection_not_ready");
+    assert_eq!(
+        err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
+        "mail.connection_not_ready"
+    );
     let h = connection_mailbox_host();
     set_conn(&h, conn_view("verbunden", " ", 1));
-    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()), "mail.connection_not_ready");
+    assert_eq!(
+        err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
+        "mail.connection_not_ready"
+    );
     let h = connection_mailbox_host();
-    assert_eq!(err_id(&create_connection_mailbox(&h, &json!({})).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(&create_connection_mailbox(&h, &json!({})).unwrap_err()),
+        "mail.bad_params"
+    );
     assert!(h.system_orders.borrow().is_empty());
 }
 
@@ -3137,29 +5433,48 @@ fn create_connection_mailbox_only_for_the_drone_and_a_connected_connection() {
 fn create_connection_mailbox_takes_over_the_mailbox_of_a_removed_connection() {
     let old_box = |connection: &str| json!({ "id": "mb9", "_version": 4, "room": "r9", "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": connection } } ], "references": { "readers": ["acct-old"] } });
     let mut h = connection_mailbox_host();
-    h.mailboxes.push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
+    h.mailboxes
+        .push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
     add_view(&h, "mb9", old_box("conn0"));
     let out = create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
-    assert_eq!(out, json!({ "mailbox": "mb9", "created": false, "adopted": true }));
+    assert_eq!(
+        out,
+        json!({ "mailbox": "mb9", "created": false, "adopted": true })
+    );
     let o = h.system_orders.borrow()[0].clone();
     assert_eq!(o["expectVersions"]["mb9"], 4);
-    assert_eq!(o["ops"][0]["types"][MAILBOX], json!({ "connection": "conn1" }));
-    assert_eq!(o["ops"][1]["to"], "acct-person", "the new creator reads it too");
+    assert_eq!(
+        o["ops"][0]["types"][MAILBOX],
+        json!({ "connection": "conn1" })
+    );
+    assert_eq!(
+        o["ops"][1]["to"], "acct-person",
+        "the new creator reads it too"
+    );
     assert_eq!(h.system_orders.borrow().len(), 1, "no new mailbox");
     // only for the drone
     let mut h2 = connection_mailbox_host();
-    h2.mailboxes.push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
+    h2.mailboxes
+        .push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
     add_view(&h2, "mb9", old_box("conn0"));
-    h2.grants.push(("mb9".into(), "create@mail:Deposit".into(), false));
-    assert_eq!(err_id(&create_connection_mailbox(&h2, &json!({ "connection": "conn1" })).unwrap_err()), "mail.not_depositor");
+    h2.grants
+        .push(("mb9".into(), "create@mail:Deposit".into(), false));
+    assert_eq!(
+        err_id(&create_connection_mailbox(&h2, &json!({ "connection": "conn1" })).unwrap_err()),
+        "mail.not_depositor"
+    );
     // a mailbox whose connection is still there is not taken
     h.system_orders.borrow_mut().clear();
     h.mailboxes.retain(|m| m["id"] != "mb9");
-    h.mailboxes.push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
+    h.mailboxes
+        .push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
     h.views.borrow_mut().retain(|(i, _)| i != "mb9");
     add_view(&h, "mb9", old_box("conn2"));
     add_view(&h, "conn2", conn_view("getrennt", "pia@example.org", 1));
-    assert_eq!(create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap()["created"], true);
+    assert_eq!(
+        create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap()["created"],
+        true
+    );
 }
 
 #[test]
@@ -3167,7 +5482,11 @@ fn only_the_carrier_sets_the_connection_of_a_mailbox() {
     let mut h = Fake::new();
     for op in ["create", "update"] {
         let p = json!({ "phase": "before", "on": op, "type": MAILBOX, "id": "mb1", "op": { "op": op, "id": "mb1", "types": { MAILBOX: { "connection": "conn1" } } } });
-        assert_eq!(err_id(&check_mailbox_room(&h, &p).unwrap_err()), "mail.connection_fixed", "{op}");
+        assert_eq!(
+            err_id(&check_mailbox_room(&h, &p).unwrap_err()),
+            "mail.connection_fixed",
+            "{op}"
+        );
     }
     let other = json!({ "phase": "before", "on": "update", "type": MAILBOX, "id": "mb1", "op": { "op": "update", "id": "mb1", "types": { MAILBOX: { "name": "x" } } } });
     check_mailbox_room(&h, &other).unwrap();
@@ -3180,16 +5499,29 @@ fn only_the_carrier_sets_the_connection_of_a_mailbox() {
 
 fn forward_host() -> Fake {
     let h = sending_host();
-    add_view(&h, "o1", json!({ "id": "o1", "room": "r1",
+    add_view(
+        &h,
+        "o1",
+        json!({ "id": "o1", "room": "r1",
         "parts": [ { "type": MAIL, "attributes": { "subject": "Offer", "from": "anna@example.org", "to": ["office@example.org"], "cc": ["carol@example.com"], "dateAsWritten": "Thu, 26 Nov 2026 10:00:00 +0100", "messageId": "m-1@example.org" } },
                    { "type": DOCUMENT, "attributes": { "title": "Offer", "sender": "Anna Beispiel" } } ],
         "texts": [TEXT_MD],
         "content": { "filename": "mail.eml", "mediaType": "message/rfc822" },
-        "references": { "mailbox": ["mb1"], "attachments": ["att1", "img1"] } }));
-    add_view(&h, "att1", json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } }, { "type": DOCUMENT, "attributes": { "title": "offer.pdf" } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }));
-    add_view(&h, "img1", json!({ "id": "img1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": true, "contentId": "logo" } } ], "content": { "filename": "logo.png", "mediaType": "image/png" } }));
+        "references": { "mailbox": ["mb1"], "attachments": ["att1", "img1"] } }),
+    );
+    add_view(
+        &h,
+        "att1",
+        json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } }, { "type": DOCUMENT, "attributes": { "title": "offer.pdf" } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }),
+    );
+    add_view(
+        &h,
+        "img1",
+        json!({ "id": "img1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": true, "contentId": "logo" } } ], "content": { "filename": "logo.png", "mediaType": "image/png" } }),
+    );
     let mut h = h;
-    h.texts.push(("o1".into(), TEXT_MD.into(), "Hello,\n\nthe offer.".into()));
+    h.texts
+        .push(("o1".into(), TEXT_MD.into(), "Hello,\n\nthe offer.".into()));
     h.contents.push(("o1".into(), PLAIN.as_bytes().to_vec()));
     h
 }
@@ -3199,7 +5531,11 @@ fn forward_quotes_the_original_and_references_its_attachments() {
     let h = forward_host();
     let out = forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "txt": "See *below* <now>" } })).unwrap();
     assert_eq!(out["mail"], "id-m");
-    assert_eq!(out["forwarded"], json!(["att1"]), "the same object, not a copy; inline parts stay out");
+    assert_eq!(
+        out["forwarded"],
+        json!(["att1"]),
+        "the same object, not a copy; inline parts stay out"
+    );
     let ops = h.ops();
     let m = &create(&ops, "m")["types"][MAIL];
     assert_eq!(m["subject"], "Fwd: Offer");
@@ -3207,24 +5543,45 @@ fn forward_quotes_the_original_and_references_its_attachments() {
     assert_eq!(m["forwarded"], json!(["att1"]));
     assert_eq!(m["to"], json!(["eve@example.com"]));
     assert!(m.get("inReplyTo").is_none(), "a forward starts no thread");
-    assert!(!ops.iter().any(|o| o["op"] == "create" && o["ref"] != "m"), "no attachment is copied");
+    assert!(
+        !ops.iter().any(|o| o["op"] == "create" && o["ref"] != "m"),
+        "no attachment is copied"
+    );
     let md = text_of(&ops, "m", TEXT_MD).unwrap();
-    assert_eq!(md, "See \\*below\\* \\<now>\n\n---------- Forwarded message ----------\nFrom: Anna Beispiel <anna@example.org>\nDate: Thu, 26 Nov 2026 10:00:00 +0100\nSubject: Offer\nTo: office@example.org\nCc: carol@example.com\n\n> Hello,\n>\n> the offer.");
+    assert_eq!(
+        md,
+        "See \\*below\\* \\<now>\n\n---------- Forwarded message ----------\nFrom: Anna Beispiel <anna@example.org>\nDate: Thu, 26 Nov 2026 10:00:00 +0100\nSubject: Offer\nTo: office@example.org\nCc: carol@example.com\n\n> Hello,\n>\n> the offer."
+    );
 }
 
 #[test]
 fn forward_takes_the_prefix_once_and_new_text_as_md_or_html() {
     let h = forward_host();
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "o1").unwrap().1["parts"][0]["attributes"]["subject"] = json!("FWD: Offer");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "o1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["subject"] = json!("FWD: Offer");
     forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "md": "**Bitte prüfen**" } })).unwrap();
     let ops = h.ops();
     assert_eq!(create(&ops, "m")["types"][MAIL]["subject"], "FWD: Offer");
-    assert!(text_of(&ops, "m", TEXT_MD).unwrap().starts_with("**Bitte prüfen**\n\n"));
+    assert!(
+        text_of(&ops, "m", TEXT_MD)
+            .unwrap()
+            .starts_with("**Bitte prüfen**\n\n")
+    );
     let h = forward_host();
     forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "subjectPrefix": "WG: ", "additionalText": { "html": "<p>Bitte <b>prüfen</b></p>" } })).unwrap();
     let ops = h.ops();
     assert_eq!(create(&ops, "m")["types"][MAIL]["subject"], "WG: Offer");
-    assert!(text_of(&ops, "m", TEXT_MD).unwrap().starts_with("Bitte **prüfen**\n\n"), "{:?}", text_of(&ops, "m", TEXT_MD));
+    assert!(
+        text_of(&ops, "m", TEXT_MD)
+            .unwrap()
+            .starts_with("Bitte **prüfen**\n\n"),
+        "{:?}",
+        text_of(&ops, "m", TEXT_MD)
+    );
 }
 
 #[test]
@@ -3234,15 +5591,26 @@ fn forward_as_attachment_sends_the_original_as_rfc822() {
     assert_eq!(out["forwarded"], json!(["o1"]));
     let ops = h.ops();
     assert_eq!(create(&ops, "m")["types"][MAIL]["forwarded"], json!(["o1"]));
-    assert_eq!(text_of(&ops, "m", TEXT_MD).as_deref(), Some("FYI"), "no quote when the original goes along");
+    assert_eq!(
+        text_of(&ops, "m", TEXT_MD).as_deref(),
+        Some("FYI"),
+        "no quote when the original goes along"
+    );
     // sending the draft builds the message with the original as a file Offer.eml
     let h = forward_host();
-    add_view(&h, "d1", json!({ "id": "d1", "room": "r1",
+    add_view(
+        &h,
+        "d1",
+        json!({ "id": "d1", "room": "r1",
         "parts": [ { "type": MAIL, "attributes": { "subject": "Fwd: Offer", "to": ["eve@example.com"], "sendStatus": "draft", "forwarded": ["o1", "att1"] } } ],
-        "texts": [TEXT_MD], "references": { "mailbox": ["mb1"] } }));
+        "texts": [TEXT_MD], "references": { "mailbox": ["mb1"] } }),
+    );
     send(&h, &json!({ "id": "d1" })).unwrap();
     let ops = sys_ops(&h);
-    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d1").unwrap();
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "d1")
+        .unwrap();
     let text = String::from_utf8(h.upload(c["upload"].as_str().unwrap()).unwrap()).unwrap();
     assert!(text.contains("Content-Type: message/rfc822\r\nContent-Transfer-Encoding: 7bit\r\nContent-Disposition: attachment;\r\n filename=\"Offer.eml\"\r\n"), "{text}");
     // read back: the original is a message part of the sent one
@@ -3250,12 +5618,37 @@ fn forward_as_attachment_sends_the_original_as_rfc822() {
     assert_eq!(parsed.mail.embedded.len(), 1, "a message part");
     // an original that is not 7bit goes as a file in base64
     let raw = b"From: a@example.org\r\nSubject: x\r\n\r\nGr\xc3\xbc\xc3\x9fe\r\n".to_vec();
-    let eml = crate::send::build_message(&crate::send::Outgoing { write_bcc: false, frame: None, bcc: &[], extra: &[],
-        from: "office@example.org", from_name: None, reply_to: &[], to: &["bob@example.com".into()], cc: &[], subject: "s", date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
-        message_id: "i3cm.1@example.org", in_reply_to: None, references: &[], body: "b",
-        files: &[crate::send::File { name: "Offer.eml".into(), media_type: Some("message/rfc822".into()), data: raw }] }).unwrap().eml;
+    let eml = crate::send::build_message(&crate::send::Outgoing {
+        write_bcc: false,
+        frame: None,
+        bcc: &[],
+        extra: &[],
+        from: "office@example.org",
+        from_name: None,
+        reply_to: &[],
+        to: &["bob@example.com".into()],
+        cc: &[],
+        subject: "s",
+        date: Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap(),
+        message_id: "i3cm.1@example.org",
+        in_reply_to: None,
+        references: &[],
+        body: "b",
+        files: &[crate::send::File {
+            name: "Offer.eml".into(),
+            media_type: Some("message/rfc822".into()),
+            data: raw,
+        }],
+    })
+    .unwrap()
+    .eml;
     let t8 = String::from_utf8(eml).unwrap();
-    assert!(t8.contains("Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n"), "{t8}");
+    assert!(
+        t8.contains(
+            "Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n"
+        ),
+        "{t8}"
+    );
     assert!(text.contains("filename=\"offer.pdf\""), "{text}");
 }
 
@@ -3264,33 +5657,75 @@ fn forward_refuses_bad_input_and_send_an_unreadable_forwarded_object() {
     let h = forward_host();
     for (p, e) in [
         (json!({ "to": ["eve@example.com"] }), "mail.bad_params"),
-        (json!({ "id": "mb1", "to": ["eve@example.com"] }), "mail.not_a_mail"),
-        (json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "md": "a", "txt": "b" } }), "mail.bad_params"),
-        (json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "rtf": "a" } }), "mail.bad_params"),
-        (json!({ "id": "o1", "to": ["eve@example.com"], "asAttachment": "yes" }), "mail.bad_params"),
+        (
+            json!({ "id": "mb1", "to": ["eve@example.com"] }),
+            "mail.not_a_mail",
+        ),
+        (
+            json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "md": "a", "txt": "b" } }),
+            "mail.bad_params",
+        ),
+        (
+            json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "rtf": "a" } }),
+            "mail.bad_params",
+        ),
+        (
+            json!({ "id": "o1", "to": ["eve@example.com"], "asAttachment": "yes" }),
+            "mail.bad_params",
+        ),
         (json!({ "id": "o1" }), "mail.no_recipient"),
     ] {
         assert_eq!(err_id(&forward(&h, &p).unwrap_err()), e, "{p}");
     }
     // a mail without original cannot go along as an attachment
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "o1").unwrap().1.as_object_mut().unwrap().remove("content");
-    assert_eq!(err_id(&forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "asAttachment": true })).unwrap_err()), "mail.no_content");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "o1")
+        .unwrap()
+        .1
+        .as_object_mut()
+        .unwrap()
+        .remove("content");
+    assert_eq!(
+        err_id(
+            &forward(
+                &h,
+                &json!({ "id": "o1", "to": ["eve@example.com"], "asAttachment": true })
+            )
+            .unwrap_err()
+        ),
+        "mail.no_content"
+    );
     assert!(h.orders.borrow().is_empty());
     // the sender must read what the draft forwards when it is sent
     let mut h = forward_host();
-    add_view(&h, "d1", json!({ "id": "d1", "room": "r1",
+    add_view(
+        &h,
+        "d1",
+        json!({ "id": "d1", "room": "r1",
         "parts": [ { "type": MAIL, "attributes": { "subject": "Fwd: Offer", "to": ["eve@example.com"], "sendStatus": "draft", "forwarded": ["att1"] } } ],
-        "texts": [TEXT_MD], "references": { "mailbox": ["mb1"] } }));
+        "texts": [TEXT_MD], "references": { "mailbox": ["mb1"] } }),
+    );
     h.hidden.push("att1".into());
-    assert_eq!(err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.forward_unreadable");
+    assert_eq!(
+        err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.forward_unreadable"
+    );
     assert!(h.orders.borrow().is_empty());
 }
 
 #[test]
 fn escaping_markdown_keeps_plain_text_as_written() {
-    assert_eq!(forward::escape_markdown("# a\n1. b\n- c\n  + d\n> q\n*x* <y> [z](u) a_b"), "\\# a\n1\\. b\n\\- c\n  \\+ d\n\\> q\n\\*x\\* \\<y> \\[z\\](u) a\\_b");
+    assert_eq!(
+        forward::escape_markdown("# a\n1. b\n- c\n  + d\n> q\n*x* <y> [z](u) a_b"),
+        "\\# a\n1\\. b\n\\- c\n  \\+ d\n\\> q\n\\*x\\* \\<y> \\[z\\](u) a\\_b"
+    );
     assert_eq!(forward::forward_subject("Offer", "Fwd: "), "Fwd: Offer");
-    assert_eq!(forward::forward_subject("fwd: Offer", "Fwd: "), "fwd: Offer");
+    assert_eq!(
+        forward::forward_subject("fwd: Offer", "Fwd: "),
+        "fwd: Offer"
+    );
     assert_eq!(forward::forward_subject("Offer", ""), "Offer");
 }
 
@@ -3298,48 +5733,104 @@ fn escaping_markdown_keeps_plain_text_as_written() {
 fn forward_keeps_files_marked_inline_and_refuses_what_it_cannot_take_whole() {
     // a file marked inline without a Content-ID is a file; an image of the HTML body is not
     let h = forward_host();
-    add_view(&h, "f2", json!({ "id": "f2", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": true } } ], "content": { "filename": "scan.pdf", "mediaType": "application/pdf" } }));
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "o1").unwrap().1["references"]["attachments"] = json!(["att1", "img1", "f2"]);
-    assert_eq!(forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap()["forwarded"], json!(["att1", "f2"]));
+    add_view(
+        &h,
+        "f2",
+        json!({ "id": "f2", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": true } } ], "content": { "filename": "scan.pdf", "mediaType": "application/pdf" } }),
+    );
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "o1")
+        .unwrap()
+        .1["references"]["attachments"] = json!(["att1", "img1", "f2"]);
+    assert_eq!(
+        forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap()["forwarded"],
+        json!(["att1", "f2"])
+    );
     // more attachments than the kernel lists: refused, not cut short
     let h = forward_host();
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "o1").unwrap().1["referencesTruncated"] = json!(["attachments"]);
-    assert_eq!(err_id(&forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap_err()), "mail.too_many_parts");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "o1")
+        .unwrap()
+        .1["referencesTruncated"] = json!(["attachments"]);
+    assert_eq!(
+        err_id(&forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap_err()),
+        "mail.too_many_parts"
+    );
     // an attachment the caller cannot read
     let mut h = forward_host();
     h.hidden.push("att1".into());
-    assert_eq!(err_id(&forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap_err()), "mail.forward_unreadable");
+    assert_eq!(
+        err_id(&forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap_err()),
+        "mail.forward_unreadable"
+    );
     assert!(h.orders.borrow().is_empty());
     // a prefix that is too long
     let h = forward_host();
-    assert_eq!(err_id(&forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "subjectPrefix": "x".repeat(21) })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &forward(
+                &h,
+                &json!({ "id": "o1", "to": ["eve@example.com"], "subjectPrefix": "x".repeat(21) })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
 }
 
 #[test]
 fn forward_in_another_mailbox_and_a_non_ascii_original_as_a_file() {
     let h = forward_host();
-    add_view(&h, "mb2", json!({ "id": "mb2", "room": "r2", "parts": [ { "type": MAILBOX, "attributes": { "name": "Sales", "server": "imap.example.org", "account": "sales@example.org" } } ] }));
-    forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "mailbox": "mb2" })).unwrap();
+    add_view(
+        &h,
+        "mb2",
+        json!({ "id": "mb2", "room": "r2", "parts": [ { "type": MAILBOX, "attributes": { "name": "Sales", "server": "imap.example.org", "account": "sales@example.org" } } ] }),
+    );
+    forward(
+        &h,
+        &json!({ "id": "o1", "to": ["eve@example.com"], "mailbox": "mb2" }),
+    )
+    .unwrap();
     let ops = h.ops();
     assert_eq!(create(&ops, "m")["room"], "r2");
-    assert_eq!(create(&ops, "m")["types"][MAIL]["from"], "sales@example.org");
+    assert_eq!(
+        create(&ops, "m")["types"][MAIL]["from"],
+        "sales@example.org"
+    );
     // an original with 8-bit bytes goes as a base64 file, so no relay needs 8BITMIME
     let mut h = forward_host();
     h.contents.retain(|(i, _)| i != "o1");
-    h.contents.push(("o1".into(), "Subject: Grüße\r\n\r\nHallo\r\n".as_bytes().to_vec()));
-    add_view(&h, "d1", json!({ "id": "d1", "room": "r1",
+    h.contents.push((
+        "o1".into(),
+        "Subject: Grüße\r\n\r\nHallo\r\n".as_bytes().to_vec(),
+    ));
+    add_view(
+        &h,
+        "d1",
+        json!({ "id": "d1", "room": "r1",
         "parts": [ { "type": MAIL, "attributes": { "subject": "Fwd: Offer", "to": ["eve@example.com"], "sendStatus": "draft", "forwarded": ["o1"] } } ],
-        "texts": [TEXT_MD], "references": { "mailbox": ["mb1"] } }));
+        "texts": [TEXT_MD], "references": { "mailbox": ["mb1"] } }),
+    );
     send(&h, &json!({ "id": "d1" })).unwrap();
     let ops = sys_ops(&h);
-    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d1").unwrap();
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "d1")
+        .unwrap();
     let text = String::from_utf8(h.upload(c["upload"].as_str().unwrap()).unwrap()).unwrap();
     assert!(!text.contains("message/rfc822") && text.contains("Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename=\"Offer.eml\""), "{text}");
 }
 
 #[test]
 fn forward_subject_takes_a_prefix_only_as_a_word() {
-    assert_eq!(forward::forward_subject("Fwdx report", "Fwd"), "FwdFwdx report");
+    assert_eq!(
+        forward::forward_subject("Fwdx report", "Fwd"),
+        "FwdFwdx report"
+    );
     assert_eq!(forward::forward_subject("WG: Angebot", "WG"), "WG: Angebot");
     assert_eq!(forward::forward_subject("Fwd:Offer", "Fwd: "), "Fwd:Offer");
 }
@@ -3347,38 +5838,70 @@ fn forward_subject_takes_a_prefix_only_as_a_word() {
 #[test]
 fn forward_takes_attached_mails_along_and_quotes_nothing_without_text() {
     let h = forward_host();
-    add_view(&h, "e1", json!({ "id": "e1", "parts": [ { "type": MAIL, "attributes": { "subject": "Inner" } } ], "content": { "filename": "inner.eml", "mediaType": "message/rfc822" } }));
+    add_view(
+        &h,
+        "e1",
+        json!({ "id": "e1", "parts": [ { "type": MAIL, "attributes": { "subject": "Inner" } } ], "content": { "filename": "inner.eml", "mediaType": "message/rfc822" } }),
+    );
     {
         let mut v = h.views.borrow_mut();
         let o = &mut v.iter_mut().find(|(i, _)| i == "o1").unwrap().1;
         o["references"]["embedded"] = json!(["e1"]);
         o["texts"] = json!([]);
     }
-    assert_eq!(forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap()["forwarded"], json!(["att1", "e1"]));
+    assert_eq!(
+        forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"] })).unwrap()["forwarded"],
+        json!(["att1", "e1"])
+    );
     let md = text_of(&h.ops(), "m", TEXT_MD).unwrap();
-    assert!(md.ends_with("Cc: carol@example.com"), "no lone quote mark: {md:?}");
+    assert!(
+        md.ends_with("Cc: carol@example.com"),
+        "no lone quote mark: {md:?}"
+    );
 }
 
 #[test]
 fn check_forwarded_lets_the_writer_name_only_what_it_reads() {
-    let hook = |h: &Fake, f: Value| check_forwarded(h, &json!({ "phase": "before", "on": "update", "type": MAIL, "id": "d1", "op": { "op": "update", "id": "d1", "types": { MAIL: { "forwarded": f } } } }));
+    let hook = |h: &Fake, f: Value| {
+        check_forwarded(
+            h,
+            &json!({ "phase": "before", "on": "update", "type": MAIL, "id": "d1", "op": { "op": "update", "id": "d1", "types": { MAIL: { "forwarded": f } } } }),
+        )
+    };
     let mut h = forward_host();
     assert!(hook(&h, json!(["att1", "o1"])).is_ok());
     assert!(hook(&h, Value::Null).is_ok());
     assert!(check_forwarded(&h, &json!({ "phase": "before", "on": "update", "op": { "op": "update", "id": "d1", "types": { MAIL: { "subject": "x" } } } })).is_ok(), "other writes pass");
-    assert_eq!(err_id(&hook(&h, json!("att1")).unwrap_err()), "mail.bad_params");
-    assert_eq!(err_id(&hook(&h, json!(["mb1"])).unwrap_err()), "mail.no_content", "a mailbox holds no file");
-    assert_eq!(err_id(&hook(&h, json!(vec!["att1"; 51])).unwrap_err()), "mail.too_many_parts");
+    assert_eq!(
+        err_id(&hook(&h, json!("att1")).unwrap_err()),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(&hook(&h, json!(["mb1"])).unwrap_err()),
+        "mail.no_content",
+        "a mailbox holds no file"
+    );
+    assert_eq!(
+        err_id(&hook(&h, json!(vec!["att1"; 51])).unwrap_err()),
+        "mail.too_many_parts"
+    );
     h.hidden.push("att1".into());
-    assert_eq!(err_id(&hook(&h, json!(["att1"])).unwrap_err()), "mail.forward_unreadable");
+    assert_eq!(
+        err_id(&hook(&h, json!(["att1"])).unwrap_err()),
+        "mail.forward_unreadable"
+    );
 }
 
 // ---------------------------------------------------------------- building with compose, letterheads, sendRendered
 
-const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const PNG_1X1: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
 fn stored(h: &Fake, id: &str) -> String {
-    let c = sys_ops(h).into_iter().find(|o| o["op"] == "content" && o["id"] == id).unwrap();
+    let c = sys_ops(h)
+        .into_iter()
+        .find(|o| o["op"] == "content" && o["id"] == id)
+        .unwrap();
     String::from_utf8(h.upload(c["upload"].as_str().unwrap()).unwrap()).unwrap()
 }
 
@@ -3390,10 +5913,19 @@ fn letterhead_host(md: &str) -> Fake {
     let mut d = draft_view("draft");
     d["references"] = json!({ "mailbox": ["mb1"], "letterhead": ["lh1"] });
     add_view(&h, "d1", d);
-    add_view(&h, "lh1", json!({ "id": "lh1", "parts": [ { "type": LETTERHEAD, "attributes": { "name": "Club", "html": "<html><body><img src=\"logo.png\" alt=\"Logo\" width=\"1\">{{ content }}</body></html>", "txt": "{{ content }}\n-- \nClub" } } ],
-        "references": { "files": ["lf1"] } }));
-    add_view(&h, "lf1", json!({ "id": "lf1", "parts": [ { "type": LETTERHEAD_FILE, "attributes": { "name": "logo.png" } } ], "content": { "filename": "logo.png", "mediaType": "image/png" } }));
-    h.contents.push(("lf1".into(), B64.decode(PNG_1X1).unwrap()));
+    add_view(
+        &h,
+        "lh1",
+        json!({ "id": "lh1", "parts": [ { "type": LETTERHEAD, "attributes": { "name": "Club", "html": "<html><body><img src=\"logo.png\" alt=\"Logo\" width=\"1\">{{ content }}</body></html>", "txt": "{{ content }}\n-- \nClub" } } ],
+        "references": { "files": ["lf1"] } }),
+    );
+    add_view(
+        &h,
+        "lf1",
+        json!({ "id": "lf1", "parts": [ { "type": LETTERHEAD_FILE, "attributes": { "name": "logo.png" } } ], "content": { "filename": "logo.png", "mediaType": "image/png" } }),
+    );
+    h.contents
+        .push(("lf1".into(), B64.decode(PNG_1X1).unwrap()));
     h
 }
 
@@ -3401,20 +5933,43 @@ fn letterhead_host(md: &str) -> Fake {
 fn send_builds_a_text_and_an_html_part() {
     let h = sending_host();
     add_view(&h, "d1", draft_view("draft"));
-    add_view(&h, "att1", json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }));
+    add_view(
+        &h,
+        "att1",
+        json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }),
+    );
     send(&h, &json!({ "id": "d1" })).unwrap();
     let text = stored(&h, "d1");
     assert!(text.contains("Content-Type: multipart/mixed;"), "{text}");
-    assert!(text.contains("Content-Type: multipart/alternative;"), "{text}");
+    assert!(
+        text.contains("Content-Type: multipart/alternative;"),
+        "{text}"
+    );
     let plain = text.find("Content-Type: text/plain").unwrap();
     let html = text.find("Content-Type: text/html").unwrap();
     assert!(plain < html, "text first");
     let parsed = crate::parse::parse(text.as_bytes(), None).unwrap();
-    assert!(parsed.mail.html.as_deref().unwrap().contains("the offer is attached."));
-    assert!(text_of(&sys_ops(&h), "d1", TEXT_HTML).is_some(), "the HTML text is stored with the mail");
-    let up = sys_ops(&h).into_iter().find(|o| o["op"] == "update").unwrap();
+    assert!(
+        parsed
+            .mail
+            .html
+            .as_deref()
+            .unwrap()
+            .contains("the offer is attached.")
+    );
+    assert!(
+        text_of(&sys_ops(&h), "d1", TEXT_HTML).is_some(),
+        "the HTML text is stored with the mail"
+    );
+    let up = sys_ops(&h)
+        .into_iter()
+        .find(|o| o["op"] == "update")
+        .unwrap();
     assert_eq!(up["types"][MAIL]["letterheadName"], Value::Null);
-    assert!(!h.ops().iter().any(|o| o["op"] == "unlink"), "no letterhead to remove");
+    assert!(
+        !h.ops().iter().any(|o| o["op"] == "unlink"),
+        "no letterhead to remove"
+    );
 }
 
 #[test]
@@ -3422,27 +5977,59 @@ fn compose_reply_and_forward_build_the_same_structure() {
     let h = sending_host();
     let out = compose(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "subject": "Hi", "markdown": "**Hello**" })).unwrap();
     let text = String::from_utf8(B64.decode(out["eml"].as_str().unwrap()).unwrap()).unwrap();
-    assert!(text.contains("multipart/alternative") && text.contains("<strong>Hello</strong>"), "{text}");
+    assert!(
+        text.contains("multipart/alternative") && text.contains("<strong>Hello</strong>"),
+        "{text}"
+    );
     // a reply draft is a full message from the mailbox of the mail
-    add_view(&h, "m1", json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "from": "anna@example.org", "sender": "Anna *Star*", "subject": "Hi", "receivedAt": "2026-11-26T09:00:00Z" } } ], "references": { "mailbox": ["mb1"] } }));
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "from": "anna@example.org", "sender": "Anna *Star*", "subject": "Hi", "receivedAt": "2026-11-26T09:00:00Z" } } ], "references": { "mailbox": ["mb1"] } }),
+    );
     let r = reply(&h, &json!({ "id": "m1" })).unwrap();
     let text = String::from_utf8(B64.decode(r["eml"].as_str().unwrap()).unwrap()).unwrap();
     assert!(text.starts_with("From: office@example.org\r\n"), "{text}");
-    assert!(text.contains("Date: Sun, 29 Nov 2026 18:00:00 +0000\r\n") && text.contains("Message-ID: <i3cm."), "{text}");
+    assert!(
+        text.contains("Date: Sun, 29 Nov 2026 18:00:00 +0000\r\n")
+            && text.contains("Message-ID: <i3cm."),
+        "{text}"
+    );
     assert!(text.contains("multipart/alternative"), "{text}");
-    assert!(r["markdown"].as_str().unwrap().contains("Anna \\*Star\\* wrote:"), "names are text: {r}");
+    assert!(
+        r["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Anna \\*Star\\* wrote:"),
+        "names are text: {r}"
+    );
 }
 
 #[test]
 fn quoted_images_become_their_alternative_text() {
-    assert_eq!(crate::forward::images_as_text("a ![Logo](x.png) b"), "a Logo b");
-    assert_eq!(crate::forward::images_as_text("![a*b](https://e.example/y.png \"t\")\n\n[![in link](z.png)](https://e.example)"), "a\\*b\n\n[in link](https://e.example)");
-    assert_eq!(crate::forward::images_as_text("no image, `![code](x)`"), "no image, `![code](x)`");
+    assert_eq!(
+        crate::forward::images_as_text("a ![Logo](x.png) b"),
+        "a Logo b"
+    );
+    assert_eq!(
+        crate::forward::images_as_text(
+            "![a*b](https://e.example/y.png \"t\")\n\n[![in link](z.png)](https://e.example)"
+        ),
+        "a\\*b\n\n[in link](https://e.example)"
+    );
+    assert_eq!(
+        crate::forward::images_as_text("no image, `![code](x)`"),
+        "no image, `![code](x)`"
+    );
     // forwarding an original with a relative image: the quote keeps its alt text, the draft can be sent
     let h = forward_host();
     let mut h = h;
     h.texts.retain(|(i, t, _)| !(i == "o1" && t == TEXT_MD));
-    h.texts.push(("o1".into(), TEXT_MD.into(), "See ![the plan](attachments/plan.png/plan.png)".into()));
+    h.texts.push((
+        "o1".into(),
+        TEXT_MD.into(),
+        "See ![the plan](attachments/plan.png/plan.png)".into(),
+    ));
     if let Some(v) = h.views.borrow_mut().iter_mut().find(|(i, _)| i == "o1") {
         v.1["texts"] = json!([TEXT_MD]);
     }
@@ -3457,15 +6044,27 @@ fn a_letterhead_frames_the_message_and_embeds_its_files() {
     send(&h, &json!({ "id": "d1" })).unwrap();
     let text = stored(&h, "d1");
     assert!(text.contains("Content-Type: multipart/related;"), "{text}");
-    assert!(text.contains("Content-ID: <img1.") && text.contains("@example.org>"), "content ids unique per mail: {text}");
+    assert!(
+        text.contains("Content-ID: <img1.") && text.contains("@example.org>"),
+        "content ids unique per mail: {text}"
+    );
     let parsed = crate::parse::parse(text.as_bytes(), None).unwrap();
     let html = parsed.mail.html.clone().unwrap();
-    assert!(html.contains("cid:img1") && html.contains("<strong>Bob</strong>"), "{html}");
-    assert!(parsed.mail.txt.as_deref().unwrap().contains("-- \nClub") || parsed.mail.txt.as_deref().unwrap().contains("Club"));
+    assert!(
+        html.contains("cid:img1") && html.contains("<strong>Bob</strong>"),
+        "{html}"
+    );
+    assert!(
+        parsed.mail.txt.as_deref().unwrap().contains("-- \nClub")
+            || parsed.mail.txt.as_deref().unwrap().contains("Club")
+    );
     let ops = sys_ops(&h);
     let up = ops.iter().find(|o| o["op"] == "update").unwrap();
     assert_eq!(up["types"][MAIL]["letterheadName"], "Club");
-    assert!(!ops.iter().any(|o| o["op"] == "unlink"), "the queued mail keeps its letterhead");
+    assert!(
+        !ops.iter().any(|o| o["op"] == "unlink"),
+        "the queued mail keeps its letterhead"
+    );
 }
 
 #[test]
@@ -3473,43 +6072,106 @@ fn the_letterhead_goes_when_the_mail_is_sent_and_stays_after_a_failure() {
     // a failed report keeps the reference: sending again builds in the same frame
     let mut h = letterhead_host("Hi");
     h.may = true;
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["sendStatus"] = json!("queued");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["sendStatus"] = json!("queued");
     sent(&h, &json!({ "id": "d1", "status": "failed" })).unwrap();
     assert!(!sys_ops(&h).iter().any(|o| o["op"] == "unlink"));
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["sendStatus"] = json!("failed");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["sendStatus"] = json!("failed");
     send(&h, &json!({ "id": "d1" })).unwrap();
-    assert!(stored(&h, "d1").contains("cid:img1"), "built in the frame again");
+    assert!(
+        stored(&h, "d1").contains("cid:img1"),
+        "built in the frame again"
+    );
     // a sent report removes it, as the carrier
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["sendStatus"] = json!("queued");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["sendStatus"] = json!("queued");
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
-    assert!(sys_ops(&h).iter().any(|o| o["op"] == "unlink" && o["id"] == "d1" && o["end"] == "letterhead" && o["reference"] == LINK_LETTERHEAD));
+    assert!(sys_ops(&h).iter().any(|o| o["op"] == "unlink"
+        && o["id"] == "d1"
+        && o["end"] == "letterhead"
+        && o["reference"] == LINK_LETTERHEAD));
 }
 
 #[test]
 fn a_letterhead_the_caller_cannot_read_or_with_twice_a_name_stops_the_build() {
     // the caller's view leaves the letterhead out, the carrier sees it
     let h = letterhead_host("Hi");
-    let mut caller = h.views.borrow().iter().find(|(i, _)| i == "d1").unwrap().1.clone();
+    let mut caller = h
+        .views
+        .borrow()
+        .iter()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1
+        .clone();
     caller["references"] = json!({ "mailbox": ["mb1"] });
     struct Hiding(Fake, Value);
     impl Host for Hiding {
-        fn get(&self, id: &str) -> Result<Value, String> { if id == "d1" { Ok(self.1.clone()) } else { self.0.get(id) } }
-        fn query(&self, t: &str, f: &Value) -> Result<Value, String> { self.0.query(t, f) }
-        fn order(&self, o: &Value) -> Result<Value, String> { self.0.order(o) }
-        fn order_as_system(&self, o: &Value) -> Result<Value, String> { self.0.order_as_system(o) }
-        fn get_as_system(&self, id: &str) -> Result<Value, String> { self.0.get_as_system(id) }
-        fn text(&self, id: &str, t: &str) -> Result<String, String> { self.0.text(id, t) }
-        fn content(&self, id: &str) -> Result<Vec<u8>, String> { self.0.content(id) }
-        fn now(&self) -> chrono::DateTime<Utc> { self.0.now() }
-        fn may(&self, id: &str, art: &str) -> Result<bool, String> { self.0.may(id, art) }
+        fn get(&self, id: &str) -> Result<Value, String> {
+            if id == "d1" {
+                Ok(self.1.clone())
+            } else {
+                self.0.get(id)
+            }
+        }
+        fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+            self.0.query(t, f)
+        }
+        fn order(&self, o: &Value) -> Result<Value, String> {
+            self.0.order(o)
+        }
+        fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+            self.0.order_as_system(o)
+        }
+        fn get_as_system(&self, id: &str) -> Result<Value, String> {
+            self.0.get_as_system(id)
+        }
+        fn text(&self, id: &str, t: &str) -> Result<String, String> {
+            self.0.text(id, t)
+        }
+        fn content(&self, id: &str) -> Result<Vec<u8>, String> {
+            self.0.content(id)
+        }
+        fn now(&self) -> chrono::DateTime<Utc> {
+            self.0.now()
+        }
+        fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+            self.0.may(id, art)
+        }
     }
     let hid = Hiding(h, caller);
-    assert_eq!(err_id(&send(&hid, &json!({ "id": "d1" })).unwrap_err()), "mail.bad_letterhead");
+    assert_eq!(
+        err_id(&send(&hid, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.bad_letterhead"
+    );
     // two files of the same name
     let mut g = letterhead_host("Hi");
-    add_view(&g, "lf2", json!({ "id": "lf2", "parts": [ { "type": LETTERHEAD_FILE, "attributes": { "name": "./logo.png" } } ], "content": { "filename": "x.png", "mediaType": "image/png" } }));
-    g.contents.push(("lf2".into(), B64.decode(PNG_1X1).unwrap()));
-    g.views.borrow_mut().iter_mut().find(|(i, _)| i == "lh1").unwrap().1["references"]["files"] = json!(["lf1", "lf2"]);
+    add_view(
+        &g,
+        "lf2",
+        json!({ "id": "lf2", "parts": [ { "type": LETTERHEAD_FILE, "attributes": { "name": "./logo.png" } } ], "content": { "filename": "x.png", "mediaType": "image/png" } }),
+    );
+    g.contents
+        .push(("lf2".into(), B64.decode(PNG_1X1).unwrap()));
+    g.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "lh1")
+        .unwrap()
+        .1["references"]["files"] = json!(["lf1", "lf2"]);
     let e = send(&g, &json!({ "id": "d1" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.bad_letterhead");
     assert!(e.contains("logo.png"), "{e}");
@@ -3526,7 +6188,11 @@ fn remote_images_only_without_a_letterhead() {
     h.views.borrow_mut().retain(|(i, _)| i != "d1");
     let mut h = h;
     h.texts.retain(|(i, _, _)| i != "d1");
-    h.texts.push(("d1".into(), TEXT_MD.into(), "![x](https://e.example/a.png)".into()));
+    h.texts.push((
+        "d1".into(),
+        TEXT_MD.into(),
+        "![x](https://e.example/a.png)".into(),
+    ));
     let mut d = draft_view("draft");
     d["references"] = json!({ "mailbox": ["mb1"] });
     add_view(&h, "d1", d.clone());
@@ -3535,7 +6201,8 @@ fn remote_images_only_without_a_letterhead() {
     // a relative image cannot be a link: the builder's refusal
     let mut g = sending_host();
     g.texts.retain(|(i, _, _)| i != "d1");
-    g.texts.push(("d1".into(), TEXT_MD.into(), "![x](a.png)".into()));
+    g.texts
+        .push(("d1".into(), TEXT_MD.into(), "![x](a.png)".into()));
     add_view(&g, "d1", d);
     let e = send(&g, &json!({ "id": "d1" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.compose_failed");
@@ -3551,11 +6218,25 @@ fn deposit_preview_names_the_letterhead_and_the_warnings() {
     assert_eq!(out["letterheadName"], "Club");
     assert!(out["warnings"].is_array());
     let ops = sys_ops(&h);
-    assert_eq!(create(&ops, "d")["types"][DEPOSIT]["letterheadName"], "Club");
-    let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == "d").unwrap();
+    assert_eq!(
+        create(&ops, "d")["types"][DEPOSIT]["letterheadName"],
+        "Club"
+    );
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "d")
+        .unwrap();
     let text = String::from_utf8(h.upload(c["upload"].as_str().unwrap()).unwrap()).unwrap();
-    assert!(text.contains("Bcc: dave@example.com\r\n") && text.contains("X-I3cm-Deposit-Id: ") && text.contains("cid:img1"), "{text}");
-    assert!(!ops.iter().any(|o| o["op"] == "unlink"), "the draft keeps its letterhead");
+    assert!(
+        text.contains("Bcc: dave@example.com\r\n")
+            && text.contains("X-I3cm-Deposit-Id: ")
+            && text.contains("cid:img1"),
+        "{text}"
+    );
+    assert!(
+        !ops.iter().any(|o| o["op"] == "unlink"),
+        "the draft keeps its letterhead"
+    );
 }
 
 #[test]
@@ -3572,37 +6253,96 @@ fn an_unusable_letterhead_is_refused() {
         json!({ "phase": "before", "id": "lh1", "op": { "op": op, "types": { LETTERHEAD: a } } })
     };
     assert!(check_letterhead(&h, &hook(json!("<p>{{ content }}</p>"), None, "create")).is_ok());
-    assert_eq!(err_id(&check_letterhead(&h, &hook(json!("<p>no slot</p>"), None, "create")).unwrap_err()), "mail.bad_letterhead");
-    assert_eq!(err_id(&check_letterhead(&h, &hook(json!("<p>{{ content }}</p>"), Some("no slot"), "create")).unwrap_err()), "mail.bad_letterhead");
-    assert_eq!(err_id(&check_letterhead(&h, &hook(json!("<p>{{ content }} {{ sender.name }}</p>"), None, "create")).unwrap_err()), "mail.bad_letterhead");
-    assert_eq!(err_id(&check_letterhead(&h, &hook(json!("<p>{{ content </p>"), None, "create")).unwrap_err()), "mail.bad_letterhead");
+    assert_eq!(
+        err_id(&check_letterhead(&h, &hook(json!("<p>no slot</p>"), None, "create")).unwrap_err()),
+        "mail.bad_letterhead"
+    );
+    assert_eq!(
+        err_id(
+            &check_letterhead(
+                &h,
+                &hook(json!("<p>{{ content }}</p>"), Some("no slot"), "create")
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_letterhead"
+    );
+    assert_eq!(
+        err_id(
+            &check_letterhead(
+                &h,
+                &hook(
+                    json!("<p>{{ content }} {{ sender.name }}</p>"),
+                    None,
+                    "create"
+                )
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_letterhead"
+    );
+    assert_eq!(
+        err_id(
+            &check_letterhead(&h, &hook(json!("<p>{{ content </p>"), None, "create")).unwrap_err()
+        ),
+        "mail.bad_letterhead"
+    );
     // an update of txt alone is checked against the stored html
-    add_view(&h, "lh1", json!({ "id": "lh1", "parts": [ { "type": LETTERHEAD, "attributes": { "name": "x", "html": "<p>{{ content }}</p>" } } ] }));
+    add_view(
+        &h,
+        "lh1",
+        json!({ "id": "lh1", "parts": [ { "type": LETTERHEAD, "attributes": { "name": "x", "html": "<p>{{ content }}</p>" } } ] }),
+    );
     assert!(check_letterhead(&h, &hook(Value::Null, Some("{{ content }}"), "update")).is_ok());
-    assert_eq!(err_id(&check_letterhead(&h, &hook(Value::Null, Some("plain"), "update")).unwrap_err()), "mail.bad_letterhead");
+    assert_eq!(
+        err_id(&check_letterhead(&h, &hook(Value::Null, Some("plain"), "update")).unwrap_err()),
+        "mail.bad_letterhead"
+    );
     assert!(check_letterhead(&h, &json!({ "phase": "before", "id": "lh1", "op": { "op": "update", "types": { LETTERHEAD: { "description": "d" } } } })).is_ok());
     // a draft pointing to a letterhead it cannot read, or a broken one, is not sent
     let g = letterhead_host("Hi");
-    g.views.borrow_mut().iter_mut().find(|(i, _)| i == "lh1").unwrap().1["parts"][0]["attributes"]["html"] = json!("<p>none</p>");
-    assert_eq!(err_id(&send(&g, &json!({ "id": "d1" })).unwrap_err()), "mail.bad_letterhead");
+    g.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "lh1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["html"] = json!("<p>none</p>");
+    assert_eq!(
+        err_id(&send(&g, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.bad_letterhead"
+    );
     let mut g = letterhead_host("Hi");
     g.hidden.push("lh1".into());
-    assert_eq!(err_id(&send(&g, &json!({ "id": "d1" })).unwrap_err()), "mail.bad_letterhead");
+    assert_eq!(
+        err_id(&send(&g, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.bad_letterhead"
+    );
 }
 
 #[test]
 fn send_rate_of_the_mailbox() {
     let mut h = queued_host(true);
-    h.contents.push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
-    assert_eq!(send_job(&h, &json!({ "id": "d1" })).unwrap()["sendRate"], 30, "the default");
+    h.contents
+        .push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
+    assert_eq!(
+        send_job(&h, &json!({ "id": "d1" })).unwrap()["sendRate"],
+        30,
+        "the default"
+    );
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendRate"] = json!(10);
-    assert_eq!(send_job(&h, &json!({ "id": "d1" })).unwrap()["sendRate"], 10);
+    assert_eq!(
+        send_job(&h, &json!({ "id": "d1" })).unwrap()["sendRate"],
+        10
+    );
     let hook = |v: Value, op: &str| json!({ "phase": "before", "id": "mb1", "op": { "op": op, "types": { MAILBOX: { "sendRate": v } } } });
     for bad in [json!(0), json!(-3), json!(1.5), json!("30")] {
         let e = check_mailbox_room(&h, &hook(bad.clone(), "update")).unwrap_err();
         assert_eq!(err_id(&e), "mail.bad_send_rate", "{bad}");
     }
-    assert_eq!(err_id(&check_mailbox_room(&h, &hook(json!(0), "create")).unwrap_err()), "mail.bad_send_rate");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &hook(json!(0), "create")).unwrap_err()),
+        "mail.bad_send_rate"
+    );
     assert!(check_mailbox_room(&h, &hook(json!(1), "create")).is_ok());
     assert!(check_mailbox_room(&h, &hook(Value::Null, "update")).is_ok());
 }
@@ -3615,12 +6355,16 @@ fn rendered_item(to: &str) -> Value {
 /// A host whose caller may create mails in the room of the mailbox.
 fn rendering_host() -> Fake {
     let mut h = sending_host();
-    h.grants.push(("mb1".into(), "create@mail:Mail".into(), true));
+    h.grants
+        .push(("mb1".into(), "create@mail:Mail".into(), true));
     h
 }
 
 fn stored_sys(h: &Fake, id: &str) -> String {
-    let c = sys_ops(h).into_iter().find(|o| o["op"] == "content" && o["id"] == id).unwrap();
+    let c = sys_ops(h)
+        .into_iter()
+        .find(|o| o["op"] == "content" && o["id"] == id)
+        .unwrap();
     String::from_utf8(h.upload(c["upload"].as_str().unwrap()).unwrap()).unwrap()
 }
 
@@ -3637,10 +6381,27 @@ fn send_rendered_queues_one_mail_per_item() {
     let r = out["results"].as_array().unwrap();
     assert_eq!(r.len(), 7);
     assert_eq!(r[0]["id"], "id-m0");
-    assert_eq!(r[0]["messageId"], create(&sys_ops(&h), "m0")["types"][MAIL]["messageId"]);
-    assert!(r[0]["messageId"].as_str().is_some_and(|m| m.ends_with("@example.org")));
-    for (i, why) in [(1, "no subject"), (2, "a bad address"), (3, "not an object"), (4, "images without html"), (5, "bad base64")] {
-        assert_eq!(r[i]["error"]["error_id"], "mail.bad_params", "{why}: {}", r[i]);
+    assert_eq!(
+        r[0]["messageId"],
+        create(&sys_ops(&h), "m0")["types"][MAIL]["messageId"]
+    );
+    assert!(
+        r[0]["messageId"]
+            .as_str()
+            .is_some_and(|m| m.ends_with("@example.org"))
+    );
+    for (i, why) in [
+        (1, "no subject"),
+        (2, "a bad address"),
+        (3, "not an object"),
+        (4, "images without html"),
+        (5, "bad base64"),
+    ] {
+        assert_eq!(
+            r[i]["error"]["error_id"], "mail.bad_params",
+            "{why}: {}",
+            r[i]
+        );
     }
     assert_eq!(r[6]["id"], "id-m6");
     assert!(h.orders.borrow().is_empty(), "written as the carrier");
@@ -3652,24 +6413,53 @@ fn send_rendered_queues_one_mail_per_item() {
     assert_eq!(m["sendStatus"], "queued");
     assert_eq!(m["folder"], "Sent");
     assert_eq!(m["prerendered"], true);
-    assert_eq!(m["recipients"], json!(["bob@example.com", "dave@example.com"]), "the envelope has the Bcc");
+    assert_eq!(
+        m["recipients"],
+        json!(["bob@example.com", "dave@example.com"]),
+        "the envelope has the Bcc"
+    );
     assert!(m.get("campaign").is_none() && m.get("campaignKey").is_none());
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["from"] == "m0" && o["to"] == "mb1"));
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_MAILBOX
+        && o["from"] == "m0"
+        && o["to"] == "mb1"));
     let text = stored_sys(&h, "m0");
-    assert!(!text.contains("dave@example.com") && !text.contains("Bcc"), "no Bcc in the message: {text}");
-    assert!(text.starts_with("From: Club <office@example.org>\r\n"), "{text}");
-    assert!(text.contains("List-Unsubscribe: <https://e.example/u/1>\r\n"), "{text}");
-    assert!(text.contains("Content-Type: multipart/related;") && text.contains("Content-ID: <logo>"), "{text}");
+    assert!(
+        !text.contains("dave@example.com") && !text.contains("Bcc"),
+        "no Bcc in the message: {text}"
+    );
+    assert!(
+        text.starts_with("From: Club <office@example.org>\r\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("List-Unsubscribe: <https://e.example/u/1>\r\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Content-Type: multipart/related;") && text.contains("Content-ID: <logo>"),
+        "{text}"
+    );
     let parsed = crate::parse::parse(text.as_bytes(), None).unwrap();
     assert_eq!(parsed.mail.key.as_deref(), m["contentHash"].as_str());
-    assert!(text_of(&ops, "m0", TEXT_HTML).is_some() && text_of(&ops, "m0", TEXT_MDPLAIN).is_some());
+    assert!(
+        text_of(&ops, "m0", TEXT_HTML).is_some() && text_of(&ops, "m0", TEXT_MDPLAIN).is_some()
+    );
     // the drone gets the stored message as it is, without a copy for the sent folder
     let mut q = queued_host(true);
     q.views.borrow_mut()[0].1["parts"][0]["attributes"]["appendSent"] = json!(true);
-    q.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["prerendered"] = json!(true);
+    q.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["prerendered"] = json!(true);
     q.contents.push(("d1".into(), text.clone().into_bytes()));
     let job = send_job(&q, &json!({ "id": "d1" })).unwrap();
-    assert_eq!(B64.decode(job["eml"].as_str().unwrap()).unwrap(), text.into_bytes());
+    assert_eq!(
+        B64.decode(job["eml"].as_str().unwrap()).unwrap(),
+        text.into_bytes()
+    );
     assert!(job.get("copy").is_none(), "{job}");
 }
 
@@ -3678,65 +6468,155 @@ fn send_rendered_needs_the_right_to_create_mails_and_checks_headers_and_attachme
     let one = json!([rendered_item("bob@example.com")]);
     let mut h = sending_host();
     h.deny();
-    assert_eq!(err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "items": one })).unwrap_err()), "mail.not_sender");
+    assert_eq!(
+        err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "items": one })).unwrap_err()),
+        "mail.not_sender"
+    );
     let mut h = rendering_host();
-    for (headers, what) in [(json!([["From", "x@example.org"]]), "From"), (json!([["X-I3cm-Deposit-Id", "1"]]), "X-I3cm-Deposit-Id"), (json!([["Content-Type", "x"]]), "Content-Type"), (json!([["Bad Name", "x"]]), "Bad Name")] {
-        let e = send_rendered(&h, &json!({ "mailbox": "mb1", "headers": headers, "items": one })).unwrap_err();
+    for (headers, what) in [
+        (json!([["From", "x@example.org"]]), "From"),
+        (json!([["X-I3cm-Deposit-Id", "1"]]), "X-I3cm-Deposit-Id"),
+        (json!([["Content-Type", "x"]]), "Content-Type"),
+        (json!([["Bad Name", "x"]]), "Bad Name"),
+    ] {
+        let e = send_rendered(
+            &h,
+            &json!({ "mailbox": "mb1", "headers": headers, "items": one }),
+        )
+        .unwrap_err();
         assert_eq!(err_id(&e), "mail.bad_params", "{what}");
         assert!(e.contains(what), "{e}");
     }
     let many: Vec<Value> = (0..21).map(|i| json!([format!("X-H{i}"), "v"])).collect();
-    assert_eq!(err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "headers": many, "items": one })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(
+            &send_rendered(
+                &h,
+                &json!({ "mailbox": "mb1", "headers": many, "items": one })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
     // attachments: readable, with a file, not too large
-    add_view(&h, "doc1", json!({ "id": "doc1", "parts": [], "content": { "filename": "a.pdf", "mediaType": "application/pdf" } }));
-    assert_eq!(err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "attachments": ["doc1"], "items": one })).unwrap_err()), "mail.not_readable");
+    add_view(
+        &h,
+        "doc1",
+        json!({ "id": "doc1", "parts": [], "content": { "filename": "a.pdf", "mediaType": "application/pdf" } }),
+    );
+    assert_eq!(
+        err_id(
+            &send_rendered(
+                &h,
+                &json!({ "mailbox": "mb1", "attachments": ["doc1"], "items": one })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_readable"
+    );
     h.may_read = Some(true);
     h.grants.push(("doc1".into(), "read".into(), true));
     h.grants.push(("doc2".into(), "read".into(), true));
     add_view(&h, "doc2", json!({ "id": "doc2", "parts": [] }));
-    assert_eq!(err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "attachments": ["doc2"], "items": one })).unwrap_err()), "mail.no_content");
-    h.contents.push(("doc1".into(), vec![0; crate::import::MAX_ORIGINAL + 1]));
-    assert_eq!(err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "attachments": ["doc1"], "items": one })).unwrap_err()), "mail.too_large");
+    assert_eq!(
+        err_id(
+            &send_rendered(
+                &h,
+                &json!({ "mailbox": "mb1", "attachments": ["doc2"], "items": one })
+            )
+            .unwrap_err()
+        ),
+        "mail.no_content"
+    );
+    h.contents
+        .push(("doc1".into(), vec![0; crate::import::MAX_ORIGINAL + 1]));
+    assert_eq!(
+        err_id(
+            &send_rendered(
+                &h,
+                &json!({ "mailbox": "mb1", "attachments": ["doc1"], "items": one })
+            )
+            .unwrap_err()
+        ),
+        "mail.too_large"
+    );
     // too many images in one item
     let mut item = rendered_item("bob@example.com");
     item["parts"]["images"] = json!((0..101).map(|i| json!({ "cid": format!("c{i}"), "filename": "a.png", "mediaType": "image/png", "data": PNG_1X1 })).collect::<Vec<_>>());
     let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [item] })).unwrap();
-    assert_eq!(out["results"][0]["error"]["error_id"], "mail.too_many_parts");
+    assert_eq!(
+        out["results"][0]["error"]["error_id"],
+        "mail.too_many_parts"
+    );
     assert!(h.system_orders.borrow().is_empty());
 }
 
 #[test]
 fn send_rendered_limits_items_and_checks_the_campaign() {
     let h = rendering_host();
-    let items: Vec<Value> = (0..51).map(|i| rendered_item(&format!("r{i}@example.com"))).collect();
+    let items: Vec<Value> = (0..51)
+        .map(|i| rendered_item(&format!("r{i}@example.com")))
+        .collect();
     let e = send_rendered(&h, &json!({ "mailbox": "mb1", "items": items })).unwrap_err();
     assert_eq!(err_id(&e), "mail.too_many_items");
     let mut keyed = rendered_item("bob@example.com");
     keyed["key"] = json!("row-1");
     let one = json!([keyed]);
     // without a mailing module (nothing to read) the campaign is not released
-    let e = send_rendered(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "items": one })).unwrap_err();
+    let e = send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "items": one }),
+    )
+    .unwrap_err();
     assert_eq!(err_id(&e), "mail.campaign_not_released");
     assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
     let mailing = |status: &str, dispatcher: Value| json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": status, "dispatcher": dispatcher } } ] });
-    for m in [mailing("draft", json!("acct-person")), mailing("approved", json!("acct-other")), mailing("approved", json!({ "id": "acct-person" }))] {
+    for m in [
+        mailing("draft", json!("acct-person")),
+        mailing("approved", json!("acct-other")),
+        mailing("approved", json!({ "id": "acct-person" })),
+    ] {
         h.views.borrow_mut().retain(|(i, _)| i != "c1");
         add_view(&h, "c1", m);
-        assert_eq!(err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "items": one })).unwrap_err()), "mail.campaign_not_released");
+        assert_eq!(
+            err_id(
+                &send_rendered(
+                    &h,
+                    &json!({ "mailbox": "mb1", "campaign": "c1", "items": one })
+                )
+                .unwrap_err()
+            ),
+            "mail.campaign_not_released"
+        );
     }
     // read in the caller's identity only: a mailing only the carrier reads is not released
     let mut g = rendering_host();
     g.hidden.push("c1".into());
     add_view(&g, "c1", mailing("approved", json!("acct-person")));
-    assert_eq!(err_id(&send_rendered(&g, &json!({ "mailbox": "mb1", "campaign": "c1", "items": one })).unwrap_err()), "mail.campaign_not_released");
+    assert_eq!(
+        err_id(
+            &send_rendered(
+                &g,
+                &json!({ "mailbox": "mb1", "campaign": "c1", "items": one })
+            )
+            .unwrap_err()
+        ),
+        "mail.campaign_not_released"
+    );
     assert!(h.system_orders.borrow().is_empty());
     // approved, with the caller as dispatcher; every item of a campaign needs a key
     h.views.borrow_mut().retain(|(i, _)| i != "c1");
     add_view(&h, "c1", mailing("approved", json!("acct-person")));
     let out = send_rendered(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "items": [keyed.clone(), rendered_item("carol@example.com"), keyed.clone()] })).unwrap();
     assert_eq!(out["results"][0]["id"], "id-m0");
-    assert_eq!(out["results"][1]["error"]["error_id"], "mail.bad_params", "no key");
-    assert_eq!(out["results"][2]["error"]["error_id"], "mail.bad_params", "a key twice");
+    assert_eq!(
+        out["results"][1]["error"]["error_id"], "mail.bad_params",
+        "no key"
+    );
+    assert_eq!(
+        out["results"][2]["error"]["error_id"], "mail.bad_params",
+        "a key twice"
+    );
     let so = sys_ops(&h);
     let m = &create(&so, "m0")["types"][MAIL];
     assert_eq!(m["campaign"], "c1");
@@ -3745,27 +6625,58 @@ fn send_rendered_limits_items_and_checks_the_campaign() {
     // the same key again: the mail queued before (whatever its state), nothing new
     h.found.borrow_mut().push(("campaignSlot = 'c1|row-1' and queueMailbox = 'mb1'".into(), json!([ { "id": "other-room", "room": "r9" }, { "id": "mail-9", "room": "r1", "attributes": { "sendStatus": "failed", "messageId": "i3cm.9@example.org" } } ])));
     let before = h.system_orders.borrow().len();
-    let out = send_rendered(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "items": one })).unwrap();
-    assert_eq!(out["results"][0], json!({ "id": "mail-9", "messageId": "i3cm.9@example.org", "existing": true, "sendStatus": "failed" }));
-    assert!(h.queries.borrow().iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains("queueMailbox = 'mb1'") && w.contains("campaignSlot"))), "the mailbox is part of the lookup");
+    let out = send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "items": one }),
+    )
+    .unwrap();
+    assert_eq!(
+        out["results"][0],
+        json!({ "id": "mail-9", "messageId": "i3cm.9@example.org", "existing": true, "sendStatus": "failed" })
+    );
+    assert!(
+        h.queries.borrow().iter().any(|(_, f)| f["where"]
+            .as_str()
+            .is_some_and(|w| w.contains("queueMailbox = 'mb1'") && w.contains("campaignSlot"))),
+        "the mailbox is part of the lookup"
+    );
     assert_eq!(h.system_orders.borrow().len(), before, "nothing written");
     // a refusal of the kernel fails the whole call
     let mut k = rendering_host();
     k.fail_system_order = Some(error("rights.denied", "no", json!({})));
     assert_eq!(err_id(&send_rendered(&k, &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com"), rendered_item("b@example.com")] })).unwrap_err()), "rights.denied");
-    assert_eq!(err_id(&send_rendered(&h, &json!({ "mailbox": "nope", "items": one })).unwrap_err()), "mail.not_a_mailbox");
-    assert_eq!(err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "items": [] })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(&send_rendered(&h, &json!({ "mailbox": "nope", "items": one })).unwrap_err()),
+        "mail.not_a_mailbox"
+    );
+    assert_eq!(
+        err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "items": [] })).unwrap_err()),
+        "mail.bad_params"
+    );
 }
 
 #[test]
 fn a_failed_rendered_mail_is_queued_again_unchanged() {
     let mut h = sending_host();
     h.grants.push(("p1".into(), "write@mail:Mail".into(), true));
-    h.grants.push(("p1".into(), "write@dms:Document".into(), true));
-    add_view(&h, "p1", json!({ "id": "p1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "failed", "prerendered": true, "campaign": "c1", "messageId": "i3cm.7@example.org", "contentHash": "mailv2:abc", "sendAttempts": 3, "sendError": "x" } } ],
-        "content": { "filename": "mail.eml", "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }));
-    assert_eq!(err_id(&send(&h, &json!({ "id": "p1" })).unwrap_err()), "mail.campaign_not_released", "the campaign is checked again");
-    add_view(&h, "c1", json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "approved", "dispatcher": "acct-person" } } ] }));
+    h.grants
+        .push(("p1".into(), "write@dms:Document".into(), true));
+    add_view(
+        &h,
+        "p1",
+        json!({ "id": "p1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "failed", "prerendered": true, "campaign": "c1", "messageId": "i3cm.7@example.org", "contentHash": "mailv2:abc", "sendAttempts": 3, "sendError": "x" } } ],
+        "content": { "filename": "mail.eml", "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
+    );
+    assert_eq!(
+        err_id(&send(&h, &json!({ "id": "p1" })).unwrap_err()),
+        "mail.campaign_not_released",
+        "the campaign is checked again"
+    );
+    add_view(
+        &h,
+        "c1",
+        json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "approved", "dispatcher": "acct-person" } } ] }),
+    );
     let out = send(&h, &json!({ "id": "p1" })).unwrap();
     assert_eq!(out["messageId"], "i3cm.7@example.org");
     assert_eq!(out["sendStatus"], "queued");
@@ -3780,8 +6691,20 @@ fn a_failed_rendered_mail_is_queued_again_unchanged() {
 #[test]
 fn only_the_module_writes_campaign_fields_and_only_drafts_get_a_letterhead() {
     let mut h = sending_host();
-    add_view(&h, "m1", json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "campaign": "c1", "prerendered": true, "inWindow": false } } ] }));
-    for (k, v) in [("campaign", json!("c2")), ("campaign", json!(null)), ("campaignKey", json!("k")), ("campaignSlot", json!("|k")), ("prerendered", json!(false)), ("inWindow", json!(true)), ("queueMailbox", json!("mb1"))] {
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "campaign": "c1", "prerendered": true, "inWindow": false } } ] }),
+    );
+    for (k, v) in [
+        ("campaign", json!("c2")),
+        ("campaign", json!(null)),
+        ("campaignKey", json!("k")),
+        ("campaignSlot", json!("|k")),
+        ("prerendered", json!(false)),
+        ("inWindow", json!(true)),
+        ("queueMailbox", json!("mb1")),
+    ] {
         let p = json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { k: v } } } });
         let e = check_mail(&h, &p).unwrap_err();
         assert_eq!(err_id(&e), "mail.module_only", "{k}");
@@ -3797,10 +6720,17 @@ fn only_the_module_writes_campaign_fields_and_only_drafts_get_a_letterhead() {
     h.system = true;
     assert!(check_mail(&h, &json!({ "phase": "before", "op": { "op": "create", "types": { MAIL: { "campaign": "c1", "prerendered": true } } } })).is_ok());
     add_view(&h, "d1", draft_view("draft"));
-    add_view(&h, "s1", json!({ "id": "s1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "sent" } } ] }));
+    add_view(
+        &h,
+        "s1",
+        json!({ "id": "s1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "sent" } } ] }),
+    );
     let link = |id: &str| json!({ "phase": "commit", "id": id, "triggers": [ { "on": "link", "end": "letterhead", "other": "lh1" } ] });
     assert!(check_mail(&h, &link("d1")).is_ok());
-    assert_eq!(err_id(&check_mail(&h, &link("s1")).unwrap_err()), "mail.not_a_draft");
+    assert_eq!(
+        err_id(&check_mail(&h, &link("s1")).unwrap_err()),
+        "mail.not_a_draft"
+    );
 }
 
 #[test]
@@ -3809,36 +6739,72 @@ fn a_letterhead_with_a_remote_reference_or_without_name_is_refused() {
     let hook = |a: Value| json!({ "phase": "before", "id": "lh1", "op": { "op": "create", "types": { LETTERHEAD: a } } });
     assert!(check_letterhead(&h, &hook(json!({ "name": "A", "html": "<img src=\"logo.png\"><link rel=\"stylesheet\" href=\"a.css\">{{ content }}" }))).is_ok(), "missing files are checked when a mail is built");
     assert!(check_letterhead(&h, &hook(json!({ "name": "A", "html": "<p style=\"background: url(bg.png)\">{{ content }}</p><style>td { background: url('img/tile.png') }</style>" }))).is_ok(), "local CSS images are stood in for");
-    for html in ["<img src=\"https://e.example/a.png\">{{ content }}", "<p style=\"background: url(https://e.example/a.png)\">{{ content }}</p>", "<link rel=\"stylesheet\" href=\"https://e.example/a.css\">{{ content }}"] {
+    for html in [
+        "<img src=\"https://e.example/a.png\">{{ content }}",
+        "<p style=\"background: url(https://e.example/a.png)\">{{ content }}</p>",
+        "<link rel=\"stylesheet\" href=\"https://e.example/a.css\">{{ content }}",
+    ] {
         let e = check_letterhead(&h, &hook(json!({ "name": "A", "html": html }))).unwrap_err();
         assert_eq!(err_id(&e), "mail.bad_letterhead", "{html}");
         assert!(e.contains("remote"), "{e}");
     }
-    assert_eq!(err_id(&check_letterhead(&h, &hook(json!({ "name": " ", "html": "{{ content }}" }))).unwrap_err()), "mail.bad_letterhead");
-    assert_eq!(err_id(&check_letterhead(&h, &hook(json!({ "html": "{{ content }}" }))).unwrap_err()), "mail.bad_letterhead");
+    assert_eq!(
+        err_id(
+            &check_letterhead(&h, &hook(json!({ "name": " ", "html": "{{ content }}" })))
+                .unwrap_err()
+        ),
+        "mail.bad_letterhead"
+    );
+    assert_eq!(
+        err_id(&check_letterhead(&h, &hook(json!({ "html": "{{ content }}" }))).unwrap_err()),
+        "mail.bad_letterhead"
+    );
 }
 
 #[test]
 fn reply_from_only_the_mailbox() {
     let h = sending_host();
-    add_view(&h, "m1", json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "from": "anna@example.org", "to": ["me@example.org"], "receivedAt": "2026-11-26T09:00:00Z" } } ], "references": { "mailbox": ["mb1"] } }));
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "from": "anna@example.org", "to": ["me@example.org"], "receivedAt": "2026-11-26T09:00:00Z" } } ], "references": { "mailbox": ["mb1"] } }),
+    );
     let r = reply(&h, &json!({ "id": "m1" })).unwrap();
-    assert!(String::from_utf8(B64.decode(r["eml"].as_str().unwrap()).unwrap()).unwrap().starts_with("From: office@example.org\r\n"));
+    assert!(
+        String::from_utf8(B64.decode(r["eml"].as_str().unwrap()).unwrap())
+            .unwrap()
+            .starts_with("From: office@example.org\r\n")
+    );
     assert!(r["warnings"].as_array().unwrap().is_empty());
     let mut g = sending_host();
     g.hidden.push("mb1".into());
-    add_view(&g, "m1", json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "from": "anna@example.org", "to": ["me@example.org"], "receivedAt": "2026-11-26T09:00:00Z" } } ], "references": { "mailbox": ["mb1"] } }));
+    add_view(
+        &g,
+        "m1",
+        json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "from": "anna@example.org", "to": ["me@example.org"], "receivedAt": "2026-11-26T09:00:00Z" } } ], "references": { "mailbox": ["mb1"] } }),
+    );
     let r = reply(&g, &json!({ "id": "m1" })).unwrap();
-    assert!(String::from_utf8(B64.decode(r["eml"].as_str().unwrap()).unwrap()).unwrap().starts_with("From: unknown@i3cm.invalid\r\n"));
+    assert!(
+        String::from_utf8(B64.decode(r["eml"].as_str().unwrap()).unwrap())
+            .unwrap()
+            .starts_with("From: unknown@i3cm.invalid\r\n")
+    );
     assert_eq!(r["warnings"][0]["error_id"], "mail.not_a_mailbox");
 }
 
 #[test]
 fn compose_with_only_bcc_says_undisclosed_recipients_and_send_returns_warnings() {
     let h = sending_host();
-    let out = compose(&h, &json!({ "mailbox": "mb1", "bcc": ["dave@example.com"], "subject": "Hi", "markdown": "x" })).unwrap();
+    let out = compose(
+        &h,
+        &json!({ "mailbox": "mb1", "bcc": ["dave@example.com"], "subject": "Hi", "markdown": "x" }),
+    )
+    .unwrap();
     let text = String::from_utf8(B64.decode(out["eml"].as_str().unwrap()).unwrap()).unwrap();
-    assert!(text.contains("To: undisclosed-recipients:;\r\n") && !text.contains("dave@example.com"), "{text}");
+    assert!(
+        text.contains("To: undisclosed-recipients:;\r\n") && !text.contains("dave@example.com"),
+        "{text}"
+    );
     let h = letterhead_host("Hi");
     let out = send(&h, &json!({ "id": "d1" })).unwrap();
     assert!(out["warnings"].is_array(), "{out}");
@@ -3849,7 +6815,10 @@ fn send_rate_is_at_most_600() {
     let h = Fake::new();
     let hook = |v: Value| json!({ "phase": "before", "id": "mb1", "op": { "op": "update", "types": { MAILBOX: { "sendRate": v } } } });
     assert!(check_mailbox_room(&h, &hook(json!(600))).is_ok());
-    assert_eq!(err_id(&check_mailbox_room(&h, &hook(json!(601))).unwrap_err()), "mail.bad_send_rate");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &hook(json!(601))).unwrap_err()),
+        "mail.bad_send_rate"
+    );
 }
 
 /// `n` mails of mb1 in the window, as a query of the carrier answers them.
@@ -3867,7 +6836,13 @@ const IN_WINDOW: &str = "inWindow = true and queueMailbox = 'mb1'";
 const WAITING: &str = "inWindow = false and queueMailbox = 'mb1'";
 
 fn window_update(h: &Fake, id: &str) -> Option<Value> {
-    sys_ops(h).into_iter().rev().find(|o| o["op"] == "update" && o["id"] == id && o["types"][MAIL].get("inWindow").is_some()).map(|o| o["types"][MAIL].clone())
+    sys_ops(h)
+        .into_iter()
+        .rev()
+        .find(|o| {
+            o["op"] == "update" && o["id"] == id && o["types"][MAIL].get("inWindow").is_some()
+        })
+        .map(|o| o["types"][MAIL].clone())
 }
 
 #[test]
@@ -3880,7 +6855,13 @@ fn a_sent_mail_enters_the_window_while_there_is_a_place() {
     assert_eq!(out["inWindow"], true);
     let w = window_update(&h, "d1").unwrap();
     assert_eq!(w, json!({ "inWindow": true, "queueMailbox": "mb1" }));
-    assert!(h.queries.borrow().iter().any(|(t, f)| t == &format!("system:{MAIL}") && f["where"].as_str().unwrap().contains("sendStatus = 'queued'")));
+    assert!(h.queries.borrow().iter().any(|(t, f)| {
+        t == &format!("system:{MAIL}")
+            && f["where"]
+                .as_str()
+                .unwrap()
+                .contains("sendStatus = 'queued'")
+    }));
     // the window full: it waits queued
     let h = sending_host();
     add_view(&h, "d1", plain_draft());
@@ -3912,20 +6893,37 @@ fn send_rendered_fills_the_window_and_lets_the_rest_wait() {
 fn a_report_frees_the_place_for_the_oldest_waiting_mail() {
     let h = queued_host(true);
     let mut full = window_of(9);
-    full.as_array_mut().unwrap().push(json!({ "id": "d1", "attributes": { "inWindow": true } }));
+    full.as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "d1", "attributes": { "inWindow": true } }));
     h.found.borrow_mut().push((IN_WINDOW.into(), full));
     h.found.borrow_mut().push((WAITING.into(), json!([
         { "id": "late", "attributes": { "queuedAt": "2026-11-29T10:00:00Z", "inWindow": false } },
         { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z", "inWindow": false } } ])));
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
-    assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], false, "the reported mail leaves");
-    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true, "the oldest waiting enters");
+    assert_eq!(
+        window_update(&h, "d1").unwrap()["inWindow"],
+        false,
+        "the reported mail leaves"
+    );
+    assert_eq!(
+        window_update(&h, "early").unwrap()["inWindow"],
+        true,
+        "the oldest waiting enters"
+    );
     assert!(window_update(&h, "late").is_none());
     assert_eq!(h.system_orders.borrow().len(), 1, "one order");
     // a failed report frees the place as well
     let h = queued_host(true);
-    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
-    sent(&h, &json!({ "id": "d1", "status": "failed", "error": "550" })).unwrap();
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ]),
+    ));
+    sent(
+        &h,
+        &json!({ "id": "d1", "status": "failed", "error": "550" }),
+    )
+    .unwrap();
     assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
 }
 
@@ -3934,23 +6932,49 @@ fn a_retried_mail_goes_to_the_back_of_the_queue_and_the_window_never_grows() {
     // an outage: the window is full (d1 among the ten), d1 is retried
     let h = queued_host(true);
     let mut full = window_of(9);
-    full.as_array_mut().unwrap().push(json!({ "id": "d1", "attributes": { "inWindow": true } }));
+    full.as_array_mut()
+        .unwrap()
+        .push(json!({ "id": "d1", "attributes": { "inWindow": true } }));
     h.found.borrow_mut().push((IN_WINDOW.into(), full));
-    h.found.borrow_mut().push((WAITING.into(), json!([
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([
         { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } },
-        { "id": "later", "attributes": { "queuedAt": "2026-11-29T09:30:00Z" } } ])));
-    let out = sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
+        { "id": "later", "attributes": { "queuedAt": "2026-11-29T09:30:00Z" } } ]),
+    ));
+    let out = sent(
+        &h,
+        &json!({ "id": "d1", "status": "retry", "error": "451" }),
+    )
+    .unwrap();
     assert_eq!(out["sendStatus"], "queued");
     let ops = sys_ops(&h);
-    let d = &ops.iter().find(|o| o["op"] == "update" && o["id"] == "d1").unwrap()["types"][MAIL];
+    let d = &ops
+        .iter()
+        .find(|o| o["op"] == "update" && o["id"] == "d1")
+        .unwrap()["types"][MAIL];
     assert_eq!(d["inWindow"], false, "out of the window");
-    assert_eq!(d["queuedAt"], "2026-11-29T18:00:00Z", "at the back of the queue: {d}");
+    assert_eq!(
+        d["queuedAt"], "2026-11-29T18:00:00Z",
+        "at the back of the queue: {d}"
+    );
     assert!(d["retryAfter"].is_string());
-    let moved_in: Vec<_> = ops.iter().filter(|o| o["op"] == "update" && o["types"][MAIL]["inWindow"] == true).collect();
-    assert_eq!(moved_in.len(), 1, "one out, one in: the window stays at ten");
+    let moved_in: Vec<_> = ops
+        .iter()
+        .filter(|o| o["op"] == "update" && o["types"][MAIL]["inWindow"] == true)
+        .collect();
+    assert_eq!(
+        moved_in.len(),
+        1,
+        "one out, one in: the window stays at ten"
+    );
     assert_eq!(moved_in[0]["id"], "early");
     // every mail of the window counts, also one waiting for its retry
-    assert!(h.queries.borrow().iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(IN_WINDOW) && !w.contains("retryAfter"))));
+    assert!(h.queries.borrow().iter().any(|(_, f)| {
+        f["where"]
+            .as_str()
+            .is_some_and(|w| w.contains(IN_WINDOW) && !w.contains("retryAfter"))
+    }));
 }
 
 #[test]
@@ -3959,12 +6983,22 @@ fn the_oldest_waiting_mails_are_found_beyond_one_page() {
     // page, and the mails queued before it are read again
     let h = queued_host(true);
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
-    h.found.borrow_mut().push(("queuedAt < '".into(), json!([ { "id": "oldest", "attributes": { "queuedAt": "2026-11-29T08:00:00Z" } } ])));
-    h.found.borrow_mut().push((WAITING.into(), json!({ "items": [
+    h.found.borrow_mut().push((
+        "queuedAt < '".into(),
+        json!([ { "id": "oldest", "attributes": { "queuedAt": "2026-11-29T08:00:00Z" } } ]),
+    ));
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!({ "items": [
         { "id": "b", "attributes": { "queuedAt": "2026-11-29T11:00:00Z" } },
-        { "id": "a", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } } ], "next": "b" })));
+        { "id": "a", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } } ], "next": "b" }),
+    ));
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
-    assert_eq!(window_update(&h, "oldest").unwrap()["inWindow"], true, "the oldest, beyond the first page");
+    assert_eq!(
+        window_update(&h, "oldest").unwrap()["inWindow"],
+        true,
+        "the oldest, beyond the first page"
+    );
     assert!(window_update(&h, "a").is_none() && window_update(&h, "b").is_none());
 }
 
@@ -3981,7 +7015,10 @@ fn queueing_fills_waiting_places_first_and_hooks_repair_the_window() {
     // sendRendered: waiting mails first too
     let h = rendering_host();
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(8)));
-    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ]),
+    ));
     send_rendered(&h, &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com"), rendered_item("b@example.com")] })).unwrap();
     let ops = sys_ops(&h);
     assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
@@ -3991,7 +7028,10 @@ fn queueing_fills_waiting_places_first_and_hooks_repair_the_window() {
     let h = sending_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(20);
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(10)));
-    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ]),
+    ));
     fill_window(&h, &json!({ "phase": "after", "on": "update", "type": MAILBOX, "id": "mb1", "op": { "op": "update", "types": { MAILBOX: { "sendWindow": 20 } } } })).unwrap();
     assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
     // an update without sendWindow does nothing
@@ -4003,10 +7043,16 @@ fn queueing_fills_waiting_places_first_and_hooks_repair_the_window() {
 #[test]
 fn waiting_mails_are_read_one_page_at_most() {
     let h = queued_host(true);
-    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "w", "attributes": { "queuedAt": "2026-11-29T08:00:00Z" } } ])));
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([ { "id": "w", "attributes": { "queuedAt": "2026-11-29T08:00:00Z" } } ]),
+    ));
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
     let q = h.queries.borrow();
-    let waiting: Vec<_> = q.iter().filter(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING))).collect();
+    let waiting: Vec<_> = q
+        .iter()
+        .filter(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING)))
+        .collect();
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].1["limit"], 100);
 }
@@ -4021,23 +7067,36 @@ fn one_fill_moves_at_most_ten_mails_in_and_new_mails_stay_behind() {
     let h = sending_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(100);
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(10)));
-    h.found.borrow_mut().push((WAITING.into(), waiting_mails(30)));
+    h.found
+        .borrow_mut()
+        .push((WAITING.into(), waiting_mails(30)));
     fill_window(&h, &json!({ "phase": "after", "id": "mb1", "op": { "op": "update", "types": { MAILBOX: { "sendWindow": 100 } } } })).unwrap();
-    let moved: Vec<String> = sys_ops(&h).iter().filter(|o| o["types"][MAIL]["inWindow"] == true).map(|o| o["id"].as_str().unwrap().to_string()).collect();
-    assert_eq!(moved, (0..10).map(|i| format!("v{i:02}")).collect::<Vec<_>>());
+    let moved: Vec<String> = sys_ops(&h)
+        .iter()
+        .filter(|o| o["types"][MAIL]["inWindow"] == true)
+        .map(|o| o["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        moved,
+        (0..10).map(|i| format!("v{i:02}")).collect::<Vec<_>>()
+    );
     // a mail queued meanwhile waits behind the ones still waiting
     let h = sending_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(100);
     add_view(&h, "d1", plain_draft());
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(10)));
-    h.found.borrow_mut().push((WAITING.into(), waiting_mails(30)));
+    h.found
+        .borrow_mut()
+        .push((WAITING.into(), waiting_mails(30)));
     assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], false);
     // with fewer waiting than places, it enters after them
     let h = sending_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(100);
     add_view(&h, "d1", plain_draft());
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(10)));
-    h.found.borrow_mut().push((WAITING.into(), waiting_mails(5)));
+    h.found
+        .borrow_mut()
+        .push((WAITING.into(), waiting_mails(5)));
     assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], true);
 }
 
@@ -4046,39 +7105,74 @@ fn a_cancel_call_writes_at_most_fifty_objects() {
     // three in the window and 47 waiting of the campaign; three other mails take the places
     let h = rendering_host();
     mailing_of(&h, "approved", "acct-person");
-    let ids = |p: &str, n: usize, v: bool| json!((0..n).map(|i| json!({ "id": format!("{p}{i:02}"), "_version": 1, "attributes": { "inWindow": v } })).collect::<Vec<_>>());
-    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and (inWindow.empty() or inWindow = true)"), ids("c", 3, true)));
-    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and inWindow = false"), ids("q", 47, false)));
-    h.found.borrow_mut().push((IN_WINDOW.into(), json!([ { "id": "c00" }, { "id": "c01" }, { "id": "c02" } ])));
-    h.found.borrow_mut().push((WAITING.into(), waiting_mails(3)));
+    let ids = |p: &str, n: usize, v: bool| {
+        json!((0..n).map(|i| json!({ "id": format!("{p}{i:02}"), "_version": 1, "attributes": { "inWindow": v } })).collect::<Vec<_>>())
+    };
+    h.found.borrow_mut().push((
+        format!("{CAMPAIGN_QUEUED} and (inWindow.empty() or inWindow = true)"),
+        ids("c", 3, true),
+    ));
+    h.found.borrow_mut().push((
+        format!("{CAMPAIGN_QUEUED} and inWindow = false"),
+        ids("q", 47, false),
+    ));
+    h.found.borrow_mut().push((
+        IN_WINDOW.into(),
+        json!([ { "id": "c00" }, { "id": "c01" }, { "id": "c02" } ]),
+    ));
+    h.found
+        .borrow_mut()
+        .push((WAITING.into(), waiting_mails(3)));
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
     assert_eq!(out, json!({ "cancelled": 47, "more": true }));
     let ops = sys_ops(&h);
     assert_eq!(ops.len(), 50, "47 cancelled, 3 moved in");
     for c in ["c00", "c01", "c02", "q00", "q43"] {
-        assert!(ops.iter().any(|o| o["id"] == c && o["types"][MAIL]["sendStatus"] == "cancelled"), "{c}");
+        assert!(
+            ops.iter()
+                .any(|o| o["id"] == c && o["types"][MAIL]["sendStatus"] == "cancelled"),
+            "{c}"
+        );
     }
-    assert!(!ops.iter().any(|o| o["id"] == "q44"), "left for the next call");
-    assert_eq!(h.system_orders.borrow().last().unwrap()["expectVersions"].as_object().unwrap().len(), 47);
+    assert!(
+        !ops.iter().any(|o| o["id"] == "q44"),
+        "left for the next call"
+    );
+    assert_eq!(
+        h.system_orders.borrow().last().unwrap()["expectVersions"]
+            .as_object()
+            .unwrap()
+            .len(),
+        47
+    );
 }
 
 #[test]
 fn send_rendered_asks_beside_the_mailbox_and_keeps_only_upload_handles() {
     // the room cannot be read, the mailbox grants creating mails
     let mut h = rendering_host();
-    h.grants.push(("r1".into(), "create@mail:Mail".into(), false));
+    h.grants
+        .push(("r1".into(), "create@mail:Mail".into(), false));
     h.hidden.push("r1".into());
     let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com"), rendered_item("b@example.com")] })).unwrap();
     assert_eq!(out["results"][1]["id"], "id-m1");
     let ops = sys_ops(&h);
     let contents: Vec<_> = ops.iter().filter(|o| o["op"] == "content").collect();
-    assert!(contents.iter().all(|c| c["upload"].is_string() && c.get("base64").is_none()));
+    assert!(
+        contents
+            .iter()
+            .all(|c| c["upload"].is_string() && c.get("base64").is_none())
+    );
     // a concurrent call queued the key: the call fails, nothing stays
     let mut k = rendering_host();
-    k.conflicts = Some(json!([ { "error_id": "integrity.not_unique", "attribute": "campaignSlot" } ]));
+    k.conflicts =
+        Some(json!([ { "error_id": "integrity.not_unique", "attribute": "campaignSlot" } ]));
     let mut item = rendered_item("a@example.com");
     item["key"] = json!("row-1");
-    assert_eq!(err_id(&send_rendered(&k, &json!({ "mailbox": "mb1", "items": [item] })).unwrap_err()), "mail.duplicate");
+    assert_eq!(
+        err_id(&send_rendered(&k, &json!({ "mailbox": "mb1", "items": [item] })).unwrap_err()),
+        "mail.duplicate"
+    );
 }
 
 #[test]
@@ -4101,15 +7195,32 @@ fn the_compose_error_texts_mail_relies_on() {
         render(&b, &Value::Null, &Assets::default()).unwrap_err()
     };
     let e = embed("<img src=\"logo.png\">");
-    assert_eq!((e.kind, e.message.as_str()), (ErrorKind::Asset, "image logo.png: is not among the assets"));
+    assert_eq!(
+        (e.kind, e.message.as_str()),
+        (ErrorKind::Asset, "image logo.png: is not among the assets")
+    );
     let e = embed("<p style=\"background: url(bg.png)\">x</p>");
-    assert_eq!((e.kind, e.message.as_str()), (ErrorKind::Asset, "CSS url(bg.png): is not among the assets"));
+    assert_eq!(
+        (e.kind, e.message.as_str()),
+        (ErrorKind::Asset, "CSS url(bg.png): is not among the assets")
+    );
     let e = embed("<link rel=\"stylesheet\" href=\"a.css\">x");
-    assert_eq!((e.kind, e.message.as_str()), (ErrorKind::Asset, "stylesheet a.css is not among the assets"));
-    for html in ["<img src=\"https://e.example/a.png\">", "<p style=\"background: url(https://e.example/a.png)\">x</p>", "<link rel=\"stylesheet\" href=\"https://e.example/a.css\">x"] {
+    assert_eq!(
+        (e.kind, e.message.as_str()),
+        (ErrorKind::Asset, "stylesheet a.css is not among the assets")
+    );
+    for html in [
+        "<img src=\"https://e.example/a.png\">",
+        "<p style=\"background: url(https://e.example/a.png)\">x</p>",
+        "<link rel=\"stylesheet\" href=\"https://e.example/a.css\">x",
+    ] {
         let e = embed(html);
         assert_eq!(e.kind, ErrorKind::Asset, "{html}");
-        assert!(e.message.contains("remote reference"), "{html}: {}", e.message);
+        assert!(
+            e.message.contains("remote reference"),
+            "{html}: {}",
+            e.message
+        );
     }
 }
 
@@ -4121,13 +7232,25 @@ fn send_window_is_a_whole_number_from_1_to_1000_and_written_only_by_the_module()
         assert!(check_mailbox_room(&h, &hook(ok.clone())).is_ok(), "{ok}");
     }
     for bad in [json!(0), json!(1001), json!(2.5), json!("10")] {
-        assert_eq!(err_id(&check_mailbox_room(&h, &hook(bad.clone())).unwrap_err()), "mail.bad_send_window", "{bad}");
+        assert_eq!(
+            err_id(&check_mailbox_room(&h, &hook(bad.clone())).unwrap_err()),
+            "mail.bad_send_window",
+            "{bad}"
+        );
     }
     assert_eq!(crate::window::size(&Map::new()), 10);
-    add_view(&h, "m1", json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": {} } ] }));
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": {} } ] }),
+    );
     for k in ["inWindow", "queueMailbox"] {
         let p = json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { k: true } } } });
-        assert_eq!(err_id(&check_mail(&h, &p).unwrap_err()), "mail.module_only", "{k}");
+        assert_eq!(
+            err_id(&check_mail(&h, &p).unwrap_err()),
+            "mail.module_only",
+            "{k}"
+        );
     }
 }
 
@@ -4148,16 +7271,33 @@ fn too_many_parts_is_a_limit_with_status_400() {
 fn a_retried_mail_in_a_quiet_mailbox_re_enters_at_once() {
     // the only queued mail of the mailbox, window 10: after the retry it is in the window again
     let h = queued_host(true);
-    h.found.borrow_mut().push((IN_WINDOW.into(), json!([ { "id": "d1", "attributes": { "inWindow": true } } ])));
-    sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
+    h.found.borrow_mut().push((
+        IN_WINDOW.into(),
+        json!([ { "id": "d1", "attributes": { "inWindow": true } } ]),
+    ));
+    sent(
+        &h,
+        &json!({ "id": "d1", "status": "retry", "error": "451" }),
+    )
+    .unwrap();
     let ops = sys_ops(&h);
-    let d = &ops.iter().find(|o| o["op"] == "update" && o["id"] == "d1").unwrap()["types"][MAIL];
+    let d = &ops
+        .iter()
+        .find(|o| o["op"] == "update" && o["id"] == "d1")
+        .unwrap()["types"][MAIL];
     assert_eq!(d["inWindow"], true, "{d}");
-    assert!(d["retryAfter"].is_string(), "waits for its retry in the filter");
+    assert!(
+        d["retryAfter"].is_string(),
+        "waits for its retry in the filter"
+    );
     assert_eq!(d["queuedAt"], "2026-11-29T18:00:00Z");
     // a sent or failed report leaves the window for good
     let h = queued_host(true);
-    sent(&h, &json!({ "id": "d1", "status": "failed", "error": "550" })).unwrap();
+    sent(
+        &h,
+        &json!({ "id": "d1", "status": "failed", "error": "550" }),
+    )
+    .unwrap();
     assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], false);
 }
 
@@ -4180,23 +7320,55 @@ fn send_rendered_refuses_calls_over_2_mb() {
     let mut h = rendering_host();
     let big = "x".repeat(1024 * 1024);
     let item = |to: &str| json!({ "to": [to], "subject": "s", "parts": { "text": big, "html": "<p>x</p>" } });
-    let e = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [item("a@example.com"), item("b@example.com")] })).unwrap_err();
+    let e = send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "items": [item("a@example.com"), item("b@example.com")] }),
+    )
+    .unwrap_err();
     assert_eq!(err_id(&e), "mail.too_many_items");
     let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!(v["status"], 400);
     assert_eq!(v["params"]["limit"], 2 * 1024 * 1024);
-    assert!(h.system_orders.borrow().is_empty() && h.uploads.as_ref().unwrap().borrow().len() <= 1, "nothing built");
+    assert!(
+        h.system_orders.borrow().is_empty() && h.uploads.as_ref().unwrap().borrow().len() <= 1,
+        "nothing built"
+    );
     // an attachment counts once per item
     h.may_read = Some(true);
     h.grants.push(("doc1".into(), "read".into(), true));
-    add_view(&h, "doc1", json!({ "id": "doc1", "parts": [], "content": { "filename": "a.pdf", "mediaType": "application/pdf" } }));
+    add_view(
+        &h,
+        "doc1",
+        json!({ "id": "doc1", "parts": [], "content": { "filename": "a.pdf", "mediaType": "application/pdf" } }),
+    );
     h.contents.push(("doc1".into(), vec![0; 300 * 1024]));
-    let items: Vec<Value> = (0..5).map(|i| rendered_item(&format!("r{i}@example.com"))).collect();
-    assert!(send_rendered(&h, &json!({ "mailbox": "mb1", "attachments": ["doc1"], "items": items })).is_ok(), "5 × 400 KB");
-    let items: Vec<Value> = (0..5).map(|i| rendered_item(&format!("r{i}@example.com"))).collect();
+    let items: Vec<Value> = (0..5)
+        .map(|i| rendered_item(&format!("r{i}@example.com")))
+        .collect();
+    assert!(
+        send_rendered(
+            &h,
+            &json!({ "mailbox": "mb1", "attachments": ["doc1"], "items": items })
+        )
+        .is_ok(),
+        "5 × 400 KB"
+    );
+    let items: Vec<Value> = (0..5)
+        .map(|i| rendered_item(&format!("r{i}@example.com")))
+        .collect();
     let mut more = items.clone();
     more.push(rendered_item("r9@example.com"));
-    assert_eq!(err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "attachments": ["doc1"], "items": more })).unwrap_err()), "mail.too_many_items", "6 × 400 KB");
+    assert_eq!(
+        err_id(
+            &send_rendered(
+                &h,
+                &json!({ "mailbox": "mb1", "attachments": ["doc1"], "items": more })
+            )
+            .unwrap_err()
+        ),
+        "mail.too_many_items",
+        "6 × 400 KB"
+    );
 }
 
 #[test]
@@ -4204,8 +7376,15 @@ fn an_item_over_2_mb_fails_alone() {
     let h = rendering_host();
     // 1 600 000 bytes of text are 2 133 336 as base64: over the limit
     let big = json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "x".repeat(1_600_000) } });
-    let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [big, rendered_item("b@example.com")] })).unwrap();
-    assert_eq!(out["results"][0]["error"]["error_id"], "mail.item_too_large");
+    let out = send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "items": [big, rendered_item("b@example.com")] }),
+    )
+    .unwrap();
+    assert_eq!(
+        out["results"][0]["error"]["error_id"],
+        "mail.item_too_large"
+    );
     assert_eq!(out["results"][0]["error"]["status"], 400);
     assert_eq!(out["results"][0]["error"]["params"]["size"], 2_133_336);
     assert_eq!(out["results"][1]["id"], "id-m1", "the others go on");
@@ -4218,9 +7397,16 @@ fn an_item_over_2_mb_fails_alone() {
 fn items_bring_their_own_headers_after_those_of_the_call() {
     let h = rendering_host();
     let mut a = rendered_item("a@example.com");
-    a["headers"] = json!([["List-Unsubscribe", "<https://e.example/u/a>"], ["X-Row", "17"]]);
+    a["headers"] = json!([
+        ["List-Unsubscribe", "<https://e.example/u/a>"],
+        ["X-Row", "17"]
+    ]);
     let mut too_many = rendered_item("b@example.com");
-    too_many["headers"] = json!((0..6).map(|i| json!([format!("X-H{i}"), "v"])).collect::<Vec<_>>());
+    too_many["headers"] = json!(
+        (0..6)
+            .map(|i| json!([format!("X-H{i}"), "v"]))
+            .collect::<Vec<_>>()
+    );
     let mut deposit = rendered_item("c@example.com");
     deposit["headers"] = json!([["X-I3cm-Deposit-Id", "1"]]);
     let mut reserved = rendered_item("d@example.com");
@@ -4228,23 +7414,46 @@ fn items_bring_their_own_headers_after_those_of_the_call() {
     let out = send_rendered(&h, &json!({ "mailbox": "mb1", "headers": [["X-Campaign", "c"]], "items": [a, too_many, deposit, reserved] })).unwrap();
     assert_eq!(out["results"][0]["id"], "id-m0");
     for i in 1..4 {
-        assert_eq!(out["results"][i]["error"]["error_id"], "mail.bad_params", "{i}");
-        assert_eq!(out["results"][i]["error"]["params"]["param"], "items[].headers", "{i}");
+        assert_eq!(
+            out["results"][i]["error"]["error_id"], "mail.bad_params",
+            "{i}"
+        );
+        assert_eq!(
+            out["results"][i]["error"]["params"]["param"], "items[].headers",
+            "{i}"
+        );
     }
     let text = stored_sys(&h, "m0");
     let call = text.find("X-Campaign: c\r\n").unwrap();
-    let own = text.find("List-Unsubscribe: <https://e.example/u/a>\r\n").unwrap();
+    let own = text
+        .find("List-Unsubscribe: <https://e.example/u/a>\r\n")
+        .unwrap();
     assert!(call < own && text.contains("X-Row: 17\r\n"), "{text}");
     // 20 of the call and 5 of the item: 25, the most one message takes
     let call: Vec<Value> = (0..20).map(|i| json!([format!("X-C{i}"), "v"])).collect();
     let mut five = rendered_item("e@example.com");
-    five["headers"] = json!((0..5).map(|i| json!([format!("X-I{i}"), "v"])).collect::<Vec<_>>());
-    assert!(send_rendered(&h, &json!({ "mailbox": "mb1", "headers": call, "items": [five] })).unwrap()["results"][0]["id"].is_string());
+    five["headers"] = json!(
+        (0..5)
+            .map(|i| json!([format!("X-I{i}"), "v"]))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        send_rendered(
+            &h,
+            &json!({ "mailbox": "mb1", "headers": call, "items": [five] })
+        )
+        .unwrap()["results"][0]["id"]
+            .is_string()
+    );
 }
 
 fn mailing_of(h: &Fake, status: &str, dispatcher: &str) {
     h.views.borrow_mut().retain(|(i, _)| i != "c1");
-    add_view(h, "c1", json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": status, "dispatcher": dispatcher } } ] }));
+    add_view(
+        h,
+        "c1",
+        json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": status, "dispatcher": dispatcher } } ] }),
+    );
 }
 
 const CAMPAIGN_QUEUED: &str = "campaign = 'c1' and queueMailbox = 'mb1' and sendStatus = 'queued'";
@@ -4253,51 +7462,109 @@ const CAMPAIGN_QUEUED: &str = "campaign = 'c1' and queueMailbox = 'mb1' and send
 fn cancel_campaign_cancels_the_queued_mails_in_chunks() {
     let h = rendering_host();
     // only the dispatcher, whatever the status of the mailing
-    assert_eq!(err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()), "mail.not_campaign_dispatcher");
+    assert_eq!(
+        err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()),
+        "mail.not_campaign_dispatcher"
+    );
     mailing_of(&h, "approved", "acct-other");
     let e = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.not_campaign_dispatcher");
     assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 404);
     mailing_of(&h, "draft", "acct-person");
-    assert_eq!(cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(), json!({ "cancelled": 0, "more": false }));
+    assert_eq!(
+        cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
+        json!({ "cancelled": 0, "more": false })
+    );
     // the right to create mails beside the mailbox, as for sendRendered
     let mut g = sending_host();
     g.deny();
     mailing_of(&g, "approved", "acct-person");
-    assert_eq!(err_id(&cancel_campaign(&g, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()), "mail.not_sender");
+    assert_eq!(
+        err_id(&cancel_campaign(&g, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()),
+        "mail.not_sender"
+    );
     // in-window mails first, then waiting ones; a mail changed since the query is left out
     let queued = |id: &str, v: i64| json!({ "id": id, "_version": v, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued", "campaign": "c1" } } ] });
     add_view(&h, "q1", queued("q1", 3));
     add_view(&h, "q2", queued("q2", 1));
-    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and (inWindow.empty() or inWindow = true)"), json!([ { "id": "q1", "_version": 3 } ])));
-    h.found.borrow_mut().push((format!("{CAMPAIGN_QUEUED} and inWindow = false"), json!({ "items": [ { "id": "q2", "_version": 1 } ], "next": "q2" })));
-    h.found.borrow_mut().push((IN_WINDOW.into(), json!([ { "id": "q1" }, { "id": "x1" } ])));
-    h.found.borrow_mut().push((WAITING.into(), json!([
+    h.found.borrow_mut().push((
+        format!("{CAMPAIGN_QUEUED} and (inWindow.empty() or inWindow = true)"),
+        json!([ { "id": "q1", "_version": 3 } ]),
+    ));
+    h.found.borrow_mut().push((
+        format!("{CAMPAIGN_QUEUED} and inWindow = false"),
+        json!({ "items": [ { "id": "q2", "_version": 1 } ], "next": "q2" }),
+    ));
+    h.found
+        .borrow_mut()
+        .push((IN_WINDOW.into(), json!([ { "id": "q1" }, { "id": "x1" } ])));
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([
         { "id": "q2", "attributes": { "queuedAt": "2026-11-29T08:00:00Z", "campaign": "c1" } },
         { "id": "q9", "attributes": { "queuedAt": "2026-11-29T08:30:00Z", "campaign": "c1" } },
-        { "id": "w1", "attributes": { "queuedAt": "2026-11-29T09:00:00Z", "campaign": "c2" } } ])));
-    add_view(&h, "c2", json!({ "id": "c2", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "approved" } } ] }));
+        { "id": "w1", "attributes": { "queuedAt": "2026-11-29T09:00:00Z", "campaign": "c2" } } ]),
+    ));
+    add_view(
+        &h,
+        "c2",
+        json!({ "id": "c2", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "approved" } } ] }),
+    );
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
     assert_eq!(out, json!({ "cancelled": 2, "more": true }));
     let orders = h.system_orders.borrow().clone();
     let last = orders.last().unwrap();
-    assert_eq!(last["expectVersions"], json!({ "q1": 3, "q2": 1 }), "versions as queried");
+    assert_eq!(
+        last["expectVersions"],
+        json!({ "q1": 3, "q2": 1 }),
+        "versions as queried"
+    );
     let ops = sys_ops(&h);
     for q in ["q1", "q2"] {
-        assert!(ops.iter().any(|o| o["id"] == q && o["types"][MAIL]["sendStatus"] == "cancelled"), "{q}");
+        assert!(
+            ops.iter()
+                .any(|o| o["id"] == q && o["types"][MAIL]["sendStatus"] == "cancelled"),
+            "{q}"
+        );
     }
-    assert_eq!(window_update(&h, "w1").unwrap()["inWindow"], true, "a waiting mail of another campaign moves in");
-    assert!(window_update(&h, "q2").is_none() && window_update(&h, "q9").is_none(), "none of the cancelled campaign");
+    assert_eq!(
+        window_update(&h, "w1").unwrap()["inWindow"],
+        true,
+        "a waiting mail of another campaign moves in"
+    );
+    assert!(
+        window_update(&h, "q2").is_none() && window_update(&h, "q9").is_none(),
+        "none of the cancelled campaign"
+    );
     let q = h.queries.borrow();
-    let first = q.iter().rposition(|(_, f)| f["where"].as_str().is_some_and(|w| w.starts_with(CAMPAIGN_QUEUED) && w.ends_with("inWindow = true)"))).unwrap();
-    let second = q.iter().rposition(|(_, f)| f["where"].as_str().is_some_and(|w| w.starts_with(CAMPAIGN_QUEUED) && w.contains("inWindow = false"))).unwrap();
+    let first = q
+        .iter()
+        .rposition(|(_, f)| {
+            f["where"]
+                .as_str()
+                .is_some_and(|w| w.starts_with(CAMPAIGN_QUEUED) && w.ends_with("inWindow = true)"))
+        })
+        .unwrap();
+    let second = q
+        .iter()
+        .rposition(|(_, f)| {
+            f["where"]
+                .as_str()
+                .is_some_and(|w| w.starts_with(CAMPAIGN_QUEUED) && w.contains("inWindow = false"))
+        })
+        .unwrap();
     assert!(first < second, "the window first");
     assert_eq!(q[first].1["limit"], 40, "room for the mails moving in");
     assert_eq!(q[second].1["limit"], 49);
     // the waiting mails looked at for the freed places leave the cancelled campaign out
-    assert!(q.iter().any(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING) && w.contains("(campaign.empty() or (campaign != 'c1'))"))));
+    assert!(q.iter().any(|(_, f)| f["where"].as_str().is_some_and(
+        |w| w.contains(WAITING) && w.contains("(campaign.empty() or (campaign != 'c1'))")
+    )));
     drop(q);
-    assert_eq!(err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c'1" })).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c'1" })).unwrap_err()),
+        "mail.bad_params"
+    );
 }
 
 #[test]
@@ -4313,26 +7580,53 @@ fn a_cancelled_mail_is_not_sent_again_and_only_its_sending_is_recorded() {
     // a failure or retry of it is not
     for s in ["failed", "retry"] {
         let h = queued_host(true);
-        h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["sendStatus"] = json!("cancelled");
-        assert_eq!(err_id(&sent(&h, &json!({ "id": "d1", "status": s, "error": "x" })).unwrap_err()), "mail.not_queued", "{s}");
+        h.views
+            .borrow_mut()
+            .iter_mut()
+            .find(|(i, _)| i == "d1")
+            .unwrap()
+            .1["parts"][0]["attributes"]["sendStatus"] = json!("cancelled");
+        assert_eq!(
+            err_id(&sent(&h, &json!({ "id": "d1", "status": s, "error": "x" })).unwrap_err()),
+            "mail.not_queued",
+            "{s}"
+        );
     }
     // the drone may report only what it may write (cancelled from the window)
     let h = queued_host(false);
     cancel_d1(&h, true);
-    assert_eq!(err_id(&sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err()), "mail.not_dispatcher");
+    assert_eq!(
+        err_id(&sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err()),
+        "mail.not_dispatcher"
+    );
     // send and sendJob refuse it
     let h = sending_host();
     let mut d = plain_draft();
     d["parts"][0]["attributes"]["sendStatus"] = json!("cancelled");
     add_view(&h, "d1", d);
-    assert_eq!(err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()), "mail.not_a_draft");
+    assert_eq!(
+        err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_a_draft"
+    );
     let mut q = queued_host(true);
     q.may = true;
-    q.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["sendStatus"] = json!("cancelled");
-    assert_eq!(err_id(&send_job(&q, &json!({ "id": "d1" })).unwrap_err()), "mail.not_queued");
+    q.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["sendStatus"] = json!("cancelled");
+    assert_eq!(
+        err_id(&send_job(&q, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_queued"
+    );
     // only the module cancels
     let mut h = sending_host();
-    add_view(&h, "m1", json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }));
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }),
+    );
     let p = json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "sendStatus": "cancelled" } } } });
     assert_eq!(err_id(&check_mail(&h, &p).unwrap_err()), "mail.module_only");
     h.system = true;
@@ -4351,34 +7645,62 @@ fn at_most_half_the_window_waits_for_a_retry_inside_it() {
     let h = queued_host(true);
     h.found.borrow_mut().push((PARKED.into(), dead(5)));
     h.found.borrow_mut().push((IN_WINDOW.into(), dead(5)));
-    sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
+    sent(
+        &h,
+        &json!({ "id": "d1", "status": "retry", "error": "451" }),
+    )
+    .unwrap();
     let d = &sys_ops(&h).into_iter().find(|o| o["id"] == "d1").unwrap()["types"][MAIL];
     assert_eq!(d["inWindow"], false, "{d}");
     // four parked: it may park
     let h = queued_host(true);
     h.found.borrow_mut().push((PARKED.into(), dead(4)));
     h.found.borrow_mut().push((IN_WINDOW.into(), dead(4)));
-    sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
-    assert_eq!(sys_ops(&h).into_iter().find(|o| o["id"] == "d1").unwrap()["types"][MAIL]["inWindow"], true);
+    sent(
+        &h,
+        &json!({ "id": "d1", "status": "retry", "error": "451" }),
+    )
+    .unwrap();
+    assert_eq!(
+        sys_ops(&h).into_iter().find(|o| o["id"] == "d1").unwrap()["types"][MAIL]["inWindow"],
+        true
+    );
     // ten dead-domain mails waiting, window 10, five parked: none moves in, a fresh mail does
     let h = sending_host();
     add_view(&h, "d1", plain_draft());
     h.found.borrow_mut().push((PARKED.into(), dead(5)));
     h.found.borrow_mut().push((IN_WINDOW.into(), dead(5)));
     h.found.borrow_mut().push((WAITING.into(), json!((0..10).map(|i| json!({ "id": format!("r{i}"), "attributes": { "queuedAt": format!("2026-11-29T09:0{i}:00Z"), "retryAfter": "2026-11-29T19:00:00Z" } })).collect::<Vec<_>>())));
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], true, "a fresh mail still gets in");
+    assert_eq!(
+        send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"],
+        true,
+        "a fresh mail still gets in"
+    );
     assert!((0..10).all(|i| window_update(&h, &format!("r{i}")).is_none()));
     // fewer parked: dead mails move in up to half the window
     let h = sending_host();
     add_view(&h, "d1", plain_draft());
     h.found.borrow_mut().push((WAITING.into(), json!((0..10).map(|i| json!({ "id": format!("r{i}"), "attributes": { "queuedAt": format!("2026-11-29T09:0{i}:00Z"), "retryAfter": "2026-11-29T19:00:00Z" } })).collect::<Vec<_>>())));
     send(&h, &json!({ "id": "d1" })).unwrap();
-    assert_eq!((0..10).filter(|i| window_update(&h, &format!("r{i}")).is_some()).count(), 5, "at most five parked");
+    assert_eq!(
+        (0..10)
+            .filter(|i| window_update(&h, &format!("r{i}")).is_some())
+            .count(),
+        5,
+        "at most five parked"
+    );
     // a window of 1 lets its one place park
     let h = queued_host(true);
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(1);
-    sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
-    assert_eq!(sys_ops(&h).into_iter().find(|o| o["id"] == "d1").unwrap()["types"][MAIL]["inWindow"], true);
+    sent(
+        &h,
+        &json!({ "id": "d1", "status": "retry", "error": "451" }),
+    )
+    .unwrap();
+    assert_eq!(
+        sys_ops(&h).into_iter().find(|o| o["id"] == "d1").unwrap()["types"][MAIL]["inWindow"],
+        true
+    );
     assert_eq!(crate::window::park_cap(1), 1);
     assert_eq!(crate::window::park_cap(10), 5);
     assert_eq!(crate::window::park_cap(3), 1);
@@ -4387,14 +7709,26 @@ fn at_most_half_the_window_waits_for_a_retry_inside_it() {
 #[test]
 fn only_the_module_ends_a_cancellation() {
     let h = sending_host();
-    add_view(&h, "m1", json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "cancelled" } } ] }));
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "cancelled" } } ] }),
+    );
     for s in ["queued", "sent", "draft"] {
         let p = json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "sendStatus": s } } } });
-        assert_eq!(err_id(&check_mail(&h, &p).unwrap_err()), "mail.module_only", "{s}");
+        assert_eq!(
+            err_id(&check_mail(&h, &p).unwrap_err()),
+            "mail.module_only",
+            "{s}"
+        );
     }
     // written back unchanged passes; other mails change status freely
     assert!(check_mail(&h, &json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "sendStatus": "cancelled" } } } })).is_ok());
-    add_view(&h, "m2", json!({ "id": "m2", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "sent" } } ] }));
+    add_view(
+        &h,
+        "m2",
+        json!({ "id": "m2", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "sent" } } ] }),
+    );
     assert!(check_mail(&h, &json!({ "phase": "before", "id": "m2", "op": { "op": "update", "types": { MAIL: { "sendStatus": "failed" } } } })).is_ok());
     // the report of a cancelled mail that went out is written as the carrier
     let q = queued_host(true);
@@ -4410,9 +7744,15 @@ fn an_item_header_replaces_the_call_header_of_its_name() {
     a["headers"] = json!([["list-unsubscribe", "<https://e.example/u/a>"]]);
     send_rendered(&h, &json!({ "mailbox": "mb1", "headers": [["List-Unsubscribe", "<https://e.example/u/all>"], ["X-Campaign", "c"]], "items": [a, rendered_item("b@example.com")] })).unwrap();
     let ta = stored_sys(&h, "m0");
-    assert!(ta.contains("<https://e.example/u/a>") && !ta.contains("/u/all"), "{ta}");
+    assert!(
+        ta.contains("<https://e.example/u/a>") && !ta.contains("/u/all"),
+        "{ta}"
+    );
     assert!(ta.contains("X-Campaign: c\r\n"));
-    assert!(stored_sys(&h, "m1").contains("/u/all"), "the other item keeps the call's");
+    assert!(
+        stored_sys(&h, "m1").contains("/u/all"),
+        "the other item keeps the call's"
+    );
 }
 
 #[test]
@@ -4432,11 +7772,17 @@ fn a_mail_cancelled_while_waiting_cannot_be_reported() {
     // never in the window, so never handed out: a done report is refused
     let h = queued_host(true);
     cancel_d1(&h, false);
-    assert_eq!(err_id(&sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap_err()), "mail.not_queued");
+    assert_eq!(
+        err_id(&sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap_err()),
+        "mail.not_queued"
+    );
     // cancelled from the window: recorded
     let h = queued_host(true);
     cancel_d1(&h, true);
-    assert_eq!(sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap()["sendStatus"], "sent");
+    assert_eq!(
+        sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap()["sendStatus"],
+        "sent"
+    );
 }
 
 fn cancel_d1(h: &Fake, in_window: bool) {
@@ -4451,7 +7797,11 @@ fn a_clerk_cannot_queue_a_cancelled_mail_again() {
     // a clerk (not the carrier) writing sendStatus back onto a cancelled mail
     let h = sending_host();
     assert!(!h.system);
-    add_view(&h, "m1", json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "cancelled", "inWindow": true } } ] }));
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "cancelled", "inWindow": true } } ] }),
+    );
     let p = json!({ "phase": "before", "on": "update", "id": "m1", "op": { "op": "update", "id": "m1", "types": { MAIL: { "sendStatus": "queued", "subject": "x" } } } });
     let e = check_mail(&h, &p).unwrap_err();
     assert_eq!(err_id(&e), "mail.module_only");
@@ -4467,7 +7817,10 @@ fn header_values_with_line_breaks_are_refused() {
         let mut item = rendered_item("a@example.com");
         item["headers"] = json!([["X-Ok", v]]);
         let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [item] })).unwrap();
-        assert_eq!(out["results"][0]["error"]["error_id"], "mail.bad_params", "{v:?}");
+        assert_eq!(
+            out["results"][0]["error"]["error_id"], "mail.bad_params",
+            "{v:?}"
+        );
     }
     assert!(h.system_orders.borrow().is_empty());
     // a tab is fine
@@ -4495,29 +7848,52 @@ fn svg_images_are_not_supported() {
     ] {
         let e = check_letterhead(&h, &hook(json!({ "name": "A", "html": html }))).unwrap_err();
         assert_eq!(err_id(&e), "mail.bad_letterhead", "{html}");
-        assert!(e.contains("SVG images are not supported; use PNG or JPEG"), "{html}: {e}");
+        assert!(
+            e.contains("SVG images are not supported; use PNG or JPEG"),
+            "{html}: {e}"
+        );
     }
     // a file of a letterhead named .svg
     let f = json!({ "phase": "before", "id": "lf9", "op": { "op": "create", "types": { LETTERHEAD_FILE: { "name": "logo.svg" } } } });
     let e = check_letterhead(&h, &f).unwrap_err();
-    assert!(err_id(&e) == "mail.bad_letterhead" && e.contains("not supported"), "{e}");
+    assert!(
+        err_id(&e) == "mail.bad_letterhead" && e.contains("not supported"),
+        "{e}"
+    );
     assert!(check_letterhead(&h, &json!({ "phase": "before", "id": "lf9", "op": { "op": "create", "types": { LETTERHEAD_FILE: { "name": "logo.png" } } } })).is_ok());
     // a file stored as SVG stops the build of a draft in that letterhead
     let g = letterhead_host("Hi");
-    g.views.borrow_mut().iter_mut().find(|(i, _)| i == "lf1").unwrap().1["content"]["mediaType"] = json!("image/svg+xml");
+    g.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "lf1")
+        .unwrap()
+        .1["content"]["mediaType"] = json!("image/svg+xml");
     let e = send(&g, &json!({ "id": "d1" })).unwrap_err();
-    assert!(err_id(&e) == "mail.bad_letterhead" && e.contains("not supported"), "{e}");
+    assert!(
+        err_id(&e) == "mail.bad_letterhead" && e.contains("not supported"),
+        "{e}"
+    );
     // a PNG as data URL and the word "data:" elsewhere pass the check for SVG
-    assert!(!crate::letterhead::has_svg_data_url("<img src=\"data:image/png;base64,iVBO\"><p>see image/svg+xml</p>"));
+    assert!(!crate::letterhead::has_svg_data_url(
+        "<img src=\"data:image/png;base64,iVBO\"><p>see image/svg+xml</p>"
+    ));
     // an SVG image part of a rendered mail: that item is refused, the others go
     let r = rendering_host();
-    let svg = |f: &str, m: &str| json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "t", "html": "<img src=\"cid:x\">",
-        "images": [ { "cid": "x", "filename": f, "mediaType": m, "data": "PHN2Zy8+" } ] } });
+    let svg = |f: &str, m: &str| {
+        json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "t", "html": "<img src=\"cid:x\">",
+        "images": [ { "cid": "x", "filename": f, "mediaType": m, "data": "PHN2Zy8+" } ] } })
+    };
     let out = send_rendered(&r, &json!({ "mailbox": "mb1", "items": [svg("x.svg", "image/png"), svg("x.png", "Image/SVG+XML"), rendered_item("b@example.com")] })).unwrap();
     for i in 0..2 {
         let e = &out["results"][i]["error"];
         assert_eq!(e["error_id"], "mail.bad_params", "{e}");
-        assert!(e["description"].as_str().is_some_and(|d| d.contains("SVG images are not supported; use PNG or JPEG")), "{e}");
+        assert!(
+            e["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("SVG images are not supported; use PNG or JPEG")),
+            "{e}"
+        );
     }
     assert!(out["results"][2]["id"].is_string());
 }
@@ -4532,26 +7908,52 @@ fn mails_waiting_for_a_retry_never_block_the_mails_behind_them() {
     // and a second query (due mails only) finds the fresh mail behind them
     let h = queued_host(true);
     let mut full = dead(4);
-    full.as_array_mut().unwrap().extend(window_of(4).as_array().unwrap().clone());
+    full.as_array_mut()
+        .unwrap()
+        .extend(window_of(4).as_array().unwrap().clone());
     h.found.borrow_mut().push((PARKED.into(), dead(4)));
     h.found.borrow_mut().push((IN_WINDOW.into(), full));
-    h.found.borrow_mut().push(("retryAfter.empty() or retryAfter <= now()".into(), json!([ { "id": "fresh", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } } ])));
-    h.found.borrow_mut().push((WAITING.into(), json!({ "items": not_due(7), "next": "r6" })));
+    h.found.borrow_mut().push((
+        "retryAfter.empty() or retryAfter <= now()".into(),
+        json!([ { "id": "fresh", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } } ]),
+    ));
+    h.found
+        .borrow_mut()
+        .push((WAITING.into(), json!({ "items": not_due(7), "next": "r6" })));
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
-    assert_eq!(window_update(&h, "r0").unwrap()["inWindow"], true, "one parks");
-    assert_eq!(window_update(&h, "fresh").unwrap()["inWindow"], true, "the fresh mail gets the other place");
+    assert_eq!(
+        window_update(&h, "r0").unwrap()["inWindow"],
+        true,
+        "one parks"
+    );
+    assert_eq!(
+        window_update(&h, "fresh").unwrap()["inWindow"],
+        true,
+        "the fresh mail gets the other place"
+    );
     assert!(window_update(&h, "r1").is_none());
     // the cap reached from the start: the first query asks for due mails only
     let h = queued_host(true);
     h.found.borrow_mut().push((PARKED.into(), dead(5)));
     h.found.borrow_mut().push((IN_WINDOW.into(), dead(5)));
-    h.found.borrow_mut().push(("retryAfter.empty() or retryAfter <= now()".into(), json!([ { "id": "fresh", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } } ])));
+    h.found.borrow_mut().push((
+        "retryAfter.empty() or retryAfter <= now()".into(),
+        json!([ { "id": "fresh", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } } ]),
+    ));
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
     assert_eq!(window_update(&h, "fresh").unwrap()["inWindow"], true);
     // the counts read no more than they need: the window (and the reported mail), the cap
     let q = h.queries.borrow();
-    let limit = |pred: &dyn Fn(&str) -> bool| q.iter().find(|(_, f)| f["where"].as_str().is_some_and(pred)).map(|(_, f)| f["limit"].clone()).unwrap();
-    assert_eq!(limit(&|w| w.contains(IN_WINDOW) && !w.contains("retryAfter")), 11);
+    let limit = |pred: &dyn Fn(&str) -> bool| {
+        q.iter()
+            .find(|(_, f)| f["where"].as_str().is_some_and(pred))
+            .map(|(_, f)| f["limit"].clone())
+            .unwrap()
+    };
+    assert_eq!(
+        limit(&|w| w.contains(IN_WINDOW) && !w.contains("retryAfter")),
+        11
+    );
     assert_eq!(limit(&|w| w.contains(PARKED)), 6);
 }
 
@@ -4559,14 +7961,21 @@ fn mails_waiting_for_a_retry_never_block_the_mails_behind_them() {
 fn waiting_mails_of_a_stopped_mailing_stay_out() {
     let h = queued_host(true);
     for (c, status) in [("cp", "paused"), ("cx", "cancelled"), ("ca", "approved")] {
-        add_view(&h, c, json!({ "id": c, "parts": [ { "type": "massmail:Mailing", "attributes": { "status": status } } ] }));
+        add_view(
+            &h,
+            c,
+            json!({ "id": c, "parts": [ { "type": "massmail:Mailing", "attributes": { "status": status } } ] }),
+        );
     }
-    h.found.borrow_mut().push((WAITING.into(), json!([
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([
         { "id": "p1", "attributes": { "queuedAt": "2026-11-29T08:00:00Z", "campaign": "cp" } },
         { "id": "x1", "attributes": { "queuedAt": "2026-11-29T08:10:00Z", "campaign": "cx" } },
         { "id": "g1", "attributes": { "queuedAt": "2026-11-29T08:20:00Z", "campaign": "gone" } },
         { "id": "a1", "attributes": { "queuedAt": "2026-11-29T08:30:00Z", "campaign": "ca" } },
-        { "id": "n1", "attributes": { "queuedAt": "2026-11-29T08:40:00Z" } } ])));
+        { "id": "n1", "attributes": { "queuedAt": "2026-11-29T08:40:00Z" } } ]),
+    ));
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(8)));
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
     for m in ["p1", "x1", "n1"] {
@@ -4581,32 +7990,57 @@ fn waiting_mails_of_a_stopped_mailing_stay_out() {
 fn senders_of_the_mailbox_stop_the_mails_of_a_cancelled_mailing() {
     let h = rendering_host();
     mailing_of(&h, "paused", "acct-other");
-    assert_eq!(err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()), "mail.not_campaign_dispatcher");
+    assert_eq!(
+        err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()),
+        "mail.not_campaign_dispatcher"
+    );
     mailing_of(&h, "cancelled", "acct-other");
-    assert_eq!(cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(), json!({ "cancelled": 0, "more": false }));
+    assert_eq!(
+        cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
+        json!({ "cancelled": 0, "more": false })
+    );
     // still only with the right to send from the mailbox
     let mut g = sending_host();
     g.deny();
     mailing_of(&g, "cancelled", "acct-other");
-    assert_eq!(err_id(&cancel_campaign(&g, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()), "mail.not_sender");
+    assert_eq!(
+        err_id(&cancel_campaign(&g, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()),
+        "mail.not_sender"
+    );
 }
 
 #[test]
 fn a_mail_queued_before_the_window_counts_as_in_it() {
     let h = queued_host(true);
     cancel_d1(&h, true);
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"].as_object_mut().unwrap().remove("inWindow");
-    assert_eq!(sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap()["sendStatus"], "sent");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("inWindow");
+    assert_eq!(
+        sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap()["sendStatus"],
+        "sent"
+    );
     let h = queued_host(true);
     cancel_d1(&h, false);
-    assert_eq!(err_id(&sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap_err()), "mail.not_queued");
+    assert_eq!(
+        err_id(&sent(&h, &json!({ "id": "d1", "status": "done" })).unwrap_err()),
+        "mail.not_queued"
+    );
 }
 
 #[test]
 fn image_parts_need_a_clean_cid_and_media_type() {
     let h = rendering_host();
-    let item = |cid: &str, m: &str, data: &str| json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "t", "html": "<img src=\"cid:x\">",
-        "images": [ { "cid": cid, "filename": "x.png", "mediaType": m, "data": data } ] } });
+    let item = |cid: &str, m: &str, data: &str| {
+        json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "t", "html": "<img src=\"cid:x\">",
+        "images": [ { "cid": cid, "filename": "x.png", "mediaType": m, "data": data } ] } })
+    };
     let wrapped = format!("{}\n{}", &PNG_1X1[..20], &PNG_1X1[20..]);
     let unpadded = PNG_1X1.trim_end_matches('=');
     let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [
@@ -4616,7 +8050,11 @@ fn image_parts_need_a_clean_cid_and_media_type() {
     for (i, e) in r.iter().enumerate().take(4) {
         assert_eq!(e["error"]["error_id"], "mail.bad_params", "{i}: {e}");
     }
-    assert!(r[4]["id"].is_string(), "line breaks inside the base64: {}", r[4]);
+    assert!(
+        r[4]["id"].is_string(),
+        "line breaks inside the base64: {}",
+        r[4]
+    );
     assert!(r[5]["id"].is_string(), "without padding: {}", r[5]);
 }
 
@@ -4625,16 +8063,31 @@ fn letterhead_files_are_checked_by_content_and_stored_name() {
     let h = letterhead_host("Hi");
     let content = |m: &str, f: &str| json!({ "phase": "before", "on": "content", "type": LETTERHEAD_FILE, "id": "lf1", "op": { "op": "content", "id": "lf1", "mediaType": m, "filename": f } });
     let e = check_letterhead(&h, &content("image/svg+xml", "logo.png")).unwrap_err();
-    assert!(err_id(&e) == "mail.bad_letterhead" && e.contains("not supported"), "{e}");
+    assert!(
+        err_id(&e) == "mail.bad_letterhead" && e.contains("not supported"),
+        "{e}"
+    );
     assert!(check_letterhead(&h, &content("image/png", "logo.svg")).is_err());
     assert!(check_letterhead(&h, &content("image/png", "logo.png")).is_ok());
     // an update without a name: the stored one counts
     let upd = json!({ "phase": "before", "on": "update", "id": "lf1", "op": { "op": "update", "types": { LETTERHEAD_FILE: { "letterhead": "lh1" } } } });
     assert!(check_letterhead(&h, &upd).is_ok());
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "lf1").unwrap().1["parts"][0]["attributes"]["name"] = json!("logo.svg");
-    assert_eq!(err_id(&check_letterhead(&h, &upd).unwrap_err()), "mail.bad_letterhead");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "lf1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["name"] = json!("logo.svg");
+    assert_eq!(
+        err_id(&check_letterhead(&h, &upd).unwrap_err()),
+        "mail.bad_letterhead"
+    );
     // blanks, tabs and line breaks inside the URL
-    for html in ["<img src=\"data&Tab;:image/svg+xml,x\">", "<img src=\"da&NewLine;ta:image/svg+xml,x\">", "<img src=\"data:image/s\u{1}vg+xml,x\">"] {
+    for html in [
+        "<img src=\"data&Tab;:image/svg+xml,x\">",
+        "<img src=\"da&NewLine;ta:image/svg+xml,x\">",
+        "<img src=\"data:image/s\u{1}vg+xml,x\">",
+    ] {
         assert!(crate::letterhead::has_svg_data_url(html), "{html}");
     }
 }
@@ -4644,14 +8097,29 @@ fn only_the_module_queues_a_mail() {
     // a clerk writing queued directly, from a draft or a failed mail, or creating a queued mail
     let h = sending_host();
     for (id, st) in [("q1", "draft"), ("q2", "failed"), ("q3", "sent")] {
-        add_view(&h, id, json!({ "id": id, "parts": [ { "type": MAIL, "attributes": { "sendStatus": st } } ] }));
+        add_view(
+            &h,
+            id,
+            json!({ "id": id, "parts": [ { "type": MAIL, "attributes": { "sendStatus": st } } ] }),
+        );
         let p = json!({ "phase": "before", "id": id, "op": { "op": "update", "types": { MAIL: { "sendStatus": "queued" } } } });
-        assert_eq!(err_id(&check_mail(&h, &p).unwrap_err()), "mail.module_only", "{st}");
+        assert_eq!(
+            err_id(&check_mail(&h, &p).unwrap_err()),
+            "mail.module_only",
+            "{st}"
+        );
     }
     let create = json!({ "phase": "before", "op": { "op": "create", "types": { MAIL: { "sendStatus": "queued", "subject": "x" } } } });
-    assert_eq!(err_id(&check_mail(&h, &create).unwrap_err()), "mail.module_only");
+    assert_eq!(
+        err_id(&check_mail(&h, &create).unwrap_err()),
+        "mail.module_only"
+    );
     // a queued mail written back as queued passes; the carrier queues
-    add_view(&h, "q4", json!({ "id": "q4", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }));
+    add_view(
+        &h,
+        "q4",
+        json!({ "id": "q4", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }),
+    );
     assert!(check_mail(&h, &json!({ "phase": "before", "id": "q4", "op": { "op": "update", "types": { MAIL: { "sendStatus": "queued" } } } })).is_ok());
     let mut s = sending_host();
     s.system = true;
@@ -4659,9 +8127,19 @@ fn only_the_module_queues_a_mail() {
     // send by a clerk who may write the draft still works, as the carrier
     let h = sending_host();
     add_view(&h, "d1", plain_draft());
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["sendStatus"], "queued");
-    assert!(h.orders.borrow().is_empty(), "nothing written in the caller's identity");
-    assert!(sys_ops(&h).iter().any(|o| o["id"] == "d1" && o["types"][MAIL]["sendStatus"] == "queued"));
+    assert_eq!(
+        send(&h, &json!({ "id": "d1" })).unwrap()["sendStatus"],
+        "queued"
+    );
+    assert!(
+        h.orders.borrow().is_empty(),
+        "nothing written in the caller's identity"
+    );
+    assert!(
+        sys_ops(&h)
+            .iter()
+            .any(|o| o["id"] == "d1" && o["types"][MAIL]["sendStatus"] == "queued")
+    );
     // a caller who may not write it is told the mail cannot be written (404), nothing is written
     let mut h = sending_host();
     h.deny();
@@ -4677,13 +8155,20 @@ fn a_mailing_the_carrier_cannot_read_lets_no_one_but_the_dispatcher_cancel() {
     let mut h = rendering_host();
     mailing_of(&h, "cancelled", "acct-other");
     h.system_hidden.push("c1".into());
-    assert_eq!(err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()), "mail.not_campaign_dispatcher");
+    assert_eq!(
+        err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()),
+        "mail.not_campaign_dispatcher"
+    );
 }
 
 fn paused_campaigns(h: &Fake, from: usize, to: usize) -> Value {
     for k in from..to {
         let c = format!("k{k}");
-        add_view(h, &c, json!({ "id": c, "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "paused" } } ] }));
+        add_view(
+            h,
+            &c,
+            json!({ "id": c, "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "paused" } } ] }),
+        );
     }
     json!((from..to).map(|k| json!({ "id": format!("pk{k}"), "attributes": { "queuedAt": format!("2026-11-29T07:{k:02}:00Z"), "campaign": format!("k{k}") } })).collect::<Vec<_>>())
 }
@@ -4693,8 +8178,13 @@ fn stopped_campaigns_at_the_head_never_stall_the_mailbox() {
     // four paused campaigns ahead of a fresh mail: one pass learns them, the next finds the mail
     let h = queued_host(true);
     let head = paused_campaigns(&h, 0, 6);
-    h.found.borrow_mut().push(("campaign != 'k5'".into(), json!([ { "id": "fresh", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
-    h.found.borrow_mut().push((WAITING.into(), json!({ "items": head, "next": "x" })));
+    h.found.borrow_mut().push((
+        "campaign != 'k5'".into(),
+        json!([ { "id": "fresh", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ]),
+    ));
+    h.found
+        .borrow_mut()
+        .push((WAITING.into(), json!({ "items": head, "next": "x" })));
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
     assert_eq!(window_update(&h, "fresh").unwrap()["inWindow"], true);
@@ -4703,11 +8193,21 @@ fn stopped_campaigns_at_the_head_never_stall_the_mailbox() {
     add_view(&h, "d1", plain_draft());
     let first = paused_campaigns(&h, 0, 6);
     let second = paused_campaigns(&h, 6, 12);
-    h.found.borrow_mut().push(("campaign != 'k5'".into(), json!({ "items": second, "next": "y" })));
-    h.found.borrow_mut().push((WAITING.into(), json!({ "items": first, "next": "x" })));
+    h.found.borrow_mut().push((
+        "campaign != 'k5'".into(),
+        json!({ "items": second, "next": "y" }),
+    ));
+    h.found
+        .borrow_mut()
+        .push((WAITING.into(), json!({ "items": first, "next": "x" })));
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
     assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], true);
-    let reads = h.queries.borrow().iter().filter(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING))).count();
+    let reads = h
+        .queries
+        .borrow()
+        .iter()
+        .filter(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(WAITING)))
+        .count();
     // two passes (the second ran out of reads), each a page and its narrowings
     assert!(reads <= 10, "{reads} waiting queries");
 }
@@ -4715,41 +8215,80 @@ fn stopped_campaigns_at_the_head_never_stall_the_mailbox() {
 #[test]
 fn a_retried_mail_of_a_paused_campaign_waits_outside() {
     let h = queued_host(true);
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["campaign"] = json!("k0");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["campaign"] = json!("k0");
     paused_campaigns(&h, 0, 1);
-    sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
+    sent(
+        &h,
+        &json!({ "id": "d1", "status": "retry", "error": "451" }),
+    )
+    .unwrap();
     assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], false);
     // approved: it parks in the free place
     let h = queued_host(true);
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"]["campaign"] = json!("c1");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["campaign"] = json!("c1");
     mailing_of(&h, "approved", "acct-other");
-    sent(&h, &json!({ "id": "d1", "status": "retry", "error": "451" })).unwrap();
+    sent(
+        &h,
+        &json!({ "id": "d1", "status": "retry", "error": "451" }),
+    )
+    .unwrap();
     assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], true);
 }
 
 #[test]
 fn send_needs_the_mail_its_document_and_the_mailbox() {
-    for (i, a, e) in [("d1", "write@dms:Document", "mail.not_a_mail"), ("mb1", "create@mail:Mail", "mail.not_sender")] {
+    for (i, a, e) in [
+        ("d1", "write@dms:Document", "mail.not_a_mail"),
+        ("mb1", "create@mail:Mail", "mail.not_sender"),
+    ] {
         let mut h = sending_host();
         add_view(&h, "d1", plain_draft());
         h.grants.push((i.into(), a.into(), false));
-        assert_eq!(err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()), e, "{a}");
+        assert_eq!(
+            err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()),
+            e,
+            "{a}"
+        );
         assert!(h.system_orders.borrow().is_empty());
     }
     // the message is an upload of the carrier, which the carrier's order may assign
     let h = sending_host();
     add_view(&h, "d1", plain_draft());
     send(&h, &json!({ "id": "d1" })).unwrap();
-    let c = sys_ops(&h).into_iter().find(|o| o["op"] == "content").unwrap();
+    let c = sys_ops(&h)
+        .into_iter()
+        .find(|o| o["op"] == "content")
+        .unwrap();
     assert!(c["upload"].as_str().unwrap().starts_with("sys-"), "{c}");
 }
 
 #[test]
 fn a_queued_mail_is_sent_as_it_was_queued() {
     let h = sending_host();
-    add_view(&h, "q1", json!({ "id": "q1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued", "subject": "Hi", "to": ["a@example.com"] } } ] }));
+    add_view(
+        &h,
+        "q1",
+        json!({ "id": "q1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued", "subject": "Hi", "to": ["a@example.com"] } } ] }),
+    );
     let upd = |a: Value| json!({ "phase": "before", "on": "update", "id": "q1", "op": { "op": "update", "types": { MAIL: a } } });
-    for a in [json!({ "sendStatus": "draft" }), json!({ "sendStatus": "failed" }), json!({ "subject": "Other" }), json!({ "to": ["b@example.com"] }), json!({ "queuedAt": "2026-11-29T00:00:00Z" }), json!({ "retryAfter": null, "subject": "Hi" })] {
+    for a in [
+        json!({ "sendStatus": "draft" }),
+        json!({ "sendStatus": "failed" }),
+        json!({ "subject": "Other" }),
+        json!({ "to": ["b@example.com"] }),
+        json!({ "queuedAt": "2026-11-29T00:00:00Z" }),
+        json!({ "retryAfter": null, "subject": "Hi" }),
+    ] {
         let r = check_mail(&h, &upd(a.clone()));
         if a.get("retryAfter").is_some() {
             assert!(r.is_ok(), "unchanged values pass: {r:?}");
@@ -4760,25 +8299,44 @@ fn a_queued_mail_is_sent_as_it_was_queued() {
     assert!(check_mail(&h, &upd(json!({ "subject": "Hi", "flags": ["x"] }))).is_ok());
     // content and the texts of the message; other texts are free
     let content = json!({ "phase": "before", "on": "content", "id": "q1", "op": { "op": "content", "id": "q1" } });
-    assert_eq!(err_id(&check_mail(&h, &content).unwrap_err()), "mail.module_only");
+    assert_eq!(
+        err_id(&check_mail(&h, &content).unwrap_err()),
+        "mail.module_only"
+    );
     let text = |t: &str| json!({ "phase": "before", "on": "text", "id": "q1", "textType": t, "op": { "op": "text", "id": "q1" } });
     assert!(check_mail(&h, &text(TEXT_HTML)).is_err());
     assert!(check_mail(&h, &text(TEXT_MD)).is_ok());
     // a draft is free, and the carrier writes anything
-    add_view(&h, "d9", json!({ "id": "d9", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft" } } ] }));
+    add_view(
+        &h,
+        "d9",
+        json!({ "id": "d9", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft" } } ] }),
+    );
     assert!(check_mail(&h, &json!({ "phase": "before", "on": "content", "id": "d9", "op": { "op": "content", "id": "d9" } })).is_ok());
     let mut s = sending_host();
     s.system = true;
-    add_view(&s, "q1", json!({ "id": "q1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }));
+    add_view(
+        &s,
+        "q1",
+        json!({ "id": "q1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }),
+    );
     assert!(check_mail(&s, &content).is_ok());
-    assert!(check_mail(&s, &upd(json!({ "sendStatus": "sent", "retryAfter": "2026-11-29T19:00:00Z" }))).is_ok());
+    assert!(
+        check_mail(
+            &s,
+            &upd(json!({ "sendStatus": "sent", "retryAfter": "2026-11-29T19:00:00Z" }))
+        )
+        .is_ok()
+    );
 }
 
 #[test]
 fn image_cids_and_media_types_are_strict() {
     let h = rendering_host();
-    let item = |cid: &str, m: &str| json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "t", "html": "<img src=\"cid:x\">",
-        "images": [ { "cid": cid, "filename": "x.png", "mediaType": m, "data": PNG_1X1 } ] } });
+    let item = |cid: &str, m: &str| {
+        json!({ "to": ["a@example.com"], "subject": "s", "parts": { "text": "t", "html": "<img src=\"cid:x\">",
+        "images": [ { "cid": cid, "filename": "x.png", "mediaType": m, "data": PNG_1X1 } ] } })
+    };
     let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [item("a b", "image/png"), item("<x>", "image/png"), item("x\"y", "image/png"), item("x", "application/pdf"), item("x", "Image/PNG")] })).unwrap();
     let r = out["results"].as_array().unwrap();
     for e in &r[..4] {
@@ -4791,9 +8349,24 @@ fn image_cids_and_media_types_are_strict() {
 fn send_from_is_the_sender_address() {
     let mb = |a: Value| a.as_object().unwrap().clone();
     assert_eq!(crate::send::sender_of(&mb(json!({ "sendFrom": "news@example.org", "smtpAccount": "AKIAEXAMPLE", "account": "office@example.org" }))).as_deref(), Some("news@example.org"));
-    assert_eq!(crate::send::sender_of(&mb(json!({ "smtpAccount": "smtp@example.org", "account": "office@example.org" }))).as_deref(), Some("smtp@example.org"));
-    assert_eq!(crate::send::sender_of(&mb(json!({ "account": "office@example.org" }))).as_deref(), Some("office@example.org"));
-    assert_eq!(crate::send::sender_of(&mb(json!({ "smtpAccount": "AKIAEXAMPLE", "account": "office@example.org" }))), None, "a login that is no address and no sendFrom");
+    assert_eq!(
+        crate::send::sender_of(&mb(
+            json!({ "smtpAccount": "smtp@example.org", "account": "office@example.org" })
+        ))
+        .as_deref(),
+        Some("smtp@example.org")
+    );
+    assert_eq!(
+        crate::send::sender_of(&mb(json!({ "account": "office@example.org" }))).as_deref(),
+        Some("office@example.org")
+    );
+    assert_eq!(
+        crate::send::sender_of(&mb(
+            json!({ "smtpAccount": "AKIAEXAMPLE", "account": "office@example.org" })
+        )),
+        None,
+        "a login that is no address and no sendFrom"
+    );
     // a sent mail is from sendFrom
     let h = sending_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendFrom"] = json!("news@example.org");
@@ -4804,7 +8377,10 @@ fn send_from_is_the_sender_address() {
     // written on the mailbox: an address, or nothing
     let hook = |v: Value| json!({ "phase": "before", "on": "update", "id": "mb1", "op": { "op": "update", "types": { MAILBOX: { "sendFrom": v } } } });
     let k = hook_host(&["r1"]);
-    assert_eq!(err_id(&check_mailbox_room(&k, &hook(json!("AKIAEXAMPLE"))).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(&check_mailbox_room(&k, &hook(json!("AKIAEXAMPLE"))).unwrap_err()),
+        "mail.bad_params"
+    );
     assert!(check_mailbox_room(&k, &hook(json!("news@example.org"))).is_ok());
     assert!(check_mailbox_room(&k, &hook(Value::Null)).is_ok());
 }

@@ -17,20 +17,36 @@ pub const MAX_READERS: usize = 200;
 pub const SERVER_CONNECTION: &str = "postzugang";
 
 fn str_param(params: &Value, key: &str) -> Option<String> {
-    params.get(key).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .map(clean::line)
+        .filter(|s| !s.is_empty())
 }
 
 fn required(params: &Value, key: &str, hint: &str) -> Result<String, String> {
-    str_param(params, key).ok_or_else(|| error("mail.bad_params", &format!("{key} is required"), json!({ "param": key, "hint": hint })))
+    str_param(params, key).ok_or_else(|| {
+        error(
+            "mail.bad_params",
+            &format!("{key} is required"),
+            json!({ "param": key, "hint": hint }),
+        )
+    })
 }
 
 fn first_id(found: &Value) -> Option<String> {
     let first = match found {
         Value::Array(a) => a.first(),
-        Value::Object(o) => o.get("items").and_then(Value::as_array).and_then(|a| a.first()),
+        Value::Object(o) => o
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first()),
         _ => None,
     };
-    first.and_then(|v| v.get("id")).and_then(Value::as_str).map(String::from)
+    first
+        .and_then(|v| v.get("id"))
+        .and_then(Value::as_str)
+        .map(String::from)
 }
 
 /// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
@@ -39,7 +55,11 @@ fn first_id(found: &Value) -> Option<String> {
 /// readers named twice count once. Returns `{mailbox, room}`.
 pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let name = required(params, "name", "give a display name for the mailbox")?;
-    let server = required(params, "server", "give the IMAP server, for example imap.example.org:993")?;
+    let server = required(
+        params,
+        "server",
+        "give the IMAP server, for example imap.example.org:993",
+    )?;
     let account = required(params, "account", "give the account name at the server")?;
     let parent = match str_param(params, "parent") {
         Some(p) => p,
@@ -48,19 +68,39 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
             .get("mail")
             .and_then(Value::as_str)
             .map(String::from)
-            .ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "param": "parent", "hint": "give parent (the id of the room)" })))?,
+            .ok_or_else(|| {
+                error(
+                    "mail.bad_params",
+                    "the module room mail is not known",
+                    json!({ "param": "parent", "hint": "give parent (the id of the room)" }),
+                )
+            })?,
     };
     let mut readers: Vec<String> = Vec::new();
-    for r in params.get("readers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|r| !r.is_empty()) {
+    for r in params
+        .get("readers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
         if !readers.iter().any(|x| x == r) {
             readers.push(r.to_string());
         }
     }
     if readers.len() > MAX_READERS {
-        return Err(error("mail.bad_params", "too many readers", json!({ "param": "readers", "limit": MAX_READERS, "hint": "name a group instead of many accounts" })));
+        return Err(error(
+            "mail.bad_params",
+            "too many readers",
+            json!({ "param": "readers", "limit": MAX_READERS, "hint": "name a group instead of many accounts" }),
+        ));
     }
 
-    if let Some(existing) = first_id(&host.query(MAILBOX, &json!({ "server": server, "account": account }))?) {
+    if let Some(existing) =
+        first_id(&host.query(MAILBOX, &json!({ "server": server, "account": account }))?)
+    {
         return Err(error(
             "mail.mailbox_exists",
             "a mailbox for this server and account exists",
@@ -74,25 +114,47 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     attrs.insert("name".into(), json!(name));
     attrs.insert("server".into(), json!(server));
     attrs.insert("account".into(), json!(account));
-    for key in ["credentialRef", "smtpServer", "smtpAccount", "smtpCredentialRef", "sendFrom"] {
+    for key in [
+        "credentialRef",
+        "smtpServer",
+        "smtpAccount",
+        "smtpCredentialRef",
+        "sendFrom",
+    ] {
         if let Some(c) = str_param(params, key) {
             attrs.insert(key.into(), json!(c));
         }
     }
     if let Some(sec) = str_param(params, "smtpSecurity") {
         if !matches!(sec.as_str(), "tls" | "starttls") {
-            return Err(error("mail.bad_params", "smtpSecurity must be tls or starttls", json!({ "param": "smtpSecurity", "hint": "give tls (implicit TLS) or starttls" })));
+            return Err(error(
+                "mail.bad_params",
+                "smtpSecurity must be tls or starttls",
+                json!({ "param": "smtpSecurity", "hint": "give tls (implicit TLS) or starttls" }),
+            ));
         }
         attrs.insert("smtpSecurity".into(), json!(sec));
     }
     if let Some(b) = params.get("appendSent") {
-        let b = b.as_bool().ok_or_else(|| error("mail.bad_params", "appendSent must be true or false", json!({ "param": "appendSent", "hint": "give a boolean" })))?;
+        let b = b.as_bool().ok_or_else(|| {
+            error(
+                "mail.bad_params",
+                "appendSent must be true or false",
+                json!({ "param": "appendSent", "hint": "give a boolean" }),
+            )
+        })?;
         attrs.insert("appendSent".into(), json!(b));
     }
-    if let Some(d) = params.get("description").and_then(Value::as_str).map(clean::text).filter(|s| !s.trim().is_empty()) {
+    if let Some(d) = params
+        .get("description")
+        .and_then(Value::as_str)
+        .map(clean::text)
+        .filter(|s| !s.trim().is_empty())
+    {
         attrs.insert("description".into(), json!(d));
     }
-    let mut ops = vec![json!({ "op": "create", "ref": "mb", "room": parent, "types": { MAILBOX: attrs } })];
+    let mut ops =
+        vec![json!({ "op": "create", "ref": "mb", "room": parent, "types": { MAILBOX: attrs } })];
     for r in &readers {
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": r }));
     }
@@ -102,7 +164,17 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
 }
 
 fn created_mailbox(result: &Value) -> Result<String, String> {
-    result.get("mb").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the mailbox", json!({ "hint": "report this to the operator of the instance" })))
+    result
+        .get("mb")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "mail.order_result",
+                "the kernel did not report the mailbox",
+                json!({ "hint": "report this to the operator of the instance" }),
+            )
+        })
 }
 
 /// As carrier `system`, in one order: the room of a new mailbox below `parent`, and the move of the
@@ -115,7 +187,17 @@ fn room_for(host: &dyn Host, mailbox: &str, name: &str, parent: &str) -> Result<
         { "op": "move", "id": mailbox, "room": "r" },
         { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": "r" },
     ]);
-    host.order_as_system(&room_ops)?.get("r").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room", json!({ "hint": "report this to the operator of the instance" })))
+    host.order_as_system(&room_ops)?
+        .get("r")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "mail.order_result",
+                "the kernel did not report the room",
+                json!({ "hint": "report this to the operator of the instance" }),
+            )
+        })
 }
 
 /// `createConnectionMailbox {connection}`: the mailbox of a mailbox connection (`postzugang:Connection`,
@@ -129,19 +211,64 @@ fn room_for(host: &dyn Host, mailbox: &str, name: &str, parent: &str) -> Result<
 /// longer reads (removed) is taken over (`connection` set, the creator added as reader, `adopted`).
 /// Returns `{mailbox, room?, created, adopted?, reader?}` (`reader` null when no creator was found).
 pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let conn = required(params, "connection", "give the id of the mailbox connection")?;
-    let module_room = host.rooms()?.get("mail").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "hint": "run the operation in a kernel that names the module rooms" })))?;
-    let not_depositor = || error("mail.not_depositor", "only the depositing drone makes the mailbox of a connection", json!({ "connection": conn, "hint": "call it as the drone with the profile depositor" }));
-    let gone = || error("mail.connection_unavailable", "the mailbox connection cannot be read", json!({ "connection": conn, "hint": "give the id of a connection you can read" }));
+    let conn = required(
+        params,
+        "connection",
+        "give the id of the mailbox connection",
+    )?;
+    let module_room = host
+        .rooms()?
+        .get("mail")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "mail.bad_params",
+                "the module room mail is not known",
+                json!({ "hint": "run the operation in a kernel that names the module rooms" }),
+            )
+        })?;
+    let not_depositor = || {
+        error(
+            "mail.not_depositor",
+            "only the depositing drone makes the mailbox of a connection",
+            json!({ "connection": conn, "hint": "call it as the drone with the profile depositor" }),
+        )
+    };
+    let gone = || {
+        error(
+            "mail.connection_unavailable",
+            "the mailbox connection cannot be read",
+            json!({ "connection": conn, "hint": "give the id of a connection you can read" }),
+        )
+    };
     let view = host.get(&conn).map_err(|_| gone())?;
     let a = part(&view, crate::deposit::CONNECTION).ok_or_else(gone)?;
     let status = a.get("status").and_then(Value::as_str);
     if status != Some("verbunden") {
-        return Err(error("mail.connection_not_ready", "the mailbox connection is not connected", json!({ "connection": conn, "status": status, "hint": "call it after the first sign-in" })));
+        return Err(error(
+            "mail.connection_not_ready",
+            "the mailbox connection is not connected",
+            json!({ "connection": conn, "status": status, "hint": "call it after the first sign-in" }),
+        ));
     }
-    let address = a.get("address").and_then(Value::as_str).map(clean::line).map(|s| s.to_lowercase()).filter(|s| !s.is_empty()).ok_or_else(|| error("mail.connection_not_ready", "the mailbox connection has no address yet", json!({ "connection": conn, "hint": "call it after the first sign-in" })))?;
+    let address = a
+        .get("address")
+        .and_then(Value::as_str)
+        .map(clean::line)
+        .map(|s| s.to_lowercase())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            error(
+                "mail.connection_not_ready",
+                "the mailbox connection has no address yet",
+                json!({ "connection": conn, "hint": "call it after the first sign-in" }),
+            )
+        })?;
     // as the carrier: a mailbox of the connection the caller cannot see still counts
-    if let Some(existing) = first_id(&host.query_as_system(MAILBOX, &json!({ "connection": conn }))?) {
+    if let Some(existing) =
+        first_id(&host.query_as_system(MAILBOX, &json!({ "connection": conn }))?)
+    {
         if !host.may(&existing, "create@mail:Deposit")? {
             return Err(not_depositor());
         }
@@ -150,32 +277,81 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
         let ea = part(&ev, MAILBOX).cloned().unwrap_or_default();
         let fits = ea.get("server").and_then(Value::as_str) == Some(SERVER_CONNECTION)
             && ea.get("access").and_then(Value::as_str) == Some("davmail")
-            && ea.get("account").and_then(Value::as_str).map(str::to_lowercase).as_deref() == Some(address.as_str());
+            && ea
+                .get("account")
+                .and_then(Value::as_str)
+                .map(str::to_lowercase)
+                .as_deref()
+                == Some(address.as_str());
         if !fits {
-            return Err(error("mail.connection_mismatch", "the mailbox of the connection does not fit it", json!({ "connection": conn, "mailbox": existing, "hint": "let an administrator check the mailbox's server, access and account" })));
+            return Err(error(
+                "mail.connection_mismatch",
+                "the mailbox of the connection does not fit it",
+                json!({ "connection": conn, "mailbox": existing, "hint": "let an administrator check the mailbox's server, access and account" }),
+            ));
         }
         return Ok(json!({ "mailbox": existing, "created": false }));
     }
     // the account id as a plain attribute: a drone that reads no accounts does not see the reference
-    let creator = ["createdById", "ownerId"].iter().find_map(|k| a.get(*k).and_then(Value::as_str).map(clean::line).filter(|s| !s.is_empty())).or_else(|| {
-        ["createdBy", "owner"].iter().find_map(|end| view.get("references").and_then(|r| r.get(*end)).and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).map(String::from))
-    })
-    // only an account the carrier finds (it reads accounts); anything else names no reader
-    .filter(|c| host.get_as_system(c).is_ok());
+    let creator = ["createdById", "ownerId"]
+        .iter()
+        .find_map(|k| {
+            a.get(*k)
+                .and_then(Value::as_str)
+                .map(clean::line)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            ["createdBy", "owner"].iter().find_map(|end| {
+                view.get("references")
+                    .and_then(|r| r.get(*end))
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            })
+        })
+        // only an account the carrier finds (it reads accounts); anything else names no reader
+        .filter(|c| host.get_as_system(c).is_ok());
     // the mailbox of an earlier connection to the same address, removed since (the caller no longer
     // reads it): it is taken over, so the mails stay in one place
-    let (found, _) = items(&host.query_as_system(MAILBOX, &json!({ "server": SERVER_CONNECTION, "account": address }))?);
+    let (found, _) = items(&host.query_as_system(
+        MAILBOX,
+        &json!({ "server": SERVER_CONNECTION, "account": address }),
+    )?);
     for m in found {
-        let Some(id) = m.get("id").and_then(Value::as_str) else { continue };
+        let Some(id) = m.get("id").and_then(Value::as_str) else {
+            continue;
+        };
         let mv = host.get_as_system(id)?;
-        let Some(ma) = part(&mv, MAILBOX) else { continue };
-        let Some(old) = ma.get("connection").and_then(Value::as_str) else { continue };
-        if ma.get("access").and_then(Value::as_str) != Some("davmail") || host.get(old).is_ok_and(|v| part(&v, crate::deposit::CONNECTION).is_some()) {
+        let Some(ma) = part(&mv, MAILBOX) else {
+            continue;
+        };
+        let Some(old) = ma.get("connection").and_then(Value::as_str) else {
+            continue;
+        };
+        if ma.get("access").and_then(Value::as_str) != Some("davmail")
+            || host
+                .get(old)
+                .is_ok_and(|v| part(&v, crate::deposit::CONNECTION).is_some())
+        {
             continue;
         }
-        let version = mv.get("_version").and_then(Value::as_i64).ok_or_else(|| error("mail.kernel_too_old", "the kernel did not report the version of an object", json!({ "hint": "run the module on a kernel that reports _version" })))?;
-        let mut ops = vec![json!({ "op": "update", "id": id, "types": { MAILBOX: { "connection": conn } } })];
-        let readers: Vec<&str> = mv.get("references").and_then(|r| r.get("readers")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let version = mv.get("_version").and_then(Value::as_i64).ok_or_else(|| {
+            error(
+                "mail.kernel_too_old",
+                "the kernel did not report the version of an object",
+                json!({ "hint": "run the module on a kernel that reports _version" }),
+            )
+        })?;
+        let mut ops =
+            vec![json!({ "op": "update", "id": id, "types": { MAILBOX: { "connection": conn } } })];
+        let readers: Vec<&str> = mv
+            .get("references")
+            .and_then(|r| r.get("readers"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
         if let Some(c) = creator.as_deref().filter(|c| !readers.contains(c)) {
             ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": id, "to": c }));
         }
@@ -185,9 +361,11 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
         }
         return Ok(json!({ "mailbox": id, "created": false, "adopted": true }));
     }
-    let mut ops = vec![json!({ "op": "create", "ref": "mb", "room": module_room, "types": { MAILBOX: {
+    let mut ops = vec![
+        json!({ "op": "create", "ref": "mb", "room": module_room, "types": { MAILBOX: {
         "name": address, "server": SERVER_CONNECTION, "account": address, "access": "davmail", "connection": conn,
-    } } })];
+    } } }),
+    ];
     if let Some(c) = &creator {
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": c }));
     }
@@ -213,11 +391,18 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
 pub const ROOM_WINDOW_SECS: i64 = 10;
 
 fn created_at(view: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
-    view.get("created_at").and_then(Value::as_str).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Utc))
+    view.get("created_at")
+        .and_then(Value::as_str)
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.with_timezone(&chrono::Utc))
 }
 
 pub(crate) fn error_id(e: &str) -> Option<String> {
-    serde_json::from_str::<Value>(e).ok()?.get("error_id")?.as_str().map(String::from)
+    serde_json::from_str::<Value>(e)
+        .ok()?
+        .get("error_id")?
+        .as_str()
+        .map(String::from)
 }
 
 /// The checks of a mailbox's own room, read as carrier `system` so they do not depend on what the
@@ -225,10 +410,33 @@ pub(crate) fn error_id(e: &str) -> Option<String> {
 /// it), linked to no other mailbox (`mail.no_room_of_its_own`), and no other mailbox lies in it
 /// (`mail.room_shared`). Returns the mailboxes linked to the room. `system` reads every mailbox and
 /// room in the room tree, also those the caller cannot read.
-fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str, hint: &str) -> Result<Vec<String>, String> {
-    let not_its_own = |why: &str| error("mail.no_room_of_its_own", why, json!({ "id": id, "room": room, "hint": hint }));
+fn check_own_room(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+    room: &str,
+    hint: &str,
+) -> Result<Vec<String>, String> {
+    let not_its_own = |why: &str| {
+        error(
+            "mail.no_room_of_its_own",
+            why,
+            json!({ "id": id, "room": room, "hint": hint }),
+        )
+    };
     // fail closed: without the module room the check below could not hold
-    let module_room = host.rooms()?.get("mail").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "the module room mail is not known", json!({ "hint": "run the operation in a kernel that names the module rooms" })))?;
+    let module_room = host
+        .rooms()?
+        .get("mail")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "mail.bad_params",
+                "the module room mail is not known",
+                json!({ "hint": "run the operation in a kernel that names the module rooms" }),
+            )
+        })?;
     if module_room.as_str() == room {
         return Err(not_its_own("the mailbox lies in the module room"));
     }
@@ -240,7 +448,17 @@ fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str, hint: &st
     if !made_with {
         return Err(not_its_own("the room was not made with the mailbox"));
     }
-    let linked: Vec<String> = room_view.get("references").and_then(|r| r.get("roomMailbox")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+    let linked: Vec<String> = room_view
+        .get("references")
+        .and_then(|r| r.get("roomMailbox"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
     if linked.iter().any(|m| m != id) {
         return Err(not_its_own("the room belongs to another mailbox"));
     }
@@ -253,7 +471,10 @@ fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str, hint: &st
             filter["after"] = json!(a);
         }
         let (page, next) = items(&host.query_as_system(MAILBOX, &filter)?);
-        if let Some(other) = page.iter().find(|m| m.get("room").and_then(Value::as_str) == Some(room) && m.get("id").and_then(Value::as_str) != Some(id)) {
+        if let Some(other) = page.iter().find(|m| {
+            m.get("room").and_then(Value::as_str) == Some(room)
+                && m.get("id").and_then(Value::as_str) != Some(id)
+        }) {
             return Err(error(
                 "mail.room_shared",
                 "another mailbox lies in the same room",
@@ -269,7 +490,11 @@ fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str, hint: &st
         }
     }
     if !done {
-        return Err(error("mail.too_many_mailboxes", "too many mailboxes to check the room", json!({ "id": id, "limit": MAX_PAGES * PAGE, "hint": "report this to the operator of the instance" })));
+        return Err(error(
+            "mail.too_many_mailboxes",
+            "too many mailboxes to check the room",
+            json!({ "id": id, "limit": MAX_PAGES * PAGE, "hint": "report this to the operator of the instance" }),
+        ));
     }
     Ok(linked)
 }
@@ -281,22 +506,64 @@ fn check_own_room(host: &dyn Host, id: &str, view: &Value, room: &str, hint: &st
 /// `ROOM_WINDOW_SECS` after it) and point to no other mailbox (`mail.no_room_of_its_own`), and no
 /// other mailbox may lie in it (`mail.room_shared`). Returns `{mailbox, room}`.
 pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let given = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "give the id of the mailbox" })))?;
-    let unreadable = || error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "id": given, "hint": "give the id of a mailbox you can read" }));
-    let view = host.get(&given).map_err(|e| match error_id(&e).as_deref() {
-        Some("rights.denied" | "object.not_found" | "object.bad_id") => unreadable(),
-        _ => e,
+    let given = str_param(params, "id").ok_or_else(|| {
+        error(
+            "mail.bad_params",
+            "id is required",
+            json!({ "param": "id", "hint": "give the id of the mailbox" }),
+        )
     })?;
+    let unreadable = || {
+        error(
+            "mail.not_a_mailbox",
+            "the mailbox cannot be read",
+            json!({ "id": given, "hint": "give the id of a mailbox you can read" }),
+        )
+    };
+    let view = host
+        .get(&given)
+        .map_err(|e| match error_id(&e).as_deref() {
+            Some("rights.denied" | "object.not_found" | "object.bad_id") => unreadable(),
+            _ => e,
+        })?;
     if part(&view, MAILBOX).is_none() {
-        return Err(error("mail.not_a_mailbox", "the object is not a mailbox", json!({ "id": given, "hint": "give the id of a mail:Mailbox" })));
+        return Err(error(
+            "mail.not_a_mailbox",
+            "the object is not a mailbox",
+            json!({ "id": given, "hint": "give the id of a mail:Mailbox" }),
+        ));
     }
     // the kernel's form of the id, for comparisons and the order
-    let id = view.get("id").and_then(Value::as_str).map(String::from).unwrap_or(given.clone());
+    let id = view
+        .get("id")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .unwrap_or(given.clone());
     if !host.may(&id, "write@mail:Mailbox")? {
-        return Err(error("mail.not_mailbox_admin", "you may not change this mailbox", json!({ "id": id, "hint": "give the id of a mailbox you administer (profile mailboxAdmin)" })));
+        return Err(error(
+            "mail.not_mailbox_admin",
+            "you may not change this mailbox",
+            json!({ "id": id, "hint": "give the id of a mailbox you administer (profile mailboxAdmin)" }),
+        ));
     }
-    let room = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room of the mailbox", json!({ "id": id, "hint": "report this to the operator of the instance" })))?;
-    let linked = check_own_room(host, &id, &view, &room, "create a new mailbox with createMailbox and move its mails there")?;
+    let room = view
+        .get("room")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "mail.order_result",
+                "the kernel did not report the room of the mailbox",
+                json!({ "id": id, "hint": "report this to the operator of the instance" }),
+            )
+        })?;
+    let linked = check_own_room(
+        host,
+        &id,
+        &view,
+        &room,
+        "create a new mailbox with createMailbox and move its mails there",
+    )?;
     if linked == [id.clone()] {
         return Ok(json!({ "mailbox": id, "room": room }));
     }
@@ -335,8 +602,21 @@ fn of_mailbox_room(e: &Value, on: &str) -> bool {
 /// checked and is refused.
 fn rooms_linked_here(params: &Value) -> Result<Vec<String>, String> {
     let mut rooms: Vec<String> = vec![];
-    for e in events(params).into_iter().filter(|e| of_mailbox_room(e, "link")) {
-        let other = e.get("other").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.bad_params", "a link event names no room", json!({ "hint": "report this to the operator of the instance" })))?;
+    for e in events(params)
+        .into_iter()
+        .filter(|e| of_mailbox_room(e, "link"))
+    {
+        let other = e
+            .get("other")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| {
+                error(
+                    "mail.bad_params",
+                    "a link event names no room",
+                    json!({ "hint": "report this to the operator of the instance" }),
+                )
+            })?;
         if !rooms.contains(&other) {
             rooms.push(other);
         }
@@ -356,7 +636,11 @@ fn unseen(params: &Value, id: &str) -> Result<Value, String> {
     if !linked_here {
         return Ok(json!({}));
     }
-    Err(error("mail.no_room_of_its_own", "the mailbox is gone or lies outside the room tree, where its room cannot be checked", json!({ "id": id, "hint": "create mailboxes with createMailbox below a room of the room tree, and link a mailbox only while its room lies in the tree" })))
+    Err(error(
+        "mail.no_room_of_its_own",
+        "the mailbox is gone or lies outside the room tree, where its room cannot be checked",
+        json!({ "id": id, "hint": "create mailboxes with createMailbox below a room of the room tree, and link a mailbox only while its room lies in the tree" }),
+    ))
 }
 
 /// `checkMailboxRoom` (hook, phase `commit` on creating a mailbox and on a link or unlink at its
@@ -380,54 +664,126 @@ fn unseen(params: &Value, id: &str) -> Result<Value, String> {
 /// mailbox connection.
 pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) == Some("before") {
-        if params.get("op").and_then(|o| o.get("op")).and_then(Value::as_str) == Some("attach") {
-            return Err(error("mail.no_attach", "a mailbox cannot be attached to an existing object", json!({ "hint": "create a new mailbox with createMailbox" })));
+        if params
+            .get("op")
+            .and_then(|o| o.get("op"))
+            .and_then(Value::as_str)
+            == Some("attach")
+        {
+            return Err(error(
+                "mail.no_attach",
+                "a mailbox cannot be attached to an existing object",
+                json!({ "hint": "create a new mailbox with createMailbox" }),
+            ));
         }
         // a mailbox hung on someone else's connection would take its imports and drafts
-        let sets_connection = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAILBOX)).and_then(Value::as_object).is_some_and(|m| m.contains_key("connection"));
+        let sets_connection = params
+            .get("op")
+            .and_then(|o| o.get("types"))
+            .and_then(|t| t.get(MAILBOX))
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.contains_key("connection"));
         if sets_connection && !host.is_system()? {
-            return Err(error("mail.connection_fixed", "the connection of a mailbox is set only by the module", json!({ "id": params.get("id"), "hint": "let the depositing drone call createConnectionMailbox" })));
+            return Err(error(
+                "mail.connection_fixed",
+                "the connection of a mailbox is set only by the module",
+                json!({ "id": params.get("id"), "hint": "let the depositing drone call createConnectionMailbox" }),
+            ));
         }
         // mails per minute: a whole number from 1 to 600 (null removes it, the default applies)
-        let rate = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAILBOX)).and_then(|m| m.get("sendRate")).filter(|v| !v.is_null());
+        let rate = params
+            .get("op")
+            .and_then(|o| o.get("types"))
+            .and_then(|t| t.get(MAILBOX))
+            .and_then(|m| m.get("sendRate"))
+            .filter(|v| !v.is_null());
         if let Some(r) = rate
             && r.as_i64().is_none_or(|n| !(1..=600).contains(&n))
         {
-            return Err(error("mail.bad_send_rate", "sendRate must be a whole number of mails per minute, from 1 to 600", json!({ "id": params.get("id"), "sendRate": r, "hint": "for example 30; leave it out for the default of 30" })));
+            return Err(error(
+                "mail.bad_send_rate",
+                "sendRate must be a whole number of mails per minute, from 1 to 600",
+                json!({ "id": params.get("id"), "sendRate": r, "hint": "for example 30; leave it out for the default of 30" }),
+            ));
         }
         // the sender address: an address (null removes it, smtpAccount or account apply)
-        let from = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAILBOX)).and_then(|m| m.get("sendFrom")).filter(|v| !v.is_null());
+        let from = params
+            .get("op")
+            .and_then(|o| o.get("types"))
+            .and_then(|t| t.get(MAILBOX))
+            .and_then(|m| m.get("sendFrom"))
+            .filter(|v| !v.is_null());
         if let Some(f) = from
             && f.as_str().is_none_or(|a| !crate::reply::address_ok(a))
         {
-            return Err(error("mail.bad_params", "sendFrom must be an e-mail address", json!({ "id": params.get("id"), "param": "sendFrom", "sendFrom": f, "hint": "give the address mails are sent from, such as office@example.org" })));
+            return Err(error(
+                "mail.bad_params",
+                "sendFrom must be an e-mail address",
+                json!({ "id": params.get("id"), "param": "sendFrom", "sendFrom": f, "hint": "give the address mails are sent from, such as office@example.org" }),
+            ));
         }
-        let window = params.get("op").and_then(|o| o.get("types")).and_then(|t| t.get(MAILBOX)).and_then(|m| m.get("sendWindow")).filter(|v| !v.is_null());
+        let window = params
+            .get("op")
+            .and_then(|o| o.get("types"))
+            .and_then(|t| t.get(MAILBOX))
+            .and_then(|m| m.get("sendWindow"))
+            .filter(|v| !v.is_null());
         if let Some(w) = window
             && w.as_i64().is_none_or(|n| !(1..=1000).contains(&n))
         {
-            return Err(error("mail.bad_send_window", "sendWindow must be a whole number of mails, from 1 to 1000", json!({ "id": params.get("id"), "sendWindow": w, "hint": "for example 10; leave it out for the default of 10" })));
+            return Err(error(
+                "mail.bad_send_window",
+                "sendWindow must be a whole number of mails, from 1 to 1000",
+                json!({ "id": params.get("id"), "sendWindow": w, "hint": "for example 10; leave it out for the default of 10" }),
+            ));
         }
         return Ok(json!({}));
     }
     let id = str_param(params, "id").ok_or_else(|| error("mail.bad_params", "id is required", json!({ "param": "id", "hint": "the kernel calls this hook with the id of the mailbox" })))?;
     let view = match host.get_as_system(&id) {
         Ok(v) => v,
-        Err(e) if error_id(&e).as_deref() == Some("object.not_found") => return unseen(params, &id),
+        Err(e) if error_id(&e).as_deref() == Some("object.not_found") => {
+            return unseen(params, &id);
+        }
         Err(e) => return Err(e),
     };
     if part(&view, MAILBOX).is_none() {
         return Ok(json!({}));
     }
-    let id = view.get("id").and_then(Value::as_str).map(String::from).unwrap_or(id);
+    let id = view
+        .get("id")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .unwrap_or(id);
     // whoever made or linked the mailbox in this order reads it; anyone else learns nothing
     if !host.may(&id, "read@mail:Mailbox")? {
-        return Err(error("mail.not_a_mailbox", "the mailbox cannot be read", json!({ "hint": "give the id of a mailbox you can read; an order that creates or links a mailbox must be started by someone who can read it" })));
+        return Err(error(
+            "mail.not_a_mailbox",
+            "the mailbox cannot be read",
+            json!({ "hint": "give the id of a mailbox you can read; an order that creates or links a mailbox must be started by someone who can read it" }),
+        ));
     }
-    let mut linked: Vec<String> = view.get("references").and_then(|r| r.get("room")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-    let truncated = view.get("referencesTruncated").and_then(Value::as_array).is_some_and(|a| a.iter().any(|e| e.as_str() == Some("room")));
+    let mut linked: Vec<String> = view
+        .get("references")
+        .and_then(|r| r.get("room"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let truncated = view
+        .get("referencesTruncated")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(|e| e.as_str() == Some("room")));
     if truncated {
-        return Err(error("mail.no_room_of_its_own", "the kernel did not list all objects the mailbox points to at room", json!({ "id": id, "hint": "remove other types with an end room from the mailbox" })));
+        return Err(error(
+            "mail.no_room_of_its_own",
+            "the kernel did not list all objects the mailbox points to at room",
+            json!({ "id": id, "hint": "remove other types with an end room from the mailbox" }),
+        ));
     }
     // Every room the order linked at `room` counts, also one the view does not show: a room
     // `system` cannot read (its room object lies outside the room tree) is refused here, any other
@@ -439,7 +795,11 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
         match host.get_as_system(&other) {
             Ok(_) => linked.push(other),
             Err(e) if error_id(&e).as_deref() == Some("object.not_found") => {
-                return Err(error("mail.no_room_of_its_own", "the mailbox points to a room whose room object lies outside the room tree, where it cannot be checked", json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" })));
+                return Err(error(
+                    "mail.no_room_of_its_own",
+                    "the mailbox points to a room whose room object lies outside the room tree, where it cannot be checked",
+                    json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" }),
+                ));
             }
             Err(e) => return Err(e),
         }
@@ -447,10 +807,30 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
     if linked.is_empty() {
         return Ok(json!({}));
     }
-    let location = view.get("room").and_then(Value::as_str).map(String::from).ok_or_else(|| error("mail.order_result", "the kernel did not report the room of the mailbox", json!({ "id": id, "hint": "report this to the operator of the instance" })))?;
+    let location = view
+        .get("room")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "mail.order_result",
+                "the kernel did not report the room of the mailbox",
+                json!({ "id": id, "hint": "report this to the operator of the instance" }),
+            )
+        })?;
     if let Some(other) = linked.iter().find(|r| **r != location) {
-        return Err(error("mail.no_room_of_its_own", "the mailbox points to a room it does not lie in", json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" })));
+        return Err(error(
+            "mail.no_room_of_its_own",
+            "the mailbox points to a room it does not lie in",
+            json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" }),
+        ));
     }
-    check_own_room(host, &id, &view, &location, "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms")?;
+    check_own_room(
+        host,
+        &id,
+        &view,
+        &location,
+        "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms",
+    )?;
     Ok(json!({}))
 }
