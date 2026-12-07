@@ -8,8 +8,9 @@ export const module = { name: "mail", requires: ["base", "dms"], version: "0.13.
 /**
  * `mail` holds the mailbox rooms (one per mailbox below it) and every mail, attachment, deposit and
  * archive PDF. The work rooms lie beside it, so that rights in `mail` do not reach them: an object
- * lies there in addition, while a drone or worker has work on it. A drone or worker gets two
- * assignments: its read profile at `mail`, its write profile at its work room.
+ * lies there in addition, while a drone or worker has work on it. A drone or worker gets one
+ * profile with a right to read in `mail` and a right to write in its work room, assigned without a
+ * room so that each right acts at the room it names.
  */
 export const rooms: string[] = ["mail", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive"];
 
@@ -47,27 +48,25 @@ export const profiles: ProfileDef[] = [
   /** Writes letterheads and their files (`checkLetterhead` checks each frame, and refuses SVG files). */
   { name: "letterheadEditor", rights: [
     { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
-  /** For the archiving worker, assigned at `mail`: reads what it renders. */
-  { name: "archiverRead", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document"], room: "mail" } ] },
   /**
-   * For the archiving worker, assigned at `mail-work/archive`: writes the mails waiting there for
-   * their archive PDF, which is what `storeArchivePdf` and `failArchivePdf` ask before they write as
-   * carrier `system`.
+   * For the archiving worker: reads mailboxes, mails, attachments and archive PDFs in `mail`, and
+   * writes the mails that lie in the work room `mail-work/archive`, which is what `storeArchivePdf`
+   * and `failArchivePdf` ask before they write as carrier `system`. Assign it without a room, so
+   * that each right acts at the room it names.
    */
-  { name: "archiverWrite",
+  { name: "archiver",
     selfService: "the archiving worker ends the waiting of a mail it archived; that it then may no longer write the mail is intended", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document"], room: "mail" },
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail-work/archive" } ] },
-  /** For the TNEF unpacking worker (`winmail.dat`), assigned at `mail`: reads mails and attachments. */
-  { name: "tnefRead", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
   /**
-   * For the TNEF unpacking worker, assigned at `mail-work/tnef`: writes the TNEF attachments waiting
-   * there, which is what `addTnefParts` and `failTnef` ask before they write as carrier `system`
-   * (`checkAttachment` keeps it from changing them directly).
+   * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes, mails and attachments in `mail`,
+   * and writes the TNEF attachments that lie in the work room `mail-work/tnef`, which is what
+   * `addTnefParts` and `failTnef` ask before they write as carrier `system` (`checkAttachment`
+   * keeps it from changing them directly). Assign it without a room.
    */
-  { name: "tnefWrite",
+  { name: "tnefReader",
     selfService: "the unpacking worker ends the waiting of a TNEF attachment it unpacked; that it then may no longer write it is intended", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
     { sign: "+", art: ["read", "write"], types: ["mail:MailAttachment"], room: "mail-work/tnef" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
