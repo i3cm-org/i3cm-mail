@@ -11,9 +11,10 @@ The module itself never connects to a mail server. Separate programs do that: an
 confirmed drafts over IMAP, and workers make archive PDFs and unpack TNEF attachments. The module
 hands out their jobs and records their reports.
 
-This documentation describes module version 0.12.0 on kernel 0.11.x. Work planned with kernel 0.12
-is marked **Planned (kernel 0.12)** and collected in
-[architecture.md](architecture.md#planned-kernel-012).
+This documentation describes module version 0.13.0-a on kernel 0.12, with the way module
+`mail-smtp` of the sending drone. Work not built yet (freezing of mails, archive tasks, spam
+handling, origins of a mail) is marked **Planned** and collected in
+[architecture.md](architecture.md#planned).
 
 ## Where to start
 
@@ -39,7 +40,8 @@ is marked **Planned (kernel 0.12)** and collected in
     a mailing module and a mailbox connection module.
 - [operator/README.md](operator/README.md): requirements, installing, drones and workers,
   mailbox fields for fetching, sending and depositing.
-- [tenant-admin/README.md](tenant-admin/README.md): profiles, who may send, mailbox setup.
+- [tenant-admin/README.md](tenant-admin/README.md): profiles, readers, who may send, mailbox setup,
+  the upgrade from module 0.12.
 - [decisions/README.md](decisions/README.md): design decisions of the module.
 
 The kernel's own documentation explains objects, rooms, profiles, orders, uploads, drones and

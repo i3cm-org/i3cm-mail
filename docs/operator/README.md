@@ -1,7 +1,7 @@
 # Operator guide
 
-The mail module is installed per instance by the operator and activated per tenant by the tenant
-administrator ([../tenant-admin/README.md](../tenant-admin/README.md)). It holds no secrets and
+The mail module is installed per instance by the operator. It is mandatory: the kernel activates
+it in every tenant ([../tenant-admin/README.md](../tenant-admin/README.md)). It holds no secrets and
 opens no network connections; the drones and workers that fetch, send and deposit mail, make
 archive PDFs and unpack TNEF attachments are separate programs the operator runs.
 
@@ -9,10 +9,11 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 
 | Item | Requirement |
 |---|---|
-| Kernel | 0.11.1 or later (rights paths with the step `_room`; the carrier assigns a caller's upload in `storeArchivePdf`). Module 0.12.0 is built and checked against kernel 0.11.3. |
-| Modules | `base` and `dms` must be active in the tenant |
-| Module world | the component is built against `i3cm:module@0.6.6` |
-| Mandatory | no: the module is activated per tenant. **Planned (kernel 0.12):** mandatory and active in every tenant |
+| Kernel | 0.12 (rights at rooms, profiles without conditions, filter and lifecycle hooks, mandatory modules). Module 0.13.0-a is built and checked against the current kernel main branch of 0.12, which is not yet tagged. It is not meant to run on kernel 0.11.x. |
+| Modules | `base`, and `dms` 0.5.0 or later |
+| Module world | the component is built against `i3cm:module@0.6.6`, which kernel 0.12 offers for compatibility |
+| Mandatory | yes: the module is active in every tenant |
+| Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are separate packages of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts`; their packaging and CI are not set up yet. The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
 
 ## Installing
 
@@ -23,13 +24,28 @@ i3cm-server module install mail-<version>.tar.gz          # signature read from 
 i3cm-server module install mail@<version> --registry <url or file>
 ```
 
-The module is in force after the next start of the main containers; tenants then activate it with
-`POST /v1/modules/mail/activate`. Activation creates the room `mail`, the module's profiles and its
-carrier `system` (profile `keeper`). The carrier's rights reach the root room (it reads rooms,
-mailboxes and accounts there), so activation reports them `red`.
+The module is in force after the next start of the main containers; as a mandatory module it is
+active in every tenant. Activation creates the module rooms, the module's profiles and its carrier
+`system` (profile `keeper`), and runs the lifecycle hook `setup`, which gives every mailbox without
+a room one. The module rooms lie directly below the root room; the `/` is part of the name:
+
+| Room | Holds |
+|---|---|
+| `mail` | the mailbox rooms (one per mailbox below it), and every mail, attachment, deposit and archive PDF |
+| `mail-private` | the mailboxes of mailbox connections and their mails; no profile of a person names it |
+| `mail-work/smtp` | mails the sending drone may report on (in addition to their mailbox room) |
+| `mail-work/imap-proposal` | queued deposits, and mailboxes the depositing drone reaches |
+| `mail-work/tnef` | TNEF attachments waiting for the TNEF worker |
+| `mail-work/archive` | mails waiting for their archive PDF |
+
+An object lies in several rooms: a mail in its mailbox room, and, while a drone or worker has work
+on it, in that program's work room as well. The carrier's rights reach the root room (it reads
+rooms, mailboxes and accounts there, creates the rooms of connection mailboxes below the
+connections' rooms, and places objects), so activation reports them `red`.
 
 Updates reach existing tenants at the next start; profiles of the module are set to the module's
-definition by the kernel's module sync.
+definition by the kernel's module sync, and the lifecycle hook `setup` runs again when the module's
+version rises.
 
 ### Building from source
 
@@ -44,17 +60,26 @@ Create one drone account per program (`POST /v1/drones`), with the profile it ne
 configuration (`base:DroneConfig`) naming the filters it works on. Credentials stay in the
 environment of the drone, never in the tenant.
 
-| Program | Profile | Filters |
-|---|---|---|
-| Importer (fetching drone) | `mail:importer` | none (calls `mail:import`) |
-| Sending drone | `mail:dispatcher` | `mail:needsSend`, `mail:readyToSend` |
-| Depositing drone | `mail:depositor` (plus `mail:importer` when it imports from a connection) | `mail:needsDeposit`, `mail:readyToDeposit` or `mail:readyToDepositImap`, `mail:mailboxesWithoutDraftsFolder` |
-| Archiving worker (`archive-pdf`) | `mail:archiver` | `mail:needsArchivePdf`, `mail:readyToArchive` |
-| TNEF worker (`tnef`) | `mail:tnefReader` | `mail:needsTnef`, `mail:readyForTnef` |
+Profiles carry no conditions: every right names a fixed room. **Assign the drone and worker
+profiles without a room**, so that each right acts at the room it names (reading in `mail` and
+`mail-private`, writing in the program's work room).
 
-Give `dispatcher`, `archiver`, `tnefReader` and `depositor` only to their programs: their write
-rights are plain rights on the objects in their work lists, and only the module's hooks and
-operations keep them to their reports.
+| Program | Profile (module) | Filters |
+|---|---|---|
+| Fetching drone | `mail:fetcher` (`mail`; reads mailboxes only, stores mails with `mail:import`) | none (calls `mail:import`); its way module `mail-imap` brings no profile yet |
+| Sending drone | `mail-smtp:dispatcher` (`mail-smtp`) | `mail:needsSend`, `mail:readyToSend` |
+| Depositing drone | `mail-imap-proposal:depositor` (`mail-imap-proposal`, not in this repository) | `mail:needsDeposit`, `mail:readyToDeposit`, and the filters of its way module |
+| Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`) | `mail:needsArchivePdf`, `mail:readyToArchive` |
+| TNEF worker (`tnef`) | `mail:tnefReader` (`mail`) | `mail:needsTnef`, `mail:readyForTnef` |
+
+An importer that should also read the mails it stores gets `mail:importer` at the room it works in
+instead of `mail:fetcher`.
+
+A drone or worker may report only on an object that lies in its work room (`mail.not_waiting`
+otherwise) and only while it may create the marker type `mail:Report` at that object, which its
+profile allows in its work room only. A clerk who may write the same object holds no such right,
+so it cannot report in a program's place. Give the drone and worker profiles only to their
+programs all the same: within its work room a program's write right is a plain one.
 
 If `storeArchivePdf` answers `mail.kernel_too_old`, the kernel does not let the carrier assign the
 worker's upload: update the kernel; the worker stops archiving until then.
@@ -73,7 +98,7 @@ environment.
 | Pace | `sendRate?` (mails per minute, 1 to 600, default 30), `sendWindow?` (queued mails the drone sees at once, 1 to 1000, default 10) |
 | Depositing drafts | `access?` (`imap-password` default, `imap-oauth`, `graph`, `davmail`), `draftsFolder?` (instead of the server's `\Drafts`); `draftsFolderName`, `draftsUidValidity`, `draftsResolvedAt` are recorded by the drone (clear `draftsFolderName` to let it look again) |
 | Connection | `connection` (set only by `createConnectionMailbox`) |
-| Readers | `readers` (accounts and groups that read the mailbox room) |
+| Readers | `readers` (accounts and groups meant to read the mailbox; recorded only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room) |
 
 The sender address is `sendFrom`, else `smtpAccount`, else `account`, and must be an address.
 Addresses are ASCII; internationalized addresses are not supported yet.
@@ -91,16 +116,30 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 | Worker tries (archive, TNEF) | 3 |
 | Deposit reports | 8; confirmation valid 7 days |
 
-## Planned (kernel 0.12)
+## Upgrading from module 0.12 (kernel 0.11.x)
 
-Not built yet. With kernel 0.12 the module becomes mandatory and is activated in existing tenants
-by the upgrade. The move is one cut: a package built for kernel 0.11.x is not meant to run on
-kernel 0.12, nor the other way round. Plan for:
+The move to kernel 0.12 is one cut: module 0.12 was built for kernel 0.11.x, module 0.13 for
+kernel 0.12. Note the profile assignments of drones, workers and mailbox readers before the cut.
+After it:
 
-- emptying the send and deposit queues before the cut, and noting profile assignments;
-- after the cut: activating the delivery-way modules, giving each drone and worker a read profile
-  on the room `mail` and a write profile on its work room (the conditioned profiles `dispatcher`,
-  `depositor`, `mailboxReader`, `archiver` and `tnefReader` are not carried over), giving the text
-  worker of `dms` its right on the room `mail`, and running `freezeStock` until it answers
-  `next: null`;
-- `send` refusing mailboxes without `smtpServer`.
+- the upgrade runs the lifecycle hook `setup`: every mailbox without a room gets one (mailboxes of
+  connections and mailboxes outside `mail` are left as they are);
+- activate the way module `mail-smtp` (and the depositing drone's way module), and give each drone
+  and worker its profile from the table above, without a room. The profiles `mail:dispatcher`,
+  `mail:depositor` and `mail:mailboxReader` no longer exist;
+- give the readers of each mailbox `mail:reader` at the mailbox's room (see the
+  [tenant administration guide](../tenant-admin/README.md));
+- let the tenant administrator call `mail:prepareStock` until it answers `next: null`: it brings
+  the mails, attachments, mailboxes and deposits stored before into their rooms and work rooms,
+  queued mails and deposits included;
+- workers of `dms` that make texts of mails and attachments reach them as far as their profile
+  reaches the rooms the mails lie in (`mail`, and `mail-private` for mailboxes of connections).
+
+`send` now refuses a mailbox without `smtpServer` (`mail.no_smtp`), and `createMailbox` a parent
+outside `mail` (`mail.bad_parent`).
+
+## Planned
+
+Not built yet: freezing of received and sent mails (with an operation that freezes existing mails
+in batches), archive tasks as objects of their own, spam handling, and a list of the origins of a
+mail (`sources`). See [architecture.md](../architecture.md#planned).

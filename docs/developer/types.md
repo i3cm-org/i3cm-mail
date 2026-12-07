@@ -6,8 +6,10 @@ them from `@i3cm/mail`. The module requires `base` and `dms`. `?` marks an optio
 
 ## `mail:Mailbox`
 
-One mail account. It lives in a room of its own and points to it through `room`; its mails live in
-the same room and point to it through `mailbox`.
+One mail account. It lives in a room of its own and points to it through `room`; its mails lie in
+the same room and point to it through `mailbox`. The mailbox of a mailbox connection lies in
+`mail-private` as well, and its room below the connection's room. A mailbox the depositing drone
+reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 
 | Attribute | Type | Meaning |
 |---|---|---|
@@ -28,7 +30,7 @@ the same room and point to it through `mailbox`.
 | `connection?` | `string`, unique, indexed | id of a mailbox connection; set only by `createConnectionMailbox` |
 | `sendRate?` | `Int` | mails per minute the sending drone sends, 1 to 600, default 30 |
 | `sendWindow?` | `Int` | how many queued mails the drone sees at once, 1 to 1000, default 10 |
-| `readers` | `Ref<base:Carrier>[]` (other end `readableMailboxes`) | accounts and groups that read the mailbox room |
+| `readers` | `Ref<base:Carrier>[]` (other end `readableMailboxes`) | accounts and groups meant to read the mailbox; a record only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room |
 | `room?` | `Ref<base:Room, "roomMailbox", "0..1">` | the room of the mailbox; set by the module |
 
 The sender address of a mailbox is `sendFrom`, else `smtpAccount`, else `account`; it must be an
@@ -36,8 +38,12 @@ address.
 
 ## `mail:Mail` extends `dms:Document`
 
-An e-mail. Content: the original message (`message/rfc822`). Unique per room: `contentHash` among
-mails (`@uniqueIn("room", "contentHash")`), and `campaignSlot`.
+An e-mail. Content: the original message (`message/rfc822`). It lies in the room of its mailbox
+(and in a work room while a drone or worker has work on it). Nothing is declared unique per room,
+since work rooms hold mails of several mailboxes: `import` refuses a second mail with the same
+`contentHash` in the mailbox's room (`mail.duplicate`), and `sendRendered` queues a `campaignSlot`
+once per mailbox; two imports, or two `sendRendered` calls with the same key, at the same moment are
+not caught.
 
 Inherited from `dms:Document` and used by the module: `title` (the subject, or "(no subject)"),
 `sender` (display name, else the address), `documentDate`, `contentHash`, `duplicateOf`,
@@ -71,7 +77,7 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `letterheadName?` | `string` | name of the letterhead the message was built in |
 | `campaign?` | `string`, indexed | id of the mailing (an id, not a reference); module only |
 | `campaignKey?` | `string`, indexed | key of the `sendRendered` item; module only |
-| `campaignSlot?` | `string`, unique in room, indexed | `<campaign>\|<key>`; module only |
+| `campaignSlot?` | `string`, indexed | `<campaign>\|<key>`; queued once per mailbox room; module only |
 | `prerendered?` | `boolean` | queued by `sendRendered`, never rebuilt; module only |
 | `inWindow?` | `boolean` | a queued mail is in the send window; module only |
 | `queueMailbox?` | `string`, indexed | the mailbox a queued mail waits in; module only |
@@ -127,6 +133,9 @@ written only by the module.
 | `retryAfter?`, `pendingSince?` | `DateTime` | |
 | `depositError?` | `string` | `{class, code}` as JSON; server texts are never stored |
 | `folder?`, `letterheadName?` | `string` | |
+| `way?` | `string`, indexed | the way module that deposits it (`mail-imap-proposal` for a mailbox reached over IMAP or DavMail); set by `depositPreview` from `access`; not part of the fingerprint |
+
+A queued deposit lies in the work room of its way (`mail-work/imap-proposal`) as well.
 
 ## `mail:Letterhead` and `mail:LetterheadFile`
 
@@ -135,24 +144,35 @@ written only by the module.
 | `mail:Letterhead` | `name` (indexed), `html` (the frame of the HTML part, with `{{ content }}`), `txt?` (the frame of the text part, with `{{ content }}`), `description?` |
 | `mail:LetterheadFile` | content (an image, stylesheet or font; no SVG), `letterhead` (`@partOf @inheritsRights`, other end `files`), `name` (the name the frame uses, such as `logo.png`) |
 
+## `mail:Report`
+
+An empty marker type of the work rooms (one optional attribute `note`); nobody creates objects of
+it. A drone or worker holds `create` on it in its work room, and the operations that record its
+reports ask for that right at the object reported on (`create@mail:Report`), which lies in the
+work room while it waits. Other accounts that may write the object (a clerk) do not hold it.
+
 ## Filters
 
-Named filters (`@mail:<name>`) for events, locks and rights conditions:
+Named filters (`@mail:<name>`) for events, locks and the work rooms. Filters marked "work room" put
+their objects into a work room on entering and take them out on leaving (filter hooks
+`placeWork`):
 
 | Filter | Type | Selects |
 |---|---|---|
 | `needsSend` | `mail:Mail` | queued and in the send window (or queued before the window existed) |
-| `reportable` | `mail:Mail` | `needsSend`, or cancelled while in the window |
+| `reportable` | `mail:Mail` | `needsSend`, or cancelled while in the window; work room `mail-work/smtp` |
 | `readyToSend` | `mail:Mail` | `needsSend` and no `retryAfter` ahead (uses `now()`: poll it) |
-| `needsArchivePdf` | `mail:Mail` | key and original, no archive PDF, received or sent, fewer than 3 tries, not `prerendered` |
+| `needsArchivePdf` | `mail:Mail` | key and original, no archive PDF, received or sent, fewer than 3 tries, not `prerendered`; work room `mail-work/archive` |
 | `readyToArchive` | `mail:Mail` | `needsArchivePdf` and no `archiveRetryAfter` ahead (poll) |
-| `needsTnef` | `mail:MailAttachment` | TNEF by media type or as `winmail.dat`; not done; fewer than 3 tries; depth below 2 |
+| `needsTnef` | `mail:MailAttachment` | TNEF by media type or as `winmail.dat`; not done; fewer than 3 tries; depth below 2; work room `mail-work/tnef` (only attachments of received or sent mails) |
 | `tnefOpen` | `mail:MailAttachment` | `needsTnef` at a received or sent mail |
 | `readyForTnef` | `mail:MailAttachment` | `tnefOpen` and no `tnefRetryAfter` ahead (poll) |
-| `needsDeposit` | `mail:Deposit` | `depositStatus = 'queued'` |
+| `needsDeposit` | `mail:Deposit` | `depositStatus = 'queued'`; work room of its `way` |
 | `readyToDeposit` | `mail:Deposit` | `needsDeposit` and no `retryAfter` ahead (poll) |
-| `readyToDepositImap` | `mail:Deposit` | `readyToDeposit` reached over IMAP (`imap-password`, `imap-oauth`, `davmail`) |
-| `mailboxesWithoutDraftsFolder` | `mail:Mailbox` | IMAP mailboxes whose drafts folder is not recorded yet |
+| `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |
+
+The lists of a delivery way (its deposits, mailboxes without a drafts folder) belong to its way
+module.
 
 ## Views
 
@@ -170,9 +190,8 @@ A mail node shows `sender`, `from`, `subject`, `received`, `folder`, `attachment
 `body.html`, `body.txt`; the folders `attachments` (a file copied in becomes an attachment) and
 `embedded`; and, once stored, the sub node `archive` with the archive PDF.
 
-## Planned (kernel 0.12)
+## Planned
 
-Not built yet: `waitsFor` at `mail:Mail` (a mail waiting for TNEF), `way` at `mail:Deposit`, a new
-type `mail:ArchiveTask`, a reference `source` at `mail:ArchivePdf`, and a list `sources` at
-`mail:Mail` recording each origin of the mail. See
-[architecture.md](../architecture.md#planned-kernel-012).
+Not built yet: `waitsFor` at `mail:Mail` (a mail waiting for TNEF), a new type
+`mail:ArchiveTask`, a reference `source` at `mail:ArchivePdf`, and a list `sources` at `mail:Mail`
+recording each origin of the mail. See [architecture.md](../architecture.md#planned).

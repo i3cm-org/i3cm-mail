@@ -1,6 +1,6 @@
 # 0007 — Reports of drones and workers are checked against the caller and written as the carrier
 
-- Status: accepted
+- Status: accepted; point 1 superseded by [0010](0010-freeze-mails-with-kernel-0-12.md)
 - Date: 2026-11-29
 
 ## Context
@@ -29,6 +29,11 @@ same object (after a lock expired, for example) must not both be counted.
 - **No version check:** retries and expired locks would double-count tries.
 
 ## Consequences
+
+Since module 0.13 ([0010](0010-freeze-mails-with-kernel-0-12.md)) profiles carry no conditions: an
+object with work lies in the program's work room as well, the program's write right names that
+room, and a report is taken only for an object in the work room from a caller who may create the
+marker type `mail:Report` at it.
 
 A drone's mistakes stay within its work list. Only reports count as tries: a program that stops
 without reporting leaves the object waiting, so it is taken again.

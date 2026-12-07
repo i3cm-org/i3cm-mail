@@ -19,4 +19,4 @@ New records start from [the template](0000-template.md).
 | [0007](0007-reports-written-as-the-carrier.md) | Reports of drones and workers are checked against the caller and written as the carrier | accepted |
 | [0008](0008-one-message-builder.md) | Every outgoing message is built in one place, from Markdown, optionally in a letterhead | accepted |
 | [0009](0009-deposit-only-what-was-confirmed.md) | A draft is deposited only as the exact bytes an account confirmed | accepted |
-| [0010](0010-freeze-mails-with-kernel-0-12.md) | Mails freeze on import and when sent; the module becomes mandatory | proposed |
+| [0010](0010-freeze-mails-with-kernel-0-12.md) | Mails freeze on import and when sent; the module becomes mandatory | accepted in part (rooms, work rooms, profiles, mandatory module); freezing proposed |
