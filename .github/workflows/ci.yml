@@ -1,41 +1,37 @@
-# CI of the mail module (i3cm/ declarative part, ops/ WASM
-# component). Checks every push on rustcompile; on a tag v<x.y.z> packs the module (unsigned)
-# in the build, then signs it on a GitHub-hosted runner and publishes it. Built against the kernel main branch.
+# CI of the mail module (i3cm/ declarative part, ops/ WASM component), from the shared template
+# of i3cm-org/.github. Checks every push; on a tag v<x.y.z> packs the module (unsigned) in the
+# build, then signs it on a GitHub-hosted runner and publishes it.
 name: ci
 
 on:
   push:
     branches: ["**"]
     tags: ["v[0-9]*"]
+  workflow_dispatch:                   # manual re-run of the checks
 
 permissions:
   contents: read
 
 jobs:
   ci:
-    # Before the first tag: pin to a commit SHA of i3cm-org/.github instead of @main.
-    uses: i3cm-org/.github/.github/workflows/push.yml@main
+    uses: i3cm-org/.github/.github/workflows/push.yml@29bc570e83d6ad6dc507e58fe564dd6b85eaf7f2
     with:
       kind: module
       public: false
-      tag-runner: github                 # tag builds on GitHub-hosted runners (see README)
+      tag-runner: github                 # tag builds on GitHub-hosted runners (see i3cm-org/.github)
       rust-toolchain: stable
       typecat: true
-      kernel-ref: main                   # repo: pin the kernel tag the module is built against
-      # repo: required modules other than base, as published packages with their SHA-256
-      # module-deps: |
-      #   https://github.com/i3cm-org/i3cm-registry/releases/download/dms-0.4.3/dms-0.4.3.tar.gz <sha256>
-      # repo: if the component crate does not build or test on the host
+      kernel-ref: v0.11.3                # the kernel tag the module is built against
       test-command: cargo test --locked -p mail-logic
       clippy-args: -p mail-logic --all-targets -- -D warnings
 
   release:
     needs: ci
     if: github.ref_type == 'tag' && github.event_name == 'push'
-    # Before the first tag: pin to a commit SHA of i3cm-org/.github instead of @main.
-    uses: i3cm-org/.github/.github/workflows/release.yml@main
+    uses: i3cm-org/.github/.github/workflows/release.yml@29bc570e83d6ad6dc507e58fe564dd6b85eaf7f2
     permissions:
       contents: write
+      packages: write                  # requested by the image jobs of the shared release workflow
     with:
       kind: module
       package-name: mail
