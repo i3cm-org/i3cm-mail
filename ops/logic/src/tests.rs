@@ -9153,52 +9153,80 @@ fn deposit_job_needs_only_the_deposit() {
 fn moved_mails_let_dms_align_their_loose_objects() {
     let mut h = rooms_host();
     h.offers = true;
-    add_view(&h, "x1", mail_in("x1", &["room-mail"], Some("mbA"), None));
-    // three rounds while dms says more, then done
+    // x1 has 60 attachments and an embedded mail e1 with one more, e1 one level further e2 with one
+    let mut x1 = mail_in("x1", &["room-mail"], Some("mbA"), None);
+    let many: Vec<String> = (0..60).map(|i| format!("a{i:02}")).collect();
+    x1["references"]["attachments"] = json!(many);
+    x1["references"]["embedded"] = json!(["e1"]);
+    add_view(&h, "x1", x1);
+    add_view(
+        &h,
+        "e1",
+        json!({ "id": "e1", "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "attachments": ["b1"], "embedded": ["e2"] } }),
+    );
+    add_view(
+        &h,
+        "e2",
+        json!({ "id": "e2", "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "attachments": ["c1"] } }),
+    );
+    // the first batch twice (more), the second once
     h.answers.borrow_mut().extend([
-        Ok(json!({ "id": "x1", "placed": 50, "removed": 0, "more": true })),
-        Ok(json!({ "id": "x1", "placed": 50, "removed": 0, "more": true })),
-        Ok(json!({ "id": "x1", "placed": 3, "removed": 1 })),
+        Ok(json!({ "placed": 50, "removed": 0, "more": true })),
+        Ok(json!({ "placed": 10, "removed": 0 })),
+        Ok(json!({ "placed": 12, "removed": 1 })),
     ]);
     follow_mailbox(&h, &json!({ "on": "link", "id": "x1", "other": "mbA" })).unwrap();
     let calls = h.calls.borrow().clone();
     assert_eq!(calls.len(), 3);
-    assert!(
-        calls
-            .iter()
-            .all(|(op, p)| op == "dms:alignRooms" && *p == json!({ "id": "x1" }))
-    );
+    assert!(calls.iter().all(|(op, _)| op == "dms:alignRooms"));
+    let ids = |i: usize| calls[i].1["ids"].as_array().unwrap().clone();
+    assert_eq!(ids(0).len(), 50);
+    assert_eq!(ids(0), ids(1), "repeated while more");
+    assert_eq!(ids(2).len(), 12);
+    assert!(ids(2).contains(&json!("b1")) && ids(2).contains(&json!("c1")));
     // a dms without the operation: nothing to align
     h.calls.borrow_mut().clear();
     h.answers
         .borrow_mut()
         .push(Err(error("dms.unknown_operation", "unknown", json!({}))));
-    add_view(&h, "x2", mail_in("x2", &["room-mail"], Some("mbA"), None));
+    let mut x2 = mail_in("x2", &["room-mail"], Some("mbA"), None);
+    x2["references"]["attachments"] = json!(many);
+    add_view(&h, "x2", x2);
     follow_mailbox(&h, &json!({ "on": "link", "id": "x2", "other": "mbA" })).unwrap();
     assert_eq!(h.calls.borrow().len(), 1);
-    // at most ten rounds per mail
+    // at most ten rounds per batch
     h.calls.borrow_mut().clear();
     for _ in 0..12 {
         h.answers.borrow_mut().push(Ok(json!({ "more": true })));
     }
-    add_view(&h, "x3", mail_in("x3", &["room-mail"], Some("mbA"), None));
+    let mut x3 = mail_in("x3", &["room-mail"], Some("mbA"), None);
+    x3["references"]["attachments"] = json!(["z1"]);
+    add_view(&h, "x3", x3);
     follow_mailbox(&h, &json!({ "on": "link", "id": "x3", "other": "mbA" })).unwrap();
     assert_eq!(h.calls.borrow().len(), 10);
     // prepareStock aligns each mail it moved
     h.calls.borrow_mut().clear();
     h.answers.borrow_mut().clear();
-    add_view(&h, "x4", mail_in("x4", &["room-mail"], Some("mbA"), None));
+    let mut x4 = mail_in("x4", &["room-mail"], Some("mbA"), None);
+    x4["references"]["attachments"] = json!(["y1"]);
+    add_view(&h, "x4", x4);
     h.found
         .borrow_mut()
         .push(("mailbox.exists()".into(), json!([{ "id": "x4" }])));
     prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
     assert_eq!(
         h.calls.borrow().clone(),
-        vec![("dms:alignRooms".to_string(), json!({ "id": "x4" }))]
+        vec![("dms:alignRooms".to_string(), json!({ "ids": ["y1"] }))]
     );
-    // where the kernel offers no calls, none is made
+    // a mail without attachments, or a kernel that offers no calls: no call
+    h.calls.borrow_mut().clear();
+    add_view(&h, "x5", mail_in("x5", &["room-mail"], Some("mbA"), None));
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x5", "other": "mbA" })).unwrap();
+    assert!(h.calls.borrow().is_empty());
     let h = rooms_host();
-    add_view(&h, "x1", mail_in("x1", &["room-mail"], Some("mbA"), None));
+    let mut x1 = mail_in("x1", &["room-mail"], Some("mbA"), None);
+    x1["references"]["attachments"] = json!(["a1"]);
+    add_view(&h, "x1", x1);
     follow_mailbox(&h, &json!({ "on": "link", "id": "x1", "other": "mbA" })).unwrap();
     assert!(h.calls.borrow().is_empty());
 }

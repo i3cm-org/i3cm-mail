@@ -353,28 +353,64 @@ pub fn follow_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     Ok(json!({ "mail": mail, "ops": ops.len() }))
 }
 
-/// The room alignment of `dms`: loose objects of a mail and its parts (page images, unpacked
-/// parts) follow the rooms of the mail.
+/// The room alignment of `dms`: the loose objects of attachments (page images, unpacked parts)
+/// follow the rooms of their attachment.
 pub const ALIGN_ROOMS: &str = "dms:alignRooms";
-/// Most calls of the room alignment per mail and operation (50 objects each).
+/// Most attachment ids per call of the room alignment.
+const ALIGN_BATCH: usize = 50;
+/// Most repeated calls for one batch while the alignment answers `more`.
 const MAX_ALIGN: usize = 10;
+/// How deep embedded mails are followed for their attachments.
+const ALIGN_DEPTH: usize = 4;
 
-/// After the module moved a mail: lets `dms` align the rooms of the mail's loose objects, as the
-/// carrier, repeating while it answers `more`. A `dms` without the operation
-/// (`dms.unknown_operation`) has nothing to align. The call is made only where the kernel offers it
-/// (`Host::offers`): a failed call would abort the whole order.
+/// The attachments of a mail and of its embedded mails down to `ALIGN_DEPTH` levels, read as the
+/// carrier.
+fn attachments_deep(host: &dyn Host, mail: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut level = vec![mail.to_string()];
+    for _ in 0..=ALIGN_DEPTH {
+        let mut next = vec![];
+        for m in &level {
+            let Ok(v) = host.get_as_system(m) else {
+                continue;
+            };
+            for a in refs(&v, "attachments") {
+                if !out.contains(&a) {
+                    out.push(a);
+                }
+            }
+            next.extend(refs(&v, "embedded"));
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    out
+}
+
+/// After the module moved a mail: lets `dms` align the rooms of the loose objects of the mail's
+/// attachments (also those of embedded mails), as the carrier, 50 ids per call, each call repeated
+/// while it answers `more`. A `dms` without the operation (`dms.unknown_operation`) has nothing to
+/// align. The call is made only where the kernel offers it (`Host::offers`): a failed call would
+/// abort the whole order.
 pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {
     if !host.offers(ALIGN_ROOMS) {
         return Ok(());
     }
-    for _ in 0..MAX_ALIGN {
-        match host.call_as_system(ALIGN_ROOMS, &json!({ "id": mail })) {
-            Ok(v) if v.get("more").and_then(Value::as_bool) == Some(true) => {}
-            Ok(_) => return Ok(()),
-            Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("dms.unknown_operation") => {
-                return Ok(());
+    let ids = attachments_deep(host, mail);
+    for batch in ids.chunks(ALIGN_BATCH) {
+        for _ in 0..MAX_ALIGN {
+            match host.call_as_system(ALIGN_ROOMS, &json!({ "ids": batch })) {
+                Ok(v) if v.get("more").and_then(Value::as_bool) == Some(true) => {}
+                Ok(_) => break,
+                Err(e)
+                    if crate::mailbox::error_id(&e).as_deref() == Some("dms.unknown_operation") =>
+                {
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
         }
     }
     Ok(())
