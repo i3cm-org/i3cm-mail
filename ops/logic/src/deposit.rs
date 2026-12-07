@@ -1,7 +1,7 @@
 //! Depositing a draft in the mailbox: `depositPreview` builds the message of a draft as it will lie
 //! in the drafts folder (with `Bcc`) and freezes it together with its target as `mail:Deposit`;
 //! `confirmDeposit` records which account confirmed exactly that; `deposit` queues it; a drone takes
-//! it (`depositJob`, filters `readyToDeposit`, `readyToDepositImap`), appends it to the folder over
+//! it (`depositJob`, filter `readyToDeposit` and the lists of its way module), appends it to the folder over
 //! IMAP and reports with `deposited`. The drone tells the module which drafts folder it found
 //! (`draftsFolderFound`). The module never talks IMAP itself, and a deposited draft sends nothing.
 //!
@@ -330,17 +330,13 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
         .ok_or_else(|| bad("id", "id (the draft) is required", "give the id of a draft"))?;
     let view = writable_draft(host, &id)?;
     let attrs = part(&view, MAIL).cloned().unwrap_or_default();
-    let room = view
-        .get("room")
-        .and_then(Value::as_str)
-        .map(String::from)
-        .ok_or_else(|| {
-            error(
-                "mail.not_a_mail",
-                "the draft has no room",
-                json!({ "id": id, "hint": "give the id of a draft you may write" }),
-            )
-        })?;
+    let room = crate::work::home_room(host, &view).ok_or_else(|| {
+        error(
+            "mail.not_a_mail",
+            "the draft has no room",
+            json!({ "id": id, "hint": "give the id of a draft you may write" }),
+        )
+    })?;
     let old = deposit_of(host, &id)?;
     if let Some((d, v)) = &old {
         let st = attr_str(&deposit_attrs(v), "depositStatus");
@@ -392,6 +388,10 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
     a.insert("fingerprint".into(), json!(fp));
     a.insert("target".into(), json!(target_json));
     a.insert("access".into(), tgt["access"].clone());
+    // the way module that deposits it; none for a mailbox no way module reaches (`graph`)
+    if let Some(w) = crate::work::way_for_access(tgt["access"].as_str()) {
+        a.insert("way".into(), json!(w));
+    }
     a.insert("depositId".into(), json!(deposit_id));
     a.insert("messageId".into(), json!(mid));
     a.insert("previewAt".into(), json!(stamp(now)));
@@ -547,6 +547,14 @@ pub fn deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": id, "depositStatus": status, "hint": "confirm the preview (confirmDeposit) first" }),
         ));
     }
+    let way = attr_str(&a, "way");
+    if way.as_deref().and_then(crate::work::way_room).is_none() {
+        return Err(error(
+            "mail.no_deposit_way",
+            "no way module deposits drafts in this mailbox",
+            json!({ "id": id, "deposit": d, "access": a.get("access"), "way": way, "hint": "this mailbox is not reached over IMAP or DavMail; send the mail instead" }),
+        ));
+    }
     let confirmed_at = time_attr(&a, "confirmedAt");
     if confirmed_at.is_none_or(|t| host.now() - t > chrono::Duration::days(CONFIRMATION_DAYS)) {
         return Err(error(
@@ -666,7 +674,8 @@ fn word(v: Option<&Value>) -> Option<String> {
 /// `retry` with error class `pending` counts as no attempt for 30 minutes from the first one) or
 /// `failed`. A `folder` (or `uidValidity`) other than the target's makes it `failed`
 /// (`mail.folder_mismatch`). `error` is `{class, code}`, nothing else is kept. Written as the
-/// carrier after the caller is found to have `write` at the deposit (profile `depositor`).
+/// carrier after the deposit is found in the work room `mail-work/imap-proposal` and the caller may
+/// create the marker `mail:Report` at it (the depositing drone's profile of the way module).
 pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
@@ -717,7 +726,11 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ));
     }
     let (view, a) = queued(host, &id)?;
-    if !host.may(&id, "write@mail:Deposit")? {
+    let r = crate::work::report(host, &id, crate::work::WORK_DEPOSIT)?;
+    if r == crate::work::Report::NotWaiting {
+        return Err(crate::work::not_waiting(&id, crate::work::WORK_DEPOSIT));
+    }
+    if r != crate::work::Report::Ok {
         return Err(error(
             "mail.not_depositor",
             "the deposit is not queued for you",
@@ -811,7 +824,7 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
 
 /// After a folder mismatch the folder recorded at the mailbox is stale (renamed, or recreated with a
 /// new UIDVALIDITY): it is cleared, if it is still the one the deposit was frozen with, so the
-/// mailbox is back in `mailboxesWithoutDraftsFolder` and new previews wait for the drone.
+/// mailbox again has no drafts folder and new previews wait for the drone.
 fn forget_drafts_folder(host: &dyn Host, target: &Value) -> Result<(), String> {
     let Some(mb) = target["mailbox"].as_str() else {
         return Ok(());
@@ -836,8 +849,9 @@ fn forget_drafts_folder(host: &dyn Host, target: &Value) -> Result<(), String> {
 
 /// `draftsFolderFound {mailbox, name, uidValidity}`: the drone records the drafts folder it found in
 /// the mailbox (`\Drafts`, or the one set as `draftsFolder`, which `name` must then equal). The
-/// caller must read the mailbox and may create deposits in its room (profile `depositor`); it gets
-/// no write right on mailboxes, which would let it name itself a reader.
+/// mailbox must lie in the work room `mail-work/imap-proposal` (filter `reachedOverImap`) and the
+/// caller may create the marker `mail:Report` at it; it gets no write right on mailboxes, which
+/// would let it name itself a reader.
 pub fn drafts_folder_found(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = str_param(params, "mailbox").ok_or_else(|| {
         bad(
@@ -868,13 +882,18 @@ pub fn drafts_folder_found(host: &dyn Host, params: &Value) -> Result<Value, Str
         error(
             "mail.not_depositor",
             "the mailbox is not open to you",
-            json!({ "mailbox": mb, "hint": "take mailboxes from the filter mailboxesWithoutDraftsFolder, as the depositing drone" }),
+            json!({ "mailbox": mb, "hint": "report the drafts folder of mailboxes in your work room, as the depositing drone" }),
         )
     };
     let view = host.get(&mb).map_err(|_| no())?;
     let attrs = part(&view, MAILBOX).cloned().ok_or_else(no)?;
-    if !host.may(&mb, "create@mail:Deposit")? {
-        return Err(no());
+    // a mailbox the drone reaches lies in its work room
+    match crate::work::report(host, &mb, crate::work::WORK_DEPOSIT)? {
+        crate::work::Report::Ok => {}
+        crate::work::Report::NotWaiting => {
+            return Err(crate::work::not_waiting(&mb, crate::work::WORK_DEPOSIT));
+        }
+        crate::work::Report::Denied => return Err(no()),
     }
     // the same folder reported again changes nothing (and no version)
     if attr_str(&attrs, "draftsFolderName").as_deref() == Some(name.as_str())

@@ -96,11 +96,13 @@ fn not_waiting(id: &str, attrs: &Map<String, Value>) -> String {
     )
 }
 
-/// The caller must be allowed to write the TNEF attachment. The profile `tnefReader` of the worker
-/// gives that only while it waits (filter `tnefOpen`).
+/// The caller must be the TNEF worker of the attachment: it lies in the work room `mail-work/tnef`
+/// (it waits; `mail.not_waiting` otherwise) and the caller holds the marker `mail:Report` there
+/// (profile `tnefReader`), not at the mail itself.
 fn check_worker(
     host: &dyn Host,
     id: &str,
+    mail: &str,
     view: &Value,
     attrs: &Map<String, Value>,
 ) -> Result<(), String> {
@@ -114,14 +116,14 @@ fn check_worker(
     if done(attrs) {
         return Err(not_waiting(id, attrs));
     }
-    if host.may(id, "write@mail:MailAttachment")? {
-        Ok(())
-    } else {
-        Err(error(
+    match crate::work::report_attachment(host, id, mail)? {
+        crate::work::Report::Ok => Ok(()),
+        crate::work::Report::NotWaiting => Err(not_waiting(id, attrs)),
+        crate::work::Report::Denied => Err(error(
             "mail.not_tnef_worker",
             "the attachment does not wait for parts from you",
             json!({ "id": id, "hint": "report only attachments taken from the filter readyForTnef, as the TNEF worker" }),
-        ))
+        )),
     }
 }
 
@@ -392,7 +394,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let (view, attrs) = attachment(host, &id)?;
     // the mail first: a draft's attachment is not waiting, whoever asks
     let (mail, mail_view, mail_attrs) = owning_mail(host, &id, &view)?;
-    check_worker(host, &id, &view, &attrs)?;
+    check_worker(host, &id, &mail, &view, &attrs)?;
     let current = sha_of(&view);
     if !current
         .as_deref()
@@ -404,17 +406,13 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
             json!({ "id": id, "sha256": from, "current": current, "hint": "take a new job with tnefJob" }),
         ));
     }
-    let room = mail_view
-        .get("room")
-        .and_then(Value::as_str)
-        .map(String::from)
-        .ok_or_else(|| {
-            error(
-                "mail.not_a_mail",
-                "the mail has no room",
-                json!({ "id": mail, "hint": "give an attachment of a mail you can read" }),
-            )
-        })?;
+    let room = crate::work::home_room(host, &mail_view).ok_or_else(|| {
+        error(
+            "mail.not_a_mail",
+            "the mail has no room",
+            json!({ "id": mail, "hint": "give an attachment of a mail you can read" }),
+        )
+    })?;
     let mut handles: Vec<&str> = given.iter().map(|p| p.upload.as_str()).collect();
     handles.sort_unstable();
     if handles.windows(2).any(|w| w[0] == w[1]) {
@@ -652,8 +650,8 @@ pub fn fail_tnef(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     };
     let (view, attrs) = attachment(host, &id)?;
-    owning_mail(host, &id, &view)?;
-    check_worker(host, &id, &view, &attrs)?;
+    let (mail, _, _) = owning_mail(host, &id, &view)?;
+    check_worker(host, &id, &mail, &view, &attrs)?;
     let n = tries(&attrs) + 1;
     let n = if status == "failed" {
         n.max(MAX_TRIES)

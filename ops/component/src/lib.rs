@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 32] = [
+const OPERATIONS: [&str; 37] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -42,6 +42,11 @@ const OPERATIONS: [&str; 32] = [
     "draftsFolderFound",
     "createConnectionMailbox",
     "checkDeposit",
+    "placeWork",
+    "followMailbox",
+    "setup",
+    "cancelSend",
+    "prepareStock",
 ];
 
 struct Mail;
@@ -103,6 +108,21 @@ impl mail_logic::Host for Kernel<'_> {
         self.0.may(id, art)
     }
 
+    fn call_as_system(&self, op: &str, params: &Value) -> Result<Value, String> {
+        parse(
+            self.0
+                .impersonate("mail:system")?
+                .call(op, &params.to_string())?,
+        )
+    }
+
+    /// Calls of other modules' operations: the room alignment of `dms` arrives with a later `dms`,
+    /// and the interface offers no way to ask for it first while a refused call aborts the order,
+    /// so no call is offered until the module requires that `dms`.
+    fn offers(&self, _op: &str) -> bool {
+        false
+    }
+
     fn me(&self) -> Result<String, String> {
         Ok(self.0.me())
     }
@@ -136,7 +156,8 @@ impl mail_logic::Host for Kernel<'_> {
 
 impl Guest for Mail {
     fn run(conn: &Connection, op: String, params: String) -> Result<String, String> {
-        let params: Value = serde_json::from_str(&params).unwrap_or(Value::Null);
+        let mut params: Value = serde_json::from_str(&params).unwrap_or(Value::Null);
+        mail_logic::tickets_as_uploads(&mut params);
         let host = Kernel(conn);
         match op.as_str() {
             "import" => mail_logic::import(&host, &params).map(|v| v.to_string()),
@@ -185,6 +206,11 @@ impl Guest for Mail {
                 mail_logic::create_connection_mailbox(&host, &params).map(|v| v.to_string())
             }
             "checkDeposit" => mail_logic::check_deposit(&host, &params).map(|v| v.to_string()),
+            "placeWork" => mail_logic::place_work(&host, &params).map(|v| v.to_string()),
+            "followMailbox" => mail_logic::follow_mailbox(&host, &params).map(|v| v.to_string()),
+            "setup" => mail_logic::setup(&host, &params).map(|v| v.to_string()),
+            "cancelSend" => mail_logic::cancel_send(&host, &params).map(|v| v.to_string()),
+            "prepareStock" => mail_logic::prepare_stock(&host, &params).map(|v| v.to_string()),
             other => Err(mail_logic::error(
                 "mail.unknown_operation",
                 "no such operation",

@@ -54,27 +54,25 @@ fn mail(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), String
     Ok((view, attrs))
 }
 
-/// The caller must be allowed to write the mail. The profile `archiver` of the archiving worker
-/// gives that only while the mail waits for its archive (filter `needsArchivePdf`); else
-/// `mail.not_waiting` when the mail is archived already (a repeated report) or its tries are over,
-/// `mail.not_archiver` otherwise.
+/// The caller must be the archiving worker of the mail: the mail lies in the work room
+/// `mail-work/archive` (filter `needsArchivePdf`) and the caller holds the marker `mail:Report`
+/// there (profile `archiver`). Else `mail.not_waiting` when the mail is archived already (a
+/// repeated report), its tries are over or it does not lie there, `mail.not_archiver` otherwise.
 fn check_archiver(host: &dyn Host, id: &str, attrs: &Map<String, Value>) -> Result<(), String> {
-    if host.may(id, "write@mail:Mail")? {
-        Ok(())
-    } else if archived(attrs)
+    let over = archived(attrs)
         || attrs
             .get("archiveTries")
             .and_then(Value::as_u64)
             .unwrap_or(0)
-            >= MAX_TRIES
-    {
-        Err(not_waiting(id, attrs))
-    } else {
-        Err(error(
+            >= MAX_TRIES;
+    match crate::work::report(host, id, crate::work::WORK_ARCHIVE)? {
+        crate::work::Report::Ok if !over => Ok(()),
+        crate::work::Report::Denied if !over => Err(error(
             "mail.not_archiver",
             "the mail does not wait for an archive PDF from you",
             json!({ "id": id, "hint": "report only mails taken from the filter readyToArchive, as the archiving worker" }),
-        ))
+        )),
+        _ => Err(not_waiting(id, attrs)),
     }
 }
 
@@ -220,17 +218,13 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
             json!({ "upload": upload, "hint": "upload the PDF file the worker made" }),
         ));
     }
-    let room = view
-        .get("room")
-        .and_then(Value::as_str)
-        .map(String::from)
-        .ok_or_else(|| {
-            error(
-                "mail.not_a_mail",
-                "the mail has no room",
-                json!({ "id": id, "hint": "give the id of a mail you can read" }),
-            )
-        })?;
+    let room = crate::work::home_room(host, &view).ok_or_else(|| {
+        error(
+            "mail.not_a_mail",
+            "the mail has no room",
+            json!({ "id": id, "hint": "give the id of a mail you can read" }),
+        )
+    })?;
     let filename = str_param(params, "filename")
         .and_then(|f| clean::filename(&f))
         .unwrap_or_else(|| "archive.pdf".into());

@@ -499,11 +499,7 @@ fn existing(
         .unwrap_or_default();
     Ok(items
         .iter()
-        .find(|i| {
-            i.get("room")
-                .and_then(Value::as_str)
-                .is_none_or(|r| r == room)
-        })
+        .find(|i| crate::work::rooms_of(i).is_empty() || crate::work::lies_in(i, room))
         .and_then(|i| {
             let id = i.get("id").and_then(Value::as_str)?.to_string();
             let a = part(i, MAIL).or_else(|| i.get("attributes").and_then(Value::as_object));

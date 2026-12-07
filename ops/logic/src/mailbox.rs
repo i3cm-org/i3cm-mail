@@ -76,6 +76,17 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
                 )
             })?,
     };
+    // the carrier makes the room and moves the mailbox: it has rights only below the module room
+    let module_room = crate::work::room_id(host, crate::work::MODULE_ROOM).ok();
+    if let Some(m) = &module_room
+        && !crate::work::within(host, &parent, m)?
+    {
+        return Err(error(
+            "mail.bad_parent",
+            "parent is not the module room mail or a room below it",
+            json!({ "param": "parent", "parent": parent, "hint": "leave parent out, or give a room below the module room mail" }),
+        ));
+    }
     let mut readers: Vec<String> = Vec::new();
     for r in params
         .get("readers")
@@ -160,7 +171,14 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     }
     let mailbox = created_mailbox(&host.order(&Value::Array(ops))?)?;
     let room = room_for(host, &mailbox, &name, &parent)?;
-    Ok(json!({ "mailbox": mailbox, "room": room }))
+    Ok(json!({ "mailbox": mailbox, "room": room, "readers": readers_hint(&room) }))
+}
+
+/// How the readers of a mailbox get their rights: `readers` names them, but rights come only from
+/// assignments, which module code cannot make; the tenant administrator assigns `mail:reader` at
+/// the mailbox's room to each of them.
+fn readers_hint(room: &str) -> Value {
+    json!({ "profile": "mail:reader", "room": room, "hint": "readers read the mailbox once the tenant administrator assigns them the profile mail:reader at its room" })
 }
 
 fn created_mailbox(result: &Value) -> Result<String, String> {
@@ -180,7 +198,12 @@ fn created_mailbox(result: &Value) -> Result<String, String> {
 /// As carrier `system`, in one order: the room of a new mailbox below `parent`, and the move of the
 /// mailbox into it. (A room created in one order call is not yet known to a later order call of
 /// the same operation, so the room is not created first.)
-fn room_for(host: &dyn Host, mailbox: &str, name: &str, parent: &str) -> Result<String, String> {
+pub(crate) fn room_for(
+    host: &dyn Host,
+    mailbox: &str,
+    name: &str,
+    parent: &str,
+) -> Result<String, String> {
     let room_ops = json!([
         { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
         { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
@@ -201,38 +224,31 @@ fn room_for(host: &dyn Host, mailbox: &str, name: &str, parent: &str) -> Result<
 }
 
 /// `createConnectionMailbox {connection}`: the mailbox of a mailbox connection (`postzugang:Connection`,
-/// read in the caller's identity: readable, `verbunden`, with an address), for the depositing drone
-/// (the caller must be allowed to create deposits in the mailbox's room, profile `depositor`). As
-/// carrier `system`: the mailbox (`access` `davmail`, `server` `postzugang`, `account` and `name`
-/// the connection's address, `connection` its id) and its room below the module room `mail`; the
-/// account that created the connection (`createdById`, or `ownerId`, else the reference
-/// `createdBy` or `owner`) becomes its reader. At most one mailbox per connection: an existing one
-/// is returned with `created: false`. A mailbox of the same address whose connection the caller no
-/// longer reads (removed) is taken over (`connection` set, the creator added as reader, `adopted`).
-/// Returns `{mailbox, room?, created, adopted?, reader?}` (`reader` null when no creator was found).
+/// read in the caller's identity: readable, `verbunden`, with an address). The caller must read the
+/// connection and be allowed to create a mailbox in the connection's room (`may(<connection>,
+/// "create@mail:Mailbox")`, a right the connection's module gives its owner and drone), else
+/// `rights.denied`. As carrier `system`: the mailbox (`access` `davmail`, `server` `postzugang`,
+/// `account` and `name` the connection's address, `connection` its id), its room below the room of
+/// the connection, the mailbox placed there and in `mail-private` (which no profile of a person
+/// names, so only drones and workers reach it there); the account that created the connection
+/// (`createdById`, or `ownerId`, else the reference `createdBy` or `owner`) is recorded as its
+/// reader. At most one mailbox per connection: an existing one is returned with `created: false`. A
+/// mailbox of the same address whose connection the caller no longer reads (removed) is taken over
+/// (`connection` set, the creator added as reader, `adopted`). Returns `{mailbox, room?, created,
+/// adopted?, reader?}` (`reader` null when no creator was found).
 pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let conn = required(
         params,
         "connection",
         "give the id of the mailbox connection",
     )?;
-    let module_room = host
-        .rooms()?
-        .get("mail")
-        .and_then(Value::as_str)
-        .map(String::from)
-        .ok_or_else(|| {
-            error(
-                "mail.bad_params",
-                "the module room mail is not known",
-                json!({ "hint": "run the operation in a kernel that names the module rooms" }),
-            )
-        })?;
-    let not_depositor = || {
+    // the mailbox of a connection lies in `mail-private` as well, which no profile of a person names
+    let private_room = crate::work::room_id(host, crate::work::PRIVATE_ROOM)?;
+    let denied = || {
         error(
-            "mail.not_depositor",
-            "only the depositing drone makes the mailbox of a connection",
-            json!({ "connection": conn, "hint": "call it as the drone with the profile depositor" }),
+            "rights.denied",
+            "only the owner or the drone of the connection makes its mailbox",
+            json!({ "connection": conn, "hint": "call it as an account that may create a mailbox in the connection's room" }),
         )
     };
     let gone = || {
@@ -244,6 +260,10 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
     };
     let view = host.get(&conn).map_err(|_| gone())?;
     let a = part(&view, crate::deposit::CONNECTION).ok_or_else(gone)?;
+    // asked at the connection: a room object is not readable for a caller assigned without a room
+    if !host.may(&conn, "read")? || !host.may(&conn, "create@mail:Mailbox")? {
+        return Err(denied());
+    }
     let status = a.get("status").and_then(Value::as_str);
     if status != Some("verbunden") {
         return Err(error(
@@ -269,9 +289,6 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
     if let Some(existing) =
         first_id(&host.query_as_system(MAILBOX, &json!({ "connection": conn }))?)
     {
-        if !host.may(&existing, "create@mail:Deposit")? {
-            return Err(not_depositor());
-        }
         // only the carrier sets `connection` (hook), but the mailbox must still fit the connection
         let ev = host.get_as_system(&existing)?;
         let ea = part(&ev, MAILBOX).cloned().unwrap_or_default();
@@ -356,13 +373,10 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
             ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": id, "to": c }));
         }
         host.order_as_system(&json!({ "ops": ops, "expectVersions": { id: version } }))?;
-        if !host.may(id, "create@mail:Deposit")? {
-            return Err(not_depositor());
-        }
         return Ok(json!({ "mailbox": id, "created": false, "adopted": true }));
     }
     let mut ops = vec![
-        json!({ "op": "create", "ref": "mb", "room": module_room, "types": { MAILBOX: {
+        json!({ "op": "create", "ref": "mb", "room": private_room, "types": { MAILBOX: {
         "name": address, "server": SERVER_CONNECTION, "account": address, "access": "davmail", "connection": conn,
     } } }),
     ];
@@ -370,12 +384,35 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": c }));
     }
     let mailbox = created_mailbox(&host.order_as_system(&Value::Array(ops))?)?;
-    let room = room_for(host, &mailbox, &address, &module_room)?;
-    // asked at the new room: the module room's own room object lies in the root room, which the
-    // drone does not read, so `may` there answers no; an error undoes the whole operation
-    if !host.may(&room, "create@mail:Deposit")? {
-        return Err(not_depositor());
-    }
+    // its room below the connection's room; the mailbox lies there and stays in `mail-private`
+    let conn_room = crate::work::rooms_of(&view)
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            error(
+                "mail.order_result",
+                "the kernel did not say where the connection lies",
+                json!({ "connection": conn, "hint": "report this to the operator of the instance" }),
+            )
+        })?;
+    let room_ops = json!([
+        { "op": "create", "ref": "r", "room": conn_room, "types": { ROOM: { "name": address } } },
+        { "op": "link", "reference": LINK_PARENT, "from": "r", "to": conn_room },
+        { "op": "place", "id": mailbox, "room": "r" },
+        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": "r" },
+    ]);
+    let room = host
+        .order_as_system(&room_ops)?
+        .get("r")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "mail.order_result",
+                "the kernel did not report the room",
+                json!({ "hint": "report this to the operator of the instance" }),
+            )
+        })?;
     Ok(json!({ "mailbox": mailbox, "room": room, "created": true, "reader": creator }))
 }
 
@@ -410,7 +447,7 @@ pub(crate) fn error_id(e: &str) -> Option<String> {
 /// it), linked to no other mailbox (`mail.no_room_of_its_own`), and no other mailbox lies in it
 /// (`mail.room_shared`). Returns the mailboxes linked to the room. `system` reads every mailbox and
 /// room in the room tree, also those the caller cannot read.
-fn check_own_room(
+pub(crate) fn check_own_room(
     host: &dyn Host,
     id: &str,
     view: &Value,
@@ -472,8 +509,7 @@ fn check_own_room(
         }
         let (page, next) = items(&host.query_as_system(MAILBOX, &filter)?);
         if let Some(other) = page.iter().find(|m| {
-            m.get("room").and_then(Value::as_str) == Some(room)
-                && m.get("id").and_then(Value::as_str) != Some(id)
+            crate::work::lies_in(m, room) && m.get("id").and_then(Value::as_str) != Some(id)
         }) {
             return Err(error(
                 "mail.room_shared",
@@ -546,17 +582,13 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
             json!({ "id": id, "hint": "give the id of a mailbox you administer (profile mailboxAdmin)" }),
         ));
     }
-    let room = view
-        .get("room")
-        .and_then(Value::as_str)
-        .map(String::from)
-        .ok_or_else(|| {
-            error(
-                "mail.order_result",
-                "the kernel did not report the room of the mailbox",
-                json!({ "id": id, "hint": "report this to the operator of the instance" }),
-            )
-        })?;
+    let room = crate::work::home_room(host, &view).ok_or_else(|| {
+        error(
+            "mail.order_result",
+            "the kernel did not report the room of the mailbox",
+            json!({ "id": id, "hint": "report this to the operator of the instance" }),
+        )
+    })?;
     let linked = check_own_room(
         host,
         &id,
@@ -807,24 +839,32 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
     if linked.is_empty() {
         return Ok(json!({}));
     }
-    let location = view
-        .get("room")
-        .and_then(Value::as_str)
-        .map(String::from)
-        .ok_or_else(|| {
-            error(
-                "mail.order_result",
-                "the kernel did not report the room of the mailbox",
-                json!({ "id": id, "hint": "report this to the operator of the instance" }),
-            )
-        })?;
-    if let Some(other) = linked.iter().find(|r| **r != location) {
+    // the mailbox lies in the room it points to (besides, perhaps, a work room), and points to one
+    let rooms = crate::work::rooms_of(&view);
+    if rooms.is_empty() {
+        return Err(error(
+            "mail.order_result",
+            "the kernel did not say where the mailbox lies",
+            json!({ "id": id, "hint": "try again; if it persists, the kernel's object view lacks rooms" }),
+        ));
+    }
+    if let Some(other) = linked.iter().find(|r| !rooms.contains(r)) {
         return Err(error(
             "mail.no_room_of_its_own",
             "the mailbox points to a room it does not lie in",
             json!({ "id": id, "room": other, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" }),
         ));
     }
+    linked.sort();
+    linked.dedup();
+    if linked.len() > 1 {
+        return Err(error(
+            "mail.no_room_of_its_own",
+            "the mailbox points to more than one room",
+            json!({ "id": id, "room": linked[1], "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" }),
+        ));
+    }
+    let location = linked[0].clone();
     check_own_room(
         host,
         &id,

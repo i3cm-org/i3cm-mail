@@ -23,6 +23,15 @@ struct Doc {
     duplicate_of: Option<String>,
 }
 
+const MODULE_ROOM_IDS: [&str; 6] = [
+    "room-mail",
+    ROOM_PRIVATE,
+    ROOM_SMTP,
+    ROOM_DEPOSIT,
+    ROOM_TNEF,
+    ROOM_ARCHIVE,
+];
+
 /// A host that records orders and answers reads from fixed data.
 struct Fake {
     docs: Vec<Doc>,
@@ -56,9 +65,23 @@ struct Fake {
     me: String,
     /// whether the caller is the module's carrier
     system: bool,
-    /// answers of `query_as_system` on mails: the first whose text stands in `where` gives its items
+    /// answers of `query_as_system`: the first whose text stands in `where` gives its items
     found: RefCell<Vec<(String, Value)>>,
+    /// whether calls of other modules' operations are offered, the calls made, and their answers
+    /// in turn (then `{}`)
+    offers: bool,
+    calls: RefCell<Vec<(String, Value)>>,
+    answers: RefCell<Vec<Result<Value, String>>>,
+    /// the work rooms (by id) an object lies in when its view names no `rooms`
+    work: Vec<String>,
 }
+
+/// The ids the fake kernel gives the module rooms.
+const ROOM_PRIVATE: &str = "room-private";
+const ROOM_SMTP: &str = "room-smtp";
+const ROOM_DEPOSIT: &str = "room-deposit";
+const ROOM_TNEF: &str = "room-tnef";
+const ROOM_ARCHIVE: &str = "room-archive";
 
 impl Fake {
     /// The caller may nothing: also not write the draft that `sending_host` lets it write.
@@ -73,7 +96,7 @@ impl Fake {
     }
 
     fn new() -> Self {
-        let mailbox = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "Accounting inbox", "server": "imap.example.org", "account": "acc" } } ] });
+        let mailbox = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "Accounting inbox", "server": "imap.example.org", "account": "acc", "smtpServer": "smtp.example.org" } } ] });
         Fake {
             docs: vec![],
             hidden: vec![],
@@ -88,20 +111,33 @@ impl Fake {
             contents: vec![],
             may: false,
             may_read: None,
-            grants: vec![],
+            // the caller may store mails in the mailbox (profile importer)
+            grants: vec![
+                ("mb1".into(), "create@mail:Mail".into(), true),
+                ("mb1".into(), "create@mail:MailAttachment".into(), true),
+            ],
             fail_system_order: None,
             conflicts: None,
             uploads_gone: false,
             me: "acct-person".into(),
             system: false,
             found: RefCell::new(vec![]),
+            offers: false,
+            calls: RefCell::new(vec![]),
+            answers: RefCell::new(vec![]),
+            work: [ROOM_SMTP, ROOM_DEPOSIT, ROOM_TNEF, ROOM_ARCHIVE]
+                .iter()
+                .map(|r| r.to_string())
+                .collect(),
         }
     }
 
+    /// The operations of every order, the caller's and the carrier's.
     fn ops(&self) -> Vec<Value> {
         self.orders
             .borrow()
             .iter()
+            .chain(self.system_orders.borrow().iter())
             .flat_map(|o| o.as_array().cloned().unwrap_or_default())
             .collect()
     }
@@ -120,19 +156,66 @@ fn result_for(ops: &Value) -> Value {
     Value::Object(out)
 }
 
+impl Fake {
+    /// a page of the stored mails with the key of the filter, without the ones in `hidden`
+    fn docs_page(&self, filter: &Value, hidden: &[String]) -> Value {
+        let w = filter["where"].as_str().unwrap();
+        let key = w
+            .trim_start_matches("contentHash = '")
+            .trim_end_matches('\'');
+        let limit = filter["limit"].as_u64().unwrap() as usize;
+        let after = filter["after"].as_str();
+        let mut hits: Vec<&Doc> = self
+            .docs
+            .iter()
+            .filter(|d| d.key == key && !hidden.contains(&d.id))
+            .collect();
+        hits.sort_by(|a, b| a.id.cmp(&b.id));
+        let hits: Vec<&Doc> = hits
+            .into_iter()
+            .filter(|d| after.is_none_or(|a| d.id.as_str() > a))
+            .collect();
+        let page: Vec<Value> = hits
+            .iter()
+            .take(limit)
+            .map(|d| json!({ "id": d.id, "room": d.room, "created_at": d.created }))
+            .collect();
+        let next = if hits.len() > limit {
+            Some(hits[limit - 1].id.clone())
+        } else {
+            None
+        };
+        json!({ "items": page, "next": next })
+    }
+
+    /// an object created in this order: its content as the kernel stored it
+    fn created_content(&self, id: &str) -> Option<Value> {
+        let (r, store) = (id.strip_prefix("id-")?, self.uploads.as_ref()?);
+        let ops = self.ops();
+        let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == r)?;
+        let h = c["upload"].as_str()?;
+        let store = store.borrow();
+        let (_, d) = store.iter().find(|(k, _)| k == h)?;
+        Some(
+            json!({ "id": id, "content": { "size": d.len(), "sha256": crate::hash::sha256_hex(d) } }),
+        )
+    }
+
+    fn doc_view(&self, id: &str) -> Option<Value> {
+        self.docs.iter().find(|d| d.id == id).map(|d| {
+            let refs = match &d.duplicate_of {
+                Some(o) => json!({ "duplicateOf": [o] }),
+                None => json!({}),
+            };
+            json!({ "id": d.id, "room": d.room, "rooms": [d.room], "created_at": d.created, "parts": [], "references": refs })
+        })
+    }
+}
+
 impl Host for Fake {
     fn get(&self, id: &str) -> Result<Value, String> {
-        // an object created in this order: its content as the kernel stored it
-        if let (Some(r), Some(store)) = (id.strip_prefix("id-"), &self.uploads) {
-            let ops = self.ops();
-            if let Some(c) = ops.iter().find(|o| o["op"] == "content" && o["id"] == r)
-                && let Some(h) = c["upload"].as_str()
-                && let Some((_, d)) = store.borrow().iter().find(|(k, _)| k == h)
-            {
-                return Ok(
-                    json!({ "id": id, "content": { "size": d.len(), "sha256": crate::hash::sha256_hex(d) } }),
-                );
-            }
+        if let Some(v) = self.created_content(id) {
+            return Ok(v);
         }
         if self.hidden.iter().any(|h| h == id) {
             return Err(error("rights.denied", "not readable", json!({})));
@@ -161,35 +244,7 @@ impl Host for Fake {
             .borrow_mut()
             .push((type_.to_string(), filter.clone()));
         match type_ {
-            MAIL => {
-                let w = filter["where"].as_str().unwrap();
-                let key = w
-                    .trim_start_matches("contentHash = '")
-                    .trim_end_matches('\'');
-                let limit = filter["limit"].as_u64().unwrap() as usize;
-                let after = filter["after"].as_str();
-                let mut hits: Vec<&Doc> = self
-                    .docs
-                    .iter()
-                    .filter(|d| d.key == key && !self.hidden.contains(&d.id))
-                    .collect();
-                hits.sort_by(|a, b| a.id.cmp(&b.id));
-                let hits: Vec<&Doc> = hits
-                    .into_iter()
-                    .filter(|d| after.is_none_or(|a| d.id.as_str() > a))
-                    .collect();
-                let page: Vec<Value> = hits
-                    .iter()
-                    .take(limit)
-                    .map(|d| json!({ "id": d.id, "room": d.room, "created_at": d.created }))
-                    .collect();
-                let next = if hits.len() > limit {
-                    Some(hits[limit - 1].id.clone())
-                } else {
-                    None
-                };
-                Ok(json!({ "items": page, "next": next }))
-            }
+            MAIL => Ok(self.docs_page(filter, &self.hidden)),
             MAILBOX => Ok(Value::Array(self.mailboxes.clone())),
             _ => Ok(json!([])),
         }
@@ -210,34 +265,52 @@ impl Host for Fake {
                 json!({ "id": id }),
             ));
         }
-        // the carrier reads what the caller may not
-        self.views
+        if let Some(v) = self.created_content(id) {
+            return Ok(v);
+        }
+        // the carrier reads what the caller may not; an object whose view names no rooms lies in
+        // its room and the work rooms of the fake
+        let mut v = self
+            .views
             .borrow()
             .iter()
             .find(|(i, _)| i == id)
             .map(|(_, v)| v.clone())
-            .ok_or_else(|| error("object.not_found", "no such object", json!({ "id": id })))
+            .or_else(|| self.doc_view(id))
+            .ok_or_else(|| error("object.not_found", "no such object", json!({ "id": id })))?;
+        if v.get("rooms").is_none() && v.is_object() {
+            let mut rooms: Vec<Value> = v.get("room").cloned().into_iter().collect();
+            rooms.extend(self.work.iter().map(|w| json!(w)));
+            v["rooms"] = json!(rooms);
+        }
+        Ok(v)
     }
 
     fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {
         self.queries
             .borrow_mut()
             .push((format!("system:{type_}"), filter.clone()));
-        if type_ == MAIL {
-            let w = filter["where"].as_str().unwrap_or_default();
-            let items = self
-                .found
-                .borrow()
-                .iter()
-                .find(|(k, _)| w.contains(k.as_str()))
-                .map(|(_, v)| v.clone())
-                .unwrap_or(json!([]));
+        let w = filter["where"].as_str().unwrap_or_default();
+        let items = self
+            .found
+            .borrow()
+            .iter()
+            .find(|(k, _)| w.contains(k.as_str()))
+            .map(|(_, v)| v.clone());
+        if let Some(items) = items {
             // an object is a whole page, with its `next`
             return Ok(if items.is_object() {
                 items
             } else {
                 json!({ "items": items, "next": null })
             });
+        }
+        if type_ == MAIL {
+            // without a prepared answer the carrier finds every stored mail with the key
+            return Ok(self.docs_page(filter, &self.system_hidden));
+        }
+        if type_ != MAILBOX {
+            return Ok(json!({ "items": [], "next": null }));
         }
         // mailboxes in pages of `limit`, `after` the id of the last one of the page before
         let limit = filter["limit"].as_u64().unwrap_or(100) as usize;
@@ -292,16 +365,16 @@ impl Host for Fake {
     }
 
     fn rooms(&self) -> Result<Value, String> {
-        // a kernel with uploads (WIT 0.6.2) also names the module rooms
+        // the module room `mail` only with uploads, as before (WIT 0.6.2); the rooms of 0.13 always
+        let mut r = json!({
+            "mail-private": ROOM_PRIVATE, "mail-work/smtp": ROOM_SMTP,
+            "mail-work/imap-proposal": ROOM_DEPOSIT, "mail-work/tnef": ROOM_TNEF,
+            "mail-work/archive": ROOM_ARCHIVE,
+        });
         if self.uploads.is_some() {
-            Ok(json!({ "mail": "room-mail" }))
-        } else {
-            Err(error(
-                "mail.bad_params",
-                "no rooms",
-                json!({ "hint": "give parent" }),
-            ))
+            r["mail"] = json!("room-mail");
         }
+        Ok(r)
     }
 
     fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
@@ -338,6 +411,9 @@ impl Host for Fake {
     }
 
     fn content(&self, id: &str) -> Result<Vec<u8>, String> {
+        if self.hidden.iter().any(|h| h == id) {
+            return Err(error("rights.denied", "not readable", json!({})));
+        }
         self.contents
             .iter()
             .find(|(i, _)| i == id)
@@ -360,6 +436,11 @@ impl Host for Fake {
     }
 
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        // as the kernel: asked at a room, `create` needs read on the room object, which lies in the
+        // root room; an account assigned without a room (a drone, a worker) never reads it
+        if art.starts_with("create@") && MODULE_ROOM_IDS.contains(&id) {
+            return Ok(false);
+        }
         // the last grant given for an object and right counts
         if let Some((_, _, g)) = self.grants.iter().rfind(|(i, a, _)| i == id && a == art) {
             return Ok(*g);
@@ -374,6 +455,22 @@ impl Host for Fake {
 
     fn me(&self) -> Result<String, String> {
         Ok(self.me.clone())
+    }
+
+    fn offers(&self, _op: &str) -> bool {
+        self.offers
+    }
+
+    fn call_as_system(&self, op: &str, params: &Value) -> Result<Value, String> {
+        self.calls
+            .borrow_mut()
+            .push((op.to_string(), params.clone()));
+        let mut a = self.answers.borrow_mut();
+        if a.is_empty() {
+            Ok(json!({}))
+        } else {
+            a.remove(0)
+        }
     }
 
     fn is_system(&self) -> Result<bool, String> {
@@ -833,9 +930,9 @@ fn duplicate_in_the_same_room_is_refused() {
     assert_eq!(e["error_id"], "mail.duplicate");
     assert_eq!(e["params"]["existing"], "d1");
     assert!(host.orders.borrow().is_empty(), "nothing written");
-    // searched on the mail type, the one the key is unique for, by where
+    // searched as the carrier on the mail type, by where
     let q = host.queries.borrow();
-    assert_eq!(q[0].0, MAIL);
+    assert_eq!(q[0].0, format!("system:{MAIL}"));
     assert!(
         q[0].1["where"]
             .as_str()
@@ -870,7 +967,8 @@ fn star_falls_back_when_the_original_is_unreadable() {
         .push(doc("d3", "r3", &key, "2026-11-03T00:00:00Z", Some("d1")));
     host.docs
         .push(doc("d1", "r4", &key, "2026-11-01T00:00:00Z", None));
-    host.hidden.push("d1".into());
+    // the carrier reads every mail; an original it cannot find is gone
+    host.system_hidden.push("d1".into());
     let out = import_eml(&host, PLAIN).unwrap();
     assert_eq!(out["duplicateOf"], "d2", "oldest readable hit");
 }
@@ -1363,7 +1461,11 @@ fn reply_subject_with_multibyte_text() {
 fn create_mailbox_makes_room_and_mailbox_in_one_call() {
     let host = Fake::new();
     let out = create_mailbox(&host, &json!({ "name": "Accounting inbox", "server": "imap.example.org:993", "account": "acc", "credentialRef": "secret-1", "readers": ["g1", "u2", "g1"], "parent": "room-mail" })).unwrap();
-    assert_eq!(out, json!({ "mailbox": "id-mb", "room": "id-r" }));
+    assert_eq!(out["mailbox"], "id-mb");
+    assert_eq!(out["room"], "id-r");
+    // readers are recorded; who reads is up to the tenant administrator, at the mailbox's room
+    assert_eq!(out["readers"]["profile"], "mail:reader");
+    assert_eq!(out["readers"]["room"], "id-r");
     // first the mailbox in the caller's identity, in the parent room, with its readers
     let ops = host.ops();
     let mb = create(&ops, "mb");
@@ -1724,6 +1826,7 @@ fn check_mailbox_room_refuses_a_foreign_room() {
         .as_object_mut()
         .unwrap()
         .remove("room");
+    h.views.borrow_mut()[0].1["rooms"] = json!([]);
     assert_eq!(
         err_id(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()),
         "mail.order_result"
@@ -2071,19 +2174,19 @@ fn import_by_upload_handle_uses_handles_everywhere() {
         "the original keeps the importer's handle"
     );
     let a1 = contents.iter().find(|c| c["id"] == "m_a1").unwrap();
-    assert!(a1["upload"].as_str().unwrap().starts_with("put-"));
+    assert!(a1["upload"].as_str().unwrap().starts_with("sys-"));
     assert_eq!(a1["filename"], "a.pdf");
 }
 
 #[test]
-fn base64_with_upload_support_stores_contents_by_put_upload() {
+fn base64_with_upload_support_stores_contents_by_put_upload_of_the_carrier() {
     let host = Fake::with_uploads(&[]);
     import_eml(&host, &with_files(&["a.pdf"])).unwrap();
     let ops = host.ops();
     assert!(
         ops.iter()
             .filter(|o| o["op"] == "content")
-            .all(|c| c["upload"].as_str().is_some_and(|h| h.starts_with("put-")))
+            .all(|c| c["upload"].as_str().is_some_and(|h| h.starts_with("sys-")))
     );
 }
 
@@ -2522,24 +2625,32 @@ fn errors_carry_their_http_status() {
 }
 
 #[test]
-fn a_concurrent_duplicate_comes_back_as_the_kernel_reports_it() {
-    // like the kernel: @uniqueIn is checked when the order commits, after the operation returned, so
-    // the operation itself sees no error; the caller gets 409 integrity.not_unique from the kernel.
-    // Here the fake order fails as the commit would, and the error passes through unchanged.
+fn a_kernel_error_of_the_import_order_passes_through_unchanged() {
+    // the import of a mailbox is ordered as the carrier; when the kernel refuses the order (here a
+    // commit-time integrity error), the caller gets the kernel's error unchanged.
     struct Committing(Fake);
     impl Host for Committing {
         fn get(&self, id: &str) -> Result<Value, String> {
             self.0.get(id)
         }
+        fn get_as_system(&self, id: &str) -> Result<Value, String> {
+            self.0.get_as_system(id)
+        }
         fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
             self.0.query(t, f)
         }
-        fn order(&self, _: &Value) -> Result<Value, String> {
-            Err(json!({ "error_id": "integrity.not_unique", "description": "another object in this room has the value", "status": 409,
-                "params": { "type": MAIL, "attribute": "contentHash", "id": "new", "existing": "d7" }, "hint": "choose another value" }).to_string())
+        fn query_as_system(&self, t: &str, f: &Value) -> Result<Value, String> {
+            self.0.query_as_system(t, f)
         }
-        fn order_as_system(&self, o: &Value) -> Result<Value, String> {
-            self.0.order_as_system(o)
+        fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+            self.0.may(id, art)
+        }
+        fn order(&self, o: &Value) -> Result<Value, String> {
+            self.0.order(o)
+        }
+        fn order_as_system(&self, _: &Value) -> Result<Value, String> {
+            Err(json!({ "error_id": "integrity.not_unique", "description": "another object has the value", "status": 409,
+                "params": { "type": MAIL, "attribute": "contentHash", "id": "new", "existing": "d7" }, "hint": "choose another value" }).to_string())
         }
     }
     let e: Value = serde_json::from_str(
@@ -2558,7 +2669,7 @@ fn a_concurrent_duplicate_comes_back_as_the_kernel_reports_it() {
 
 fn sending_host() -> Fake {
     let mut h = Fake::with_uploads(&[("u1", b"%PDF-1.4 offer")]);
-    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org" } } ] });
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "smtpServer": "smtp.example.org" } } ] });
     h.contents.push(("att1".into(), b"%PDF-1.4 offer".to_vec()));
     h.texts.push((
         "d1".into(),
@@ -3312,7 +3423,7 @@ fn store_archive_pdf_repeated_after_a_lost_answer() {
     )
     .unwrap_err();
     assert_eq!(err_id(&e), "mail.not_waiting");
-    // a clerk (who may replace the PDF): the kernel's own error about the used-up upload
+    // a clerk who writes the mail: the archive PDF is the worker's report, the same answer
     let c = archive_host(true);
     c.views
         .borrow_mut()
@@ -3325,7 +3436,7 @@ fn store_archive_pdf_repeated_after_a_lost_answer() {
         &json!({ "id": "m1", "status": "done", "upload": "used" }),
     )
     .unwrap_err();
-    assert_eq!(err_id(&e), "upload.consumed");
+    assert_eq!(err_id(&e), "mail.not_waiting");
     assert!(c.system_orders.borrow().is_empty());
 }
 
@@ -3808,6 +3919,9 @@ fn tnef_host(may: bool) -> Fake {
         "m1",
         json!({ "id": "m1", "room": "r1", "_version": 7, "parts": [ { "type": MAIL, "attributes": { "subject": "Hi" } } ] }),
     );
+    // the TNEF worker holds the marker in its work room only, not at the mail
+    h.grants
+        .push(("m1".into(), "create@mail:Report".into(), false));
     h
 }
 
@@ -4303,10 +4417,10 @@ fn fail_tnef_third_try_ends_and_rights_per_object() {
         fail_tnef(&h, &json!({ "id": "t1", "status": "retry" })).unwrap(),
         json!({ "id": "t1", "tnefTries": 3, "waiting": false })
     );
-    // the right is asked for the attachment itself
+    // the report right is asked at the attachment itself
     let mut g = tnef_host(true);
     g.grants
-        .push(("t1".into(), "write@mail:MailAttachment".into(), false));
+        .push(("t1".into(), "create@mail:Report".into(), false));
     assert_eq!(
         err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "retry" })).unwrap_err()),
         "mail.not_tnef_worker"
@@ -4418,7 +4532,7 @@ fn same_name_finds_cut_and_numbered_names() {
 fn deposit_host() -> Fake {
     let mut h = sending_host();
     h.may = true;
-    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Entwürfe", "draftsUidValidity": 17 } } ] });
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Entwürfe", "draftsUidValidity": 17, "smtpServer": "smtp.example.org" } } ] });
     add_view(&h, "d1", draft_view("draft"));
     add_view(
         &h,
@@ -4817,7 +4931,7 @@ fn deposited_retry_waits_and_gives_up() {
 fn deposited_only_for_the_depositor_and_queued() {
     let mut h = queued_deposit_host();
     h.grants
-        .push(("dep1".into(), "write@mail:Deposit".into(), false));
+        .push(("dep1".into(), "create@mail:Report".into(), false));
     assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 })).unwrap_err()), "mail.not_depositor");
     h.grants.clear();
     assert_eq!(
@@ -4879,7 +4993,7 @@ fn the_drone_records_the_drafts_folder() {
     assert!(h.system_orders.borrow().is_empty());
     let mut h = deposit_host();
     h.grants
-        .push(("mb1".into(), "create@mail:Deposit".into(), false));
+        .push(("mb1".into(), "create@mail:Report".into(), false));
     assert_eq!(
         err_id(
             &drafts_folder_found(
@@ -5075,7 +5189,7 @@ fn retry_and_failed_need_no_folder() {
 // ---- deposit over a mailbox connection (postzugang) ----
 
 fn conn_view(status: &str, address: &str, generation: i64) -> Value {
-    json!({ "id": "conn1", "parts": [ { "type": "postzugang:Connection", "attributes": { "status": status, "address": address, "generation": generation, "createdById": "acct-person" } } ], "references": {} })
+    json!({ "id": "conn1", "room": "r-conn", "parts": [ { "type": "postzugang:Connection", "attributes": { "status": status, "address": address, "generation": generation, "createdById": "acct-person" } } ], "references": {} })
 }
 
 fn connection_host() -> Fake {
@@ -5310,7 +5424,19 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
     assert!(h.orders.borrow().is_empty(), "written only as the carrier");
     let ops = sys_ops(&h);
     let mb = create(&ops, "mb");
-    assert_eq!(mb["room"], "room-mail");
+    assert_eq!(mb["room"], ROOM_PRIVATE);
+    // its room below the connection's room; the mailbox is placed there and stays in mail-private
+    let r = create(&ops, "r");
+    assert_eq!(r["room"], "r-conn");
+    assert!(
+        ops.iter()
+            .any(|o| o["reference"] == LINK_PARENT && o["from"] == "r" && o["to"] == "r-conn")
+    );
+    assert!(
+        ops.iter()
+            .any(|o| *o == json!({ "op": "place", "id": "id-mb", "room": "r" }))
+    );
+    assert!(!ops.iter().any(|o| o["op"] == "move" || o["op"] == "remove"));
     assert_eq!(
         mb["types"][MAILBOX],
         json!({ "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1" })
@@ -5345,7 +5471,7 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
     }
     assert!(
         ops.iter()
-            .any(|o| o["op"] == "move" && o["id"] == "id-mb" && o["room"] == "r")
+            .any(|o| o["op"] == "place" && o["id"] == "id-mb" && o["room"] == "r")
     );
     assert!(
         h.queries
@@ -5386,10 +5512,10 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
         "mail.connection_mismatch"
     );
     h.grants
-        .push(("mb7".into(), "create@mail:Deposit".into(), false));
+        .push(("conn1".into(), "create@mail:Mailbox".into(), false));
     assert_eq!(
         err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
-        "mail.not_depositor",
+        "rights.denied",
         "no id for others"
     );
 }
@@ -5398,10 +5524,10 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
 fn create_connection_mailbox_only_for_the_drone_and_a_connected_connection() {
     let mut h = connection_mailbox_host();
     h.grants
-        .push(("id-r".into(), "create@mail:Deposit".into(), false));
+        .push(("conn1".into(), "create@mail:Mailbox".into(), false));
     assert_eq!(
         err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
-        "mail.not_depositor"
+        "rights.denied"
     );
     let mut h = connection_mailbox_host();
     h.hidden.push("conn1".into());
@@ -5458,10 +5584,10 @@ fn create_connection_mailbox_takes_over_the_mailbox_of_a_removed_connection() {
         .push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
     add_view(&h2, "mb9", old_box("conn0"));
     h2.grants
-        .push(("mb9".into(), "create@mail:Deposit".into(), false));
+        .push(("conn1".into(), "create@mail:Mailbox".into(), false));
     assert_eq!(
         err_id(&create_connection_mailbox(&h2, &json!({ "connection": "conn1" })).unwrap_err()),
-        "mail.not_depositor"
+        "rights.denied"
     );
     // a mailbox whose connection is still there is not taken
     h.system_orders.borrow_mut().clear();
@@ -5788,7 +5914,7 @@ fn forward_in_another_mailbox_and_a_non_ascii_original_as_a_file() {
     add_view(
         &h,
         "mb2",
-        json!({ "id": "mb2", "room": "r2", "parts": [ { "type": MAILBOX, "attributes": { "name": "Sales", "server": "imap.example.org", "account": "sales@example.org" } } ] }),
+        json!({ "id": "mb2", "room": "r2", "parts": [ { "type": MAILBOX, "attributes": { "name": "Sales", "server": "imap.example.org", "account": "sales@example.org", "smtpServer": "smtp.example.org" } } ] }),
     );
     forward(
         &h,
@@ -6213,7 +6339,7 @@ fn remote_images_only_without_a_letterhead() {
 fn deposit_preview_names_the_letterhead_and_the_warnings() {
     let mut h = letterhead_host("Hello");
     h.may = true;
-    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Drafts" } } ] });
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Drafts", "smtpServer": "smtp.example.org" } } ] });
     let out = deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
     assert_eq!(out["letterheadName"], "Club");
     assert!(out["warnings"].is_array());
@@ -8296,7 +8422,11 @@ fn a_queued_mail_is_sent_as_it_was_queued() {
         }
         assert_eq!(err_id(&r.unwrap_err()), "mail.module_only", "{a}");
     }
-    assert!(check_mail(&h, &upd(json!({ "subject": "Hi", "flags": ["x"] }))).is_ok());
+    // every attribute of a queued mail is the module's, flags too: cancelSend first
+    assert_eq!(
+        err_id(&check_mail(&h, &upd(json!({ "subject": "Hi", "flags": ["x"] }))).unwrap_err()),
+        "mail.module_only"
+    );
     // content and the texts of the message; other texts are free
     let content = json!({ "phase": "before", "on": "content", "id": "q1", "op": { "op": "content", "id": "q1" } });
     assert_eq!(
@@ -8383,4 +8513,716 @@ fn send_from_is_the_sender_address() {
     );
     assert!(check_mailbox_room(&k, &hook(json!("news@example.org"))).is_ok());
     assert!(check_mailbox_room(&k, &hook(Value::Null)).is_ok());
+}
+
+// ---------------------------------------------------------------- rooms and work rooms
+
+/// A host with the module room, a mailbox `mbA` in room `rA` below it and a mailbox `mbP` of a
+/// mailbox connection in room `rP`; objects added with `rooms` lie only where they say.
+fn rooms_host() -> Fake {
+    let mut h = Fake::with_uploads(&[]);
+    h.may = true;
+    add_view(
+        &h,
+        "mbA",
+        json!({ "id": "mbA", "rooms": ["rA"], "parts": [ { "type": MAILBOX, "attributes": { "name": "A", "server": "s", "account": "a" } } ], "references": { "room": ["rA"] } }),
+    );
+    add_view(
+        &h,
+        "mbP",
+        json!({ "id": "mbP", "rooms": ["rP"], "parts": [ { "type": MAILBOX, "attributes": { "name": "P", "server": "postzugang", "account": "p", "access": "davmail", "connection": "conn1" } } ], "references": { "room": ["rP"] } }),
+    );
+    add_view(
+        &h,
+        "rA",
+        json!({ "id": "rA", "parts": [ { "type": ROOM, "attributes": { "name": "A" } } ], "references": { "parent": ["room-mail"] } }),
+    );
+    h
+}
+
+fn mail_in(id: &str, rooms: &[&str], mailbox: Option<&str>, status: Option<&str>) -> Value {
+    let mut a = json!({ "subject": "s" });
+    if let Some(s) = status {
+        a["sendStatus"] = json!(s);
+    }
+    let mut v = json!({ "id": id, "rooms": rooms, "parts": [ { "type": MAIL, "attributes": a } ], "references": {} });
+    if let Some(m) = mailbox {
+        v["references"]["mailbox"] = json!([m]);
+    }
+    v
+}
+
+fn last_sys(h: &Fake) -> Value {
+    h.system_orders
+        .borrow()
+        .last()
+        .cloned()
+        .unwrap_or(json!(null))
+}
+
+#[test]
+fn place_work_puts_waiting_objects_into_their_work_rooms_and_out_again() {
+    let h = rooms_host();
+    add_view(
+        &h,
+        "q1",
+        mail_in("q1", &["rA"], Some("mbA"), Some("queued")),
+    );
+    let hook = |on: &str, filter: &str, id: &str| json!({ "on": on, "filter": filter, "id": id });
+    place_work(&h, &hook("enter", "@mail:reportable", "q1")).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "q1", "room": ROOM_SMTP }])
+    );
+    // leaving: out of the work room; entering again while it lies there: nothing
+    h.views.borrow_mut().last_mut().unwrap().1["rooms"] = json!(["rA", ROOM_SMTP]);
+    place_work(&h, &hook("enter", "@mail:reportable", "q1")).unwrap();
+    assert_eq!(h.system_orders.borrow().len(), 1);
+    place_work(&h, &hook("leave", "@mail:reportable", "q1")).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "remove", "id": "q1", "room": ROOM_SMTP }])
+    );
+    // a deleted object is left alone
+    let n = h.system_orders.borrow().len();
+    place_work(
+        &h,
+        &json!({ "on": "leave", "filter": "@mail:reportable", "id": "q1", "deleted": true }),
+    )
+    .unwrap();
+    assert_eq!(h.system_orders.borrow().len(), n);
+    // archive
+    add_view(&h, "m1", mail_in("m1", &["rA"], Some("mbA"), None));
+    place_work(&h, &hook("enter", "@mail:needsArchivePdf", "m1")).unwrap();
+    assert_eq!(last_sys(&h)[0]["room"], ROOM_ARCHIVE);
+    // a mailbox the depositing drone reaches
+    place_work(&h, &hook("enter", "@mail:reachedOverImap", "mbA")).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "mbA", "room": ROOM_DEPOSIT }])
+    );
+}
+
+#[test]
+fn place_work_puts_deposits_by_their_way_and_tnef_only_of_open_mails() {
+    let h = rooms_host();
+    add_view(
+        &h,
+        "dep1",
+        json!({ "id": "dep1", "rooms": ["rA"], "parts": [ { "type": DEPOSIT, "attributes": { "depositStatus": "queued", "way": "mail-imap-proposal" } } ] }),
+    );
+    add_view(
+        &h,
+        "dep2",
+        json!({ "id": "dep2", "rooms": ["rA"], "parts": [ { "type": DEPOSIT, "attributes": { "depositStatus": "queued" } } ] }),
+    );
+    place_work(
+        &h,
+        &json!({ "on": "enter", "filter": "@mail:needsDeposit", "id": "dep1" }),
+    )
+    .unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "dep1", "room": ROOM_DEPOSIT }])
+    );
+    // without a way no work room
+    let n = h.system_orders.borrow().len();
+    place_work(
+        &h,
+        &json!({ "on": "enter", "filter": "@mail:needsDeposit", "id": "dep2" }),
+    )
+    .unwrap();
+    assert_eq!(h.system_orders.borrow().len(), n);
+    // a TNEF attachment of a draft waits; one of a received mail goes to the work room
+    add_view(&h, "dr", mail_in("dr", &["rA"], Some("mbA"), Some("draft")));
+    add_view(&h, "rc", mail_in("rc", &["rA"], Some("mbA"), None));
+    for (t, m) in [("t1", "dr"), ("t2", "rc")] {
+        add_view(
+            &h,
+            t,
+            json!({ "id": t, "rooms": ["rA"], "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "references": { "mail": [m] } }),
+        );
+    }
+    place_work(
+        &h,
+        &json!({ "on": "enter", "filter": "@mail:needsTnef", "id": "t1" }),
+    )
+    .unwrap();
+    assert_eq!(h.system_orders.borrow().len(), n);
+    place_work(
+        &h,
+        &json!({ "on": "enter", "filter": "@mail:needsTnef", "id": "t2" }),
+    )
+    .unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "t2", "room": ROOM_TNEF }])
+    );
+}
+
+#[test]
+fn follow_mailbox_keeps_a_mail_in_the_room_of_its_mailbox() {
+    let h = rooms_host();
+    // linked: into the mailbox's room, out of the module room
+    add_view(&h, "x1", mail_in("x1", &["room-mail"], Some("mbA"), None));
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x1", "other": "mbA" })).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x1", "room": "rA" }, { "op": "remove", "id": "x1", "room": "room-mail" }])
+    );
+    // unlinked and nowhere else: back into the module room
+    add_view(&h, "x2", mail_in("x2", &["rA", ROOM_SMTP], None, None));
+    follow_mailbox(&h, &json!({ "on": "unlink", "id": "x2", "other": "mbA" })).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x2", "room": "room-mail" }, { "op": "remove", "id": "x2", "room": "rA" }])
+    );
+    // a mailbox of a connection falls back to mail-private, never to mail
+    add_view(&h, "x3", mail_in("x3", &["rP"], None, None));
+    follow_mailbox(&h, &json!({ "on": "unlink", "id": "x3", "other": "mbP" })).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x3", "room": ROOM_PRIVATE }, { "op": "remove", "id": "x3", "room": "rP" }])
+    );
+    // still linked to a mailbox of that room: stays
+    let n = h.system_orders.borrow().len();
+    add_view(&h, "x4", mail_in("x4", &["rA"], Some("mbA"), None));
+    follow_mailbox(&h, &json!({ "on": "unlink", "id": "x4", "other": "mbA" })).unwrap();
+    assert_eq!(h.system_orders.borrow().len(), n);
+    // a nested mail lies where its carrier lies: placed, never removed
+    let mut x5 = mail_in("x5", &["room-mail"], Some("mbA"), None);
+    x5["references"]["carrier"] = json!(["x1"]);
+    add_view(&h, "x5", x5);
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x5", "other": "mbA" })).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x5", "room": "rA" }])
+    );
+}
+
+#[test]
+fn reports_need_the_work_room_and_the_marker() {
+    // the queued mail no longer lies in the sending drone's work room: nothing waits
+    let h = queued_host(true);
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["rooms"] = json!(["r1"]);
+    assert_eq!(
+        err_id(&sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err()),
+        "mail.not_waiting"
+    );
+    // it lies there, but the caller (a clerk who writes the mail) holds no marker
+    let mut h = queued_host(true);
+    h.grants
+        .push(("d1".into(), "create@mail:Report".into(), false));
+    assert_eq!(
+        err_id(&sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err()),
+        "mail.not_dispatcher"
+    );
+    // the archiving worker holds the marker at the mail (it waits for its PDF): no TNEF reports
+    let mut g = tnef_host(true);
+    g.grants
+        .push(("m1".into(), "create@mail:Report".into(), true));
+    assert_eq!(
+        err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "retry" })).unwrap_err()),
+        "mail.not_tnef_worker"
+    );
+}
+
+#[test]
+fn cancel_send_takes_a_queued_mail_out_of_the_queue() {
+    let h = queued_host(true);
+    let out = cancel_send(&h, &json!({ "id": "d1" })).unwrap();
+    assert_eq!(out["sendStatus"], "failed");
+    let ops = sys_ops(&h);
+    let u = ops
+        .iter()
+        .find(|o| o["op"] == "update" && o["id"] == "d1")
+        .unwrap();
+    assert_eq!(u["types"][MAIL]["sendStatus"], "failed");
+    assert_eq!(u["types"][MAIL]["sendError"], "cancelSend");
+    assert_eq!(u["types"][MAIL]["inWindow"], false);
+    // a draft: nothing to cancel
+    let h = sending_host();
+    add_view(&h, "d1", draft_view("draft"));
+    assert_eq!(
+        err_id(&cancel_send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_queued"
+    );
+    // a caller who may not write the mail
+    let h = queued_host(false);
+    assert_eq!(
+        err_id(&cancel_send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_a_mail"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn send_needs_an_smtp_server_and_no_queued_deposit() {
+    let h = sending_host();
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("smtpServer");
+    add_view(&h, "d1", draft_view("draft"));
+    assert_eq!(
+        err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.no_smtp"
+    );
+    let mut h = queued_deposit_host();
+    h.grants.push(("d1".into(), "write@mail:Mail".into(), true));
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.deposit_queued");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn a_deposit_carries_its_way_and_needs_one() {
+    let mut h = deposit_host();
+    deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
+    assert_eq!(
+        create(&sys_ops(&h), "d")["types"][DEPOSIT]["way"],
+        "mail-imap-proposal"
+    );
+    h.system_orders.borrow_mut().clear();
+    let (fp, _) = with_deposit(&mut h, "confirmed");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "dep1")
+        .unwrap()
+        .1["parts"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("way");
+    assert_eq!(
+        err_id(&deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err()),
+        "mail.no_deposit_way"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn a_queued_mail_keeps_its_mailbox() {
+    let h = sending_host();
+    add_view(
+        &h,
+        "q1",
+        mail_in("q1", &["r1"], Some("mb1"), Some("queued")),
+    );
+    add_view(&h, "dr", mail_in("dr", &["r1"], Some("mb1"), Some("draft")));
+    for on in ["link", "unlink"] {
+        let p = |id: &str| json!({ "phase": "before", "on": on, "id": id, "end": "mailbox", "other": "mb2" });
+        assert_eq!(
+            err_id(&check_mail(&h, &p("q1")).unwrap_err()),
+            "mail.module_only",
+            "{on}"
+        );
+        check_mail(&h, &p("dr")).unwrap();
+    }
+    let mut s = sending_host();
+    s.system = true;
+    add_view(
+        &s,
+        "q1",
+        mail_in("q1", &["r1"], Some("mb1"), Some("queued")),
+    );
+    check_mail(
+        &s,
+        &json!({ "phase": "before", "on": "link", "id": "q1", "end": "mailbox", "other": "mb2" }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn create_mailbox_keeps_below_the_module_room() {
+    let h = Fake::with_uploads(&[]);
+    add_view(
+        &h,
+        "pX",
+        json!({ "id": "pX", "parts": [ { "type": ROOM, "attributes": { "name": "X" } } ] }),
+    );
+    assert_eq!(
+        err_id(
+            &create_mailbox(
+                &h,
+                &json!({ "name": "n", "server": "s", "account": "a", "parent": "pX" })
+            )
+            .unwrap_err()
+        ),
+        "mail.bad_parent"
+    );
+    assert!(h.orders.borrow().is_empty() && h.system_orders.borrow().is_empty());
+    // a room below it passes, and readers are left to the tenant administrator
+    add_view(
+        &h,
+        "pY",
+        json!({ "id": "pY", "parts": [ { "type": ROOM, "attributes": { "name": "Y" } } ], "references": { "parent": ["room-mail"] } }),
+    );
+    let out = create_mailbox(
+        &h,
+        &json!({ "name": "n", "server": "s", "account": "a", "parent": "pY" }),
+    )
+    .unwrap();
+    assert_eq!(out["readers"]["profile"], "mail:reader");
+}
+
+#[test]
+fn setup_gives_rooms_and_leaves_connection_mailboxes_and_readers_alone() {
+    let mut h = rooms_host();
+    // mbN lies in the module room without a room of its own; mbC is a connection's; mbO lies
+    // outside the module room
+    add_view(
+        &h,
+        "mbN",
+        json!({ "id": "mbN", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "N", "server": "s", "account": "n" } } ] }),
+    );
+    add_view(
+        &h,
+        "mbC",
+        json!({ "id": "mbC", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "C", "server": "postzugang", "account": "c", "access": "davmail", "connection": "conn2" } } ] }),
+    );
+    add_view(
+        &h,
+        "mbO",
+        json!({ "id": "mbO", "rooms": ["rO"], "parts": [ { "type": MAILBOX, "attributes": { "name": "O", "server": "s", "account": "o" } } ] }),
+    );
+    add_view(
+        &h,
+        "rO",
+        json!({ "id": "rO", "parts": [ { "type": ROOM, "attributes": { "name": "O" } } ] }),
+    );
+    h.mailboxes = vec![
+        json!({ "id": "mbC" }),
+        json!({ "id": "mbN" }),
+        json!({ "id": "mbO" }),
+    ];
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["created"], 1, "{out}");
+    assert_eq!(
+        out["skipped"],
+        json!([{ "mailbox": "mbC", "reason": "connection" }, { "mailbox": "mbO", "reason": "outside" }])
+    );
+    let ops = sys_ops(&h);
+    assert!(ops.iter().all(|o| o["id"] != "mbC" && o["from"] != "mbC"));
+    assert!(!ops.iter().any(|o| o["reference"] == LINK_READERS));
+    assert!(h.orders.borrow().is_empty(), "only as the carrier");
+}
+
+#[test]
+fn prepare_stock_works_in_phases_and_batches() {
+    let mut h = rooms_host();
+    // phase mailboxes: mailboxes the depositing drone reaches go into its work room
+    h.found
+        .borrow_mut()
+        .push(("@reachedOverImap".into(), json!([{ "id": "mbA" }])));
+    let out = prepare_stock(&h, &json!({})).unwrap();
+    assert_eq!(
+        out,
+        json!({ "phase": "mailboxes", "done": 1, "skipped": 0, "next": "rooms:" })
+    );
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "mbA", "room": ROOM_DEPOSIT }])
+    );
+    // phase rooms: a mail into the room of its mailbox; not one of a connection's mailbox, not one
+    // of a mailbox the caller may not write
+    add_view(&h, "x1", mail_in("x1", &["room-mail"], Some("mbA"), None));
+    add_view(&h, "x2", mail_in("x2", &["rP"], Some("mbP"), None));
+    add_view(
+        &h,
+        "mbN",
+        json!({ "id": "mbN", "rooms": ["rN"], "parts": [ { "type": MAILBOX, "attributes": {} } ], "references": { "room": ["rN"] } }),
+    );
+    add_view(&h, "x3", mail_in("x3", &["room-mail"], Some("mbN"), None));
+    h.grants
+        .push(("mbN".into(), "write@mail:Mailbox".into(), false));
+    h.found.borrow_mut().push((
+        "mailbox.exists()".into(),
+        json!({ "items": [{ "id": "x1" }, { "id": "x2" }, { "id": "x3" }], "next": "x3" }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "rooms:", "limit": 3 })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "phase": "rooms", "done": 1, "skipped": 2, "next": "rooms:x3" })
+    );
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x1", "room": "rA" }, { "op": "remove", "id": "x1", "room": "room-mail" }])
+    );
+    let q = h.queries.borrow().last().unwrap().1.clone();
+    assert_eq!(q["limit"], 3);
+    // phase ways: the way from the access of the deposit
+    add_view(
+        &h,
+        "dep9",
+        json!({ "id": "dep9", "rooms": ["rA"], "parts": [ { "type": DEPOSIT, "attributes": { "access": "davmail" } } ], "references": { "mail": ["x1"] } }),
+    );
+    h.found
+        .borrow_mut()
+        .push(("way.empty()".into(), json!([{ "id": "dep9" }])));
+    let out = prepare_stock(&h, &json!({ "after": "ways:" })).unwrap();
+    assert_eq!(out["next"], "deposits:");
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "update", "id": "dep9", "types": { DEPOSIT: { "way": "mail-imap-proposal" } } }])
+    );
+    // the last phase ends
+    let out = prepare_stock(&h, &json!({ "after": "deposits:" })).unwrap();
+    assert_eq!(out["next"], Value::Null);
+    // nothing touches readers
+    assert!(!sys_ops(&h).iter().any(|o| o["reference"] == LINK_READERS));
+    for bad in [
+        json!({ "limit": 0 }),
+        json!({ "limit": 201 }),
+        json!({ "after": "nope:" }),
+    ] {
+        assert_eq!(
+            err_id(&prepare_stock(&h, &bad).unwrap_err()),
+            "mail.bad_params",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn import_into_a_mailbox_needs_the_create_right_there() {
+    let mut h = Fake::new();
+    h.grants
+        .push(("mb1".into(), "create@mail:Mail".into(), false));
+    assert_eq!(
+        err_id(&import_eml(&h, PLAIN).unwrap_err()),
+        "mail.not_importer"
+    );
+    // the fetcher: written and searched as the carrier
+    let h = Fake::new();
+    import_eml(&h, PLAIN).unwrap();
+    assert!(h.orders.borrow().is_empty());
+    assert!(!h.system_orders.borrow().is_empty());
+    assert!(
+        h.queries
+            .borrow()
+            .iter()
+            .all(|(t, _)| t.starts_with("system:"))
+    );
+}
+
+#[test]
+fn tickets_are_taken_as_uploads() {
+    let mut v =
+        json!({ "ticket": "t0", "upload": "u0", "parts": [ { "ticket": "t1" }, { "part": "2" } ] });
+    crate::tickets_as_uploads(&mut v);
+    assert_eq!(v["upload"], "u0", "an upload given stays");
+    assert_eq!(v["parts"][0]["upload"], "t1");
+    assert!(v["parts"][1].get("upload").is_none());
+}
+
+#[test]
+fn no_profile_of_a_person_names_the_private_room() {
+    let src = include_str!("../../../i3cm/module.ts");
+    let start = src.find("export const profiles").unwrap();
+    let end = src[start..].find("export const carriers").unwrap() + start;
+    let profiles = &src[start..end];
+    let mut seen = 0;
+    for block in profiles.split("{ name: \"").skip(1) {
+        let name = &block[..block.find('"').unwrap()];
+        let person = matches!(
+            name,
+            "reader" | "importer" | "clerk" | "mailboxAdmin" | "mailboxUser" | "letterheadEditor"
+        );
+        if person {
+            seen += 1;
+            assert!(
+                !block.contains("room: \"mail-private\""),
+                "profile {name} names mail-private"
+            );
+        }
+        // no right carries a condition: the kernel refuses them
+        assert!(!block.contains("when:"), "profile {name} has a condition");
+    }
+    assert_eq!(seen, 6);
+}
+
+// ---------------------------------------------------------------- profiles with fixed rooms
+
+/// A drone or worker assigned without a room: it holds rights only in the rooms its profile names,
+/// so `may` answers yes only for what `grants` says at the objects (and never `create` at a room).
+fn fixed_room(mut h: Fake, grants: &[(&str, &str)]) -> Fake {
+    h.may = false;
+    h.may_read = Some(false);
+    h.grants.clear();
+    for (i, a) in grants {
+        h.grants.push((i.to_string(), a.to_string(), true));
+    }
+    h
+}
+
+#[test]
+fn the_report_checks_are_asked_at_the_objects_for_fixed_room_profiles() {
+    // the depositing drone: `create@mail:Report` at the deposit, never at the work room
+    let h = fixed_room(
+        queued_deposit_host(),
+        &[
+            ("dep1", "create@mail:Report"),
+            (ROOM_DEPOSIT, "create@mail:Report"),
+        ],
+    );
+    assert!(!h.may(ROOM_DEPOSIT, "create@mail:Report").unwrap());
+    deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Entwürfe" })).unwrap();
+    let h = fixed_room(queued_deposit_host(), &[]);
+    assert_eq!(
+        err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Entwürfe" })).unwrap_err()),
+        "mail.not_depositor"
+    );
+    // its drafts folder report: at the mailbox, which lies in the work room as well
+    let h = fixed_room(deposit_host(), &[("mb1", "create@mail:Report")]);
+    drafts_folder_found(
+        &h,
+        &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 }),
+    )
+    .unwrap();
+    // the sending drone: at the queued mail
+    let h = fixed_room(queued_host(true), &[("d1", "create@mail:Report")]);
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    let h = fixed_room(queued_host(true), &[(ROOM_SMTP, "create@mail:Report")]);
+    assert_eq!(
+        err_id(&sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err()),
+        "mail.not_dispatcher"
+    );
+    // the archiving worker: at the mail
+    let h = fixed_room(archive_host(false), &[("m1", "create@mail:Report")]);
+    fail_archive_pdf(&h, &json!({ "id": "m1", "status": "retry" })).unwrap();
+    // the unpacking worker: at the attachment (not at its mail)
+    let h = fixed_room(tnef_host(true), &[("t1", "create@mail:Report")]);
+    fail_tnef(&h, &json!({ "id": "t1", "status": "retry" })).unwrap();
+}
+
+#[test]
+fn import_and_connection_mailbox_are_checked_at_objects_for_fixed_room_profiles() {
+    // the fetching drone: create mails and attachments at the mailbox, reading no mail
+    let h = fixed_room(
+        Fake::new(),
+        &[
+            ("mb1", "create@mail:Mail"),
+            ("mb1", "create@mail:MailAttachment"),
+        ],
+    );
+    import_eml(&h, PLAIN).unwrap();
+    let h = fixed_room(Fake::new(), &[(ROOM_PRIVATE, "create@mail:Mail")]);
+    assert_eq!(
+        err_id(&import_eml(&h, PLAIN).unwrap_err()),
+        "mail.not_importer"
+    );
+    // createConnectionMailbox: read the connection and create a mailbox in its room
+    let h = fixed_room(
+        connection_mailbox_host(),
+        &[("conn1", "read"), ("conn1", "create@mail:Mailbox")],
+    );
+    create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
+    for g in [
+        vec![("conn1", "read")],
+        vec![("conn1", "create@mail:Mailbox")],
+        vec![("conn1", "read"), (ROOM_PRIVATE, "create@mail:Mailbox")],
+    ] {
+        let h = fixed_room(connection_mailbox_host(), &g);
+        assert_eq!(
+            err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
+            "rights.denied",
+            "{g:?}"
+        );
+        assert!(h.system_orders.borrow().is_empty());
+    }
+}
+
+#[test]
+fn deposit_job_needs_only_the_deposit() {
+    // the depositing drone reads deposits in its work room and mailboxes, no mail, no attachment
+    let mut h = fixed_room(queued_deposit_host(), &[]);
+    h.hidden = vec!["d1".into(), "att1".into()];
+    let job = deposit_job(&h, &json!({ "id": "dep1" })).unwrap();
+    let eml = B64.decode(job["eml"].as_str().unwrap()).unwrap();
+    assert!(String::from_utf8(eml).unwrap().contains("Subject: Offer"));
+    assert_eq!(job["mailbox"], "mb1");
+}
+
+#[test]
+fn moved_mails_let_dms_align_their_loose_objects() {
+    let mut h = rooms_host();
+    h.offers = true;
+    add_view(&h, "x1", mail_in("x1", &["room-mail"], Some("mbA"), None));
+    // three rounds while dms says more, then done
+    h.answers.borrow_mut().extend([
+        Ok(json!({ "id": "x1", "placed": 50, "removed": 0, "more": true })),
+        Ok(json!({ "id": "x1", "placed": 50, "removed": 0, "more": true })),
+        Ok(json!({ "id": "x1", "placed": 3, "removed": 1 })),
+    ]);
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x1", "other": "mbA" })).unwrap();
+    let calls = h.calls.borrow().clone();
+    assert_eq!(calls.len(), 3);
+    assert!(
+        calls
+            .iter()
+            .all(|(op, p)| op == "dms:alignRooms" && *p == json!({ "id": "x1" }))
+    );
+    // a dms without the operation: nothing to align
+    h.calls.borrow_mut().clear();
+    h.answers
+        .borrow_mut()
+        .push(Err(error("dms.unknown_operation", "unknown", json!({}))));
+    add_view(&h, "x2", mail_in("x2", &["room-mail"], Some("mbA"), None));
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x2", "other": "mbA" })).unwrap();
+    assert_eq!(h.calls.borrow().len(), 1);
+    // at most ten rounds per mail
+    h.calls.borrow_mut().clear();
+    for _ in 0..12 {
+        h.answers.borrow_mut().push(Ok(json!({ "more": true })));
+    }
+    add_view(&h, "x3", mail_in("x3", &["room-mail"], Some("mbA"), None));
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x3", "other": "mbA" })).unwrap();
+    assert_eq!(h.calls.borrow().len(), 10);
+    // prepareStock aligns each mail it moved
+    h.calls.borrow_mut().clear();
+    h.answers.borrow_mut().clear();
+    add_view(&h, "x4", mail_in("x4", &["room-mail"], Some("mbA"), None));
+    h.found
+        .borrow_mut()
+        .push(("mailbox.exists()".into(), json!([{ "id": "x4" }])));
+    prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(
+        h.calls.borrow().clone(),
+        vec![("dms:alignRooms".to_string(), json!({ "id": "x4" }))]
+    );
+    // where the kernel offers no calls, none is made
+    let h = rooms_host();
+    add_view(&h, "x1", mail_in("x1", &["room-mail"], Some("mbA"), None));
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x1", "other": "mbA" })).unwrap();
+    assert!(h.calls.borrow().is_empty());
+}
+
+#[test]
+fn mails_of_a_connection_mailbox_lie_in_its_room_and_in_mail_private() {
+    let h = Fake::with_uploads(&[]);
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "rP", "rooms": ["rP", ROOM_PRIVATE], "parts": [ { "type": MAILBOX, "attributes": { "name": "p", "server": "postzugang", "account": "p@example.org", "access": "davmail", "connection": "conn1" } } ], "references": { "room": ["rP"] } });
+    import_eml(&h, &with_files(&["a.pdf"])).unwrap();
+    let ops = sys_ops(&h);
+    assert_eq!(create(&ops, "m")["room"], ROOM_PRIVATE);
+    for r in ["m", "m_a1"] {
+        assert!(
+            ops.iter()
+                .any(|o| *o == json!({ "op": "place", "id": r, "room": "rP" })),
+            "{r}"
+        );
+    }
+    // a relinked mail of such a mailbox stays in mail-private
+    let h = rooms_host();
+    add_view(&h, "x1", mail_in("x1", &[ROOM_PRIVATE], Some("mbP"), None));
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x1", "other": "mbP" })).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x1", "room": "rP" }])
+    );
 }

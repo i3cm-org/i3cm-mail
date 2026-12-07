@@ -1,0 +1,595 @@
+//! Rooms and placements. Rights act at rooms, so what a drone or worker has to do lies in a work
+//! room of its own in addition to its mailbox room, and a mail lies in the room of its mailbox:
+//!
+//! * `placeWork` (filter hooks): a mail in `reportable` lies in `mail-work/smtp`, one in
+//!   `needsArchivePdf` in `mail-work/archive`, a TNEF attachment of a received or sent mail in
+//!   `needsTnef` in `mail-work/tnef`, a queued deposit in the work room of its `way`, and a mailbox
+//!   the depositing drone reaches (`reachedOverImap`) in `mail-work/imap-proposal`; leaving the
+//!   filter takes it out again.
+//! * `followMailbox` (hook on linking and unlinking the end `mailbox` of a mail): the mail lies in
+//!   the room of its mailbox; without a mailbox it falls back to the module room (`mail`, or
+//!   `mail-private` for a mailbox of a mailbox connection).
+//! * Reports of drones and workers (`sent`, `deposited`, `draftsFolderFound`, `addTnefParts`,
+//!   `failTnef`, `storeArchivePdf`, `failArchivePdf`) are taken only for an object that lies in the
+//!   work room (`mail.not_waiting` otherwise) and from a caller who may create the marker type
+//!   `mail:Report` at the object, which it holds in its work room only. A clerk who may write the
+//!   object does not hold the marker. `may` is asked at the object, not at the work room: the room
+//!   object lies in the root room, which a drone assigned without a room does not read. An
+//!   attachment lies in the rooms of its mail as well, so a TNEF report is refused to a caller who
+//!   holds the marker at the mail itself (the archiving worker, while the mail waits for its
+//!   archive PDF).
+//! * `setup` (lifecycle hooks `activate` and `upgrade`) gives every mailbox without a room one.
+//! * `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
+//!   batches: call it again with `after` = `next` until `next` is null.
+
+use serde_json::{Map, Value, json};
+
+use crate::import::{items, part};
+use crate::{ATTACHMENT, DEPOSIT, Host, MAIL, MAILBOX, error};
+
+pub const MODULE_ROOM: &str = "mail";
+pub const PRIVATE_ROOM: &str = "mail-private";
+pub const WORK_SMTP: &str = "mail-work/smtp";
+pub const WORK_DEPOSIT: &str = "mail-work/imap-proposal";
+pub const WORK_TNEF: &str = "mail-work/tnef";
+pub const WORK_ARCHIVE: &str = "mail-work/archive";
+pub const WORK_ROOMS: [&str; 4] = [WORK_SMTP, WORK_DEPOSIT, WORK_TNEF, WORK_ARCHIVE];
+
+/// The marker type of the work rooms: a drone or worker holds `create` on it in its work room.
+pub const REPORT: &str = "mail:Report";
+/// What `may` is asked at the object reported on.
+const MAY_REPORT: &str = "create@mail:Report";
+
+/// The way module that deposits drafts over IMAP or DavMail.
+pub const DEPOSIT_WAY: &str = "mail-imap-proposal";
+
+/// Most items `prepareStock` handles in one call, and its default.
+pub const STOCK_MAX: usize = 200;
+pub const STOCK_DEFAULT: usize = 50;
+/// Most levels `within` climbs the room tree.
+const MAX_DEPTH: usize = 32;
+
+/// The id of a room of the module.
+pub fn room_id(host: &dyn Host, name: &str) -> Result<String, String> {
+    host.rooms()?
+        .get(name)
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "mail.no_room",
+                "a room of the module is not known",
+                json!({ "room": name, "hint": "let the operator sync the module: its rooms are made then" }),
+            )
+        })
+}
+
+/// The way of a mailbox reached as `access` (none: an IMAP password); none for `graph`.
+pub fn way_for_access(access: Option<&str>) -> Option<&'static str> {
+    match access {
+        None | Some("imap-password" | "imap-oauth" | "davmail") => Some(DEPOSIT_WAY),
+        _ => None,
+    }
+}
+
+/// The work room of a way.
+pub fn way_room(way: &str) -> Option<&'static str> {
+    (way == DEPOSIT_WAY).then_some(WORK_DEPOSIT)
+}
+
+/// The rooms an object lies in, as its view names them (`rooms`, else `room`).
+pub fn rooms_of(view: &Value) -> Vec<String> {
+    let listed: Vec<String> = view
+        .get("rooms")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !listed.is_empty() {
+        return listed;
+    }
+    view.get("room")
+        .and_then(Value::as_str)
+        .map(|r| vec![r.to_string()])
+        .unwrap_or_default()
+}
+
+/// The ids of the work rooms the kernel names (none when it names no module rooms).
+fn work_ids(host: &dyn Host) -> Vec<String> {
+    let Ok(rooms) = host.rooms() else {
+        return vec![];
+    };
+    WORK_ROOMS
+        .iter()
+        .filter_map(|w| rooms.get(*w).and_then(Value::as_str).map(String::from))
+        .collect()
+}
+
+/// The room of a mailbox or a mail, apart from the work rooms: for a mailbox the room it points to
+/// (`room`), for a mail the room of its mailbox; otherwise (no such link) the first room it lies in
+/// that is not a work room.
+pub fn home_room(host: &dyn Host, view: &Value) -> Option<String> {
+    if let Some(r) = refs(view, "room").into_iter().next() {
+        return Some(r);
+    }
+    if part(view, MAIL).is_some()
+        && let Some(mb) = refs(view, "mailbox").into_iter().next()
+        && let Some((r, _)) = mailbox_room(host, &mb)
+    {
+        return Some(r);
+    }
+    let work = work_ids(host);
+    rooms_of(view).into_iter().find(|r| !work.contains(r))
+}
+
+pub fn lies_in(view: &Value, room: &str) -> bool {
+    rooms_of(view).iter().any(|r| r == room)
+}
+
+fn refs(view: &Value, end: &str) -> Vec<String> {
+    view.get("references")
+        .and_then(|r| r.get(end))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn attr<'a>(view: &'a Value, t: &str, k: &str) -> Option<&'a str> {
+    part(view, t)
+        .and_then(|a| a.get(k))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// What a report check found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Report {
+    /// The object lies in the work room and the caller holds the room's marker.
+    Ok,
+    /// The object does not lie in the work room: nothing waits for a report.
+    NotWaiting,
+    /// The object waits, but not for the caller.
+    Denied,
+}
+
+/// Whether the caller may report on `id` as the drone or worker of the work room `room`. The
+/// placement is read as the carrier, so it does not depend on what the caller reads.
+pub fn report(host: &dyn Host, id: &str, room: &str) -> Result<Report, String> {
+    let rid = room_id(host, room)?;
+    let view = host.get_as_system(id)?;
+    if !lies_in(&view, &rid) {
+        return Ok(Report::NotWaiting);
+    }
+    Ok(if host.may(id, MAY_REPORT)? {
+        Report::Ok
+    } else {
+        Report::Denied
+    })
+}
+
+/// `report` for an attachment in `mail-work/tnef`: the caller must not hold the marker at the mail
+/// itself, where it would come from another work room the mail lies in.
+pub fn report_attachment(host: &dyn Host, id: &str, mail: &str) -> Result<Report, String> {
+    let r = report(host, id, WORK_TNEF)?;
+    if r == Report::Ok && host.may(mail, MAY_REPORT)? {
+        return Ok(Report::Denied);
+    }
+    Ok(r)
+}
+
+/// The refusal of a report on an object that does not lie in the work room.
+pub fn not_waiting(id: &str, room: &str) -> String {
+    error(
+        "mail.not_waiting",
+        "nothing waits for this report",
+        json!({ "id": id, "room": room, "hint": "nothing to report: the work was reported already or was never handed out" }),
+    )
+}
+
+/// Whether `room` is `ancestor` or lies below it, read as the carrier. A room the carrier cannot
+/// read, or a chain deeper than 32 rooms, counts as outside.
+pub fn within(host: &dyn Host, room: &str, ancestor: &str) -> Result<bool, String> {
+    let mut at = room.to_string();
+    for _ in 0..MAX_DEPTH {
+        if at == ancestor {
+            return Ok(true);
+        }
+        let Ok(view) = host.get_as_system(&at) else {
+            return Ok(false);
+        };
+        match refs(&view, "parent").into_iter().next() {
+            Some(p) => at = p,
+            None => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
+/// The room a mailbox points to, read as the carrier.
+fn mailbox_room(host: &dyn Host, mailbox: &str) -> Option<(String, bool)> {
+    let view = host.get_as_system(mailbox).ok()?;
+    let room = refs(&view, "room").into_iter().next()?;
+    Some((room, attr(&view, MAILBOX, "connection").is_some()))
+}
+
+/// Whether the mail a TNEF attachment belongs to is received or sent (its attachments are
+/// unpacked; those of drafts, queued and failed mails are not).
+fn tnef_mail_open(host: &dyn Host, view: &Value) -> bool {
+    let Some(mail) = refs(view, "mail").into_iter().next() else {
+        return false;
+    };
+    host.get_as_system(&mail)
+        .ok()
+        .is_some_and(|m| matches!(attr(&m, MAIL, "sendStatus"), None | Some("sent")))
+}
+
+/// The work room an object of a filter belongs to.
+fn work_room_of(host: &dyn Host, filter: &str, view: &Value) -> Option<&'static str> {
+    match filter {
+        "reportable" => Some(WORK_SMTP),
+        "needsArchivePdf" => Some(WORK_ARCHIVE),
+        "reachedOverImap" => Some(WORK_DEPOSIT),
+        "needsTnef" => Some(WORK_TNEF),
+        "needsDeposit" => attr(view, DEPOSIT, "way").and_then(way_room),
+        _ => {
+            let _ = host;
+            None
+        }
+    }
+}
+
+/// `placeWork` (filter hook, `enter` and `leave`): see the module documentation.
+pub fn place_work(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let Some(id) = params.get("id").and_then(Value::as_str) else {
+        return Ok(json!({}));
+    };
+    if params.get("deleted").and_then(Value::as_bool) == Some(true) {
+        return Ok(json!({}));
+    }
+    let filter = params
+        .get("filter")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim_start_matches('@');
+    let filter = filter.strip_prefix("mail:").unwrap_or(filter);
+    let Ok(view) = host.get_as_system(id) else {
+        return Ok(json!({}));
+    };
+    let Some(room) = work_room_of(host, filter, &view) else {
+        return Ok(json!({}));
+    };
+    let rid = room_id(host, room)?;
+    let lies = lies_in(&view, &rid);
+    let op = match params.get("on").and_then(Value::as_str) {
+        Some("enter") if !lies => {
+            if filter == "needsTnef" && !tnef_mail_open(host, &view) {
+                return Ok(json!({}));
+            }
+            json!({ "op": "place", "id": id, "room": rid })
+        }
+        Some("leave") if lies => json!({ "op": "remove", "id": id, "room": rid }),
+        _ => return Ok(json!({})),
+    };
+    host.order_as_system(&json!([op]))?;
+    Ok(json!({ "id": id, "room": room, "op": op["op"] }))
+}
+
+/// The operations that put a mail into the room of its mailbox `mailbox` and take it out of the
+/// fallback rooms. A nested mail lies where its carrier lies and is only placed, never removed.
+fn follow_ops(
+    host: &dyn Host,
+    mail: &str,
+    view: &Value,
+    room: &str,
+    private: bool,
+) -> Result<Vec<Value>, String> {
+    let mut ops = vec![];
+    if !lies_in(view, room) {
+        ops.push(json!({ "op": "place", "id": mail, "room": room }));
+    }
+    // a mail of a connection's mailbox stays in `mail-private`, where drones and workers reach it
+    if refs(view, "carrier").is_empty() && !private {
+        let fallback = room_id(host, MODULE_ROOM)?;
+        if fallback != room && lies_in(view, &fallback) {
+            ops.push(json!({ "op": "remove", "id": mail, "room": fallback }));
+        }
+    }
+    Ok(ops)
+}
+
+/// `followMailbox` (hook after a link or unlink at the end `mailbox` of a mail): a linked mail is
+/// put into the room of its mailbox and taken out of the module room; an unlinked one leaves the
+/// room of its former mailbox, into the module room when it would lie nowhere else (`mail-private`
+/// for a mailbox of a mailbox connection). A mail still linked to a mailbox of that room stays.
+pub fn follow_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let (Some(mail), Some(mailbox)) = (
+        params.get("id").and_then(Value::as_str),
+        params.get("other").and_then(Value::as_str),
+    ) else {
+        return Ok(json!({}));
+    };
+    let Ok(view) = host.get_as_system(mail) else {
+        return Ok(json!({}));
+    };
+    let Some((room, private)) = mailbox_room(host, mailbox) else {
+        return Ok(json!({}));
+    };
+    let ops = match params.get("on").and_then(Value::as_str) {
+        Some("link") => follow_ops(host, mail, &view, &room, private)?,
+        Some("unlink") => {
+            let still = refs(&view, "mailbox")
+                .iter()
+                .any(|m| mailbox_room(host, m).is_some_and(|(r, _)| r == room));
+            if still || !lies_in(&view, &room) || !refs(&view, "carrier").is_empty() {
+                return Ok(json!({}));
+            }
+            let work = work_ids(host);
+            let elsewhere = rooms_of(&view)
+                .iter()
+                .any(|r| *r != room && !work.contains(r));
+            let mut ops = vec![];
+            if !elsewhere {
+                let fallback = room_id(host, if private { PRIVATE_ROOM } else { MODULE_ROOM })?;
+                ops.push(json!({ "op": "place", "id": mail, "room": fallback }));
+            }
+            ops.push(json!({ "op": "remove", "id": mail, "room": room }));
+            ops
+        }
+        _ => vec![],
+    };
+    if !ops.is_empty() {
+        host.order_as_system(&Value::Array(ops.clone()))?;
+        align_rooms(host, mail)?;
+    }
+    Ok(json!({ "mail": mail, "ops": ops.len() }))
+}
+
+/// The room alignment of `dms`: loose objects of a mail and its parts (page images, unpacked
+/// parts) follow the rooms of the mail.
+pub const ALIGN_ROOMS: &str = "dms:alignRooms";
+/// Most calls of the room alignment per mail and operation (50 objects each).
+const MAX_ALIGN: usize = 10;
+
+/// After the module moved a mail: lets `dms` align the rooms of the mail's loose objects, as the
+/// carrier, repeating while it answers `more`. A `dms` without the operation
+/// (`dms.unknown_operation`) has nothing to align. The call is made only where the kernel offers it
+/// (`Host::offers`): a failed call would abort the whole order.
+pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {
+    if !host.offers(ALIGN_ROOMS) {
+        return Ok(());
+    }
+    for _ in 0..MAX_ALIGN {
+        match host.call_as_system(ALIGN_ROOMS, &json!({ "id": mail })) {
+            Ok(v) if v.get("more").and_then(Value::as_bool) == Some(true) => {}
+            Ok(_) => return Ok(()),
+            Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("dms.unknown_operation") => {
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): every mailbox without a
+/// `room` gets one. A mailbox that still lies in the room `createMailbox` made with it is linked to
+/// it (as `linkMailboxRoom` does); any other gets a new room below the module room and moves there.
+/// Mailboxes of mailbox connections, and mailboxes outside the module room (where the carrier
+/// cannot move them), are left as they are and counted in `skipped`. Mails are not moved here
+/// (`prepareStock` does that), and readers are not touched. Running it again changes nothing.
+pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
+    let module_room = room_id(host, MODULE_ROOM)?;
+    let (mut linked, mut created, mut skipped) = (0, 0, vec![]);
+    let mut after: Option<String> = None;
+    for _ in 0..crate::import::MAX_PAGES {
+        let mut filter = json!({ "where": "room.empty()", "limit": crate::import::PAGE });
+        if let Some(a) = &after {
+            filter["after"] = json!(a);
+        }
+        let (page, next) = items(&host.query_as_system(MAILBOX, &filter)?);
+        for m in page {
+            let Some(id) = m.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let view = host.get_as_system(id)?;
+            if !refs(&view, "room").is_empty() {
+                continue;
+            }
+            if attr(&view, MAILBOX, "connection").is_some() {
+                skipped.push(json!({ "mailbox": id, "reason": "connection" }));
+                continue;
+            }
+            let Some(at) = home_room(host, &view) else {
+                continue;
+            };
+            if !within(host, &at, &module_room)? {
+                skipped.push(json!({ "mailbox": id, "reason": "outside" }));
+                continue;
+            }
+            if at != module_room && crate::mailbox::check_own_room(host, id, &view, &at, "").is_ok()
+            {
+                host.order_as_system(&json!([
+                    { "op": "link", "reference": crate::LINK_MAILBOX_ROOM, "from": id, "to": at }
+                ]))?;
+                linked += 1;
+            } else {
+                let name = attr(&view, MAILBOX, "name").unwrap_or(id).to_string();
+                crate::mailbox::room_for(host, id, &name, &module_room)?;
+                created += 1;
+            }
+        }
+        match next {
+            Some(n) => after = Some(n),
+            None => break,
+        }
+    }
+    Ok(json!({ "linked": linked, "created": created, "skipped": skipped }))
+}
+
+/// The phases of `prepareStock`, in order: the type and filter it pages through.
+const PHASES: [(&str, &str, &str); 7] = [
+    ("mailboxes", MAILBOX, "@reachedOverImap"),
+    ("rooms", MAIL, "mailbox.exists()"),
+    ("smtp", MAIL, "@reportable"),
+    ("archive", MAIL, "@needsArchivePdf"),
+    ("tnef", ATTACHMENT, "@needsTnef"),
+    ("ways", DEPOSIT, "way.empty()"),
+    ("deposits", DEPOSIT, "@needsDeposit"),
+];
+
+/// The mailbox an object of a phase belongs to (a mailbox itself, the mailbox of a mail, of the
+/// mail of an attachment or a deposit), read as the carrier.
+fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
+    match t {
+        MAILBOX => view.get("id").and_then(Value::as_str).map(String::from),
+        MAIL => refs(view, "mailbox").into_iter().next(),
+        _ => {
+            let mail = refs(view, "mail").into_iter().next()?;
+            refs(&host.get_as_system(&mail).ok()?, "mailbox")
+                .into_iter()
+                .next()
+        }
+    }
+}
+
+/// `prepareStock {limit?, after?}`: brings mailboxes, mails, attachments and deposits stored by
+/// earlier versions into their rooms, as `placeWork` and `followMailbox` would have: mailboxes the
+/// depositing drone reaches into `mail-work/imap-proposal`; mails into the room of their mailbox
+/// (out of the module room; not those of mailbox connections); mails in `reportable`,
+/// `needsArchivePdf` and TNEF attachments in `needsTnef` (of received or sent mails) into their
+/// work rooms; `way` on deposits from the `access` they were made for; queued deposits into the
+/// work room of their way. It handles up to `limit` objects (default 50, at most 200) of one phase
+/// per call and answers `{next, phase, done, skipped}`; call it again with `after` = `next` until
+/// `next` is null. Only objects of mailboxes the caller may write are touched (others count in
+/// `skipped`); the tenant administrator may write all. Running it again changes nothing.
+pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let limit = match params.get("limit") {
+        None | Some(Value::Null) => STOCK_DEFAULT,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=STOCK_MAX as u64).contains(n))
+            .ok_or_else(|| {
+                error(
+                    "mail.bad_params",
+                    "limit must be a whole number from 1 to 200",
+                    json!({ "param": "limit", "hint": "leave it out for 50" }),
+                )
+            })? as usize,
+    };
+    let cursor = params
+        .get("after")
+        .and_then(Value::as_str)
+        .unwrap_or("mailboxes:");
+    let (phase, after) = cursor.split_once(':').unwrap_or((cursor, ""));
+    let Some(n) = PHASES.iter().position(|(p, _, _)| *p == phase) else {
+        return Err(error(
+            "mail.bad_params",
+            "after is not a cursor of prepareStock",
+            json!({ "param": "after", "hint": "give the next of the previous answer, or leave it out to start" }),
+        ));
+    };
+    let (_, t, filter) = PHASES[n];
+    let mut q = json!({ "where": filter, "limit": limit });
+    if !after.is_empty() {
+        q["after"] = json!(after);
+    }
+    let (page, next) = items(&host.query_as_system(t, &q)?);
+    let mut writable: Map<String, Value> = Map::new();
+    let (mut done, mut skipped) = (0, 0);
+    let mut ops: Vec<Value> = vec![];
+    for item in &page {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let view = host.get_as_system(id)?;
+        let Some(mb) = mailbox_of(host, t, &view) else {
+            skipped += 1;
+            continue;
+        };
+        let may = match writable.get(&mb) {
+            Some(v) => v.as_bool() == Some(true),
+            None => {
+                let m = host.may(&mb, "write@mail:Mailbox")?;
+                writable.insert(mb.clone(), json!(m));
+                m
+            }
+        };
+        if !may {
+            skipped += 1;
+            continue;
+        }
+        let mut place = |room: &str| -> Result<(), String> {
+            let rid = room_id(host, room)?;
+            if !lies_in(&view, &rid) {
+                ops.push(json!({ "op": "place", "id": id, "room": rid }));
+            }
+            Ok(())
+        };
+        match phase {
+            "mailboxes" => place(WORK_DEPOSIT)?,
+            "rooms" => match mailbox_room(host, &mb) {
+                Some((room, false)) => ops.extend(follow_ops(host, id, &view, &room, false)?),
+                _ => {
+                    skipped += 1;
+                    continue;
+                }
+            },
+            "smtp" => place(WORK_SMTP)?,
+            "archive" => place(WORK_ARCHIVE)?,
+            "tnef" => {
+                if !tnef_mail_open(host, &view) {
+                    continue;
+                }
+                place(WORK_TNEF)?
+            }
+            "ways" => {
+                let access = attr(&view, DEPOSIT, "access");
+                if let Some(w) = way_for_access(access) {
+                    ops.push(
+                        json!({ "op": "update", "id": id, "types": { DEPOSIT: { "way": w } } }),
+                    );
+                }
+            }
+            "deposits" => {
+                let way = attr(&view, DEPOSIT, "way")
+                    .map(String::from)
+                    .or_else(|| way_for_access(attr(&view, DEPOSIT, "access")).map(String::from));
+                if let Some(room) = way.as_deref().and_then(way_room) {
+                    place(room)?
+                }
+            }
+            _ => {}
+        }
+        done += 1;
+    }
+    if !ops.is_empty() {
+        let moved: Vec<String> = if phase == "rooms" {
+            let mut m: Vec<String> = ops
+                .iter()
+                .filter_map(|o| o["id"].as_str().map(String::from))
+                .collect();
+            m.dedup();
+            m
+        } else {
+            vec![]
+        };
+        host.order_as_system(&Value::Array(ops))?;
+        for mail in moved {
+            align_rooms(host, &mail)?;
+        }
+    }
+    let next = match next {
+        Some(id) => Some(format!("{phase}:{id}")),
+        None => PHASES.get(n + 1).map(|(p, _, _)| format!("{p}:")),
+    };
+    Ok(json!({ "phase": phase, "done": done, "skipped": skipped, "next": next }))
+}

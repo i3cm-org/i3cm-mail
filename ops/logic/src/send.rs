@@ -163,17 +163,13 @@ pub(crate) fn mailbox(host: &dyn Host, id: &str) -> Result<(Map<String, Value>, 
             json!({ "id": id, "hint": "give the id of a mail:Mailbox" }),
         )
     })?;
-    let room = view
-        .get("room")
-        .and_then(Value::as_str)
-        .map(String::from)
-        .ok_or_else(|| {
-            error(
-                "mail.not_a_mailbox",
-                "the mailbox has no room",
-                json!({ "id": id, "hint": "give the id of a mailbox whose room you can read" }),
-            )
-        })?;
+    let room = crate::work::home_room(host, &view).ok_or_else(|| {
+        error(
+            "mail.not_a_mailbox",
+            "the mailbox has no room",
+            json!({ "id": id, "hint": "give the id of a mailbox whose room you can read" }),
+        )
+    })?;
     Ok((attrs, room))
 }
 
@@ -1045,6 +1041,37 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile clerk)" }),
         ));
     }
+    // the sending drone sends over the mailbox's SMTP server; without one nothing would go out
+    if let Some(mb) = refs(&view, "mailbox").into_iter().next() {
+        let smtp = host
+            .get_as_system(&mb)
+            .ok()
+            .and_then(|v| part(&v, MAILBOX).and_then(|a| attr_str(a, "smtpServer")));
+        if smtp.is_none() {
+            return Err(error(
+                "mail.no_smtp",
+                "the mailbox has no SMTP server",
+                json!({ "id": id, "mailbox": mb, "hint": "set smtpServer of the mailbox, or put the draft into the drafts folder (depositPreview)" }),
+            ));
+        }
+    }
+    // a draft queued for the drafts folder lies in the depositing drone's work room: it is not
+    // sent meanwhile
+    if let Ok(sv) = host.get_as_system(&id) {
+        for d in refs(&sv, "deposit") {
+            let st = host
+                .get_as_system(&d)
+                .ok()
+                .and_then(|v| part(&v, crate::DEPOSIT).and_then(|a| attr_str(a, "depositStatus")));
+            if st.as_deref() == Some("queued") {
+                return Err(error(
+                    "mail.deposit_queued",
+                    "the draft is queued for the drafts folder",
+                    json!({ "id": id, "deposit": d, "hint": "wait until the drone has deposited it, or delete the deposit" }),
+                ));
+            }
+        }
+    }
     if attrs.get("prerendered").and_then(Value::as_bool) == Some(true) {
         return resend_rendered(host, &id, &view, attrs);
     }
@@ -1232,9 +1259,14 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": id, "sendStatus": current, "hint": "nothing to report: it was reported already, cancelled or never queued" }),
         ));
     }
-    // the profile dispatcher writes mails in `reportable`: queued in the window, or cancelled from it
-    if !host.may(&id, "write@mail:Mail")? {
-        return Err(not_dispatcher());
+    // the sending drone reports on mails in its work room (`reportable`: queued in the window, or
+    // cancelled from it); a report on a mail that left it comes late
+    match crate::work::report(host, &id, crate::work::WORK_SMTP)? {
+        crate::work::Report::Ok => {}
+        crate::work::Report::NotWaiting => {
+            return Err(crate::work::not_waiting(&id, crate::work::WORK_SMTP));
+        }
+        crate::work::Report::Denied => return Err(not_dispatcher()),
     }
     let attempts = attrs
         .get("sendAttempts")
@@ -1342,6 +1374,72 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
         status.as_str()
     };
     Ok(json!({ "mail": id, "sendStatus": new_status, "sendAttempts": attempts }))
+}
+
+/// `cancelSend {id}`: takes a queued mail out of the queue, for a caller who may write it (a
+/// queued mail is fixed otherwise): as the carrier it becomes `failed` with the error `cancelSend`,
+/// leaves the send window (the oldest waiting mails of its mailbox take the free place) and the
+/// work room of the sending drone. A mail the drone sends already still goes out; its report then
+/// comes late (`mail.not_waiting`). `mail.not_queued` for a mail that is not queued.
+pub fn cancel_send(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = id_param(params, "give the id of the queued mail")?;
+    let view = host.get(&id).map_err(|_| {
+        error(
+            "mail.not_a_mail",
+            "the mail cannot be read",
+            json!({ "id": id, "hint": "give the id of a queued mail you may write" }),
+        )
+    })?;
+    let attrs = part(&view, MAIL).ok_or_else(|| {
+        error(
+            "mail.not_a_mail",
+            "the object is not a mail",
+            json!({ "id": id, "hint": "give the id of a mail:Mail" }),
+        )
+    })?;
+    if !host.may(&id, "write@mail:Mail")? {
+        return Err(error(
+            "mail.not_a_mail",
+            "the mail cannot be written",
+            json!({ "id": id, "hint": "give the id of a queued mail you may write" }),
+        ));
+    }
+    let current = attr_str(attrs, "sendStatus");
+    if current.as_deref() != Some("queued") {
+        return Err(error(
+            "mail.not_queued",
+            "the mail is not queued for sending",
+            json!({ "id": id, "sendStatus": current, "hint": "nothing to cancel" }),
+        ));
+    }
+    let mut a = Map::new();
+    a.insert("sendStatus".into(), json!("failed"));
+    a.insert("sendError".into(), json!("cancelSend"));
+    a.insert("retryAfter".into(), Value::Null);
+    let mut list = vec![];
+    if let Some(mb) = refs(&view, "mailbox")
+        .into_iter()
+        .next()
+        .or_else(|| attr_str(attrs, "queueMailbox"))
+    {
+        a.insert("inWindow".into(), json!(false));
+        let f = crate::window::fill(
+            host,
+            &mb,
+            crate::window::size_of(host, &mb),
+            &[id.as_str()],
+            0,
+            None,
+        )?;
+        list.extend(f.promoted);
+    }
+    list.insert(0, json!({ "op": "update", "id": id, "types": { MAIL: a } }));
+    let ops = Value::Array(list);
+    match view.get("_version").and_then(Value::as_i64) {
+        Some(v) => host.order_as_system(&json!({ "ops": ops, "expectVersions": { &id: v } }))?,
+        None => host.order_as_system(&ops)?,
+    };
+    Ok(json!({ "mail": id, "sendStatus": "failed" }))
 }
 
 /// Mails per minute a mailbox sends when it names no `sendRate`.

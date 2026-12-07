@@ -71,10 +71,6 @@ fn id_of(v: &Value) -> Option<String> {
     v.get("id").and_then(Value::as_str).map(String::from)
 }
 
-fn room_of(v: &Value) -> Option<String> {
-    v.get("room").and_then(Value::as_str).map(String::from)
-}
-
 fn duplicate_of(view: &Value) -> Option<String> {
     view.get("references")?
         .get("duplicateOf")?
@@ -102,10 +98,16 @@ pub enum Duplicates {
     None,
 }
 
-/// Looks for mails with `key` (`contentHash`); `room` is the target room. It searches `mail:Mail`,
-/// the type the kernel keeps the key unique for, so no other document with the same value counts.
-/// Only mails the caller can read are found.
-pub fn duplicates(host: &dyn Host, key: &str, room: &str) -> Result<Duplicates, String> {
+/// Looks for mails with `key` (`contentHash`); `room` is the target room (a hit that lies in it is
+/// the duplicate in the room). It searches `mail:Mail` only, so no other document with the same
+/// value counts. With `system` it searches as the carrier (an import into a mailbox, whose caller
+/// may read no mails), else only mails the caller can read are found.
+pub fn duplicates(
+    host: &dyn Host,
+    key: &str,
+    room: &str,
+    system: bool,
+) -> Result<Duplicates, String> {
     if key.contains('\'') {
         return Ok(Duplicates::None);
     }
@@ -116,8 +118,13 @@ pub fn duplicates(host: &dyn Host, key: &str, room: &str) -> Result<Duplicates, 
         if let Some(a) = &after {
             filter["after"] = json!(a);
         }
-        let (page, next) = items(&host.query(MAIL, &filter)?);
-        if let Some(same) = page.iter().find(|v| room_of(v).as_deref() == Some(room)) {
+        let found = if system {
+            host.query_as_system(MAIL, &filter)?
+        } else {
+            host.query(MAIL, &filter)?
+        };
+        let (page, next) = items(&found);
+        if let Some(same) = page.iter().find(|v| crate::work::lies_in(v, room)) {
             return Ok(Duplicates::SameRoom(id_of(same).unwrap_or_default()));
         }
         hits.extend(page);
@@ -129,7 +136,7 @@ pub fn duplicates(host: &dyn Host, key: &str, room: &str) -> Result<Duplicates, 
     if hits.is_empty() {
         return Ok(Duplicates::None);
     }
-    Ok(Duplicates::Elsewhere(original(host, &hits)?))
+    Ok(Duplicates::Elsewhere(original(host, &hits, system)?))
 }
 
 /// The original among mails with the same key (duplicates all point to one original): the oldest
@@ -137,7 +144,14 @@ pub fn duplicates(host: &dyn Host, key: &str, room: &str) -> Result<Duplicates, 
 /// hit's `duplicateOf`, oldest hit first; else the oldest readable hit. Hits are sorted here by the
 /// creation time the query reports (as time, then id), so `get` runs only until the original is
 /// found.
-fn original(host: &dyn Host, hits: &[Value]) -> Result<Option<String>, String> {
+fn original(host: &dyn Host, hits: &[Value], system: bool) -> Result<Option<String>, String> {
+    let get = |id: &str| {
+        if system {
+            host.get_as_system(id)
+        } else {
+            host.get(id)
+        }
+    };
     let mut ordered: Vec<(DateTime<Utc>, String)> = hits
         .iter()
         .filter_map(|h| {
@@ -151,7 +165,7 @@ fn original(host: &dyn Host, hits: &[Value]) -> Result<Option<String>, String> {
     ordered.sort();
     let mut readable: Vec<(String, Option<String>)> = Vec::new(); // (id, duplicateOf), oldest first
     for (_, id) in &ordered {
-        let Ok(view) = host.get(id) else { continue };
+        let Ok(view) = get(id) else { continue };
         let dup = duplicate_of(&view);
         if dup.is_none() {
             return Ok(Some(id.clone()));
@@ -160,7 +174,7 @@ fn original(host: &dyn Host, hits: &[Value]) -> Result<Option<String>, String> {
     }
     for (_, target) in &readable {
         if let Some(t) = target
-            && let Ok(view) = host.get(t)
+            && let Ok(view) = get(t)
             && duplicate_of(&view).is_none()
         {
             return Ok(Some(t.clone()));
@@ -241,6 +255,7 @@ struct Target<'a> {
     room: &'a str,
     mailbox: Option<&'a str>,
     host: &'a dyn Host,
+    system: bool,
 }
 
 /// A `content` operation: an upload handle when the kernel offers them (the importer's handle for
@@ -257,7 +272,11 @@ fn content_op(
     match handle {
         Some(h) => op["upload"] = json!(h),
         None if to.host.uploads() => {
-            op["upload"] = json!(to.host.put_upload(data, media_type, filename)?)
+            op["upload"] = json!(if to.system {
+                to.host.put_upload_as_system(data, media_type, filename)?
+            } else {
+                to.host.put_upload(data, media_type, filename)?
+            })
         }
         None => op["base64"] = json!(B64.encode(data)),
     }
@@ -362,6 +381,9 @@ pub struct Placement<'a> {
     pub original_upload: Option<&'a str>,
     /// The original to point to as `duplicateOf`.
     pub duplicate_of: Option<&'a str>,
+    /// Whether the order is written as the carrier (contents made on the way are then the
+    /// carrier's uploads).
+    pub system: bool,
 }
 
 /// The operations of one order that store a parsed message.
@@ -387,6 +409,7 @@ pub fn import_ops(host: &dyn Host, p: &Parsed, at: &Placement<'_>) -> Result<Ops
         room: at.room,
         mailbox: at.mailbox,
         host,
+        system: at.system,
     };
     mail_ops(
         &mut ops,
@@ -423,12 +446,18 @@ fn check_external(
     host: &dyn Host,
     created: &Value,
     external: &[(String, External)],
+    system: bool,
 ) -> Result<(), String> {
     for (r, e) in external {
         let Some(id) = created.get(r).and_then(Value::as_str) else {
             continue;
         };
-        let Ok(view) = host.get(id) else { continue };
+        let view = if system {
+            host.get_as_system(id)
+        } else {
+            host.get(id)
+        };
+        let Ok(view) = view else { continue };
         let Some(content) = view.get("content") else {
             continue;
         };
@@ -516,7 +545,7 @@ fn externals(params: &Value) -> Result<HashMap<String, External>, String> {
 /// imported mail, `embedded` all nested mails; `stripped` and `parts` only come together and with
 /// `upload`.
 pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let (room, mailbox) = match (str_param(params, "mailbox"), str_param(params, "room")) {
+    let (room, target) = match (str_param(params, "mailbox"), str_param(params, "room")) {
         (Some(_), Some(_)) => {
             return Err(bad(
                 "room",
@@ -539,14 +568,35 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     json!({ "id": mb, "hint": "give the id of a mail:Mailbox" }),
                 ));
             }
-            let room = room_of(&view).ok_or_else(|| {
+            let room = crate::work::home_room(host, &view).ok_or_else(|| {
                 error(
                     "mail.not_a_mailbox",
                     "the mailbox has no room",
                     json!({ "id": mb, "hint": "give the id of a mailbox whose room you can read" }),
                 )
             })?;
-            (room, Some(mb.to_string()))
+            // written as the carrier below: the caller must be allowed to create mails and
+            // attachments beside the mailbox (profile importer or fetcher in its room)
+            if !host.may(mb, "create@mail:Mail")? || !host.may(mb, "create@mail:MailAttachment")? {
+                return Err(error(
+                    "mail.not_importer",
+                    "you may not store mails in this mailbox",
+                    json!({ "id": mb, "hint": "ask for the profile importer (or fetcher) in the room of the mailbox" }),
+                ));
+            }
+            // the mailbox of a mailbox connection lies in its room below the connection's room
+            // and in `mail-private`; its mails are created in `mail-private` and placed in its room
+            let private = host
+                .get_as_system(mb)
+                .ok()
+                .and_then(|v| {
+                    part(&v, MAILBOX)
+                        .and_then(|a| a.get("connection"))
+                        .and_then(Value::as_str)
+                        .map(|c| !c.is_empty())
+                })
+                .unwrap_or(false);
+            (room, Some((mb.to_string(), private)))
         }
         (None, Some(r)) => (r.to_string(), None),
         (None, None) => {
@@ -667,7 +717,15 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
 
     let parsed = parse::parse_with(&original, received_at, &parts)?;
     let key = parsed.mail.key.clone().unwrap_or_default();
-    let dup = duplicates(host, &key, &room)?;
+    let mailbox = target.as_ref().map(|(m, _)| m.clone());
+    let private = target.as_ref().is_some_and(|(_, p)| *p);
+    let create_room = if private {
+        crate::work::room_id(host, crate::work::PRIVATE_ROOM)?
+    } else {
+        room.clone()
+    };
+    let system = mailbox.is_some();
+    let dup = duplicates(host, &key, &room, system)?;
     let original_id = match dup {
         Duplicates::SameRoom(existing) => {
             return Err(error(
@@ -681,13 +739,14 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     };
 
     let placement = Placement {
-        room: &room,
+        room: &create_room,
         mailbox: mailbox.as_deref(),
         folder: folder.as_deref(),
         flags: &flags,
         filename: &filename,
         original_upload: upload,
         duplicate_of: original_id.as_deref(),
+        system,
     };
     let Ops {
         ops,
@@ -695,12 +754,21 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         embedded,
         external,
     } = import_ops(host, &parsed, &placement)?;
-    // The kernel keeps contentHash unique per room among mails (@uniqueIn), checked when the whole
-    // order commits, after this operation has returned: an import running at the same time that
-    // stored the same mail first makes this order fail with 409 integrity.not_unique (type
-    // mail:Mail, attribute contentHash). The check above catches every duplicate stored before.
-    let created = host.order(&ops)?;
-    check_external(host, &created, &external)?;
+    let ops = if private {
+        place_also(ops, &embedded, &room)
+    } else {
+        ops
+    };
+    // The check above catches every duplicate stored before; an import of the same mail running
+    // at the same moment is not seen (the key is not declared unique per room, as a mail also
+    // lies in work rooms shared by mailboxes). Into a mailbox the module writes as the carrier,
+    // after the right check above: the caller may be a fetching drone that reads no mails.
+    let created = if system {
+        host.order_as_system(&ops)?
+    } else {
+        host.order(&ops)?
+    };
+    check_external(host, &created, &external, system)?;
     let id = |r: &str| {
         created
             .get(r)
@@ -726,6 +794,24 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "duplicateOf": original_id,
         "warnings": warnings,
     }))
+}
+
+/// The operations followed by placing every object they create, except nested mails (parts of
+/// their carrier, which lie where it lies), also in `room`.
+fn place_also(ops: Value, embedded: &[String], room: &str) -> Value {
+    let mut list = match ops {
+        Value::Array(a) => a,
+        other => return other,
+    };
+    let places: Vec<Value> = list
+        .iter()
+        .filter(|o| o["op"] == "create")
+        .filter_map(|o| o["ref"].as_str())
+        .filter(|r| !embedded.iter().any(|e| e == r))
+        .map(|r| json!({ "op": "place", "id": r, "room": room }))
+        .collect();
+    list.extend(places);
+    Value::Array(list)
 }
 
 /// The bytes behind an upload handle. Errors of the kernel about the handle (`upload.not_found`,

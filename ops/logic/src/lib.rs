@@ -17,6 +17,9 @@
 //! * `draft`, `send`, `sendJob` and `sent` prepare a mail for sending, queue it as a finished
 //!   message, hand it to the sending drone and record what the drone reports; the module itself
 //!   never sends.
+//! * `work`: the work rooms of drones and workers, mails in the rooms of their mailboxes, the
+//!   lifecycle hook `setup`, `prepareStock` for what earlier versions stored, and the checks of
+//!   reports. `cancelSend` takes a queued mail out of the queue.
 //! * `depositPreview`, `confirmDeposit`, `deposit`, `depositJob`, `deposited` and
 //!   `draftsFolderFound` put a draft, confirmed by an account that may write it, into the drafts
 //!   folder of its mailbox through a drone; the module itself never talks IMAP. `createConnectionMailbox` makes the
@@ -41,6 +44,7 @@ pub mod reply;
 pub mod send;
 pub mod tnef;
 pub mod window;
+pub mod work;
 
 use serde_json::{Value, json};
 
@@ -58,9 +62,10 @@ pub use mailbox::{
 };
 pub use rendered::{cancel_campaign, send_rendered};
 pub use reply::{reply, reply_subject};
-pub use send::{compose, draft, send, send_job, sent};
+pub use send::{cancel_send, compose, draft, send, send_job, sent};
 pub use tnef::{add_tnef_parts, check_attachment, fail_tnef, tnef_job};
 pub use window::fill_window;
+pub use work::{follow_mailbox, place_work, prepare_stock, setup};
 
 pub const MAIL: &str = "mail:Mail";
 pub const ATTACHMENT: &str = "mail:MailAttachment";
@@ -162,6 +167,18 @@ pub trait Host {
         ))
     }
     /// Whether the caller may now do `art` (for example `write@mail:Mail`) at the object.
+    /// Calls an operation of another module (`ns:op`) as the module's carrier, in the same order.
+    fn call_as_system(&self, op: &str, _params: &Value) -> Result<Value, String> {
+        Err(error(
+            "mail.no_call",
+            "this kernel does not let module code call operations",
+            json!({ "op": op, "hint": "run the module on a kernel that offers calls" }),
+        ))
+    }
+    /// Whether `op` of another module may be called (a failed call aborts the whole order).
+    fn offers(&self, _op: &str) -> bool {
+        false
+    }
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
@@ -192,6 +209,27 @@ pub trait Host {
     }
 }
 
+/// Kernels from 0.12 call an upload's pickup ticket `ticket`: wherever an operation takes `upload`
+/// (the original of `import`, the PDF of `storeArchivePdf`, the parts of `addTnefParts`, the
+/// attachments of `draft`), it takes `ticket` as well. This copies every `ticket` to `upload` in
+/// the parameters, at any depth, unless the same object gives both (then `upload` counts).
+pub fn tickets_as_uploads(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            if !o.contains_key("upload")
+                && let Some(t) = o.get("ticket").filter(|t| t.is_string()).cloned()
+            {
+                o.insert("upload".into(), t);
+            }
+            for (_, x) in o.iter_mut() {
+                tickets_as_uploads(x);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(tickets_as_uploads),
+        _ => {}
+    }
+}
+
 fn no_uploads() -> String {
     error(
         "mail.upload",
@@ -216,6 +254,7 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_confirmed"
         | "mail.not_deposit_queued"
         | "mail.connection_not_ready"
+        | "mail.deposit_queued"
         | "mail.campaign_not_released" => 409,
         "mail.not_a_mailbox"
         | "mail.not_a_mail"
@@ -225,6 +264,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_mailbox_admin"
         | "mail.not_tnef_worker"
         | "mail.not_depositor"
+        | "mail.not_importer"
+        | "rights.denied"
         | "mail.connection_unavailable"
         | "mail.forward_unreadable"
         | "mail.not_sender"
@@ -244,6 +285,9 @@ pub fn status(id: &str) -> u16 {
         | "mail.connection_mismatch"
         | "mail.mailbox_access"
         | "mail.connection_fixed"
+        | "mail.no_smtp"
+        | "mail.no_deposit_way"
+        | "mail.bad_parent"
         | "mail.module_only" => 422,
         _ => 400,
     }
