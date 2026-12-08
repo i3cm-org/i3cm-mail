@@ -113,11 +113,9 @@ export const profiles: ProfileDef[] = [
   { name: "keeper",
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     // received and sent mails freeze with their parts (attachments, nested mails, deposits, archive
-    // PDFs of earlier versions); derive is there for derived texts at frozen mails
+    // PDFs of earlier versions); the module writes no text at a frozen mail, so it holds no derive
     { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "dms:Document", "dms:Image"], room: "mail-private" },
-    { sign: "+", art: ["derive"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
-    { sign: "+", art: ["derive"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" },
     // archive tasks and the sources of mails
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail-private" },
@@ -126,8 +124,8 @@ export const profiles: ProfileDef[] = [
     // create: the mails of `sendRendered`, after the caller was found to create mails in the room
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail-private" },
-    { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail" },
-    { sign: "+", art: ["read", "create", "delete"], types: ["mail:ArchivePdf"], room: "mail-private" },
+    { sign: "+", art: ["read", "create"], types: ["mail:ArchivePdf"], room: "mail" },
+    { sign: "+", art: ["read", "create"], types: ["mail:ArchivePdf"], room: "mail-private" },
     // a sent mail no longer points to its letterhead (`sent`); a letterhead referenced by a draft
     // the caller cannot read is found as the carrier
     { sign: "+", art: ["read", "write"], types: ["mail:Letterhead"], room: "mail" },
@@ -517,6 +515,11 @@ export const hooks: HookDef[] = [
   { type: "mail:Source", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:Source", on: "update", phase: "before", op: "checkModuleOnly" },
   { type: "mail:Source", on: "delete", phase: "before", op: "checkModuleOnly" },
+  // the links of tasks and sources are the module's too (the archiver writes tasks in its work room)
+  { type: "mail:ArchiveTask", on: "link", end: "source", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:ArchiveTask", on: "unlink", end: "source", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Source", on: "link", end: "mail", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Source", on: "unlink", end: "mail", phase: "before", op: "checkModuleOnly" },
   // an archive PDF points to exactly one mail
   { type: "mail:ArchivePdf", on: "create", phase: "commit", op: "checkArchivePdf" },
   { type: "mail:ArchivePdf", on: "link", end: "source", phase: "commit", op: "checkArchivePdf" },

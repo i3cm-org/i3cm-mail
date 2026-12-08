@@ -214,7 +214,7 @@ fn after_report(
     owner: &Owner,
     still: bool,
     new_waiting: &[String],
-) -> Result<(Vec<Value>, bool), String> {
+) -> Result<(Vec<Value>, bool, Vec<Value>), String> {
     let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF)?;
     let mut ops = vec![];
     if !still && crate::work::lies_in(view, &tnef_room) {
@@ -229,14 +229,24 @@ fn after_report(
     let folder_open =
         crate::freeze::folder_stays_open(crate::freeze::mail_attr(&owner.top_view, "folder"));
     if still || !new_waiting.is_empty() || others || folder_open {
-        return Ok((ops, false));
+        return Ok((ops, false, vec![]));
+    }
+    // a mail the carrier may not freeze (its room was moved out of the module's reach) stops
+    // waiting and stays open: the report is recorded all the same, with a warning
+    if !host.may_as_system(&owner.top, "freeze")? {
+        if crate::freeze::mail_attr(&owner.top_view, "waitsFor").is_some() {
+            ops.push(
+                json!({ "op": "update", "id": owner.top, "types": { MAIL: { "waitsFor": null } } }),
+            );
+        }
+        return Ok((ops, false, vec![crate::freeze::freeze_warning(&owner.top)]));
     }
     ops.extend(crate::freeze::end_wait_ops(
         host,
         &owner.top,
         &owner.top_view,
     )?);
-    Ok((ops, true))
+    Ok((ops, true, vec![]))
 }
 
 fn sha_of(view: &Value) -> Option<String> {
@@ -669,14 +679,16 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     }
     ops.push(json!({ "op": "update", "id": id, "types": { ATTACHMENT: a } }));
     // nothing of the mail waits any more: it is frozen with its new parts, in this order
-    let (more, frozen) = after_report(host, &id, &view, &owner, still, &new_waiting)?;
+    let (more, frozen, warnings) = after_report(host, &id, &view, &owner, still, &new_waiting)?;
     ops.extend(more);
+    // the top mail is written when its waiting ends, frozen or not
+    let ends = frozen || !warnings.is_empty();
     // the mail is locked and changed through the new parts' links too: expect the version it was
     // read at, so that a concurrent body write is not lost; the top mail too when it freezes
-    let created = if body_to_mail || frozen || !made.is_empty() {
+    let created = if body_to_mail || ends || !made.is_empty() {
         // two TNEF attachments of one mail: the later write must not overwrite the earlier one
         let mut list: Vec<(&str, &Value)> = vec![(id.as_str(), &view), (mail.as_str(), &mail_view)];
-        if frozen && owner.top != mail {
+        if ends && owner.top != mail {
             list.push((owner.top.as_str(), &owner.top_view));
         }
         let expect = crate::freeze::versions(&list);
@@ -688,9 +700,11 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
         .iter()
         .map(|r| created.get(r).cloned().unwrap_or(Value::Null))
         .collect();
-    Ok(
-        json!({ "id": id, "mail": mail, "parts": ids, "skipped": skipped, "outcome": outcome, "bodyToMail": body_to_mail, "frozen": frozen, "dropped": dropped }),
-    )
+    let mut out = json!({ "id": id, "mail": mail, "parts": ids, "skipped": skipped, "outcome": outcome, "bodyToMail": body_to_mail, "frozen": frozen, "dropped": dropped });
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
+    Ok(out)
 }
 
 /// `failTnef {id, status: "failed" | "retry", errorId?, description?, error?, hint?}`: counts the
@@ -751,16 +765,20 @@ pub fn fail_tnef(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let still = status == "retry" && n < MAX_TRIES;
     let mut ops = vec![json!({ "op": "update", "id": id, "types": { ATTACHMENT: a } })];
     // given up: when nothing else of the mail waits, it is frozen in this order
-    let (more, frozen) = after_report(host, &id, &view, &owner, still, &[])?;
+    let (more, frozen, warnings) = after_report(host, &id, &view, &owner, still, &[])?;
     ops.extend(more);
-    if frozen {
+    if frozen || !warnings.is_empty() {
         let expect =
             crate::freeze::versions(&[(id.as_str(), &view), (owner.top.as_str(), &owner.top_view)]);
         host.order_as_system(&json!({ "ops": ops, "expectVersions": expect }))?;
     } else {
         order_checked(host, &view, &id, ops)?;
     }
-    Ok(json!({ "id": id, "tnefTries": n, "waiting": still, "frozen": frozen }))
+    let mut out = json!({ "id": id, "tnefTries": n, "waiting": still, "frozen": frozen });
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
+    Ok(out)
 }
 
 /// The attributes that record the unpacking of a TNEF attachment.

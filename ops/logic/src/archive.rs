@@ -479,8 +479,9 @@ pub fn retry_archive(host: &dyn Host, params: &Value) -> Result<Value, String> {
     Ok(json!({ "mail": t.mail, "archiveTask": t.id, "status": "open" }))
 }
 
-/// `checkModuleOnly` (hook before `create`, `update` and `delete` of `mail:ArchiveTask` and
-/// `mail:Source`): only the module writes them, as its carrier (`mail.module_only`).
+/// `checkModuleOnly` (hook before `create`, `update`, `delete`, `link` and `unlink` of
+/// `mail:ArchiveTask` and `mail:Source`): only the module writes them, as its carrier
+/// (`mail.module_only`). Placing and removing run no hook: only the carrier holds those rights.
 pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) != Some("before") || host.is_system()? {
         return Ok(json!({}));

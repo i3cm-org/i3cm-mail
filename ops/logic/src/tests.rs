@@ -9852,7 +9852,7 @@ fn freeze_stock_freezes_waits_and_counts() {
     let out = freeze_stock(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 3, "waiting": 1, "open": 1, "skipped": 2, "deposits": { "deleted": 1, "failed": 1 }, "next": "s8", "dryRun": false })
+        json!({ "frozen": 3, "waiting": 1, "open": 1, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0 }, "deposits": { "deleted": 1, "failed": 1 }, "next": "s8", "dryRun": false })
     );
     assert_eq!(h.system_orders.borrow().len(), 1, "one order for the page");
     let ops = sys_ops(&h);
@@ -9883,7 +9883,7 @@ fn freeze_stock_freezes_waits_and_counts() {
         .cloned()
         .unwrap()
         .1;
-    assert_eq!(q["limit"], 100);
+    assert_eq!(q["limit"], 50);
     assert!(q["where"].as_str().unwrap().contains("waitsFor.empty()"));
 }
 
@@ -9913,7 +9913,7 @@ fn freeze_stock_checks_its_parameters_and_the_caller() {
             "{p}"
         );
     }
-    // more than 200 counts as 200
+    // more than 100 counts as 100
     freeze_stock(&h, &json!({ "limit": 5000, "dryRun": true })).unwrap();
     let q = h
         .queries
@@ -9923,7 +9923,7 @@ fn freeze_stock_checks_its_parameters_and_the_caller() {
         .cloned()
         .unwrap()
         .1;
-    assert_eq!(q["limit"], 200);
+    assert_eq!(q["limit"], 100);
     // the time limit reached: the same after again, with a smaller limit
     freeze_stock(&h, &json!({ "after": "s4", "limit": 20, "dryRun": true })).unwrap();
     let q = h
@@ -10013,4 +10013,174 @@ fn add_source_records_a_further_source_once() {
             "{bad}"
         );
     }
+}
+
+// ---------------------------------------------------------------- review fixes
+
+#[test]
+fn a_refused_freeze_fails_the_import_after_its_store() {
+    // the store order went in; the error returned aborts the operation's transaction with it
+    let mut h = Fake::new();
+    h.system_may = false;
+    let e = import_into(&h, Some("INBOX"), PLAIN_MAIL).unwrap_err();
+    assert_eq!(err_id(&e), "mail.cannot_freeze");
+    assert_eq!(h.system_orders.borrow().len() + h.orders.borrow().len(), 1);
+    assert!(!sys_ops(&h).iter().any(|o| o["op"] == "freeze"));
+}
+
+#[test]
+fn only_the_whole_names_trash_and_drafts_stay_open() {
+    for folder in ["INBOX/Trash", "Trash/old", "Papierkorb", "INBOX.Drafts"] {
+        let h = Fake::new();
+        assert_eq!(
+            import_into(&h, Some(folder), PLAIN_MAIL).unwrap()["frozen"],
+            true,
+            "{folder}"
+        );
+    }
+    for folder in ["trash", " DRAFTS "] {
+        let h = Fake::new();
+        assert_eq!(
+            import_into(&h, Some(folder), PLAIN_MAIL).unwrap()["waiting"],
+            "folder",
+            "{folder}"
+        );
+    }
+}
+
+#[test]
+fn a_sent_report_is_recorded_when_the_mail_cannot_freeze() {
+    let mut h = queued_host(true);
+    h.system_may = false;
+    let out = sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    assert_eq!(out["sendStatus"], "sent");
+    assert_eq!(out["warnings"][0]["error_id"], "mail.cannot_freeze");
+    let ops = sys_ops(&h);
+    assert!(!ops.iter().any(|o| o["op"] == "freeze"));
+    assert!(ops.iter().any(|o| o["op"] == "update"
+        && o["id"] == "d1"
+        && o["types"][MAIL]["sendStatus"] == "sent"));
+    // with the right no warning
+    let f = queued_host(true);
+    assert!(
+        sent(&f, &json!({ "id": "d1", "status": "sent" }))
+            .unwrap()
+            .get("warnings")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_tnef_report_ends_the_wait_unfrozen_when_the_mail_cannot_freeze() {
+    let mut r = tnef_host(true);
+    r.system_may = false;
+    r.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["waitsFor"] = json!("tnef");
+    let out = add_tnef_parts(
+        &r,
+        &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "ok", "parts": [ tnef_part("u2", "b.xlsx", &"22".repeat(32)) ] }),
+    )
+    .unwrap();
+    assert_eq!(out["frozen"], false);
+    assert_eq!(out["warnings"][0]["error_id"], "mail.cannot_freeze");
+    let ops = sys_ops(&r);
+    assert!(!ops.iter().any(|o| o["op"] == "freeze"));
+    assert!(
+        ops.iter().any(|o| o["op"] == "update"
+            && o["id"] == "m1"
+            && o["types"][MAIL]["waitsFor"].is_null())
+    );
+    // failTnef giving up: the same
+    let mut f = tnef_host(true);
+    f.system_may = false;
+    let out = fail_tnef(&f, &json!({ "id": "t1", "status": "failed" })).unwrap();
+    assert_eq!(
+        (
+            out["frozen"].clone(),
+            out["warnings"][0]["error_id"].clone()
+        ),
+        (json!(false), json!("mail.cannot_freeze"))
+    );
+}
+
+#[test]
+fn a_mail_is_not_nested_into_a_protected_one() {
+    let h = Fake::new();
+    add_view(
+        &h,
+        "w1",
+        json!({ "id": "w1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "waitsFor": "tnef" } } ] }),
+    );
+    add_view(
+        &h,
+        "x1",
+        json!({ "id": "x1", "room": "r1", "parts": [ { "type": MAIL, "attributes": {} } ] }),
+    );
+    let p = json!({ "phase": "before", "on": "link", "end": "carrier", "id": "x1", "other": "w1" });
+    assert_eq!(err_id(&check_mail(&h, &p).unwrap_err()), "mail.module_only");
+    // into an open mail: free
+    add_view(
+        &h,
+        "o1",
+        json!({ "id": "o1", "room": "r1", "parts": [ { "type": MAIL, "attributes": {} } ] }),
+    );
+    check_mail(
+        &h,
+        &json!({ "phase": "before", "on": "link", "end": "carrier", "id": "x1", "other": "o1" }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn freeze_stock_skips_mails_the_module_may_not_freeze() {
+    let mut h = stock_host();
+    h.system_may = false;
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 0);
+    assert_eq!(out["waiting"], 0);
+    assert_eq!(
+        out["skippedFor"],
+        json!({ "notWritable": 2, "cannotFreeze": 4 })
+    );
+    assert_eq!(out["skipped"], 6);
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn add_source_names_no_unknown_id_to_a_stranger() {
+    let mut h = rooms_host();
+    h.may = false;
+    let e = add_source(
+        &h,
+        &json!({ "mail": "nope", "origin": "imap", "account": "a" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_importer");
+    h.may = true;
+    let e = add_source(
+        &h,
+        &json!({ "mail": "nope", "origin": "imap", "account": "a" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_a_mail");
+}
+
+#[test]
+fn tasks_and_sources_are_linked_only_by_the_module() {
+    let mut h = Fake::new();
+    for (t, end) in [(ARCHIVE_TASK, "source"), (SOURCE, "mail")] {
+        for on in ["link", "unlink"] {
+            let p = json!({ "phase": "before", "on": on, "type": t, "end": end, "id": "k1", "other": "m2" });
+            assert_eq!(
+                err_id(&check_module_only(&h, &p).unwrap_err()),
+                "mail.module_only"
+            );
+        }
+    }
+    h.system = true;
+    check_module_only(&h, &json!({ "phase": "before", "on": "link", "type": ARCHIVE_TASK, "end": "source", "id": "k1" })).unwrap();
 }

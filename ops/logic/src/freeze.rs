@@ -221,6 +221,13 @@ pub fn cannot_freeze(id: &str) -> String {
     )
 }
 
+/// The warning of a report that would freeze a mail the carrier may not freeze: the report is
+/// recorded and the mail stays open, so that a drone or worker never repeats its work (a mail sent
+/// twice) because of a right the operator has to fix.
+pub fn freeze_warning(id: &str) -> Value {
+    json!({ "error_id": "mail.cannot_freeze", "params": { "id": id, "detail": "the module may not freeze mails in this room; the mail stays open" } })
+}
+
 /// The attributes a version expectation needs: `{id: _version}` for each view that names one.
 pub fn versions(list: &[(&str, &Value)]) -> Map<String, Value> {
     let mut m = Map::new();
@@ -232,9 +239,14 @@ pub fn versions(list: &[(&str, &Value)]) -> Map<String, Value> {
     m
 }
 
-/// Most mails `freezeStock` looks at per call, and its default.
-pub const STOCK_MAX: usize = 200;
-pub const STOCK_DEFAULT: usize = 100;
+/// Most mails `freezeStock` looks at per call, and its default. Each mail costs about five reads of
+/// the carrier (the mail, its attachments, its deposits, rights) before the one order of the page;
+/// 100 keeps a call well inside the kernel's 10 s per order.
+pub const STOCK_MAX: usize = 100;
+pub const STOCK_DEFAULT: usize = 50;
+/// Mailboxes `manages_mailboxes` looks at per query page, and pages at most.
+const MAILBOX_PAGE: usize = 500;
+const MAILBOX_PAGES: usize = 20;
 /// The candidates of `freezeStock`: top mails with their original, received or sent, not frozen and
 /// not waiting for TNEF parts (those freeze with the worker's report).
 pub const STOCK_WHERE: &str = "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and (sendStatus.empty() or sendStatus = 'sent')";
@@ -252,20 +264,30 @@ fn bad(param: &str, description: &str, hint: &str) -> String {
 /// Whether the caller manages mailboxes: it may write one of the mailboxes it reads (looking at
 /// up to 50).
 fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
-    let found = host.query(MAILBOX, &json!({ "where": "name.exists()", "limit": 50 }))?;
-    let (page, _) = crate::import::items(&found);
-    for m in page {
-        if let Some(id) = m.get("id").and_then(Value::as_str)
-            && host.may(id, &format!("write@{MAILBOX}"))?
-        {
-            return Ok(true);
+    let mut after: Option<String> = None;
+    for _ in 0..MAILBOX_PAGES {
+        let mut q = json!({ "where": "name.exists()", "limit": MAILBOX_PAGE });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let (page, next) = crate::import::items(&host.query(MAILBOX, &q)?);
+        for m in page {
+            if let Some(id) = m.get("id").and_then(Value::as_str)
+                && host.may(id, &format!("write@{MAILBOX}"))?
+            {
+                return Ok(true);
+            }
+        }
+        match next {
+            Some(n) => after = Some(n),
+            None => break,
         }
     }
     Ok(false)
 }
 
 /// `freezeStock {limit?, after?, dryRun?}`: freezes mails stored before freezing existed, in pages
-/// of top mails ordered by id (`limit`, default 100, at most 200; a larger one counts as 200;
+/// of top mails ordered by id (`limit`, default 50, at most 100; a larger one counts as 100;
 /// `after` the `next` of the previous answer). Candidates are received or sent mails with their
 /// original that are not frozen and do not wait for TNEF parts. Per mail, in this order: deposits
 /// in `preview` or `confirmed` are deleted, `queued` ones become `failed` (and leave the depositing
@@ -273,7 +295,8 @@ fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// `waitsFor` and waits (its attachments into `mail-work/tnef`), not frozen; a sent mail's
 /// unfinished TNEF attachments become `skipped`; the archive task is made when needed; the mail is
 /// frozen. Left alone: mails in `Trash` or `Drafts` (`open`), and mails the caller does not read,
-/// whose mailbox it may not write, or whose room cannot be told (`skipped`). The caller must manage
+/// whose mailbox it may not write, or whose room cannot be told, and mails in a room where the
+/// module's carrier may not freeze (`skipped`, by reason in `skippedFor`). The caller must manage
 /// a mailbox (`rights.denied` otherwise); everything is written as the carrier in one order. With
 /// `dryRun: true` nothing is written and the counts say what a run would do. Unknown parameters
 /// are `mail.bad_params`. Answers `{frozen, waiting, open, skipped, deposits: {deleted, failed},
@@ -298,7 +321,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 bad(
                     "limit",
                     "limit must be a whole number from 1",
-                    "leave it out for 100; more than 200 counts as 200",
+                    "leave it out for 50; more than 100 counts as 100",
                 )
             })?
             .min(STOCK_MAX as u64) as usize,
@@ -342,6 +365,9 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let tnef_room = work::room_id(host, WORK_TNEF)?;
     let mut writable: Map<String, Value> = Map::new();
     let (mut frozen, mut waiting, mut open, mut skipped) = (0, 0, 0, 0);
+    // why mails were skipped: not readable or their mailbox not writable by the caller, or in a
+    // room where the module's carrier may not freeze
+    let (mut not_writable, mut cannot) = (0, 0);
     let (mut deleted, mut failed) = (0, 0);
     let mut ops: Vec<Value> = vec![];
     for (n, item) in page.iter().enumerate() {
@@ -354,6 +380,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         if host.get(id).is_err() {
             skipped += 1;
+            not_writable += 1;
             continue;
         }
         let may = match refs(&sv, "mailbox").into_iter().next() {
@@ -369,6 +396,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         };
         if !may || room_of_mail(host, &sv).is_none() {
             skipped += 1;
+            not_writable += 1;
             continue;
         }
         if folder_stays_open(mail_attr(&sv, "folder")) {
@@ -377,6 +405,12 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         let status = mail_attr(&sv, "sendStatus");
         if !matches!(status, None | Some("sent")) {
+            continue;
+        }
+        // a mail in a room the carrier may not freeze in is skipped, not the whole page
+        if !host.may_as_system(id, "freeze")? {
+            skipped += 1;
+            cannot += 1;
             continue;
         }
         for d in refs(&sv, "deposit") {
@@ -425,6 +459,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "waiting": waiting,
         "open": open,
         "skipped": skipped,
+        "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot },
         "deposits": { "deleted": deleted, "failed": failed },
         "next": next,
         "dryRun": dry,

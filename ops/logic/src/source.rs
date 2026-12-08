@@ -68,11 +68,13 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": mail, "hint": "give the id mail.duplicate named" }),
         )
     };
-    let sv = host.get_as_system(&mail).map_err(|_| not_a_mail())?;
-    if part(&sv, MAIL).is_none() {
-        return Err(not_a_mail());
-    }
-    let allowed = match refs(&sv, "mailbox").into_iter().next() {
+    // the right first: whoever may not store mails there learns nothing about the id (whether it
+    // exists, or is a mail)
+    let read = host.get_as_system(&mail).ok();
+    let allowed = match read
+        .as_ref()
+        .and_then(|v| refs(v, "mailbox").into_iter().next())
+    {
         Some(mb) => host.may(&mb, "create@mail:Mail")?,
         None => host.may(&mail, "create@mail:Mail")?,
     };
@@ -82,6 +84,10 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "you may not store mails in this mailbox",
             json!({ "id": mail, "hint": "ask for the profile importer (or fetcher) in the room of the mailbox" }),
         ));
+    }
+    let sv = read.ok_or_else(not_a_mail)?;
+    if part(&sv, MAIL).is_none() {
+        return Err(not_a_mail());
     }
     for s in refs(&sv, "sources") {
         let Ok(v) = host.get_as_system(&s) else {

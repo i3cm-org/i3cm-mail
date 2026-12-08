@@ -1369,6 +1369,7 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // a sent mail is final: its TNEF attachments are not unpacked (`skipped`, before the freeze, so
     // that it never stands in `tnefOpen`), it gets its archive task (not a mail of a mailing) and
     // it is frozen with its parts, a deposit among them
+    let mut warnings: Vec<Value> = vec![];
     if status == "sent" {
         let sv = host.get_as_system(&id)?;
         let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF)?;
@@ -1378,8 +1379,14 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 list.push(json!({ "op": "remove", "id": a, "room": tnef_room }));
             }
         }
-        list.extend(crate::freeze::task_ops(host, &id, &sv, false, "task")?);
-        list.push(crate::freeze::freeze_op(&id));
+        // a mail the carrier may not freeze is recorded sent and stays open, with a warning: a
+        // refused report would leave it queued, and the drone would send it again
+        if host.may_as_system(&id, "freeze")? {
+            list.extend(crate::freeze::task_ops(host, &id, &sv, false, "task")?);
+            list.push(crate::freeze::freeze_op(&id));
+        } else {
+            warnings.push(crate::freeze::freeze_warning(&id));
+        }
     }
     let ops = Value::Array(list);
     // two drones holding the same mail (an expired lock) must not both count: the second report
@@ -1393,7 +1400,11 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     } else {
         status.as_str()
     };
-    Ok(json!({ "mail": id, "sendStatus": new_status, "sendAttempts": attempts }))
+    let mut out = json!({ "mail": id, "sendStatus": new_status, "sendAttempts": attempts });
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
+    Ok(out)
 }
 
 /// The note at a TNEF attachment of a sent mail: it is not unpacked.

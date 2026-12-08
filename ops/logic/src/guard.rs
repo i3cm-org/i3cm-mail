@@ -125,6 +125,14 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 if id.as_str().is_some_and(|i| protected_mail(host, i)) {
                     return Err(fixed(&id, end));
                 }
+                // a mail nested into a protected mail would become its part: the would-be carrier
+                // is guarded as well (as `checkAttachment` guards the mail of a new attachment)
+                if end == "carrier"
+                    && let Some(other) = params.get("other").and_then(Value::as_str)
+                    && protected_mail(host, other)
+                {
+                    return Err(fixed(&json!(other), "embedded"));
+                }
                 return Ok(json!({}));
             }
             // a protected mail is not deleted but by the module (a nested one follows its top mail)
