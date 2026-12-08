@@ -9,9 +9,9 @@
 //! a refusal of the kernel fails the whole call. An item with a `key` that a mail of the same
 //! campaign from the same mailbox already has is not created again: its id comes back with
 //! `existing` and its `sendStatus`, whatever that is (also `failed`: `send` on that id sends it
-//! again; changed data needs a new key). Two calls at the same moment with the same key are not
-//! caught: `campaignSlot` is not declared unique, as a mail also lies in work rooms that mails of
-//! other mailboxes share.
+//! again; changed data needs a new key). Calls into one mailbox are serialised through the
+//! mailbox's version (`queueSeq`): of two calls at the same moment the later one fails with
+//! `version.changed` and, called again, finds the keys of the first.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -547,6 +547,17 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ));
     }
     let (mb_attrs, room) = mailbox(host, &mb)?;
+    // calls into one mailbox are serialised: the order expects the mailbox's version read here and
+    // counts `queueSeq` up, so a second call at the same moment fails with `version.changed` and,
+    // called again, finds the keys the first one queued
+    let seq = host.get_as_system(&mb).ok().and_then(|v| {
+        let version = v.get("_version").and_then(Value::as_i64)?;
+        let n = part(&v, MAILBOX)
+            .and_then(|a| a.get("queueSeq"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        Some((version, n))
+    });
     // asked beside the mailbox: a clerk who cannot read the room object still creates mails in it
     if !host.may(&mb, "create@mail:Mail")? {
         return Err(error(
@@ -760,7 +771,15 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         refs.push((n, r, mid));
     }
-    let created = host.order_as_system(&Value::Array(ops))?;
+    let created = match seq {
+        Some((version, n)) => {
+            ops.push(
+                json!({ "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": n + 1 } } }),
+            );
+            host.order_as_system(&json!({ "ops": ops, "expectVersions": { &mb: version } }))?
+        }
+        None => host.order_as_system(&Value::Array(ops))?,
+    };
     // a key queued at the same moment by another call: the order would fail at its end anyway
     if created
         .get("conflicts")

@@ -967,8 +967,8 @@ fn star_falls_back_when_the_original_is_unreadable() {
         .push(doc("d3", "r3", &key, "2026-11-03T00:00:00Z", Some("d1")));
     host.docs
         .push(doc("d1", "r4", &key, "2026-11-01T00:00:00Z", None));
-    // the carrier reads every mail; an original it cannot find is gone
-    host.system_hidden.push("d1".into());
+    // originals are looked for among the mails the caller reads
+    host.hidden.push("d1".into());
     let out = import_eml(&host, PLAIN).unwrap();
     assert_eq!(out["duplicateOf"], "d2", "oldest readable hit");
 }
@@ -5419,12 +5419,21 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
     let out = create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
     assert_eq!(
         out,
-        json!({ "mailbox": "id-mb", "room": "id-r", "created": true, "reader": "acct-person" })
+        json!({ "mailbox": "id-mb", "room": "id-r", "created": true })
     );
     assert!(h.orders.borrow().is_empty(), "written only as the carrier");
+    assert_eq!(
+        h.system_orders.borrow().len(),
+        1,
+        "mailbox and room in one order"
+    );
     let ops = sys_ops(&h);
     let mb = create(&ops, "mb");
     assert_eq!(mb["room"], ROOM_PRIVATE);
+    assert_eq!(
+        mb["types"][MAILBOX],
+        json!({ "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1" })
+    );
     // its room below the connection's room; the mailbox is placed there and stays in mail-private
     let r = create(&ops, "r");
     assert_eq!(r["room"], "r-conn");
@@ -5434,72 +5443,48 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
     );
     assert!(
         ops.iter()
-            .any(|o| *o == json!({ "op": "place", "id": "id-mb", "room": "r" }))
+            .any(|o| *o == json!({ "op": "place", "id": "mb", "room": "r" }))
     );
-    assert!(!ops.iter().any(|o| o["op"] == "move" || o["op"] == "remove"));
-    assert_eq!(
-        mb["types"][MAILBOX],
-        json!({ "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1" })
-    );
-    assert!(
-        ops.iter().any(|o| o["op"] == "link"
-            && o["reference"] == LINK_READERS
-            && o["to"] == "acct-person")
-    );
-    // older connections: ownerId, or the reference when the caller reads accounts
-    for (attr, refs) in [
-        (json!({ "ownerId": "acct-old" }), json!({})),
-        (json!({}), json!({ "owner": ["acct-old"] })),
-    ] {
-        let h = connection_mailbox_host();
-        let mut v = conn_view("verbunden", "pia@example.org", 1);
-        v["parts"][0]["attributes"]
-            .as_object_mut()
-            .unwrap()
-            .remove("createdById");
-        for (k, x) in attr.as_object().unwrap() {
-            v["parts"][0]["attributes"][k] = x.clone();
-        }
-        v["references"] = refs;
-        set_conn(&h, v);
-        create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
-        assert!(
-            sys_ops(&h)
-                .iter()
-                .any(|o| o["reference"] == LINK_READERS && o["to"] == "acct-old")
-        );
-    }
     assert!(
         ops.iter()
-            .any(|o| o["op"] == "place" && o["id"] == "id-mb" && o["room"] == "r")
+            .any(|o| o["reference"] == LINK_MAILBOX_ROOM && o["from"] == "mb" && o["to"] == "r")
     );
+    assert!(!ops.iter().any(|o| o["op"] == "move" || o["op"] == "remove"));
+    // nobody is made a reader
+    assert!(!ops.iter().any(|o| o["reference"] == LINK_READERS));
     assert!(
         h.queries
             .borrow()
             .iter()
             .any(|(t, f)| t == "system:mail:Mailbox" && f == &json!({ "connection": "conn1" }))
     );
-    // a creator id that names no account names no reader
-    let h2 = connection_mailbox_host();
-    let mut v = conn_view("verbunden", "pia@example.org", 1);
-    v["parts"][0]["attributes"]["createdById"] = json!("no-such-account");
-    set_conn(&h2, v);
-    create_connection_mailbox(&h2, &json!({ "connection": "conn1" })).unwrap();
-    assert!(!sys_ops(&h2).iter().any(|o| o["reference"] == LINK_READERS));
-    // an existing one is returned
+    // an existing one with its room is returned as it is
     let mut h = connection_mailbox_host();
     h.mailboxes
         .push(json!({ "id": "mb7", "connection": "conn1" }));
     add_view(
         &h,
         "mb7",
-        json!({ "id": "mb7", "parts": [ { "type": MAILBOX, "attributes": { "server": "postzugang", "access": "davmail", "account": "pia@example.org", "connection": "conn1" } } ] }),
+        json!({ "id": "mb7", "parts": [ { "type": MAILBOX, "attributes": { "server": "postzugang", "access": "davmail", "account": "pia@example.org", "connection": "conn1" } } ], "references": { "room": ["r7"] } }),
     );
     assert_eq!(
         create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap(),
-        json!({ "mailbox": "mb7", "created": false })
+        json!({ "mailbox": "mb7", "room": "r7", "created": false })
     );
     assert!(h.system_orders.borrow().is_empty());
+    // one without its room gets it now
+    h.views.borrow_mut().last_mut().unwrap().1["references"] = json!({});
+    assert_eq!(
+        create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap(),
+        json!({ "mailbox": "mb7", "room": "id-r", "created": false })
+    );
+    let ops = sys_ops(&h);
+    assert_eq!(create(&ops, "r")["room"], "r-conn");
+    assert!(
+        ops.iter()
+            .any(|o| *o == json!({ "op": "place", "id": "mb7", "room": "r" }))
+    );
+    h.system_orders.borrow_mut().clear();
     // one that does not fit the connection (another account) is not handed out
     h.views
         .borrow_mut()
@@ -5557,7 +5542,7 @@ fn create_connection_mailbox_only_for_the_drone_and_a_connected_connection() {
 
 #[test]
 fn create_connection_mailbox_takes_over_the_mailbox_of_a_removed_connection() {
-    let old_box = |connection: &str| json!({ "id": "mb9", "_version": 4, "room": "r9", "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": connection } } ], "references": { "readers": ["acct-old"] } });
+    let old_box = |connection: &str| json!({ "id": "mb9", "_version": 4, "room": "r9", "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": connection } } ], "references": { "readers": ["acct-old"], "room": ["r9"] } });
     let mut h = connection_mailbox_host();
     h.mailboxes
         .push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
@@ -5565,18 +5550,23 @@ fn create_connection_mailbox_takes_over_the_mailbox_of_a_removed_connection() {
     let out = create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
     assert_eq!(
         out,
-        json!({ "mailbox": "mb9", "created": false, "adopted": true })
+        json!({ "mailbox": "mb9", "room": "id-r", "created": false, "adopted": true })
     );
     let o = h.system_orders.borrow()[0].clone();
     assert_eq!(o["expectVersions"]["mb9"], 4);
-    assert_eq!(
-        o["ops"][0]["types"][MAILBOX],
-        json!({ "connection": "conn1" })
-    );
-    assert_eq!(
-        o["ops"][1]["to"], "acct-person",
-        "the new creator reads it too"
-    );
+    let ops = o["ops"].as_array().unwrap().clone();
+    assert_eq!(ops[0]["types"][MAILBOX], json!({ "connection": "conn1" }));
+    // a new room below the new connection's room; the old room is left
+    assert_eq!(create(&ops, "r")["room"], "r-conn");
+    assert!(ops.contains(&json!({ "op": "place", "id": "mb9", "room": "r" })));
+    assert!(ops.contains(
+        &json!({ "op": "unlink", "id": "mb9", "end": "room", "reference": LINK_MAILBOX_ROOM })
+    ));
+    assert!(ops.contains(&json!({ "op": "remove", "id": "mb9", "room": "r9" })));
+    assert!(ops.contains(
+        &json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "mb9", "to": "r" })
+    ));
+    assert!(!ops.iter().any(|o| o["reference"] == LINK_READERS));
     assert_eq!(h.system_orders.borrow().len(), 1, "no new mailbox");
     // only for the drone
     let mut h2 = connection_mailbox_host();
@@ -8921,6 +8911,9 @@ fn prepare_stock_works_in_phases_and_batches() {
         .borrow_mut()
         .push(("@reachedOverImap".into(), json!([{ "id": "mbA" }])));
     let out = prepare_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["phase"], "mailboxRooms");
+    assert_eq!(out["next"], "mailboxes:");
+    let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(
         out,
         json!({ "phase": "mailboxes", "done": 1, "skipped": 0, "next": "rooms:" })
@@ -8948,14 +8941,19 @@ fn prepare_stock_works_in_phases_and_batches() {
     let out = prepare_stock(&h, &json!({ "after": "rooms:", "limit": 3 })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "rooms", "done": 1, "skipped": 2, "next": "rooms:x3" })
+        json!({ "phase": "rooms", "done": 2, "skipped": 1, "next": "rooms:x3" })
     );
+    // a connection's mail goes into mail-private as well, never into mail
     assert_eq!(
         last_sys(&h),
-        json!([{ "op": "place", "id": "x1", "room": "rA" }, { "op": "remove", "id": "x1", "room": "room-mail" }])
+        json!([{ "op": "place", "id": "x1", "room": "rA" }, { "op": "remove", "id": "x1", "room": "room-mail" },
+               { "op": "place", "id": "x2", "room": ROOM_PRIVATE }])
     );
     let q = h.queries.borrow().last().unwrap().1.clone();
     assert_eq!(q["limit"], 3);
+    // at most 50 mails per call in this phase
+    prepare_stock(&h, &json!({ "after": "rooms:", "limit": 200 })).unwrap();
+    assert_eq!(h.queries.borrow().last().unwrap().1["limit"], 50);
     // phase ways: the way from the access of the deposit
     add_view(
         &h,
@@ -9003,12 +9001,10 @@ fn import_into_a_mailbox_needs_the_create_right_there() {
     import_eml(&h, PLAIN).unwrap();
     assert!(h.orders.borrow().is_empty());
     assert!(!h.system_orders.borrow().is_empty());
-    assert!(
-        h.queries
-            .borrow()
-            .iter()
-            .all(|(t, _)| t.starts_with("system:"))
-    );
+    // the mail in the mailbox's room is looked for as the carrier, originals elsewhere as the caller
+    let q = h.queries.borrow();
+    assert_eq!(q[0].0, format!("system:{MAIL}"));
+    assert_eq!(q[1].0, MAIL);
 }
 
 #[test]
@@ -9238,13 +9234,11 @@ fn mails_of_a_connection_mailbox_lie_in_its_room_and_in_mail_private() {
     import_eml(&h, &with_files(&["a.pdf"])).unwrap();
     let ops = sys_ops(&h);
     assert_eq!(create(&ops, "m")["room"], ROOM_PRIVATE);
-    for r in ["m", "m_a1"] {
-        assert!(
-            ops.iter()
-                .any(|o| *o == json!({ "op": "place", "id": r, "room": "rP" })),
-            "{r}"
-        );
-    }
+    // the mail is placed in the mailbox's room; its attachment leaves the room it was made in and
+    // follows the mail
+    assert!(ops.contains(&json!({ "op": "place", "id": "m", "room": "rP" })));
+    assert!(ops.contains(&json!({ "op": "remove", "id": "m_a1", "room": ROOM_PRIVATE })));
+    assert!(!ops.iter().any(|o| o["op"] == "place" && o["id"] == "m_a1"));
     // a relinked mail of such a mailbox stays in mail-private
     let h = rooms_host();
     add_view(&h, "x1", mail_in("x1", &[ROOM_PRIVATE], Some("mbP"), None));
@@ -9252,5 +9246,90 @@ fn mails_of_a_connection_mailbox_lie_in_its_room_and_in_mail_private() {
     assert_eq!(
         last_sys(&h),
         json!([{ "op": "place", "id": "x1", "room": "rP" }])
+    );
+}
+
+#[test]
+fn a_mail_moves_between_private_and_module_rooms_with_its_mailbox() {
+    let h = rooms_host();
+    // linked to a connection's mailbox: out of mail, into mail-private and the mailbox's room
+    add_view(&h, "x1", mail_in("x1", &["room-mail"], Some("mbP"), None));
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x1", "other": "mbP" })).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x1", "room": "rP" }, { "op": "place", "id": "x1", "room": ROOM_PRIVATE },
+               { "op": "remove", "id": "x1", "room": "room-mail" }])
+    );
+    // and back: linked to a mailbox below mail, it leaves mail-private
+    add_view(
+        &h,
+        "x2",
+        mail_in("x2", &["rP", ROOM_PRIVATE], Some("mbA"), None),
+    );
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x2", "other": "mbA" })).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x2", "room": "rA" }, { "op": "remove", "id": "x2", "room": ROOM_PRIVATE }])
+    );
+}
+
+#[test]
+fn imported_parts_follow_their_mail() {
+    let h = Fake::new();
+    import_eml(&h, &with_files(&["a.pdf", "b.pdf"])).unwrap();
+    let ops = sys_ops(&h);
+    let room = create(&ops, "m")["room"].clone();
+    for r in ["m_a1", "m_a2"] {
+        assert!(
+            ops.contains(&json!({ "op": "remove", "id": r, "room": room })),
+            "{r}"
+        );
+    }
+    // the removals come after the links that make them parts
+    let last_link = ops.iter().rposition(|o| o["op"] == "link").unwrap();
+    let first_remove = ops.iter().position(|o| o["op"] == "remove").unwrap();
+    assert!(first_remove > last_link);
+    assert!(!ops.iter().any(|o| o["op"] == "remove" && o["id"] == "m"));
+}
+
+#[test]
+fn send_rendered_calls_into_one_mailbox_are_serialised() {
+    let mut h = sending_host();
+    h.views.borrow_mut()[0].1["_version"] = json!(7);
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["queueSeq"] = json!(4);
+    h.grants
+        .push(("mb1".into(), "create@mail:Mail".into(), true));
+    send_rendered(&h, &json!({ "mailbox": "mb1", "items": [ { "to": ["a@example.com"], "subject": "Hi", "parts": { "text": "Hello" } } ] })).unwrap();
+    let o = h.system_orders.borrow().last().unwrap().clone();
+    assert_eq!(o["expectVersions"]["mb1"], 7);
+    assert!(o["ops"].as_array().unwrap().contains(
+        &json!({ "op": "update", "id": "mb1", "types": { MAILBOX: { "queueSeq": 5 } } })
+    ));
+    // only the module writes queueSeq
+    let p = json!({ "phase": "before", "on": "update", "type": MAILBOX, "id": "mb1", "op": { "op": "update", "id": "mb1", "types": { MAILBOX: { "queueSeq": 9 } } } });
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &p).unwrap_err()),
+        "mail.module_only"
+    );
+    h.system = true;
+    check_mailbox_room(&h, &p).unwrap();
+}
+
+#[test]
+fn prepare_stock_takes_mails_of_a_taken_over_mailbox_out_of_its_earlier_room() {
+    let h = rooms_host();
+    // mbP was taken over: its mail still lies in the room below the removed connection's room
+    add_view(
+        &h,
+        "x9",
+        mail_in("x9", &["rOld", ROOM_PRIVATE, ROOM_SMTP], Some("mbP"), None),
+    );
+    h.found
+        .borrow_mut()
+        .push(("mailbox.exists()".into(), json!([{ "id": "x9" }])));
+    prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x9", "room": "rP" }, { "op": "remove", "id": "x9", "room": "rOld" }])
     );
 }

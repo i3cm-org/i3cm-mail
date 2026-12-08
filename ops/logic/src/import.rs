@@ -100,8 +100,9 @@ pub enum Duplicates {
 
 /// Looks for mails with `key` (`contentHash`); `room` is the target room (a hit that lies in it is
 /// the duplicate in the room). It searches `mail:Mail` only, so no other document with the same
-/// value counts. With `system` it searches as the carrier (an import into a mailbox, whose caller
-/// may read no mails), else only mails the caller can read are found.
+/// value counts. With `system` (an import into a mailbox, whose caller may read no mails) the mail in
+/// the target room is looked for as the carrier; originals elsewhere are always looked for among
+/// the mails the caller reads, so no id of another mail leaks.
 pub fn duplicates(
     host: &dyn Host,
     key: &str,
@@ -111,7 +112,48 @@ pub fn duplicates(
     if key.contains('\'') {
         return Ok(Duplicates::None);
     }
+    // the same mail in this room, found as the carrier when the module writes as the carrier (a
+    // fetching drone reads no mails); it names only the id
+    if system {
+        let mut same = None;
+        search(host, key, true, |page| {
+            same = page.iter().find(|v| crate::work::lies_in(v, room)).cloned();
+            same.is_none()
+        })?;
+        if let Some(v) = same {
+            return Ok(Duplicates::SameRoom(id_of(&v).unwrap_or_default()));
+        }
+    }
+    // originals elsewhere only among the mails the caller reads: no id of another mail leaks
     let mut hits: Vec<Value> = Vec::new();
+    let mut same = None;
+    search(host, key, false, |page| {
+        if !system {
+            same = page.iter().find(|v| crate::work::lies_in(v, room)).cloned();
+            if same.is_some() {
+                return false;
+            }
+        }
+        hits.extend(page.iter().cloned());
+        true
+    })?;
+    if let Some(v) = same {
+        return Ok(Duplicates::SameRoom(id_of(&v).unwrap_or_default()));
+    }
+    if hits.is_empty() {
+        return Ok(Duplicates::None);
+    }
+    Ok(Duplicates::Elsewhere(original(host, &hits)?))
+}
+
+/// Pages through the mails with key `key` (as the carrier with `system`), handing each page to
+/// `f` until it answers false.
+fn search(
+    host: &dyn Host,
+    key: &str,
+    system: bool,
+    mut f: impl FnMut(&[Value]) -> bool,
+) -> Result<(), String> {
     let mut after: Option<String> = None;
     for _ in 0..MAX_PAGES {
         let mut filter = json!({ "where": format!("contentHash = '{key}'"), "limit": PAGE });
@@ -124,19 +166,15 @@ pub fn duplicates(
             host.query(MAIL, &filter)?
         };
         let (page, next) = items(&found);
-        if let Some(same) = page.iter().find(|v| crate::work::lies_in(v, room)) {
-            return Ok(Duplicates::SameRoom(id_of(same).unwrap_or_default()));
+        if !f(&page) {
+            return Ok(());
         }
-        hits.extend(page);
         match next {
             Some(n) => after = Some(n),
-            None => break,
+            None => return Ok(()),
         }
     }
-    if hits.is_empty() {
-        return Ok(Duplicates::None);
-    }
-    Ok(Duplicates::Elsewhere(original(host, &hits, system)?))
+    Ok(())
 }
 
 /// The original among mails with the same key (duplicates all point to one original): the oldest
@@ -144,14 +182,8 @@ pub fn duplicates(
 /// hit's `duplicateOf`, oldest hit first; else the oldest readable hit. Hits are sorted here by the
 /// creation time the query reports (as time, then id), so `get` runs only until the original is
 /// found.
-fn original(host: &dyn Host, hits: &[Value], system: bool) -> Result<Option<String>, String> {
-    let get = |id: &str| {
-        if system {
-            host.get_as_system(id)
-        } else {
-            host.get(id)
-        }
-    };
+fn original(host: &dyn Host, hits: &[Value]) -> Result<Option<String>, String> {
+    let get = |id: &str| host.get(id);
     let mut ordered: Vec<(DateTime<Utc>, String)> = hits
         .iter()
         .filter_map(|h| {
@@ -754,8 +786,8 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         embedded,
         external,
     } = import_ops(host, &parsed, &placement)?;
-    let ops = if private {
-        place_also(ops, &embedded, &room)
+    let ops = if system {
+        parts_follow(ops, &create_room, private.then_some(room.as_str()))
     } else {
         ops
     };
@@ -796,21 +828,25 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }))
 }
 
-/// The operations followed by placing every object they create, except nested mails (parts of
-/// their carrier, which lie where it lies), also in `room`.
-fn place_also(ops: Value, embedded: &[String], room: &str) -> Value {
+/// The operations of an import, followed by taking the attachments and nested mails (parts of the
+/// mail) out of the room they were created in, so they lie only where their mail lies and follow
+/// it when it moves; with `also`, the mail is placed in that room too (its parts follow).
+fn parts_follow(ops: Value, created_in: &str, also: Option<&str>) -> Value {
     let mut list = match ops {
         Value::Array(a) => a,
         other => return other,
     };
-    let places: Vec<Value> = list
+    let parts: Vec<Value> = list
         .iter()
         .filter(|o| o["op"] == "create")
         .filter_map(|o| o["ref"].as_str())
-        .filter(|r| !embedded.iter().any(|e| e == r))
-        .map(|r| json!({ "op": "place", "id": r, "room": room }))
+        .filter(|r| *r != "m")
+        .map(|r| json!({ "op": "remove", "id": r, "room": created_in }))
         .collect();
-    list.extend(places);
+    if let Some(room) = also {
+        list.push(json!({ "op": "place", "id": "m", "room": room }));
+    }
+    list.extend(parts);
     Value::Array(list)
 }
 

@@ -227,15 +227,15 @@ pub(crate) fn room_for(
 /// read in the caller's identity: readable, `verbunden`, with an address). The caller must read the
 /// connection and be allowed to create a mailbox in the connection's room (`may(<connection>,
 /// "create@mail:Mailbox")`, a right the connection's module gives its owner and drone), else
-/// `rights.denied`. As carrier `system`: the mailbox (`access` `davmail`, `server` `postzugang`,
-/// `account` and `name` the connection's address, `connection` its id), its room below the room of
-/// the connection, the mailbox placed there and in `mail-private` (which no profile of a person
-/// names, so only drones and workers reach it there); the account that created the connection
-/// (`createdById`, or `ownerId`, else the reference `createdBy` or `owner`) is recorded as its
-/// reader. At most one mailbox per connection: an existing one is returned with `created: false`. A
-/// mailbox of the same address whose connection the caller no longer reads (removed) is taken over
-/// (`connection` set, the creator added as reader, `adopted`). Returns `{mailbox, room?, created,
-/// adopted?, reader?}` (`reader` null when no creator was found).
+/// `rights.denied`. As carrier `system`, in one order: the mailbox (`access` `davmail`, `server`
+/// `postzugang`, `account` and `name` the connection's address, `connection` its id) in
+/// `mail-private` (which no profile of a person names), and its room below the room of the
+/// connection, with the mailbox placed there too. Nobody is made a reader: who reads the mailbox
+/// comes from the rights at the connection's room. At most one mailbox per connection: an existing
+/// one is returned with `created: false` (and gets its room if it has none). A mailbox of the same
+/// address whose connection the caller no longer reads (removed) is taken over (`connection` set,
+/// a new room below the new connection's room, `adopted`). Returns `{mailbox, room, created,
+/// adopted?}`.
 pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let conn = required(
         params,
@@ -285,6 +285,17 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
                 json!({ "connection": conn, "hint": "call it after the first sign-in" }),
             )
         })?;
+    // the mailbox's room lies below the connection's room
+    let conn_room = crate::work::rooms_of(&view)
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            error(
+                "mail.order_result",
+                "the kernel did not say where the connection lies",
+                json!({ "connection": conn, "hint": "report this to the operator of the instance" }),
+            )
+        })?;
     // as the carrier: a mailbox of the connection the caller cannot see still counts
     if let Some(existing) =
         first_id(&host.query_as_system(MAILBOX, &json!({ "connection": conn }))?)
@@ -307,31 +318,19 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
                 json!({ "connection": conn, "mailbox": existing, "hint": "let an administrator check the mailbox's server, access and account" }),
             ));
         }
-        return Ok(json!({ "mailbox": existing, "created": false }));
+        // a mailbox without its room (made by an earlier version, or stopped half-way) gets it now
+        let room = match link_ends(&ev, "room").into_iter().next() {
+            Some(r) => r,
+            None => {
+                let ops = connection_room_ops(&existing, &address, &conn_room, None);
+                room_of(&host.order_as_system(&Value::Array(ops))?)?
+            }
+        };
+        return Ok(json!({ "mailbox": existing, "room": room, "created": false }));
     }
-    // the account id as a plain attribute: a drone that reads no accounts does not see the reference
-    let creator = ["createdById", "ownerId"]
-        .iter()
-        .find_map(|k| {
-            a.get(*k)
-                .and_then(Value::as_str)
-                .map(clean::line)
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            ["createdBy", "owner"].iter().find_map(|end| {
-                view.get("references")
-                    .and_then(|r| r.get(*end))
-                    .and_then(Value::as_array)
-                    .and_then(|a| a.first())
-                    .and_then(Value::as_str)
-                    .map(String::from)
-            })
-        })
-        // only an account the carrier finds (it reads accounts); anything else names no reader
-        .filter(|c| host.get_as_system(c).is_ok());
     // the mailbox of an earlier connection to the same address, removed since (the caller no longer
-    // reads it): it is taken over, so the mails stay in one place
+    // reads it): it is taken over, so the mails stay in one place, and gets a room below the new
+    // connection's room (the old one lay below the removed connection's room)
     let (found, _) = items(&host.query_as_system(
         MAILBOX,
         &json!({ "server": SERVER_CONNECTION, "account": address }),
@@ -361,48 +360,60 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
                 json!({ "hint": "run the module on a kernel that reports _version" }),
             )
         })?;
+        let old_room = link_ends(&mv, "room").into_iter().next();
         let mut ops =
             vec![json!({ "op": "update", "id": id, "types": { MAILBOX: { "connection": conn } } })];
-        let readers: Vec<&str> = mv
-            .get("references")
-            .and_then(|r| r.get("readers"))
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        if let Some(c) = creator.as_deref().filter(|c| !readers.contains(c)) {
-            ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": id, "to": c }));
-        }
-        host.order_as_system(&json!({ "ops": ops, "expectVersions": { id: version } }))?;
-        return Ok(json!({ "mailbox": id, "created": false, "adopted": true }));
+        ops.extend(connection_room_ops(
+            id,
+            &address,
+            &conn_room,
+            old_room.as_deref(),
+        ));
+        let room = room_of(
+            &host.order_as_system(&json!({ "ops": ops, "expectVersions": { id: version } }))?,
+        )?;
+        return Ok(json!({ "mailbox": id, "room": room, "created": false, "adopted": true }));
     }
+    // mailbox and room in one order: the mailbox in `mail-private`, placed in its room as well
     let mut ops = vec![
         json!({ "op": "create", "ref": "mb", "room": private_room, "types": { MAILBOX: {
         "name": address, "server": SERVER_CONNECTION, "account": address, "access": "davmail", "connection": conn,
     } } }),
     ];
-    if let Some(c) = &creator {
-        ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": c }));
+    ops.extend(connection_room_ops("mb", &address, &conn_room, None));
+    let created = host.order_as_system(&Value::Array(ops))?;
+    let mailbox = created_mailbox(&created)?;
+    let room = room_of(&created)?;
+    Ok(json!({ "mailbox": mailbox, "room": room, "created": true }))
+}
+
+/// The operations that give a connection's mailbox (`mailbox`, an id or a local name) a room of
+/// its own below the connection's room: the room, the mailbox placed in it and pointing to it; with
+/// `old`, the mailbox leaves its earlier room. It stays in `mail-private`.
+fn connection_room_ops(
+    mailbox: &str,
+    name: &str,
+    conn_room: &str,
+    old: Option<&str>,
+) -> Vec<Value> {
+    let mut ops = vec![
+        json!({ "op": "create", "ref": "r", "room": conn_room, "types": { ROOM: { "name": name } } }),
+        json!({ "op": "link", "reference": LINK_PARENT, "from": "r", "to": conn_room }),
+        json!({ "op": "place", "id": mailbox, "room": "r" }),
+    ];
+    if let Some(o) = old {
+        ops.push(
+            json!({ "op": "unlink", "id": mailbox, "end": "room", "reference": LINK_MAILBOX_ROOM }),
+        );
+        ops.push(json!({ "op": "remove", "id": mailbox, "room": o }));
     }
-    let mailbox = created_mailbox(&host.order_as_system(&Value::Array(ops))?)?;
-    // its room below the connection's room; the mailbox lies there and stays in `mail-private`
-    let conn_room = crate::work::rooms_of(&view)
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            error(
-                "mail.order_result",
-                "the kernel did not say where the connection lies",
-                json!({ "connection": conn, "hint": "report this to the operator of the instance" }),
-            )
-        })?;
-    let room_ops = json!([
-        { "op": "create", "ref": "r", "room": conn_room, "types": { ROOM: { "name": address } } },
-        { "op": "link", "reference": LINK_PARENT, "from": "r", "to": conn_room },
-        { "op": "place", "id": mailbox, "room": "r" },
-        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": "r" },
-    ]);
-    let room = host
-        .order_as_system(&room_ops)?
+    ops.push(json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": "r" }));
+    ops
+}
+
+/// The room an order created as `r`.
+fn room_of(created: &Value) -> Result<String, String> {
+    created
         .get("r")
         .and_then(Value::as_str)
         .map(String::from)
@@ -412,8 +423,21 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
                 "the kernel did not report the room",
                 json!({ "hint": "report this to the operator of the instance" }),
             )
-        })?;
-    Ok(json!({ "mailbox": mailbox, "room": room, "created": true, "reader": creator }))
+        })
+}
+
+/// The ids an object points to at `end`.
+fn link_ends(view: &Value, end: &str) -> Vec<String> {
+    view.get("references")
+        .and_then(|r| r.get(end))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Longest time between a mailbox and its room when `createMailbox` made both. Both come from one
@@ -715,6 +739,19 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
             .and_then(|t| t.get(MAILBOX))
             .and_then(Value::as_object)
             .is_some_and(|m| m.contains_key("connection"));
+        let sets_seq = params
+            .get("op")
+            .and_then(|o| o.get("types"))
+            .and_then(|t| t.get(MAILBOX))
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.contains_key("queueSeq"));
+        if sets_seq && !host.is_system()? {
+            return Err(error(
+                "mail.module_only",
+                "queueSeq of a mailbox is written only by the module",
+                json!({ "id": params.get("id"), "attribute": "queueSeq", "hint": "leave queueSeq out" }),
+            ));
+        }
         if sets_connection && !host.is_system()? {
             return Err(error(
                 "mail.connection_fixed",
