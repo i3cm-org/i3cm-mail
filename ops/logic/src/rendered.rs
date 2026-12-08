@@ -33,7 +33,8 @@ use crate::send::{
     check_header, envelope, mailbox, message_id, no_sender, sender_of, stamp, str_param, too_large,
 };
 use crate::{
-    Host, LINK_MAILBOX, MAIL, TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error, parse,
+    Host, LINK_MAILBOX, MAIL, MAILBOX, TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error,
+    parse,
 };
 
 /// A value that can stand in a filter literal: printable ASCII without quotes and backslashes, at
