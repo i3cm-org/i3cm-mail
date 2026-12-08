@@ -64,7 +64,11 @@ Guards the queue, the send window and mails waiting for TNEF.
   waiting mail, and deleting it, is refused (`mail.module_only`). An update of another type of
   such a mail (its `dms:Document` part: title, date) is refused too, except one that writes only
   `contentHash`, the key `dms` derives from the content in its own hook. A frozen mail needs no
-  hook: the kernel refuses every write (`object.frozen`) but its derived texts.
+  hook: the kernel refuses every write (`object.frozen`) but its derived texts. The hook lets
+  links, unlinks and deletes of a frozen mail pass, so that the caller sees the kernel's
+  `object.frozen` and not an error of the module; `checkAttachment` does the same for the
+  attachments of a frozen mail and for a new attachment linked to one. Links whose reference is
+  held by an object of another type (a task pointing to the mail) run no hook of the module.
 - **Letterheads only at drafts.** At the end of an order that links a letterhead to a mail, the
   mail must be a draft (`mail.not_a_draft`).
 

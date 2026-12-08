@@ -122,7 +122,7 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 | Type | What it is |
 |---|---|
 | `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (the login, default `account` and `credentialRef`), `sendFrom`? (the sender address, for logins that are not addresses such as SES; the From of sent mails is `sendFrom`, else `smtpAccount`, else `account`, and must be an address; `sendFrom` is checked as an address when written), `appendSent`? (the drone also stores sent mails in the IMAP sent folder), `room`? (its room, set by the module), `queueSeq`? (counted up by `sendRendered`, written only by the module), `connection`? (the mailbox connection it is reached through, set only by `createConnectionMailbox`); for depositing drafts `access`? (`imap-password` when missing, `imap-oauth`, `graph`, `davmail`), `draftsFolder`? (the drafts folder to use instead of the server's `\Drafts` folder), and as the depositing drone found it `draftsFolderName`?, `draftsUidValidity`?, `draftsResolvedAt`?; `sendRate`? (mails per minute the sending drone sends, a whole number from 1 to 600, default 30), `sendWindow`? (how many of its queued mails the drone sees at once, from 1 to 1000, default 10). `readers` are a record: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room. It lives in a room of its own, together with its mails. |
-| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). It lies in the room of its mailbox (and in a work room while a drone or worker has work on it). `import` refuses a second mail with the same `contentHash` in the mailbox's room (not declared unique, see Duplicates). Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`, `cancelled`; `cancelled` only by `cancelCampaign`; a mail becomes `queued` only through the module: `send`, `sendRendered` or a retry report, else `mail.module_only`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. A draft made by `forward` names in `forwarded` the ids of objects sent along as files (see Forwarding). A draft (only a draft, hook `checkMail`) may point to a `letterhead` (other end: `mails`); `send` records its name in `letterheadName`, and the reference goes when the drone reports the mail sent. A mail queued by `sendRendered` is `prerendered` and names its mailing in `campaign`? (an id) and its item in `campaignKey`? (both together in `campaignSlot`?, queued once per mailbox); these four are written only by the module (`mail.module_only`), as are `inWindow`? and `queueMailbox`? of a queued mail (see Send window). A received or sent mail is frozen (see Freezing); `waitsFor`? (`tnef`, written only by the module) marks a mail waiting for the TNEF worker before it freezes. It lists its archive PDFs at `archiveCopies`, its open or failed archive task at `archiveTask` and its further origins at `sources`. Of earlier versions, for the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter` (no longer written). |
+| `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). It lies in the room of its mailbox (and in a work room while a drone or worker has work on it). `import` refuses a second mail with the same `contentHash` in the mailbox's room (not declared unique, see Duplicates). Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`, `cancelled`; `cancelled` only by `cancelCampaign`; a mail becomes `queued` only through the module: `send`, `sendRendered` or a retry report, else `mail.module_only`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. A draft made by `forward` names in `forwarded` the ids of objects sent along as files (see Forwarding). A draft (only a draft, hook `checkMail`) may point to a `letterhead` (other end: `mails`); `send` records its name in `letterheadName`, and the reference goes when the drone reports the mail sent (or, for a mail sent by an earlier version, when `freezeStock` freezes it). A mail queued by `sendRendered` is `prerendered` and names its mailing in `campaign`? (an id) and its item in `campaignKey`? (both together in `campaignSlot`?, queued once per mailbox); these four are written only by the module (`mail.module_only`), as are `inWindow`? and `queueMailbox`? of a queued mail (see Send window). A received or sent mail is frozen (see Freezing); `waitsFor`? (`tnef`, written only by the module) marks a mail waiting for the TNEF worker before it freezes. It lists its archive PDFs at `archiveCopies`, its open or failed archive task at `archiveTask` and its further origins at `sources`. Of earlier versions, for the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter` (no longer written). |
 | `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`; for TNEF (`winmail.dat`) `fromTnef`? (the TNEF attachment a part was unpacked from, other end: `tnefParts`), `tnefDepth`?, and at the TNEF attachment `tnefStatus`?, `tnefAt`?, `tnefTries`?, `tnefError`?, `tnefRetryAfter`?, `tnefFromSha256`?, `tnefNote`?. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
 | `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `source`? (the mail, other end: `archiveCopies`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Frozen as it is made. Not a `dms:Document`, so document renderers leave it alone. It lies in the room of its mail; rights do not pass through `source`. Archive PDFs of earlier versions point to their mail through `mail`? (other end: `archivePdf`) instead, are parts of it and freeze with it; a PDF has exactly one of the two (`mail.bad_archive_ref`). |
 | `mail:ArchiveTask` | The archive PDF still to make for a mail: `source`? (the mail, other end: `archiveTask`), `status` (`open` or `failed`), `tries`?, `error`?, `retryAfter`?. Written only by the module; in the room of its mail and, while open, in `mail-work/archive` (see Archive PDF). |
@@ -698,7 +698,8 @@ writable: the workers of `dms` write them at frozen attachments with their own p
   with their original that are neither frozen nor waiting. Per mail: deposits in `preview` or
   `confirmed` are deleted, `queued` ones become `failed`; a received mail with an unfinished TNEF
   attachment starts waiting instead (`waiting`); a sent mail's unfinished TNEF attachments become
-  `skipped`; the archive task is made when needed; the mail freezes. Mails in `Trash` or `Drafts`
+  `skipped`; the archive task is made when needed; a link to a letterhead is ended (so the
+  letterhead stays deletable); the mail freezes. Mails in `Trash` or `Drafts`
   count in `open`; mails of mailboxes the caller may not write (or cannot read), and mails in rooms
   where the module's carrier may not freeze, in `skipped` (by reason in `skippedFor`:
   `notWritable`, `cannotFreeze`). The
@@ -720,6 +721,19 @@ writable: the workers of `dms` write them at frozen attachments with their own p
   `mail-work/tnef`; ask whoever runs the worker for its token and stop the worker first) call
   `mail:failTnef {id: <the TNEF attachment>, status: "failed"}`; the mail then freezes without
   the unpacked parts.
+- **Links.** A frozen mail keeps the references it holds itself: `mailbox`, `carrier`,
+  `duplicateOf` and `concerns` (of `dms:Document`), with those of its attachments. Linking or
+  unlinking them gives `object.frozen`, and so does deleting an object a frozen mail points to: the
+  mailbox and its room, the original of a duplicate (also in `Junk`), what `concerns` names. The
+  module never writes `concerns` and offers no operation for it. A module that relates its objects
+  to a mail (a task, a project) holds the reference on its own side, an attribute of its type that
+  points to the mail: such a link needs write on its own object only, stays free at a frozen mail
+  and gives the mail no new version. The module's own later references lie at the new object as
+  well (`source` of archive PDFs, archive tasks and `mail:Source`); `forwarded` and `campaign` are
+  ids. The hooks `checkMail` and `checkAttachment` let links and deletes at a frozen mail pass, so
+  the caller sees the kernel's `object.frozen`. A binder of the `dms` the module is built against
+  collects documents through their `concerns` and so cannot take a frozen mail; with `dms` 0.5 a
+  binder holds its documents in `items` and can (planned: the module requires `dms` 0.5 later).
 
 **Archive PDF:** a separate archiving worker makes a faithful PDF/A copy of each frozen mail
 (header, body with its inline images, list of attachments) from the original; the module hands out
@@ -1087,14 +1101,18 @@ All four list the mails that are not nested in another mail. A group also shows 
 | `withAttachments` | day of receipt; only mails with attachments | table as in `mailbox` |
 | `folders` | folder, then day of receipt | folder: list of its mails; day: table as in `mailbox` |
 
-A mail shows the attributes `sender`, `from`, `subject`, `received`, `folder` and
-`attachmentCount`, the files `mail.eml` (the original), `mail.md`, `body.html` and `body.txt`, and
+A mail shows the attributes `sender`, `from`, `subject`, `received`, `folder`,
+`attachmentCount` and `waitsFor` (`tnef` while the mail waits for the TNEF worker), the files `mail.eml` (the original), `mail.md`, `body.html` and `body.txt`, and
 the folders `attachments` and `embedded` (nested mails); its tab `attachments` lists file name and
 date added. Once the archive PDF is stored, the mail also has the sub node `archive`, which shows
-the PDF under its file name and the attributes `tool`, `toolVersion`, `pages` and `pdfA`. A file copied into `attachments` becomes an attachment of the mail. Drafts and sent
+the PDF under its file name and the attributes `tool`, `toolVersion`, `pages` and `pdfA`. A file copied into `attachments` becomes an attachment of the mail, as long as the mail is not
+frozen (a frozen mail refuses it with `object.frozen`, so this works for drafts). Drafts and sent
 mails appear like received ones, a draft under the day it was written, a sent mail under the day it was queued, and in the folders `Drafts` and
 `Sent`; a draft has no `mail.eml` until `send`. An attachment shows
-its file under its own name, `text.md` (its Markdown) and a tab `concerns`.
+its file under its own name, `text.md` (its Markdown) and a tab `concerns` (at a frozen mail: what
+was set before it froze). Planned: showing whether a mail is frozen (needs the kernel to resolve
+`_frozen` in view paths) and a tab "Linked with" listing the objects of other modules that point
+to a mail (needs a general form in the user interface).
 
 ## Layout
 

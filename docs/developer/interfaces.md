@@ -10,8 +10,10 @@ works on them: their files, the texts `txt`, `html`, `md` and `mdplain` (the mod
 three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
 `concerns`, `contentHash` and `duplicateOf`.
 
-- A module that relates its objects to a mail or an attachment uses `concerns` of `dms:Document`
-  or a reference of its own type; `mail` writes neither.
+- A module that relates its objects to a mail or an attachment uses a reference of its own type
+  (an attribute that points to the mail). `concerns` of `dms:Document` works only until the mail
+  freezes, which is at once for received and sent mail; `mail` writes neither and offers no
+  operation for it.
 - Workers of `dms` that make texts of documents (Markdown, text recognition) also reach
   attachments, as far as their profile reaches the rooms the mails lie in (`mail` with the mailbox
   rooms below it, and `mail-private` for mailboxes of mailbox connections). Received and sent mails
@@ -32,7 +34,15 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
   the same.
 - `mail:ArchivePdf` is deliberately not a document, so document workers leave it alone.
 - A module that relates its objects to a frozen mail keeps the reference on its own side (an
-  attribute of its type pointing to the mail): the mail itself can no longer be written.
+  attribute of its type pointing to the mail): the mail itself can no longer be written. Linking
+  and unlinking such a reference needs write on the module's own object only, gives the mail no
+  new version and passes no hook of `mail`. At a frozen mail the kernel refuses `concerns`,
+  `mailbox`, `carrier` and `duplicateOf` (`object.frozen`), and the deletion of the objects they
+  point to; the hooks of `mail` let these pass so that the caller sees the kernel's error.
+- Binders: the `dms` the module is built against files a document into a binder through the
+  document's `concerns`, so a frozen mail cannot be filed. With `dms` 0.5 a binder holds its
+  documents in `items` at the binder, and frozen mails can be filed (planned: the module requires
+  `dms` 0.5 later).
 
 Other modules import the types from `@i3cm/mail` (`i3cm/index.ts`).
 
@@ -197,5 +207,7 @@ The connection module guards these attributes; `mail` writes `connection` at a m
 
 ## Planned
 
-Not built yet: `import` recording the first origin of a mail (`mail:Source`); until then importers
+Not built yet: a tab "Linked with" at the mail that lists objects of other modules pointing to it
+(needs a general form in the user interface); filing frozen mails into binders (needs `dms` 0.5).
+`import` recording the first origin of a mail (`mail:Source`); until then importers
 record further origins with `addSource` after `mail.duplicate`.

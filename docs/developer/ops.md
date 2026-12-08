@@ -167,8 +167,9 @@ assigned without a room cannot read. A clerk who may write the object does not h
 - `freezeStock` pages through top mails with their original that are neither frozen nor waiting,
   received or sent. Per mail: deposits in `preview` or `confirmed` are deleted, `queued` ones become
   `failed`; a received mail with an unfinished TNEF attachment waits (`waiting`); a sent mail's
-  unfinished TNEF attachments become `skipped`; the archive task is made when needed; the mail is
-  frozen. Mails in `Trash` or `Drafts` count in `open`. One call writes one order (none with
+  unfinished TNEF attachments become `skipped`; the archive task is made when needed; a link to a
+  letterhead (left by a version that did not end it when the mail was sent) is ended, so the
+  letterhead stays deletable; the mail is frozen. Mails in `Trash` or `Drafts` count in `open`. One call writes one order (none with
   `dryRun: true`). After the kernel's time limit, call again with the same `after` and a smaller
   `limit`.
 - `addSource` writes nothing when a source with the same origin, account and path is there

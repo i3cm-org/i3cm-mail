@@ -302,6 +302,12 @@ refuses every change and every deletion of the mail, its attachments and its nes
   (`dryRun` counts first).
 - **Origins.** A further origin of a stored mail is a `mail:Source` beside it, added by `addSource`
   after `mail.duplicate`, also at a frozen mail.
+- **Links.** A frozen mail keeps the references it holds itself (`mailbox`, `carrier`,
+  `duplicateOf`, `concerns`); the module never writes `concerns`. Objects of other modules that
+  relate to a mail hold the reference on their side, which stays free at a frozen mail. The
+  module's own later references lie at the new object (`source` of archive PDFs, tasks and
+  origins); the link to a letterhead ends before the mail freezes. The guards leave frozen mails to
+  the kernel (`object.frozen`). See [decision 0011](decisions/0011-links-to-a-frozen-mail-lie-at-the-other-object.md).
 
 ## Planned
 
@@ -311,5 +317,11 @@ The following is **not built yet**. Names and details may change.
   through views, lists and filters on their attributes.
 - **Spam handling.** A mail marked as spam is kept unchanged (never redacted) but is removed
   from direct access and from search.
+- **Frozen state and incoming links in the views.** Showing whether a mail is frozen needs the
+  kernel to resolve `_frozen` in view paths; a tab "Linked with" listing objects of other modules
+  that point to a mail needs a general form in the user interface.
+- **Filing frozen mails into binders.** The `dms` the module is built against fills a binder
+  through `concerns` of the document, which a frozen mail refuses; a later `dms` (0.5) fills
+  binders through `items` at the binder, which works with frozen mails.
 - **The first origin of a mail** recorded by `import` itself as a `mail:Source`; today only further
   origins are recorded, with `addSource`.

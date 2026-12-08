@@ -183,7 +183,10 @@ Steps: stop the worker before the upgrade; update it; start it again after `prep
 `freezeStock` cannot be undone: a frozen mail is never unfrozen. Note before running it: mails in
 `Junk` freeze too and can then no longer be deleted (spam handling is planned); objects that mails
 point to through `concerns` or `duplicateOf` can no longer be deleted while a frozen mail points to
-them; `skipped` counts mails of mailboxes you may not write (another administrator who may write
+them, and `concerns` of a frozen mail can no longer be changed (tasks, projects and binders that
+should relate to a mail later must hold the reference on their side; binders of the `dms` in use
+today cannot take a frozen mail, those of `dms` 0.5 can); a sent mail still linked to its
+letterhead loses that link, so the letterhead stays deletable; `skipped` counts mails of mailboxes you may not write (another administrator who may write
 them must run it as well) and mails in rooms where the module may not freeze
 (`skippedFor` says which).
 
@@ -203,4 +206,5 @@ The mail then freezes without the unpacked parts; start the worker again afterwa
 
 ## Planned
 
-Not built yet: spam handling. See [architecture.md](../architecture.md#planned).
+Not built yet: spam handling; showing in the views whether a mail is frozen; filing frozen mails
+into binders (with `dms` 0.5). See [architecture.md](../architecture.md#planned).

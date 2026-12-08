@@ -221,13 +221,19 @@ All four views list mails that are not nested in another mail.
 | `withAttachments` | day of receipt, only mails with attachments |
 | `folders` | folder, then day of receipt |
 
-A mail node shows `sender`, `from`, `subject`, `received`, `folder`, `attachmentCount`; the files
+A mail node shows `sender`, `from`, `subject`, `received`, `folder`, `attachmentCount` and
+`waitsFor` (`tnef` while the mail waits for the TNEF worker); the files
 `mail.eml` (the original), `mail.md` (shows `md`, else the plain text; writing it writes `md`),
 `body.html`, `body.txt`; the folders `attachments` (a file copied in becomes an attachment) and
 `embedded`; the folder `archiveCopies` with the archive PDFs stored beside the mail; and the sub
-node `archive` with an archive PDF stored by an earlier version.
+node `archive` with an archive PDF stored by an earlier version. A file copied into `attachments`
+becomes an attachment only at a mail that is not frozen; at a frozen mail the kernel refuses
+(`object.frozen`). An attachment shows its file, `text.md` and a tab `concerns`, which at a frozen
+mail shows what was set before it froze.
 
 ## Planned
 
-Not built yet: spam handling through the kernel's hidden state. See
+Not built yet: spam handling through the kernel's hidden state; showing in the views whether a mail
+is frozen (needs the kernel to resolve `_frozen` in view paths); a tab "Linked with" at the mail
+for objects of other modules that point to it. See
 [architecture.md](../architecture.md#planned).
