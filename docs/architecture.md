@@ -277,10 +277,13 @@ refuses every change and every deletion of the mail, its attachments and its nes
 [decision 0010](decisions/0010-freeze-mails-with-kernel-0-12.md).
 
 - **When.** `import` freezes a received mail in the same operation, as the carrier; `sent` freezes
-  a sent mail with the drone's report. Drafts, queued, failed and cancelled mails stay open, and so
+  a sent mail with the drone's report. Drafts, queued, failed and cancelled mails stay open (except a
+  cancelled mail the drone had already taken and reports sent), and so
   do mails delivered into the folders `Trash` and `Drafts`; `Junk` freezes like any other folder.
   `import` into a room where the carrier may not freeze is refused as a whole
-  (`mail.cannot_freeze`).
+  (`mail.cannot_freeze`); any error, the 10 s limit included, aborts the whole import. A drone's or
+  worker's report on a mail the carrier may not freeze is recorded with a warning and the mail
+  stays open, so that no work is done twice.
 - **TNEF.** A received mail with a TNEF attachment waits for the TNEF worker (`waitsFor: "tnef"`,
   the attachment in `mail-work/tnef`) and freezes with the report that ends the waiting of its
   last TNEF attachment; the parts are created before, so they freeze with it. While it waits it is

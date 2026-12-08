@@ -35,8 +35,10 @@ assigned without a room cannot read. A clerk who may write the object does not h
 |---|---|---|---|
 | `import` (as system into a mailbox) | `mailbox` or `room` (one of them); `upload` or `base64` (one of them; the original); `stripped?` and `parts?` for mails over 16 MiB; `filename?` (default `mail.eml`), `receivedAt?` (RFC 3339), `folder?`, `flags?` (strings, at most 500) | with `mailbox`: the caller reads the mailbox and may create `mail:Mail` and `mail:MailAttachment` at it (profile `importer` or `fetcher`), else `mail.not_importer`; the module then searches duplicates and writes as `system`. With `room`: create on `mail:Mail`, `mail:MailAttachment` and `dms:Document` in that room, in the caller's identity; the module's carrier must be allowed to freeze the new mail (`mail.cannot_freeze` otherwise, nothing is stored) | `{mail, attachments, embedded, duplicateOf, frozen, waiting, warnings}` |
 
-- After storing, `import` settles the mail as the carrier in a second order of the same operation:
-  a mail in the folder `Trash` or `Drafts` stays open (`frozen: false`, `waiting: "folder"`); one
+- After storing, `import` settles the mail as the carrier in the same operation. Any error, the
+  kernel's 10 s limit included, aborts the whole import: nothing partial remains. A mail whose
+  `folder` is exactly `Trash` or `Drafts` (case ignored; `INBOX/Trash` or a localised name
+  freezes: the importer maps the server's special folders to these names) stays open (`frozen: false`, `waiting: "folder"`); one
   with a TNEF attachment waits (`waitsFor: "tnef"`, the TNEF attachments into `mail-work/tnef`,
   `waiting: "tnef"`); every other mail (`Junk` included) gets its archive task and is frozen
   (`frozen: true`, `waiting: null`).
@@ -159,7 +161,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
-| `freezeStock` (as system) | `limit?` (default 100, at most 200; more counts as 200), `after?` (the `next` of the previous answer), `dryRun?`; any other parameter gives `mail.bad_params` | the caller may write at least one mailbox (`mailboxAdmin`), else `rights.denied`; per mail it reads the mail and may write its mailbox, else the mail counts in `skipped` | `{frozen, waiting, open, skipped, deposits: {deleted, failed}, next, dryRun}` |
+| `freezeStock` (as system) | `limit?` (default 50, at most 100; more counts as 100; `0` or not a number: `mail.bad_params`), `after?` (the `next` of the previous answer), `dryRun?`; any other parameter gives `mail.bad_params` | the caller may write at least one mailbox (`mailboxAdmin`), else `rights.denied`; per mail it reads the mail and may write its mailbox, and the carrier may freeze it, else the mail counts in `skipped` (`skippedFor: {notWritable, cannotFreeze}`) | `{frozen, waiting, open, skipped, skippedFor, deposits: {deleted, failed}, next, dryRun}` |
 | `addSource` (as system) | `mail` (or `id`), `origin` (`imap`, `import`, `send`, `deposit`), `account`, `path?` | the caller may create `mail:Mail` at the mail's mailbox (`importer`, `fetcher`), else `mail.not_importer` | `{mail, source, created}` |
 
 - `freezeStock` pages through top mails with their original that are neither frozen nor waiting,
@@ -247,7 +249,7 @@ the status groups them.
 | `mail.not_a_mail` | 404 | no mail the caller can read (or, for `send` and deposits, may write) |
 | `mail.not_dispatcher` | 404 | the caller of `sent` cannot read the mail or may not report on it (no `mail:Report` at it) |
 | `mail.not_readable` | 404 | a document given to `compose` or `sendRendered` cannot be read |
-| `mail.not_archiver` | 404 | the caller may not report on the mail (no `mail:Report` at it) |
+| `mail.not_archiver` | 404 | the caller may not report on the archive task (no `mail:Report` at it) |
 | `mail.not_mailbox_admin` | 404 | the caller of `linkMailboxRoom` may not write the mailbox |
 | `mail.not_tnef_worker` | 404 | the caller may not report on the TNEF attachment |
 | `mail.not_depositor` | 404 | the caller is not the depositing drone (no `mail:Report` at the deposit or mailbox; `depositJob`: cannot read the deposit) |
@@ -273,9 +275,9 @@ the status groups them.
 | `mail.mailbox_access` | 422 | a connection mailbox without `access` `davmail` or with `credentialRef` |
 | `mail.connection_fixed` | 422 | `connection` written by someone other than the module |
 | `mail.module_only` | 422 | an attribute only the module writes (also `queueSeq` of a mailbox, `waitsFor`), a change of a queued mail or of a mail waiting for TNEF (with its attachments and nested mails), relinking or deleting one, or a write to an archive task or a source |
-| `mail.cannot_freeze` | 422 | `import` into a room in which the module's carrier may not freeze |
+| `mail.cannot_freeze` | 422 | `import` into a room in which the module's carrier may not freeze; in `sent`, `addTnefParts` and `failTnef` only a warning (the report is recorded, the mail stays open) |
 | `mail.not_frozen` | 409 | `storeArchivePdf` for a mail that is not frozen |
-| `mail.not_failed` | 409 | `retryArchive` for a task that is not `failed` |
+| `mail.not_failed` | 409 | `retryArchive` for a task that is not `failed` (for a mail without a task: `mail.not_waiting`) |
 | `mail.bad_archive_ref` | 422 | an archive PDF with both or neither of `source` and `mail` |
 | `mail.no_smtp` | 422 | `send` from a mailbox without `smtpServer` |
 | `mail.no_deposit_way` | 422 | `deposit` of a deposit no way module deposits (for example `access` `graph`) |

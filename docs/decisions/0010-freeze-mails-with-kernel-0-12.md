@@ -93,3 +93,11 @@ are deleted unless queued, since a frozen mail cannot end them later. Asking whe
 freeze in a room is not possible before the mail exists (a room does not carry the type), so
 `import` asks at the new mail within the operation and aborts it when the answer is no. A clerk
 can no longer correct a received mail; a correction is a new object that refers to it.
+
+Parts take every right of their whole from kernel 0.12 on, deleting and freezing included. The
+type check therefore warns for the two parts without `@inheritsRights` (`Mail.carrier`, a nested
+mail, and `Deposit.mail`) and notes `@inheritsRights` as redundant at the three parts that keep it
+(`MailAttachment.mail`, `ArchivePdf.mail`, `LetterheadFile.letterhead`). Both are expected and
+left visible: the widening is intended (a nested mail and a deposit belong to their mail), and the
+redundant marker records that those parts always took the rights of their whole. Dropping it would
+turn the three notes into three more warnings.

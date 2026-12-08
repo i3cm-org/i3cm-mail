@@ -178,7 +178,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `draftsFolderFound` | `mailbox` (id), `name`, `uidValidity` | `{"mailbox", "draftsFolderName", "draftsUidValidity", "draftsResolvedAt"}` |
 | `createConnectionMailbox` | `connection` (id of a mailbox connection) | `{"mailbox", "room", "created", "adopted"?, "stockPending"?, "hint"?}` (see Deposit) |
 | `prepareStock` | `limit`? (1 to 200, default 50), `after`? (the `next` of the previous answer) | `{"phase", "done", "skipped", "next"}`: what earlier versions stored brought into the rooms, in batches; call again with `after` set to `next` until `next` is `null` (see Rooms) |
-| `freezeStock` | `limit`? (default 100, at most 200), `after`?, `dryRun`? | `{"frozen", "waiting", "open", "skipped", "deposits": {"deleted", "failed"}, "next", "dryRun"}` (see Freezing) |
+| `freezeStock` | `limit`? (default 50, at most 100), `after`?, `dryRun`? | `{"frozen", "waiting", "open", "skipped", "skippedFor", "deposits": {"deleted", "failed"}, "next", "dryRun"}` (see Freezing) |
 | `addSource` | `mail` (id), `origin`, `account`, `path`? | `{"mail", "source", "created"}` (see Sources) |
 | `checkModuleOnly`, `checkArchivePdf` | as hooks only | only the module writes archive tasks and sources (`mail.module_only`); an archive PDF points to exactly one mail (`mail.bad_archive_ref`) |
 | `placeWork`, `followMailbox`, `setup` | as hooks only | see Rooms |
@@ -666,18 +666,25 @@ deleted, by anyone (the kernel refuses with `object.frozen`). Derived texts (`md
 writable: the workers of `dms` write them at frozen attachments with their own profiles.
 - `import` freezes the mail in the same operation, as the carrier, and creates its archive task
   (see Archive PDF); the answer says `frozen: true`. A mail delivered into the folder `Trash` or
-  `Drafts` (as the importer names it in `folder`; the whole name, case ignored) stays open (`frozen: false`, `waiting:
+  `Drafts` (the whole name as the importer gives it in `folder`, case ignored; a path such as
+  `INBOX/Trash` or a localised name freezes, so the importer maps the server's special folders to
+  these names) stays open (`frozen: false`, `waiting:
   "folder"`); every other folder freezes, `Junk` included. A mail with a TNEF attachment waits for
   the TNEF worker (`waitsFor: "tnef"`, `waiting: "tnef"`; its TNEF attachments go into
   `mail-work/tnef`) and freezes with the worker's last report. A mailbox room in which the module's
-  carrier may not freeze refuses the import as a whole (`mail.cannot_freeze`, nothing is stored).
+  carrier may not freeze refuses the import as a whole (`mail.cannot_freeze`). Any error, the
+  kernel's 10 s limit included, aborts the whole import: nothing partial remains.
 - `sent` (status `sent`) freezes the mail in the order of the report, with its archive task (not for
   a mail of a mailing, which is `prerendered`); TNEF attachments of a sent mail the worker has not
   finished are marked `skipped` (`tnefNote` `sent mail`), since the sender's mail program made
-  them. A failed or retried report freezes nothing. `send` deletes deposits of the draft that are
+  them. A failed or retried report freezes nothing. When the module's carrier may not freeze the mail,
+  the report is recorded all the same and the mail stays open, with the warning
+  `mail.cannot_freeze` in the answer's `warnings` (so that the drone does not send it again); the
+  TNEF reports do the same. `send` deletes deposits of the draft that are
   in `preview` or `confirmed` (a frozen mail could not end them later); a `queued` deposit still
   refuses the send (`mail.deposit_queued`).
-- Drafts, queued, failed and cancelled mails stay open. A mail that waits for TNEF is, like a
+- Drafts, queued, failed and cancelled mails stay open, except a cancelled mail the drone had
+  already taken and reports sent. A mail that waits for TNEF is, like a
   queued one, written only by the module (`mail.module_only`): its attributes, content, message
   texts, its links at `mailbox`, `carrier`, `concerns` and `duplicateOf`, its deletion, and every
   write to its attachments and nested mails (hooks `checkMail`, `checkAttachment`). Only
@@ -685,18 +692,31 @@ writable: the workers of `dms` write them at frozen attachments with their own p
 - Attachments get no page images and no unpacked archive parts once their mail is frozen: they
   depend on a later `dms`, which makes them objects of their own beside the attachment.
 - `freezeStock {limit?, after?, dryRun?}` freezes mails stored by earlier versions, in pages of top
-  mails (`limit`, default 100, at most 200; a larger one counts as 200; `after` the `next` of the
+  mails (`limit`, default 50, at most 100; a larger one counts as 100; `0` or not a number gives
+  `mail.bad_params`; `after` the `next` of the
   previous answer; another parameter gives `mail.bad_params`). It takes received and sent mails
   with their original that are neither frozen nor waiting. Per mail: deposits in `preview` or
   `confirmed` are deleted, `queued` ones become `failed`; a received mail with an unfinished TNEF
   attachment starts waiting instead (`waiting`); a sent mail's unfinished TNEF attachments become
   `skipped`; the archive task is made when needed; the mail freezes. Mails in `Trash` or `Drafts`
-  count in `open`, mails of mailboxes the caller may not write (or cannot read) in `skipped`. The
+  count in `open`; mails of mailboxes the caller may not write (or cannot read), and mails in rooms
+  where the module's carrier may not freeze, in `skipped` (by reason in `skippedFor`:
+  `notWritable`, `cannotFreeze`). The
   caller must be allowed to write a mailbox (`mailboxAdmin`; `rights.denied` otherwise). One call
-  writes one order. It answers `{"frozen", "waiting", "open", "skipped", "deposits": {"deleted",
-  "failed"}, "next", "dryRun"}`; with `dryRun: true` it counts and writes nothing. When a call runs
+  writes one order. It answers `{"frozen", "waiting", "open", "skipped", "skippedFor", "deposits":
+  {"deleted", "failed"}, "next", "dryRun"}`; with `dryRun: true` it counts and writes nothing. When a call runs
   into the kernel's time limit, call it again with the same `after` and a smaller `limit`; call it
   until `next` is `null`. Running it again changes nothing.
+- `freezeStock` cannot be undone: a frozen mail is never unfrozen. Note before running it: mails in
+  `Junk` freeze too and can then no longer be deleted (spam handling is planned); objects that mails
+  point to through `concerns` or `duplicateOf` can no longer be deleted while a frozen mail points to
+  them; `skipped` counts mails of mailboxes you may not write (another administrator who may write
+  them must run it as well) and mails in rooms where the module may not freeze
+  (`skippedFor` says which).
+- A mail waiting for TNEF (`waitsFor: "tnef"`, filter `mail:waitingForTnef`) stays open and is
+  written only by the module until the TNEF worker reports on its last TNEF attachment. There is no
+  deadline: a worker that never reports leaves the mail waiting. The way out is to give up on the
+  attachment by hand with the TNEF worker's account (only it holds the marker in `mail-work/tnef`): `mail:failTnef {id: <the TNEF attachment>, status: "failed"}`; the mail then freezes without the unpacked parts.
 
 **Archive PDF:** a separate archiving worker makes a faithful PDF/A copy of each frozen mail
 (header, body with its inline images, list of attachments) from the original; the module hands out
@@ -971,7 +991,7 @@ nothing.
 `smtpAccount` or `account`), `mail.not_a_draft`, `mail.not_queued` (also for `cancelSend` of a mail that is not queued), `mail.not_dispatcher` (the caller of `sent`
 cannot read the mail or may not create `mail:Report` at it), `mail.not_readable` and `mail.no_content` (an
 attachment of `compose`, or a mail without original for `archiveJob`), `mail.not_archiver` (the
-caller of `storeArchivePdf` or `failArchivePdf` may not create `mail:Report` at the mail), `mail.not_waiting`
+caller of `storeArchivePdf` or `failArchivePdf` may not create `mail:Report` at the archive task), `mail.not_waiting`
 (a report at an object that no longer waits or does not lie in the work room), `mail.content_changed` (the original changed after
 the job), `mail.not_a_pdf`, `mail.not_tnef` (not a TNEF attachment of a mail), `mail.not_tnef_worker` (the
 caller of `addTnefParts` or `failTnef` may not create `mail:Report` at the TNEF attachment, or holds it at its mail), `mail.tnef_fields` (an
@@ -1028,8 +1048,9 @@ For drones and workers, each assigned without a room so that each right acts at 
 `fetcher` (for the fetching drone: reads mailboxes and creates mails, attachments and documents in
 `mail` and `mail-private`; reads no mails, see Import);
 `archiver` (for the archiving worker: reads mailboxes, mails, attachments, archive PDFs and `dms`
-documents and images in `mail` and `mail-private`; in `mail-work/archive` reads and writes mails,
-the write only for the write lock it takes them by, and creates `mail:Report`);
+documents and images and archive tasks in `mail` and `mail-private`; in `mail-work/archive` reads
+and writes archive tasks, the write only for the write lock it takes them by, and creates
+`mail:Report`);
 `tnefReader` (for the TNEF worker: reads mailboxes, mails, attachments and `dms` documents and
 images in `mail` and `mail-private`; in `mail-work/tnef` reads and writes attachments, the write
 only for the write lock, and creates `mail:Report`).
@@ -1042,12 +1063,12 @@ this repository (reads mailboxes in `mail` and `mail-private`; reads and writes 
 `mail-imap` of the fetching drone brings no profile yet.
 The carrier `system` (profile `keeper`) creates mailbox rooms and points mailboxes to them, creates
 the mailboxes of connections and their rooms below the connections' rooms, imports into
-mailboxes, records the drones' and workers' reports, stores archive PDFs and the parts of TNEF
-attachments, and writes deposits. Its rights are kept small: it reads and creates rooms
+mailboxes, records the drones' and workers' reports, freezes received and sent mails, makes archive tasks
+and records sources, stores archive PDFs and the parts of TNEF attachments, and writes deposits. Its rights are kept small: it reads and creates rooms
 (`base:Room`) at the root room but writes none, since the rooms of connection mailboxes lie below
 the connections' rooms, outside the module's rooms; and it places and removes, per room, only the
 types placed there: mailboxes, mails and attachments in `mail` and `mail-private`, mails in
-`mail-work/smtp` and `mail-work/archive`, mailboxes and deposits in `mail-work/imap-proposal`,
+`mail-work/smtp`, archive tasks in `mail-work/archive`, mailboxes and deposits in `mail-work/imap-proposal`,
 attachments in `mail-work/tnef`, and mailboxes and mails at the root room (for the rooms of
 connection mailboxes).
 

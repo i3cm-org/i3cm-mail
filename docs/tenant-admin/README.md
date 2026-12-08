@@ -172,13 +172,25 @@ them, their attachments or nested mails; only derived texts are still written. M
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -X POST $SERVER/v1/modules/mail/ops/freezeStock -d '{"limit": 100, "dryRun": true}'
-# {"frozen": 87, "waiting": 2, "open": 11, "skipped": 0, "deposits": {"deleted": 1, "failed": 0}, "next": "<id>", "dryRun": true}
+# {"frozen": 87, "waiting": 2, "open": 11, "skipped": 0, "skippedFor": {"notWritable": 0, "cannotFreeze": 0}, "deposits": {"deleted": 1, "failed": 0}, "next": "<id>", "dryRun": true}
 ```
 
 It deletes deposit previews of those mails and marks queued deposits `failed`. When a call runs
 into the kernel's time limit, call it again with the same `after` and a smaller `limit`. A mailbox
 with frozen mails can no longer be deleted. An archive task whose tries are over (`failed`) is
 opened again with `retryArchive {id}` (the task or its mail).
+
+`freezeStock` cannot be undone: a frozen mail is never unfrozen. Note before running it: mails in
+`Junk` freeze too and can then no longer be deleted (spam handling is planned); objects that mails
+point to through `concerns` or `duplicateOf` can no longer be deleted while a frozen mail points to
+them; `skipped` counts mails of mailboxes you may not write (another administrator who may write
+them must run it as well) and mails in rooms where the module may not freeze
+(`skippedFor` says which).
+
+**A mail waiting for TNEF** (`waitsFor: "tnef"`, filter `mail:waitingForTnef`) stays open and is
+written only by the module until the TNEF worker reports on its last TNEF attachment. There is no
+deadline: a worker that never reports leaves the mail waiting. The way out is to give up on the
+attachment by hand with the TNEF worker's account (only it holds the marker in `mail-work/tnef`): `mail:failTnef {id: <the TNEF attachment>, status: "failed"}`; the mail then freezes without the unpacked parts.
 
 ## Planned
 

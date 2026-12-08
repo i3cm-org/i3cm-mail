@@ -35,8 +35,8 @@ without a room one per run (`prepareStock` handles the rest). The module rooms l
 | `mail-private` | the mailboxes of mailbox connections and their mails; no profile of a person names it |
 | `mail-work/smtp` | mails the sending drone may report on (in addition to their mailbox room) |
 | `mail-work/imap-proposal` | queued deposits, and mailboxes the depositing drone reaches |
-| `mail-work/tnef` | TNEF attachments waiting for the TNEF worker |
-| `mail-work/archive` | mails waiting for their archive PDF |
+| `mail-work/tnef` | TNEF attachments of received mails waiting for the TNEF worker |
+| `mail-work/archive` | open archive tasks (`mail:ArchiveTask`) of mails waiting for their archive PDF |
 
 An object lies in several rooms: a mail in its mailbox room, and, while a drone or worker has work
 on it, in that program's work room as well; attachments lie where their mail lies. The carrier's
@@ -164,6 +164,33 @@ After it:
 
 `send` now refuses a mailbox without `smtpServer` (`mail.no_smtp`), and `createMailbox` a parent
 outside `mail` (`mail.bad_parent`).
+
+### Breaking: archiving worker
+
+The archiving worker's contract changes with module 0.13:
+- `needsArchivePdf` and `readyToArchive` list `mail:ArchiveTask` objects, not `mail:Mail`. The
+  worker locks the task and reports with `expectVersions` on the task.
+- `archiveJob` answers `archiveTask` as well; `inputs[].object` is still the mail.
+- `storeArchivePdf` no longer answers `replaced`; it stores a new frozen archive PDF beside the
+  mail and deletes the task. On a mail that is not frozen it gives `mail.not_frozen`.
+- The profile `archiver` writes archive tasks in `mail-work/archive`, no longer mails.
+
+Steps: stop the worker before the upgrade; update it; start it again after `prepareStock` and
+`freezeStock` have run. Mails stored before get archive tasks only through `freezeStock`.
+
+### Freezing
+
+`freezeStock` cannot be undone: a frozen mail is never unfrozen. Note before running it: mails in
+`Junk` freeze too and can then no longer be deleted (spam handling is planned); objects that mails
+point to through `concerns` or `duplicateOf` can no longer be deleted while a frozen mail points to
+them; `skipped` counts mails of mailboxes you may not write (another administrator who may write
+them must run it as well) and mails in rooms where the module may not freeze
+(`skippedFor` says which).
+
+**A mail waiting for TNEF** (`waitsFor: "tnef"`, filter `mail:waitingForTnef`) stays open and is
+written only by the module until the TNEF worker reports on its last TNEF attachment. There is no
+deadline: a worker that never reports leaves the mail waiting. The way out is to give up on the
+attachment by hand with the TNEF worker's account (only it holds the marker in `mail-work/tnef`): `mail:failTnef {id: <the TNEF attachment>, status: "failed"}`; the mail then freezes without the unpacked parts.
 
 ## Planned
 
