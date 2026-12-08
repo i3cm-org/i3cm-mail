@@ -31,16 +31,16 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 
 | Profile | For | What it allows |
 |---|---|---|
-| `mail:reader` | people and agents who read mail; the readers of a mailbox (at its room) | reads mailboxes, mails, attachments (with their loose `dms` documents and images), deposits and archive PDFs |
+| `mail:reader` | people and agents who read mail; the readers of a mailbox (at its room) | reads mailboxes, mails, attachments (with their loose `dms` documents and images), deposits, archive PDFs and the origins of mails (`mail:Source`) |
 | `mail:importer` | importers that also read | `reader`, and creates mails and attachments; changes nothing |
-| `mail:clerk` | people and agents who work with mail | `importer`, and writes, moves and deletes mails and attachments; deletes and moves archive PDFs; deletes deposits (cancels them); reads letterheads; may `send` |
-| `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes and names their readers; `createMailbox`, `linkMailboxRoom` |
+| `mail:clerk` | people and agents who work with mail | `importer`, and writes, moves and deletes mails and attachments; deletes and moves archive PDFs; deletes deposits (cancels them); reads archive tasks and letterheads; may `send`. Frozen mails, attachments and archive PDFs it can no longer change or delete |
+| `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes and names their readers; reads archive tasks; `createMailbox`, `linkMailboxRoom`, `retryArchive`, `freezeStock`, `prepareStock` |
 | `mail:mailboxUser` | modules that build their own messages | reads mailboxes and letterheads only (`compose`) |
 | `mail:letterheadEditor` | whoever designs letterheads | writes letterheads and their files |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
 | `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
 | `mail-imap-proposal:depositor` | the depositing drone only (way module `mail-imap-proposal`) | reads mailboxes; reads and writes the deposits in `mail-work/imap-proposal` and reports on them; reads no mails |
-| `mail:archiver` | the archiving worker only | reads mails and archive PDFs; locks (writes) and reports on the mails in `mail-work/archive` |
+| `mail:archiver` | the archiving worker only | reads mails, archive PDFs and archive tasks; locks (writes) and reports on the archive tasks in `mail-work/archive` |
 | `mail:tnefReader` | the TNEF worker only | reads mails and attachments; locks (writes) and reports on the attachments in `mail-work/tnef` |
 
 Assign the drone and worker profiles (the last five) **without a room**: each of their rights then
@@ -163,8 +163,23 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 A queued mail is fixed as a whole for everyone but the module, and keeps its mailbox; take it back
 with `cancelSend {id}` (it becomes `failed`).
 
+**Freezing.** From module 0.13 received mails are final once imported and sent mails once the
+drone reports them sent (frozen): nobody, the tenant administrator included, can change or delete
+them, their attachments or nested mails; only derived texts are still written. Mails delivered into
+`Trash` or `Drafts` stay open. Freeze the mails stored before with `freezeStock`, after
+`prepareStock` is through: count first with `dryRun`, then call it until `next` is `null`.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -X POST $SERVER/v1/modules/mail/ops/freezeStock -d '{"limit": 100, "dryRun": true}'
+# {"frozen": 87, "waiting": 2, "open": 11, "skipped": 0, "deposits": {"deleted": 1, "failed": 0}, "next": "<id>", "dryRun": true}
+```
+
+It deletes deposit previews of those mails and marks queued deposits `failed`. When a call runs
+into the kernel's time limit, call it again with the same `after` and a smaller `limit`. A mailbox
+with frozen mails can no longer be deleted. An archive task whose tries are over (`failed`) is
+opened again with `retryArchive {id}` (the task or its mail).
+
 ## Planned
 
-Not built yet: received mails become final at import and sent mails when the drone reports them
-(frozen); archive tasks, spam handling and the origins of a mail (`sources`) follow. See
-[architecture.md](../architecture.md#planned).
+Not built yet: spam handling. See [architecture.md](../architecture.md#planned).

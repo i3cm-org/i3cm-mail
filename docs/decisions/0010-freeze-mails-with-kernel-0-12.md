@@ -1,9 +1,7 @@
 # 0010 — Mails freeze on import and when sent; the module becomes mandatory
 
-- Status: accepted in part (module 0.13): the mandatory module, rooms and work rooms, the marker
-  type for reports, profiles with fixed rooms, and the protected queue are built (points 1, 4 and
-  6). Freezing (points 2, 3 and 7) and archive tasks (point 5) remain proposed and are not built.
-- Date: 2026-12-06; amended 2026-12-07
+- Status: accepted (module 0.13): all points are built.
+- Date: 2026-12-06; amended 2026-12-07 and 2026-12-08
 
 ## Context
 
@@ -16,14 +14,21 @@ module relied: rights act at rooms, and every right of a profile names a fixed r
 
 1. `mail` becomes a mandatory module, active in every tenant; type names, ids and operation paths
    stay. *(Built.)*
-2. A received mail is frozen in the order of `import`; a sent mail when the drone reports it
-   sent. Attachments and nested mails freeze with it. Drafts, queued and failed mails stay open.
-   *(Proposed.)*
-3. A mail with a TNEF attachment waits until the worker is done, then freezes. *(Proposed.)*
+2. A received mail is frozen in the operation `import`; a sent mail when the drone reports it
+   sent. Attachments and nested mails freeze with it. Drafts, queued and failed mails stay open,
+   and so do mails delivered into the folders `Trash` and `Drafts`, which are not records yet;
+   `Junk` freezes, since spam is handled by hiding, not by changing. The module freezes at once and
+   does not wait for renderers or unpackers of `dms`: page images and unpacked archive parts of
+   frozen attachments depend on a later `dms` that makes them objects of their own. An import into
+   a room where the module's carrier may not freeze is refused as a whole. *(Built.)*
+3. A received mail with a TNEF attachment waits until the worker is done (`waitsFor`), then
+   freezes; while it waits only the module writes it, its attachments and nested mails. TNEF
+   attachments of a sent mail are not unpacked. *(Built.)*
 4. A queued mail is written only by the module and keeps its mailbox; `cancelSend` takes it back
    to `failed`. *(Built.)*
-5. New archive PDFs are objects of their own that point to their mail, frozen when stored; the
-   work list becomes a task object per mail. *(Proposed.)*
+5. New archive PDFs are objects of their own that point to their mail (`source`), frozen when
+   stored; the work list becomes a task object per mail (`mail:ArchiveTask`), written only by the
+   module. *(Built.)*
 6. Profiles carry no conditions; every right names a fixed room. *(Built.)*
    - The module declares the rooms `mail` (mailbox rooms, and the mails, attachments, deposits and
      archive PDFs of the mailboxes below it), `mail-private` (mailboxes of mailbox connections and
@@ -56,8 +61,10 @@ module relied: rights act at rooms, and every right of a profile names a fixed r
    - The sending drone's profile comes from a small way module `mail-smtp`; the depositing drone's
      from a way module `mail-imap-proposal` outside this repository. The way module `mail-imap` of
      the fetching drone exists but brings no profile yet (the drone uses `mail:fetcher`).
-7. Existing mails are frozen in batches by `freezeStock`. *(Proposed.)* What earlier versions
-   stored is brought into the rooms in batches by `prepareStock`. *(Built.)*
+7. Existing mails are frozen in batches by `freezeStock`; what earlier versions stored is brought
+   into the rooms in batches by `prepareStock`. *(Built.)*
+8. A further origin of a stored mail is a `mail:Source` beside it, added by `addSource`, also at a
+   frozen mail. *(Built; `import` does not record the first origin yet.)*
 
 ## Alternatives considered
 
@@ -80,5 +87,9 @@ Calls of `sendRendered` into one mailbox are serialised through a counter at the
 (`queueSeq`), so a campaign key is still queued once. Attachments stored by earlier versions keep
 their own placement in the room they were created in, since the kernel's view does not show which
 placements are an object's own.
-Once freezing is built, a received mail is final once imported, a mailbox with frozen mails can no
-longer be deleted, and objects that relate to a mail keep the reference on their side.
+A received mail is final once imported, a mailbox with frozen mails can no longer be deleted, and
+objects that relate to a mail keep the reference on their side. Deposits of a draft that is sent
+are deleted unless queued, since a frozen mail cannot end them later. Asking whether the module may
+freeze in a room is not possible before the mail exists (a room does not carry the type), so
+`import` asks at the new mail within the operation and aborts it when the answer is no. A clerk
+can no longer correct a received mail; a correction is a new object that refers to it.

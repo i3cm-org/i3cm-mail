@@ -306,19 +306,29 @@ export const filters: Record<string, FilterDef> = {
  *   `mail:Report` there (profile `mail-smtp:dispatcher`, `mail.not_dispatcher` otherwise),
  *   expecting the version it checked;
  *   `sent` and `failed` clear `retryAfter`, `sent` also an earlier `sendError` and `smtpResponse`;
- * - `archiveJob {id}` gives the archiving worker its job: `{worker: "archive-pdf", task, inputs:
- *   [{name: "eml", object, sha256}]}`; it reads only;
+ * - `archiveJob {id}` (an archive task or its mail) gives the archiving worker its job:
+ *   `{worker: "archive-pdf", task, archiveTask, inputs: [{name: "eml", object, sha256}]}`; it reads
+ *   only;
  * - `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, tool?, toolVersion?, pdfA?,
- *   pages?, warnings?, metrics?, sha256?}` stores the worker's PDF as the mail's `mail:ArchivePdf` (an earlier
- *   one is replaced) and sets `archivePdfAt`, as carrier `system` after checking that the mail lies in
- *   `mail-work/archive` and the caller holds `mail:Report` there (profile `archiver`); of `metrics` only `pages` is used, when `pages` is missing; `note` is ignored; with `sha256` (from
- *   the job) a PDF of an original that has changed since is refused; the carrier assigns the worker's
- *   upload itself, which uses it up (the handle must come unchanged; kernel 0.12 or later, else
- *   `mail.kernel_too_old`);
+ *   pages?, warnings?, metrics?, sha256?}` stores the worker's PDF as a new `mail:ArchivePdf` beside
+ *   the frozen mail (`source`; frozen as it is made) and deletes the task, as carrier `system` after
+ *   checking that the task is open, lies in `mail-work/archive` and the caller holds `mail:Report`
+ *   there (profile `archiver`), and that the mail is frozen (`mail.not_frozen`); of `metrics` only
+ *   `pages` is used, when `pages` is missing; `note` is ignored; with `sha256` (from the job) a PDF
+ *   of another original is refused; the carrier assigns the worker's upload itself, which uses it
+ *   up (kernel 0.12 or later, else `mail.kernel_too_old`);
  * - `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
- *   failed try of the worker and keeps its error, as carrier `system` after the same check; `retry`
- *   lets the mail wait 1 minute after the first try and 5 minutes after the second, `failed` and
- *   the third try end the tries; `hint` is ignored;
+ *   failed try at the task and keeps its error, as carrier `system` after the same check; `retry`
+ *   lets the task wait 1 minute after the first try and 5 minutes after the second, `failed` and
+ *   the third try make it `failed`; `hint` is ignored;
+ * - `retryArchive {id}` opens a failed task again for a caller who may write the mail's mailbox
+ *   (`mail.not_failed` for a task that is not failed);
+ * - `freezeStock {limit?, after?, dryRun?}` freezes mails stored by earlier versions, in pages, for
+ *   a caller who may write their mailboxes;
+ * - `addSource {mail, origin, account, path?}` records a further origin of a stored mail
+ *   (`mail:Source`), also at a frozen mail;
+ * - `import` freezes a received mail (not in `Trash` or `Drafts`; a mail with a TNEF attachment
+ *   waits for the worker first), `sent` a sent one, each with its archive task;
  * - `tnefJob {id}` gives the TNEF unpacking worker its job: `{worker: "tnef", task, inputs: [{name:
  *   "tnef", object, sha256}]}` for a TNEF attachment; it reads only;
  * - `addTnefParts {id, status: "done", sha256, outcome, parts: [{upload, filename, mediaType?, size?,
@@ -333,7 +343,8 @@ export const filters: Record<string, FilterDef> = {
  *   caller holds `mail:Report` there (profile `tnefReader`), refused when its content changed since the job
  *   (`mail.content_changed`); at most 100 parts per call;
  * - `failTnef {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
- *   failed try of the unpacking worker like `failArchivePdf`.
+ *   failed try of the unpacking worker like `failArchivePdf`; the report that ends the waiting of
+ *   the mail's last TNEF attachment freezes the mail (`frozen`).
  *
  * - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection for the
  *   owner or drone of the connection (it must read the connection and be allowed to create a

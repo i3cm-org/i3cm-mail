@@ -45,7 +45,8 @@ since work rooms hold mails of several mailboxes: `import` refuses a second mail
 `contentHash` in the mailbox's room (`mail.duplicate`), but two imports of the same mail at the
 same moment are not caught. `sendRendered` queues a `campaignSlot` once per mailbox; its calls into
 one mailbox are serialised through the mailbox's `queueSeq`. Attachments and nested mails are parts
-of their mail and lie where it lies.
+of their mail and lie where it lies. A received or sent mail is frozen with its parts (see
+[architecture.md](../architecture.md#freezing)); only its derived texts stay writable.
 
 Inherited from `dms:Document` and used by the module: `title` (the subject, or "(no subject)"),
 `sender` (display name, else the address), `documentDate`, `contentHash`, `duplicateOf`,
@@ -73,7 +74,8 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `retryAfter?` | `DateTime` | after a `retry` report; module only |
 | `sendAttempts?` | `Int` | reports of the drone so far |
 | `sendError?`, `smtpResponse?` | `string` | last error; the server's answer |
-| `archivePdfAt?`, `archiveTries?: Int`, `archiveError?`, `archiveRetryAfter?` | | state of the archiving work |
+| `waitsFor?` | `Enum<"tnef">`, indexed | the mail waits for the TNEF worker before it freezes; module only |
+| `archivePdfAt?`, `archiveTries?: Int`, `archiveError?`, `archiveRetryAfter?` | | state of the archiving work of earlier versions; no longer written |
 | `forwarded?` | `string[]` | at a draft from `forward`: ids of objects sent along as files |
 | `letterhead?` | `Ref<Letterhead, "mails">` | only at a draft; removed once the mail is sent |
 | `letterheadName?` | `string` | name of the letterhead the message was built in |
@@ -84,8 +86,9 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `inWindow?` | `boolean` | a queued mail is in the send window; module only |
 | `queueMailbox?` | `string`, indexed | the mailbox a queued mail waits in; module only |
 
-Other ends: `attachments` (`mail:MailAttachment`), `embedded` (nested mails), `archivePdf`,
-`deposit`.
+Other ends: `attachments` (`mail:MailAttachment`), `embedded` (nested mails), `archivePdf` (an
+archive PDF of an earlier version), `archiveCopies` (archive PDFs, `source`), `archiveTask`,
+`sources`, `deposit`.
 
 ## `mail:MailAttachment` extends `dms:Document`
 
@@ -105,15 +108,45 @@ An attachment or inline part: content with its file name, texts, `concerns`. Par
 ## `mail:ArchivePdf`
 
 The archive copy of a mail as one PDF/A file (content `application/pdf`). Not a `dms:Document`.
-Part of its mail (`@partOf @inheritsRights`), at most one per mail.
+Frozen as it is made (`@autoFreeze`). A new one points to its mail through `source`, lies in the
+room of the mail and takes no rights from it; one stored by an earlier version is a part of its
+mail (`mail`, `@partOf @inheritsRights`) and freezes with it. Exactly one of the two is set (hook
+`checkArchivePdf`, `mail.bad_archive_ref`).
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `mail` | `Ref<Mail, "archivePdf", "0..1">` | |
+| `source?` | `Ref<Mail, "archiveCopies">` | the mail it was made from |
+| `mail?` | `Ref<Mail, "archivePdf", "0..1">` | earlier versions only |
 | `tool?`, `toolVersion?`, `pdfA?` | `string` | as the worker reports them (`pdfA`: level, for example `2b`) |
 | `pages?` | `Int` | |
 | `fromSha256?` | `string` | hash of the original it was made from |
 | `warnings?` | `string[]` | what could not be shown |
+
+## `mail:ArchiveTask`
+
+The archive PDF still to make for a mail. Plain (no document, no part), written only by the module
+(hook `checkModuleOnly`). It lies in the room of its mail and, while `open`, in `mail-work/archive`.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `source?` | `Ref<Mail, "archiveTask", "0..1">` | the mail |
+| `status` | `Enum<"open" \| "failed">`, indexed | `failed` after the last try, until `retryArchive` |
+| `tries?` | `Int` | failed tries reported |
+| `error?` | `string` | the last error |
+| `retryAfter?` | `DateTime` | after a `retry` report |
+
+## `mail:Source`
+
+A further origin of a mail, recorded by `addSource`; written only by the module. In the room of the
+mail; it does not change the mail, so it is added to frozen mails too.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `mail?` | `Ref<Mail, "sources">` | the mail |
+| `origin` | `Enum<"imap" \| "import" \| "send" \| "deposit">`, indexed | how the mail arrived or left |
+| `account` | `string`, indexed | the mailbox account or import profile |
+| `path?` | `string` | the folder or file |
+| `at` | `DateTime` | when it was recorded |
 
 ## `mail:Deposit`
 
@@ -164,10 +197,11 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `needsSend` | `mail:Mail` | queued and in the send window (or queued before the window existed) |
 | `reportable` | `mail:Mail` | `needsSend`, or cancelled while in the window; work room `mail-work/smtp` |
 | `readyToSend` | `mail:Mail` | `needsSend` and no `retryAfter` ahead (uses `now()`: poll it) |
-| `needsArchivePdf` | `mail:Mail` | key and original, no archive PDF, received or sent, fewer than 3 tries, not `prerendered`; work room `mail-work/archive` |
-| `readyToArchive` | `mail:Mail` | `needsArchivePdf` and no `archiveRetryAfter` ahead (poll) |
-| `needsTnef` | `mail:MailAttachment` | TNEF by media type or as `winmail.dat`; not done; fewer than 3 tries; depth below 2; work room `mail-work/tnef` (only attachments of received or sent mails) |
-| `tnefOpen` | `mail:MailAttachment` | `needsTnef` at a received or sent mail |
+| `needsArchivePdf` | `mail:ArchiveTask` | `status = 'open'`; work room `mail-work/archive` |
+| `readyToArchive` | `mail:ArchiveTask` | `needsArchivePdf` and no `retryAfter` ahead (poll) |
+| `needsTnef` | `mail:MailAttachment` | TNEF by media type or as `winmail.dat`; not done; fewer than 3 tries; depth below 2 |
+| `tnefOpen` | `mail:MailAttachment` | `needsTnef` at a received mail (put into `mail-work/tnef` by `import`, `prepareStock` and `freezeStock` while the mail waits) |
+| `waitingForTnef` | `mail:Mail` | `waitsFor = 'tnef'` |
 | `readyForTnef` | `mail:MailAttachment` | `tnefOpen` and no `tnefRetryAfter` ahead (poll) |
 | `needsDeposit` | `mail:Deposit` | `depositStatus = 'queued'`; work room of its `way` |
 | `readyToDeposit` | `mail:Deposit` | `needsDeposit` and no `retryAfter` ahead (poll) |
@@ -190,10 +224,10 @@ All four views list mails that are not nested in another mail.
 A mail node shows `sender`, `from`, `subject`, `received`, `folder`, `attachmentCount`; the files
 `mail.eml` (the original), `mail.md` (shows `md`, else the plain text; writing it writes `md`),
 `body.html`, `body.txt`; the folders `attachments` (a file copied in becomes an attachment) and
-`embedded`; and, once stored, the sub node `archive` with the archive PDF.
+`embedded`; the folder `archiveCopies` with the archive PDFs stored beside the mail; and the sub
+node `archive` with an archive PDF stored by an earlier version.
 
 ## Planned
 
-Not built yet: `waitsFor` at `mail:Mail` (a mail waiting for TNEF), a new type
-`mail:ArchiveTask`, a reference `source` at `mail:ArchivePdf`, and a list `sources` at `mail:Mail`
-recording each origin of the mail. See [architecture.md](../architecture.md#planned).
+Not built yet: spam handling through the kernel's hidden state. See
+[architecture.md](../architecture.md#planned).

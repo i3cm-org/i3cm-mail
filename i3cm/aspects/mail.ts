@@ -10,15 +10,17 @@ const attachmentNode = {
 /**
  * A mail with its files, attachments and nested mails, the same in every view. `mail.md` links images
  * to `attachments/<file>/<file>`, so the attachments are a folder of sub nodes next to it. The tab
- * `attachments` lists them with file name and date added. The archive PDF, once stored, is the
- * direct sub node `archive`.
+ * `attachments` lists them with file name and date added. An archive PDF stored by an earlier version
+ * is the direct sub node `archive`; archive PDFs stored beside the frozen mail are the folder
+ * `archiveCopies`.
  */
 const mailNode = {
   attributes: { sender: "sender", from: "from", subject: "title", received: "receivedAt", folder: "folder", attachmentCount: "attachments.count()" },
   subNodes: {
     attachments: { path: "attachments", folder: true, dropType: "mail:MailAttachment" }, // files copied in become attachments
     embedded: { path: "embedded", folder: true },
-    archive: { path: "archivePdf" }, // the archive PDF, once the archiving worker made it
+    archive: { path: "archivePdf" }, // the archive PDF stored by an earlier version, a part of the mail
+    archiveCopies: { path: "archiveCopies", folder: true }, // archive PDFs stored beside the frozen mail (`source`)
   },
   // mail.md shows md, else the plain text; writing it always writes md, never the plain text
   files: { "mail.eml": "_content", "mail.md": ["_texts.md", "_texts.txt"], "body.html": "_texts.html", "body.txt": "_texts.txt" },

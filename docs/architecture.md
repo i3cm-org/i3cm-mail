@@ -54,17 +54,18 @@ rooms, all directly below the root room (the `/` is part of the name):
 
 | Room | Holds |
 |---|---|
-| `mail` | the mailbox rooms (one per mailbox, below it), and every mail, attachment, deposit and archive PDF of the mailboxes below it |
+| `mail` | the mailbox rooms (one per mailbox, below it), and every mail, attachment, deposit, archive PDF, archive task and source of the mailboxes below it |
 | `mail-private` | the mailboxes of mailbox connections and their mails; no profile of a person names it |
 | `mail-work/smtp` | mails the sending drone may report on (filter `reportable`) |
 | `mail-work/imap-proposal` | queued deposits of the way `mail-imap-proposal`, and mailboxes the depositing drone reaches (filter `reachedOverImap`) |
-| `mail-work/tnef` | TNEF attachments of received or sent mails waiting to be unpacked (filter `needsTnef`) |
-| `mail-work/archive` | mails waiting for their archive PDF (filter `needsArchivePdf`) |
+| `mail-work/tnef` | TNEF attachments of received mails that wait to be unpacked (placed by `import`, `prepareStock`, `freezeStock`) |
+| `mail-work/archive` | open archive tasks (filter `needsArchivePdf`) |
 
 `createMailbox` creates a room for each mailbox below `mail` (or below a given parent room inside
 `mail`), puts the mailbox into it and points the mailbox to it (`room`). The mails of a mailbox lie
 in that room and follow their mailbox when it is relinked (hook `followMailbox`); attachments,
-nested mails, archive PDFs and deposits are parts and follow their mail. The mailbox of a mailbox
+nested mails, archive PDFs of earlier versions and deposits are parts and follow their mail; new
+archive PDFs, archive tasks and sources are created in the room of their mail. The mailbox of a mailbox
 connection lies in `mail-private` and in its own room below the connection's room; its mails are
 created in `mail-private` and placed in the mailbox's room. An import into a mailbox takes the
 attachments and nested mails out of the room they were created in, so they lie only where their
@@ -225,12 +226,15 @@ mail program is the control. See [decision 0009](decisions/0009-deposit-only-wha
 
 ### Archive PDF and TNEF
 
-- **Archive PDF.** Received and sent mails with an original (not mailing mails) stand in the
-  filter `needsArchivePdf`. The archiving worker reads the job (`archiveJob`), makes a PDF/A copy and
-  stores it with `storeArchivePdf`, or reports a failed try with `failArchivePdf` (three tries).
-- **TNEF.** Attachments of type TNEF (`winmail.dat`) stand in `needsTnef`. The TNEF worker unpacks
-  them and stores the files as further attachments of the same mail (`addTnefParts`), or reports a
-  failed try (`failTnef`).
+- **Archive PDF.** A frozen received or sent mail with an original (not a mailing mail) gets an
+  archive task (`mail:ArchiveTask`), which stands in the filter `needsArchivePdf` while open. The
+  archiving worker reads the job (`archiveJob`), makes a PDF/A copy and stores it with
+  `storeArchivePdf` as a frozen `mail:ArchivePdf` beside the mail, or reports a failed try with
+  `failArchivePdf` (three tries; `retryArchive` reopens a failed task).
+- **TNEF.** Attachments of type TNEF (`winmail.dat`) of a received mail stand in `needsTnef`, and
+  the mail waits. The TNEF worker unpacks them and stores the files as further attachments of the
+  same mail (`addTnefParts`), or reports a failed try (`failTnef`); the report that ends the
+  waiting freezes the mail.
 
 The module renders and parses neither PDF nor TNEF itself.
 
@@ -241,11 +245,13 @@ Ordinary writes through the API are checked by hooks of the module
 
 | Hook | Guards |
 |---|---|
-| `checkMail` | attributes of the queue and the window are written only by the module; a queued mail (and one cancelled in the window) is fixed as a whole and keeps its mailbox; only a draft gets a letterhead |
+| `checkMail` | attributes of the queue and the window are written only by the module; a queued mail (and one cancelled in the window) and a mail waiting for TNEF are fixed as a whole, with their nested mails, keep their ends and are not deleted; only a draft gets a letterhead |
 | `checkForwarded` | the writer of `forwarded` must read every object named |
 | `checkMailboxRoom` | the room of a mailbox; `connection` only by the module; `sendRate`, `sendWindow`, `sendFrom` in range |
 | `fillWindow` | refills the send window when `sendWindow` changes |
-| `checkAttachment` | TNEF state and parts; an attachment is not unlinked from its mail |
+| `checkAttachment` | TNEF state and parts; an attachment is not unlinked from its mail; attachments of a queued or waiting mail are fixed |
+| `checkModuleOnly` | archive tasks and sources are written only by the module |
+| `checkArchivePdf` | an archive PDF points to exactly one mail (`source`, or `mail` for earlier versions) |
 | `checkDeposit` | deposits are written only by the module's operations |
 | `checkLetterhead` | a letterhead can frame a mail; no SVG files |
 
@@ -263,27 +269,44 @@ the caller cannot see or act on, 422 for well-formed input that cannot be proces
 `version.changed`, `lock.held`) come back unchanged. The full table is in
 [developer/ops.md](developer/ops.md#errors).
 
+## Freezing
+
+Received and sent mail is a record. With kernel 0.12 the module freezes it: the kernel then
+refuses every change and every deletion of the mail, its attachments and its nested mails
+(`object.frozen`), while derived texts (`md`, `mdplain`) stay writable. See
+[decision 0010](decisions/0010-freeze-mails-with-kernel-0-12.md).
+
+- **When.** `import` freezes a received mail in the same operation, as the carrier; `sent` freezes
+  a sent mail with the drone's report. Drafts, queued, failed and cancelled mails stay open, and so
+  do mails delivered into the folders `Trash` and `Drafts`; `Junk` freezes like any other folder.
+  `import` into a room where the carrier may not freeze is refused as a whole
+  (`mail.cannot_freeze`).
+- **TNEF.** A received mail with a TNEF attachment waits for the TNEF worker (`waitsFor: "tnef"`,
+  the attachment in `mail-work/tnef`) and freezes with the report that ends the waiting of its
+  last TNEF attachment; the parts are created before, so they freeze with it. While it waits it is
+  written only by the module, like a queued mail. TNEF attachments of sent mails are not unpacked.
+- **What depends on `dms`.** The module freezes at once and waits for no renderer or unpacker of
+  `dms`. The workers of `dms` write the derived texts of frozen attachments with their own
+  profiles. Page images and unpacked archive parts of frozen attachments depend on a later `dms`,
+  which makes them objects of their own beside the attachment.
+- **Archive PDF.** The work list is one `mail:ArchiveTask` per mail, made when it freezes and
+  written only by the module; the archiving worker stores the PDF as a new frozen
+  `mail:ArchivePdf` beside the mail (`source`), and the task is deleted. `retryArchive` reopens a
+  failed task. Archive PDFs of earlier versions stay parts of their mail and freeze with it.
+- **Deposits.** `send` deletes deposits of the draft in `preview` or `confirmed`, since a frozen mail
+  could not end them later.
+- **Stock.** `freezeStock` freezes the mails of earlier versions in pages, with the same rules
+  (`dryRun` counts first).
+- **Origins.** A further origin of a stored mail is a `mail:Source` beside it, added by `addSource`
+  after `mail.duplicate`, also at a frozen mail.
+
 ## Planned
 
-The following is **not built yet**. Names and details may change. (Built with kernel 0.12: the
-mandatory module, rooms and work rooms, profiles without conditions, the way module `mail-smtp`,
-`cancelSend`, `mail.no_smtp` and `mail.bad_parent`; see above and
-[decision 0010](decisions/0010-freeze-mails-with-kernel-0-12.md).)
+The following is **not built yet**. Names and details may change.
 
-- **Freezing.** A received mail is frozen at import, a sent mail when the drone reports it sent:
-  original, header data, attachments and nested mails can no longer change or be deleted. Derived
-  texts (`md`, `mdplain`) may still be written. A mail with a TNEF attachment waits until the
-  worker is done (`waitsFor`) and freezes then. Drafts, queued and failed mails are not frozen.
-  Existing mails are frozen in batches by an operation `freezeStock`.
-- **Mails waiting for TNEF** are written only by the module, as queued mails already are.
-- **Archive PDF as an object of its own.** New archive PDFs point to their mail (`source`) instead
-  of being parts of it, are frozen when stored, and the work list moves to a small task object
-  per mail (`mail:ArchiveTask`); `retryArchive` reopens a failed task.
 - **Full-text search** over mails through the kernel's search index. Until then mails are found
   through views, lists and filters on their attributes.
 - **Spam handling.** A mail marked as spam is kept unchanged (never redacted) but is removed
   from direct access and from search.
-- **Several origins of one mail** (`sources`): a list at the mail recording each way the same mail
-  arrived or left (fetched, imported, sent, deposited), with account, path and time, appended by an
-  operation that also works on frozen mails. Until then a second delivery into the same room is
-  refused as `mail.duplicate`, whose `params.existing` names the stored mail.
+- **The first origin of a mail** recorded by `import` itself as a `mail:Source`; today only further
+  origins are recorded, with `addSource`.

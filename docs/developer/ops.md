@@ -33,8 +33,13 @@ assigned without a room cannot read. A clerk who may write the object does not h
 
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
-| `import` (as system into a mailbox) | `mailbox` or `room` (one of them); `upload` or `base64` (one of them; the original); `stripped?` and `parts?` for mails over 16 MiB; `filename?` (default `mail.eml`), `receivedAt?` (RFC 3339), `folder?`, `flags?` (strings, at most 500) | with `mailbox`: the caller reads the mailbox and may create `mail:Mail` and `mail:MailAttachment` at it (profile `importer` or `fetcher`), else `mail.not_importer`; the module then searches duplicates and writes as `system`. With `room`: create on `mail:Mail`, `mail:MailAttachment` and `dms:Document` in that room, in the caller's identity | `{mail, attachments, embedded, duplicateOf, warnings}` |
+| `import` (as system into a mailbox) | `mailbox` or `room` (one of them); `upload` or `base64` (one of them; the original); `stripped?` and `parts?` for mails over 16 MiB; `filename?` (default `mail.eml`), `receivedAt?` (RFC 3339), `folder?`, `flags?` (strings, at most 500) | with `mailbox`: the caller reads the mailbox and may create `mail:Mail` and `mail:MailAttachment` at it (profile `importer` or `fetcher`), else `mail.not_importer`; the module then searches duplicates and writes as `system`. With `room`: create on `mail:Mail`, `mail:MailAttachment` and `dms:Document` in that room, in the caller's identity; the module's carrier must be allowed to freeze the new mail (`mail.cannot_freeze` otherwise, nothing is stored) | `{mail, attachments, embedded, duplicateOf, frozen, waiting, warnings}` |
 
+- After storing, `import` settles the mail as the carrier in a second order of the same operation:
+  a mail in the folder `Trash` or `Drafts` stays open (`frozen: false`, `waiting: "folder"`); one
+  with a TNEF attachment waits (`waitsFor: "tnef"`, the TNEF attachments into `mail-work/tnef`,
+  `waiting: "tnef"`); every other mail (`Junk` included) gets its archive task and is frozen
+  (`frozen: true`, `waiting: null`).
 - Mails over 16 MiB: `upload` is the complete original (stored, not read), `stripped` a copy with
   the large bodies left empty (parsed), `parts` `[{part, upload, size, sha256}]` the decoded large
   parts by MIME path (as IMAP `BODYSTRUCTURE`), at most 100. Delete the stripped upload afterwards.
@@ -79,7 +84,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 | `sendRendered` (as system, serialised per mailbox) | `mailbox`, `replyTo?`, `fromName?`, `headers?` (`[[name, value]]`, at most 20; at most 5 more per item), `campaign?` (id of a mailing), `attachments?` (document ids, at most 50), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?}}`) | reads the mailbox; may create `mail:Mail` beside it; with `campaign`, the mailing is `approved` and names the caller as `dispatcher` | `{results}`: per item `{id, messageId}`, `{id, messageId, existing: true, sendStatus}` or `{error}` |
 | `cancelCampaign` (as system) | `mailbox`, `campaign` | may create `mail:Mail` beside the mailbox; and is the mailing's `dispatcher`, or the mailing is `cancelled` | `{cancelled, more}`; at most 50 mails per call, repeat while `more` |
 | `sendJob` | `id` (a queued mail) | reads the mail | `{eml, rcpt, mailbox, messageId, sendRate, copy?}`; reads only |
-| `sent` (as system) | `id`, `status` (`sent` or `done`, `failed`, `retry`), `error?`, `smtpResponse?`, `at?` (RFC 3339) | reads the mail; it lies in `mail-work/smtp` (`mail.not_waiting`) and the caller may create `mail:Report` at it (profile `mail-smtp:dispatcher`, `mail.not_dispatcher` otherwise); writes expecting the version checked | `{mail, sendStatus, sendAttempts}` |
+| `sent` (as system) | `id`, `status` (`sent` or `done`, `failed`, `retry`), `error?`, `smtpResponse?`, `at?` (RFC 3339) | reads the mail; it lies in `mail-work/smtp` (`mail.not_waiting`) and the caller may create `mail:Report` at it (profile `mail-smtp:dispatcher`, `mail.not_dispatcher` otherwise); writes expecting the version checked; `sent` also freezes the mail with its archive task and marks its unfinished TNEF attachments `skipped` | `{mail, sendStatus, sendAttempts}` |
 
 - `send` builds the message as described in [architecture.md](../architecture.md#send), checks the
   recipients again (at most 100), fixes `recipients` as the envelope and queues the mail. A failed
@@ -123,28 +128,49 @@ assigned without a room cannot read. A clerk who may write the object does not h
 
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
-| `archiveJob` | `id` (a mail) | reads the mail | `{worker: "archive-pdf", task: {}, inputs: [{name: "eml", object, sha256}]}`; reads only |
-| `storeArchivePdf` (as system) | `id`, `status: "done"`, `upload` (the PDF), `mediaType?`, `filename?` (default `archive.pdf`), `sha256?` (from the job), `tool?`, `toolVersion?`, `pdfA?`, `pages?`, `warnings?`, `metrics?`, `note?` (ignored) | the mail lies in `mail-work/archive` and the caller may create `mail:Report` at it (profile `archiver`; `mail.not_archiver` otherwise, `mail.not_waiting` for a mail archived already, with its tries over or not in the work room) | `{mail, archivePdf, replaced}` |
-| `failArchivePdf` (as system) | `id`, `status` (`failed`, `retry`), `errorId?`, `description?`, `error?`, `hint?` (ignored) | the mail still waits; as `storeArchivePdf` | `{mail, archiveTries, waiting}` |
+| `archiveJob` | `id` (an archive task or its mail) | reads the mail; an open task (`mail.not_waiting`) | `{worker: "archive-pdf", task: {}, archiveTask, inputs: [{name: "eml", object, sha256}]}`; reads only |
+| `storeArchivePdf` (as system) | `id` (an archive task or its mail), `status: "done"`, `upload` (the PDF), `mediaType?`, `filename?` (default `archive.pdf`), `sha256?` (from the job), `tool?`, `toolVersion?`, `pdfA?`, `pages?`, `warnings?`, `metrics?`, `note?` (ignored) | the task is open, lies in `mail-work/archive` and the caller may create `mail:Report` at it (profile `archiver`; `mail.not_archiver` otherwise, `mail.not_waiting` without an open task); the mail is frozen (`mail.not_frozen`) | `{mail, archivePdf, archiveTask}` |
+| `failArchivePdf` (as system) | `id` (an archive task or its mail), `status` (`failed`, `retry`), `errorId?`, `description?`, `error?`, `hint?` (ignored) | as `storeArchivePdf`, without the frozen check | `{mail, archiveTask, archiveTries, waiting}` |
+| `retryArchive` (as system) | `id` (a failed archive task or its mail) | the caller may write the mail's mailbox (`mailboxAdmin`; for a mail without mailbox, the mail), else `rights.denied`; the task is `failed` (`mail.not_failed`) | `{mail, archiveTask, status: "open"}` |
 | `tnefJob` (as system) | `id` (a TNEF attachment) | reads the attachment | `{worker: "tnef", task: {}, inputs: [{name: "tnef", object, sha256}]}`; reads only |
-| `addTnefParts` (as system) | `id`, `status: "done"`, `sha256`, `outcome` (`ok`, `partial`, `skipped`), `parts` (at most 100 of `{upload, filename, mediaType?, size?, sha256}`), `body?` (`{md}`), `note?`, `toolVersion?` (ignored) | the attachment lies in `mail-work/tnef` (`mail.not_waiting`) and the caller may create `mail:Report` at it but not at its mail (profile `tnefReader`; `mail.not_tnef_worker` otherwise) | `{id, mail, parts, skipped, outcome, bodyToMail, rearchive, dropped}` |
-| `failTnef` (as system) | `id`, `status` (`failed`, `retry`), `errorId?`, `description?`, `error?`, `hint?` (ignored) | as `addTnefParts` | `{id, tnefTries, waiting}` |
+| `addTnefParts` (as system) | `id`, `status: "done"`, `sha256`, `outcome` (`ok`, `partial`, `skipped`), `parts` (at most 100 of `{upload, filename, mediaType?, size?, sha256}`), `body?` (`{md}`), `note?`, `toolVersion?` (ignored) | the attachment lies in `mail-work/tnef` (`mail.not_waiting`; also for a mail that is sent or frozen) and the caller may create `mail:Report` at it but not at its mail (profile `tnefReader`; `mail.not_tnef_worker` otherwise) | `{id, mail, parts, skipped, outcome, bodyToMail, frozen, dropped}` |
+| `failTnef` (as system) | `id`, `status` (`failed`, `retry`), `errorId?`, `description?`, `error?`, `hint?` (ignored) | as `addTnefParts` | `{id, tnefTries, waiting, frozen}` |
 
-- `storeArchivePdf` checks that the upload starts with `%PDF-`, replaces an earlier archive PDF,
-  sets `archivePdfAt` and clears the tries. The carrier assigns the caller's upload, which kernel
-  0.12 allows; a kernel that refuses it gives `mail.kernel_too_old` (the worker then releases the
-  mail without a report).
+- `storeArchivePdf` checks that the upload starts with `%PDF-`, creates a new `mail:ArchivePdf`
+  pointing to the mail (`source`), frozen as it is made, in the room of the mail, and deletes the
+  task, expecting the task's version; the mail does not change. The carrier assigns the caller's
+  upload, which kernel 0.12 allows; a kernel that refuses it gives `mail.kernel_too_old` (the worker
+  then releases the task without a report).
 - `failArchivePdf` and `failTnef`: `retry` waits 1 minute after the first try and 5 after the
-  second; `failed` or the third try ends the tries.
+  second; `failed` or the third try ends the tries (an archive task becomes `failed` and leaves
+  `mail-work/archive`).
 - `addTnefParts` skips a part with the same file name and SHA-256 as one already there; a mail gets
   parts only up to 100 attachments in all (the rest counted in `dropped`). `body.md` becomes the text
-  of the TNEF attachment, and of the mail when it has no body. When the mail had an archive PDF and
-  gains parts, it is archived again (`rearchive`).
+  of the TNEF attachment, and of the mail when it has no body. New parts that are TNEF themselves
+  (below depth 2) go into `mail-work/tnef`. When the report (or the last try of `failTnef`) ends the
+  waiting of the mail's last TNEF attachment, the same order clears `waitsFor`, makes the archive
+  task and freezes the mail (`frozen: true`), expecting the mail's version.
 - Reports write expecting the version they checked: of two workers reporting the same object, the
   second gets `version.changed`. `lock.held`, `version.changed` and `order.retry` are not tries.
 - An attachment lies in the rooms of its mail as well; a TNEF report is refused to a caller who
-  holds the marker at the mail itself (the archiving worker, while the mail waits for its archive
-  PDF).
+  holds the marker at the mail itself.
+
+## Freezing and sources
+
+| Operation | Parameters | Rights checked | Result |
+|---|---|---|---|
+| `freezeStock` (as system) | `limit?` (default 100, at most 200; more counts as 200), `after?` (the `next` of the previous answer), `dryRun?`; any other parameter gives `mail.bad_params` | the caller may write at least one mailbox (`mailboxAdmin`), else `rights.denied`; per mail it reads the mail and may write its mailbox, else the mail counts in `skipped` | `{frozen, waiting, open, skipped, deposits: {deleted, failed}, next, dryRun}` |
+| `addSource` (as system) | `mail` (or `id`), `origin` (`imap`, `import`, `send`, `deposit`), `account`, `path?` | the caller may create `mail:Mail` at the mail's mailbox (`importer`, `fetcher`), else `mail.not_importer` | `{mail, source, created}` |
+
+- `freezeStock` pages through top mails with their original that are neither frozen nor waiting,
+  received or sent. Per mail: deposits in `preview` or `confirmed` are deleted, `queued` ones become
+  `failed`; a received mail with an unfinished TNEF attachment waits (`waiting`); a sent mail's
+  unfinished TNEF attachments become `skipped`; the archive task is made when needed; the mail is
+  frozen. Mails in `Trash` or `Drafts` count in `open`. One call writes one order (none with
+  `dryRun: true`). After the kernel's time limit, call again with the same `after` and a smaller
+  `limit`.
+- `addSource` writes nothing when a source with the same origin, account and path is there
+  (`created: false`); it works on frozen mails, since the source is an object of its own.
 
 ## Rooms
 
@@ -160,9 +186,10 @@ assigned without a room cannot read. A clerk who may write the object does not h
   `setup` gives them; those `setup` left), `mailboxes` (mailboxes the depositing drone reaches into
   `mail-work/imap-proposal`), `rooms` (mails into the room of their mailbox and out of `mail`; those
   of connection mailboxes into their room and `mail-private`; at most 50 mails per call; their
-  loose `dms` objects will be aligned once that `dms` is required), `smtp`, `archive` and `tnef`
-  (mails in `reportable`, `needsArchivePdf`, TNEF attachments of received or sent mails in
-  `needsTnef` into their work rooms), `ways` (`way` on deposits from their `access`) and `deposits`
+  loose `dms` objects will be aligned once that `dms` is required), `smtp` and `archive` (mails in
+  `reportable` and open archive tasks into their work rooms), `tnef` (a received mail that is
+  neither frozen nor in `Trash` or `Drafts` with an unfinished TNEF attachment gets `waitsFor`, the
+  attachment goes into `mail-work/tnef`), `ways` (`way` on deposits from their `access`) and `deposits`
   (queued deposits into the work room of their way). It handles at most `limit` objects of one
   phase per call. It never touches readers. Running it again changes nothing.
 - Known limitation: attachments stored by earlier versions keep their own placement in the room
@@ -245,7 +272,11 @@ the status groups them.
 | `mail.connection_mismatch` | 422 | the connection's address differs from the mailbox account |
 | `mail.mailbox_access` | 422 | a connection mailbox without `access` `davmail` or with `credentialRef` |
 | `mail.connection_fixed` | 422 | `connection` written by someone other than the module |
-| `mail.module_only` | 422 | an attribute only the module writes (also `queueSeq` of a mailbox), a change of a queued mail, or relinking its `mailbox` |
+| `mail.module_only` | 422 | an attribute only the module writes (also `queueSeq` of a mailbox, `waitsFor`), a change of a queued mail or of a mail waiting for TNEF (with its attachments and nested mails), relinking or deleting one, or a write to an archive task or a source |
+| `mail.cannot_freeze` | 422 | `import` into a room in which the module's carrier may not freeze |
+| `mail.not_frozen` | 409 | `storeArchivePdf` for a mail that is not frozen |
+| `mail.not_failed` | 409 | `retryArchive` for a task that is not `failed` |
+| `mail.bad_archive_ref` | 422 | an archive PDF with both or neither of `source` and `mail` |
 | `mail.no_smtp` | 422 | `send` from a mailbox without `smtpServer` |
 | `mail.no_deposit_way` | 422 | `deposit` of a deposit no way module deposits (for example `access` `graph`) |
 | `mail.bad_parent` | 422 | `createMailbox` with a `parent` outside `mail` |
@@ -255,7 +286,4 @@ Kernel errors pass through unchanged, for example `rights.denied`, `upload.not_f
 
 ## Planned
 
-Not built yet: `retryArchive {id}`, `freezeStock {limit?, after?}`, and an operation appending an
-origin to a mail's `sources`; `import` answering `frozen` and `waiting`; new errors such as
-`mail.cannot_freeze` and `mail.not_frozen`. The job operations of the archiving worker will take a
-task or a mail as `id`.
+Not built yet: `import` recording its first source; spam handling.

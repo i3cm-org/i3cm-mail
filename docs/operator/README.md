@@ -79,7 +79,7 @@ profiles without a room**, so that each right acts at the room it names (reading
 | Fetching drone | `mail:fetcher` (`mail`; reads mailboxes only, stores mails with `mail:import`) | none (calls `mail:import`); its way module `mail-imap` brings no profile yet |
 | Sending drone | `mail-smtp:dispatcher` (`mail-smtp`, not yet packaged) | `mail:needsSend`, `mail:readyToSend` |
 | Depositing drone | `mail-imap-proposal:depositor` (`mail-imap-proposal`, not in this repository) | `mail:needsDeposit`, `mail:readyToDeposit`, and the filters of its way module |
-| Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`) | `mail:needsArchivePdf`, `mail:readyToArchive` |
+| Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`) | `mail:needsArchivePdf`, `mail:readyToArchive` (archive tasks, `mail:ArchiveTask`) |
 | TNEF worker (`tnef`) | `mail:tnefReader` (`mail`) | `mail:needsTnef`, `mail:readyForTnef` |
 
 An importer that should also read the mails it stores gets `mail:importer` at the room it works in
@@ -152,13 +152,19 @@ After it:
   before keep their own placement in the room they were created in as well (a known limitation:
   whoever reads that room still reads these attachments after their mail has moved);
 - workers of `dms` that make texts of mails and attachments reach them as far as their profile
-  reaches the rooms the mails lie in (`mail`, and `mail-private` for mailboxes of connections).
+  reaches the rooms the mails lie in (`mail`, and `mail-private` for mailboxes of connections);
+  they write the derived texts of frozen attachments with their own profiles;
+- the archiving worker now takes archive tasks (`mail:ArchiveTask`) from `needsArchivePdf` and
+  `readyToArchive`, and its job operations take the task or the mail as `id`: update the worker
+  with the module;
+- after `prepareStock`, let the tenant administrator call `mail:freezeStock` until it answers
+  `next: null` (with `dryRun: true` first to count): it freezes the mails stored before. Mails are
+  frozen at once; page images and unpacked archive parts of frozen attachments depend on a later
+  `dms`.
 
 `send` now refuses a mailbox without `smtpServer` (`mail.no_smtp`), and `createMailbox` a parent
 outside `mail` (`mail.bad_parent`).
 
 ## Planned
 
-Not built yet: freezing of received and sent mails (with an operation that freezes existing mails
-in batches), archive tasks as objects of their own, spam handling, and a list of the origins of a
-mail (`sources`). See [architecture.md](../architecture.md#planned).
+Not built yet: spam handling. See [architecture.md](../architecture.md#planned).

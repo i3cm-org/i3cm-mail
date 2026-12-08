@@ -14,7 +14,15 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
   or a reference of its own type; `mail` writes neither.
 - Workers of `dms` that make texts of documents (Markdown, text recognition) also reach
   attachments, as far as their profile reaches the rooms the mails lie in (`mail` with the mailbox
-  rooms below it, and `mail-private` for mailboxes of mailbox connections).
+  rooms below it, and `mail-private` for mailboxes of mailbox connections). Received and sent mails
+  are frozen with their attachments as soon as they are stored; the workers of `dms` write the
+  derived texts (`md`, `mdplain`) of frozen attachments with their own profiles (`derive`). The
+  module waits for no renderer or unpacker of `dms`.
+- Page images and unpacked archive parts of an attachment would be new parts, which a frozen
+  attachment cannot get: for frozen attachments they depend on a later `dms` that makes them
+  objects of their own beside the attachment.
+- `contentHash` of the documents `mail` creates is set by `dms` in its own content hook; the guards
+  of `mail` let an update that writes only `contentHash` pass.
 - A mail relinked to another mailbox moves into that mailbox's room. The module is prepared to let
   `dms` align the rooms of the mail's loose objects (`dms:alignRooms`), but this is switched off: it
   needs a later `dms` that brings `alignRooms`, and is switched on once the module requires that
@@ -23,6 +31,8 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
   module that reads or writes mails names `dms:Document` as well; profiles of other modules must do
   the same.
 - `mail:ArchivePdf` is deliberately not a document, so document workers leave it alone.
+- A module that relates its objects to a frozen mail keeps the reference on its own side (an
+  attribute of its type pointing to the mail): the mail itself can no longer be written.
 
 Other modules import the types from `@i3cm/mail` (`i3cm/index.ts`).
 
@@ -38,6 +48,14 @@ instead. The drone's way module `mail-imap` brings no profile yet. Mails over 16
 `upload`, `stripped` and `parts` ([ops.md](ops.md#import)). `mail.duplicate` means the mail is
 already stored in the mailbox's room; `params.existing` names only its id. An original in another
 mailbox (`duplicateOf`) is found only among the mails the caller reads, so a fetcher gets none.
+After `mail.duplicate` the importer records where it found the mail as well with `addSource {mail,
+origin, account, path?}` (also at a frozen mail; the same origin twice writes nothing).
+
+`folder` decides about freezing: a mail delivered into `Trash` or `Drafts` (the whole name, case
+ignored) stays open
+(`waiting: "folder"`), every other mail is frozen in the same operation (`frozen: true`) or, with a
+TNEF attachment, waits for the TNEF worker (`waiting: "tnef"`). Name the folder as the server
+does; a mail program's localised folder names other than these are frozen.
 
 Imports into one mailbox are not serialised: two imports of the same mail at the same moment can
 both be stored. A fetching drone must not import the same message twice in parallel (for example
@@ -106,7 +124,7 @@ or DavMail (filter `reachedOverImap`).
 Both workers follow the same pattern: events of a `needs…` filter, locks from a `ready…` filter,
 a job operation that reads only, and two report operations. Only reports count as tries. Each has
 one profile, assigned without a room: it reads in `mail` and `mail-private` and holds `write` on
-the mail (archive) or attachment (TNEF) in its work room, where the module puts every object it
+the archive task (archive) or attachment (TNEF) in its work room, where the module puts every object it
 may report on. The write right is there only for the write lock it takes objects by; the module
 records its reports as the carrier. A report on an object outside the work
 room is `mail.not_waiting`.
@@ -114,21 +132,25 @@ room is `mail.not_waiting`.
 | | Archive PDF | TNEF |
 |---|---|---|
 | Profile | `mail:archiver` | `mail:tnefReader` |
-| Work room | `mail-work/archive` | `mail-work/tnef` (attachments of received or sent mails) |
+| Work room | `mail-work/archive` (open archive tasks) | `mail-work/tnef` (TNEF attachments of received mails that wait) |
 | Filters | `@mail:needsArchivePdf`, `@mail:readyToArchive` | `@mail:needsTnef`, `@mail:tnefOpen`, `@mail:readyForTnef` |
-| Job | `archiveJob {id}` → `{worker: "archive-pdf", task: {}, inputs: [{name: "eml", object, sha256}]}` | `tnefJob {id}` → `{worker: "tnef", task: {}, inputs: [{name: "tnef", object, sha256}]}` |
+| Job | `archiveJob {id}` (the task or its mail) → `{worker: "archive-pdf", task: {}, archiveTask, inputs: [{name: "eml", object, sha256}]}` | `tnefJob {id}` → `{worker: "tnef", task: {}, inputs: [{name: "tnef", object, sha256}]}` |
 | Success | `storeArchivePdf {id, status: "done", upload, sha256, tool?, toolVersion?, pdfA?, pages?, warnings?}` | `addTnefParts {id, status: "done", sha256, outcome, parts, body?, note?}` |
 | Failure | `failArchivePdf {id, status: "failed" \| "retry", errorId?, description?, error?}` | `failTnef {id, status: "failed" \| "retry", …}` |
 
 - Pass the `sha256` of the job back: a changed original is refused (`mail.content_changed`);
   report it as `retry` so the next job takes the new one.
+- The archiving worker takes `mail:ArchiveTask` objects by lock from `readyToArchive` and reads the
+  mail through the task's `source`; it writes the task only through its reports. The PDF it stores
+  is a new frozen `mail:ArchivePdf` beside the mail (`source`); the mail does not change.
 - `mail.not_waiting` needs no report. `mail.kernel_too_old` from `storeArchivePdf` is the
-  operator's to fix: release the mail without a report and stop archiving.
+  operator's to fix: release the task without a report and stop archiving.
 - `lock.held`, `version.changed` and `order.retry` are not tries: release the object and take it
   again after a while.
-- Poll `readyForTnef` as well as following events: an attachment of a draft that is sent later
-  raises no new event, and the filter hook does not put it into `mail-work/tnef` either (only
-  `prepareStock` does), so until then a report on it is `mail.not_waiting`.
+- Poll `readyForTnef` as well as following events. A received mail with a TNEF attachment waits
+  for the TNEF worker (`waitsFor`) and freezes with the report that ends the waiting of its last
+  TNEF attachment; until then it is written only by the module. TNEF attachments of sent mails are
+  not unpacked (`skipped` when the mail freezes).
 
 ## Modules that send their own letters
 
@@ -175,6 +197,5 @@ The connection module guards these attributes; `mail` writes `connection` at a m
 
 ## Planned
 
-Not built yet: the archiving worker's work list becomes a task object (`mail:ArchiveTask`) and its
-job operations take the task or the mail as `id`; mails freeze on import and on the `sent` report,
-so workers of `dms` write derived texts of frozen attachments with a dedicated right.
+Not built yet: `import` recording the first origin of a mail (`mail:Source`); until then importers
+record further origins with `addSource` after `mail.duplicate`.

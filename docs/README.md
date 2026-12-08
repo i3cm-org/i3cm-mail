@@ -12,8 +12,8 @@ confirmed drafts over IMAP, and workers make archive PDFs and unpack TNEF attach
 hands out their jobs and records their reports.
 
 This documentation describes module version 0.13.0-a on kernel 0.12, with the way module
-`mail-smtp` of the sending drone (not yet packaged; it is installed from source). Work not built yet (freezing of mails, archive tasks, spam
-handling, origins of a mail) is marked **Planned** and collected in
+`mail-smtp` of the sending drone (not yet packaged; it is installed from source). Work not built yet (spam
+handling, full-text search, the first origin of a mail recorded at import) is marked **Planned** and collected in
 [architecture.md](architecture.md#planned).
 
 ## Where to start

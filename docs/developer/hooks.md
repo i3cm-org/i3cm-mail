@@ -14,21 +14,23 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Mail` | create, update | before | `checkForwarded`, `checkMail` |
 | `mail:Mail` | content, text | before | `checkMail` |
 | `mail:Mail` | link at `letterhead` | commit | `checkMail` |
-| `mail:Mail` | link, unlink at `mailbox` | before | `checkMail` |
+| `mail:Mail` | link, unlink at `mailbox`, `carrier`, `concerns`, `duplicateOf`; delete | before | `checkMail` |
 | `mail:Mail` | link, unlink at `mailbox` | after | `followMailbox` |
 | `mail:Letterhead` | create, update | before | `checkLetterhead` |
 | `mail:LetterheadFile` | create, update, content | before | `checkLetterhead` |
-| `mail:MailAttachment` | update | before | `checkAttachment` |
+| `mail:MailAttachment` | update, delete, content, text; link, unlink at `mail`, `fromTnef`, `concerns`, `duplicateOf` | before | `checkAttachment` |
 | `mail:MailAttachment` | unlink at `mail`; link, unlink at `fromTnef` | commit | `checkAttachment` |
 | `mail:Deposit` | create, update | before | `checkDeposit` |
 | `mail:Deposit` | link, unlink at `mail` | commit | `checkDeposit` |
+| `mail:ArchiveTask`, `mail:Source` | create, update, delete | before | `checkModuleOnly` |
+| `mail:ArchivePdf` | create; link at `source`, `mail` | commit | `checkArchivePdf` |
 
 Filter hooks run when an object enters or leaves a named filter; lifecycle hooks when the module
 is activated in a tenant or its version rises:
 
 | Filter or event | On | Operation |
 |---|---|---|
-| `@reportable`, `@needsArchivePdf`, `@needsTnef`, `@needsDeposit`, `@reachedOverImap` | enter, leave | `placeWork` |
+| `@reportable`, `@needsArchivePdf`, `@needsDeposit`, `@reachedOverImap` | enter, leave | `placeWork` |
 | module | activate, upgrade | `setup` |
 
 `placeWork`, `followMailbox` and `setup` run only as hooks and write as the carrier.
@@ -37,7 +39,7 @@ The module's own writes as its carrier `system` pass the hooks that guard module
 
 ## `checkMail`
 
-Guards the queue and the send window.
+Guards the queue, the send window and mails waiting for TNEF.
 
 - **Module-only attributes.** `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow`,
   `queueMailbox`, `queuedAt` and `retryAfter` are written only by the module
@@ -55,6 +57,14 @@ Guards the queue and the send window.
 - **A queued mail keeps its mailbox.** Linking or unlinking `mailbox` of such a mail is refused
   (`mail.module_only`): it would leave the queue of its mailbox and lie in a room its sender did not
   choose.
+- **A mail waiting for TNEF is fixed too.** `waitsFor` is written only by the module. While a mail
+  waits (`waitsFor` set), it is fixed like a queued mail, and so are the nested mails of a queued or
+  waiting mail (followed up to the top mail through `carrier`, read as the carrier).
+- **Ends and deletion.** Linking or unlinking `carrier`, `concerns` or `duplicateOf` of a queued or
+  waiting mail, and deleting it, is refused (`mail.module_only`). An update of another type of
+  such a mail (its `dms:Document` part: title, date) is refused too, except one that writes only
+  `contentHash`, the key `dms` derives from the content in its own hook. A frozen mail needs no
+  hook: the kernel refuses every write (`object.frozen`) but its derived texts.
 - **Letterheads only at drafts.** At the end of an order that links a letterhead to a mail, the
   mail must be a draft (`mail.not_a_draft`).
 
@@ -109,10 +119,11 @@ reads that creation room still reads such an attachment after its mail has moved
 ## `placeWork`
 
 On entering and leaving a filter, as the carrier: a mail in `reportable` lies in `mail-work/smtp`,
-one in `needsArchivePdf` in `mail-work/archive`, a TNEF attachment of a received or sent mail in
-`needsTnef` in `mail-work/tnef`, a queued deposit in the work room of its `way`, and a mailbox the
-depositing drone reaches (`reachedOverImap`) in `mail-work/imap-proposal`. Leaving the filter takes
-it out again.
+an archive task in `needsArchivePdf` in `mail-work/archive`, a queued deposit in the work room of
+its `way`, and a mailbox the depositing drone reaches (`reachedOverImap`) in
+`mail-work/imap-proposal`. Leaving the filter takes it out again. TNEF attachments are put into
+`mail-work/tnef` by `import`, `prepareStock` and `freezeStock` when their mail starts waiting, and
+taken out by the worker's reports.
 
 ## `setup`
 
@@ -149,6 +160,22 @@ content) is refused as well. Missing files are checked when a mail is built.
   the same mail; unlinking one only when the order deletes it (`mail.tnef_fields`).
 - Unlinking an attachment from its mail is refused unless the order deletes it
   (`mail.attachment_fixed`).
+- An attachment of a queued mail or of a mail waiting for TNEF (also of their nested mails) is
+  written only by the module (`mail.module_only`): updates (but one that writes only
+  `contentHash`), deletion, content, the texts `txt` and `html`, and links at `mail`, `fromTnef`,
+  `concerns` and `duplicateOf`. A new attachment is caught when it is linked to such a mail (the
+  link's other end is the mail). Derived texts stay writable.
+
+## `checkModuleOnly`
+
+Any create, update or delete of a `mail:ArchiveTask` or a `mail:Source` that is not the module's
+own write as its carrier is refused (`mail.module_only`).
+
+## `checkArchivePdf`
+
+At the end of an order that creates an archive PDF or links it, the PDF points to exactly one mail:
+through `source` (new) or `mail` (as a part, stored by earlier versions), else
+`mail.bad_archive_ref`. A PDF deleted by the end of the order passes.
 
 ## `checkDeposit`
 
@@ -159,8 +186,4 @@ over to another draft. Deleting a deposit (profile `clerk`) cancels it.
 
 ## Planned
 
-Not built yet: `checkMail` will also guard `delete` and the links at `carrier`, `concerns` and
-`duplicateOf` of a protected mail (queued or waiting for TNEF), following nested mails up to the
-top mail; `checkAttachment` will guard every write to an attachment of such a mail;
-`checkMailboxRoom` shrinks once the kernel protects the `room` end itself; new hooks guard the
-archive task.
+Not built yet: `checkMailboxRoom` shrinks once the kernel protects the `room` end itself.
