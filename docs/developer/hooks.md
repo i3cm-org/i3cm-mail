@@ -73,7 +73,9 @@ read everything in its room.
 - At the end of every order that creates a mailbox or links or unlinks one at `room`, the module
   checks the end state as `system`: the mailbox must lie in the room it points to (besides, perhaps,
   a work room) and point to one room only; the room must
-  have been made with the mailbox (within 10 seconds after it), must not be the module room, must
+  have been made with the mailbox (within 10 seconds after it) or by the carrier `system` after
+  it (the module giving an existing mailbox its room: `createConnectionMailbox`, `setup`,
+  `prepareStock`), must not be the module room, must
   not point to another mailbox, and no other mailbox may lie in it (`mail.no_room_of_its_own`,
   `mail.room_shared`). A mailbox outside the room tree cannot be checked and is refused.
 - Before every create: attaching `mail:Mailbox` to an existing object is refused (`mail.no_attach`).
@@ -101,7 +103,8 @@ After a link or unlink at the end `mailbox` of a mail, as the carrier:
 Nested mails lie where their carrier lies. Attachments are parts of their mail and follow it; an
 import into a mailbox takes them out of the room they were created in. Attachments stored by
 earlier versions keep their own placement in their creation room as well (the kernel's view does
-not show which placements are an object's own, and a wrong remove would abort the order).
+not show which placements are an object's own, and a wrong remove would abort the order). Whoever
+reads that creation room still reads such an attachment after its mail has moved.
 
 ## `placeWork`
 
@@ -118,7 +121,8 @@ On activation and upgrade, as the carrier: up to 100 mailboxes without a `room` 
 rest). A mailbox that
 still lies in the room `createMailbox` made with it is linked to it (as `linkMailboxRoom` does); any
 other gets a new room below `mail` and moves there. Mailboxes of mailbox connections and mailboxes
-outside `mail` are left as they are (`skipped`). It moves no mails (`prepareStock` does that) and
+outside `mail` are left as they are (`skipped`, at most 100 listed); it pages past them, looking
+at up to 2000 mailboxes per run, so they do not hide the ones after them. It moves no mails (`prepareStock` does that) and
 never touches readers. Running it again changes nothing.
 
 ## `fillWindow`

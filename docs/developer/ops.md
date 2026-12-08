@@ -26,7 +26,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 |---|---|---|---|
 | `createMailbox` (as system) | `name`, `server`, `account`, `credentialRef?`, `description?`, `readers?` (ids, at most 200), `parent?` (room id: `mail` or a room below it; default `mail`), `smtpServer?`, `smtpSecurity?`, `smtpAccount?`, `smtpCredentialRef?`, `sendFrom?`, `appendSent?` | create on `mail:Mailbox` (profile `mailboxAdmin`); a mailbox with the same `server` and `account` that the caller reads is refused; a `parent` outside `mail` is `mail.bad_parent` | `{mailbox, room, readers}`: a room named like the mailbox below `parent`, the mailbox in it and pointing to it; `readers` is `{profile: "mail:reader", room, hint}`: readers read once the tenant administrator assigns them `mail:reader` at that room (the module records them only) |
 | `linkMailboxRoom` (as system) | `id` (a mailbox created before module 0.7) | write on the mailbox | `{mailbox, room}`: the mailbox points to the room it lies in; an earlier link is ended. For one mailbox; `setup` and `prepareStock` do this for all mailboxes without a room |
-| `createConnectionMailbox` (as system) | `connection` (id of a mailbox connection) | the caller reads the connection and may create a `mail:Mailbox` in the connection's room (`may(<connection>, "create@mail:Mailbox")`, a right the connection's module gives its owner and drone), else `rights.denied`; the connection is connected and has an address | `{mailbox, room, created: true}`: in one order, the mailbox in `mail-private`, its room below the connection's room, the mailbox placed there; nobody is made a reader. `{mailbox, room, created: false}` for the existing one, which gets its room now if it has none; `{mailbox, room, created: false, adopted: true}` when a mailbox of the same address, whose connection the caller no longer reads, was taken over: it gets a new room below the new connection's room and leaves its old room, in the same order as the change of `connection` |
+| `createConnectionMailbox` (as system) | `connection` (id of a mailbox connection) | the caller reads the connection and may create a `mail:Mailbox` in the connection's room (`may(<connection>, "create@mail:Mailbox")`, a right the connection's module gives its owner and drone), else `rights.denied`; the connection is connected and has an address | `{mailbox, room, created: true}`: in one order, the mailbox in `mail-private`, its room below the connection's room, the mailbox placed there; nobody is made a reader. `{mailbox, room, created: false}` for the existing one, which gets its room now if it has none (the order expects the mailbox's version, so of two calls at the same moment one fails with `version.changed` and finds the room when called again); `{mailbox, room, created: false, adopted: true, stockPending: true, hint}` when a mailbox of the same address, whose connection the caller no longer reads, was taken over: it gets a new room below the new connection's room and leaves its old room, in the same order as the change of `connection`. Its mails stay in the old room until `prepareStock` moves them: `stockPending` says so, and someone who may write the mailbox (the tenant administrator) calls `prepareStock` with `after` `"rooms:"` until `next` no longer starts with `rooms:` |
 | `checkMailboxRoom` | `id` | the caller reads the mailbox | `{}`; also a hook, see [hooks.md](hooks.md#checkmailboxroom) |
 
 ## Import
@@ -153,14 +153,14 @@ assigned without a room cannot read. A clerk who may write the object does not h
 | `prepareStock` (as system) | `limit?` (1 to 200, default 50), `after?` (the `next` of the previous answer) | objects of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all); others count in `skipped` | `{phase, done, skipped, next}`; call again with `after: next` until `next` is `null` |
 | `placeWork` (as system, hook only) | from the filter hook | | see [hooks.md](hooks.md#placework) |
 | `followMailbox` (as system, hook only) | from the hook | | see [hooks.md](hooks.md#followmailbox) |
-| `setup` (as system, hook only) | from the lifecycle hook | | `{linked, created, skipped, more}`: up to 100 mailboxes per run; see [hooks.md](hooks.md#setup) |
+| `setup` (as system, hook only) | from the lifecycle hook | | `{linked, created, skipped, more}`: up to 100 mailboxes per run, looking past skipped ones (up to 2000 looked at, at most 100 listed in `skipped`); see [hooks.md](hooks.md#setup) |
 
 - `prepareStock` brings what earlier versions stored into the rooms, as `setup`, `placeWork` and
   `followMailbox` would have, in the phases `mailboxRooms` (mailboxes without a room get one, as
   `setup` gives them; those `setup` left), `mailboxes` (mailboxes the depositing drone reaches into
   `mail-work/imap-proposal`), `rooms` (mails into the room of their mailbox and out of `mail`; those
-  of connection mailboxes into their room and `mail-private`; at most 50 mails per call, and each
-  mail of the page is then aligned by `dms`, so a run again realigns), `smtp`, `archive` and `tnef`
+  of connection mailboxes into their room and `mail-private`; at most 50 mails per call; their
+  loose `dms` objects will be aligned once that `dms` is required), `smtp`, `archive` and `tnef`
   (mails in `reportable`, `needsArchivePdf`, TNEF attachments of received or sent mails in
   `needsTnef` into their work rooms), `ways` (`way` on deposits from their `access`) and `deposits`
   (queued deposits into the work room of their way). It handles at most `limit` objects of one
@@ -169,10 +169,11 @@ assigned without a room cannot read. A clerk who may write the object does not h
   they were created in, besides following their mail. The kernel's view does not show which
   placements of an object are its own, and a remove of a placement that is not would abort the
   order, so the module leaves them. A mail moved out of that room then still has attachments that
-  lie there too.
+  lie there too, and whoever reads that room (for example a `mail:reader` assigned without a room,
+  for `mail`) still reads them, also after the mail moved into a mailbox room or `mail-private`.
 - Room alignment of `dms` (`dms:alignRooms`, so that the loose objects of a moved mail follow it) is
-  prepared for moved mails, but called only where the kernel lets module code call operations of
-  other modules; no kernel offers that yet (`mail.no_call` from a host that offers no calls).
+  prepared for moved mails but switched off: it needs a later `dms` that brings `alignRooms`, and
+  is switched on once the module requires that `dms`.
 
 ## Errors
 
@@ -195,12 +196,12 @@ the status groups them.
 | `mail.bad_letterhead` | 400 | the letterhead cannot be read or used |
 | `mail.bad_send_rate` | 400 | `sendRate` not a whole number from 1 to 600 |
 | `mail.bad_send_window` | 400 | `sendWindow` not a whole number from 1 to 1000 |
-| `mail.kernel_too_old` | 400 | the kernel cannot do what the operation needs |
+| `mail.kernel_too_old` | 400 | the kernel cannot do what the operation needs, for example it reports no `_version` of a mailbox (`createConnectionMailbox` when it repairs or takes over a mailbox, `sendRendered`) |
 | `mail.upload` | 400 | a host without upload handles (not the shipped component) |
 | `mail.unknown_operation` | 400 | no such operation |
 | `mail.order_result` | 400 | the kernel did not report a created object |
 | `mail.no_room` | 400 | a room of the module is not known (the module was not synced) |
-| `mail.no_call` | 400 | the kernel does not let module code call operations of other modules |
+| `mail.no_call` | 400 | a host that offers no calls of other modules' operations (not raised by the shipped component) |
 | `mail.duplicate` | 409 | the same mail (or campaign key) is already in the room; `params.existing` (only the id) |
 | `mail.mailbox_exists` | 409 | a mailbox with this server and account exists; `params.existing` |
 | `mail.not_a_draft` | 409 | the mail is neither a draft nor failed; a letterhead linked to a non-draft |
@@ -232,7 +233,7 @@ the status groups them.
 | `mail.too_large` | 422 | over 16 MiB |
 | `mail.no_content` | 422 | an object without content where one is needed |
 | `mail.not_a_pdf` | 422 | the upload is not a PDF |
-| `mail.no_room_of_its_own` | 422 | the room was not made with the mailbox, or is the module room |
+| `mail.no_room_of_its_own` | 422 | the room was not made with the mailbox (nor by the module after it), or is the module room |
 | `mail.too_many_mailboxes` | 422 | more than 5000 mailboxes: the room check cannot finish |
 | `mail.no_attach` | 422 | `mail:Mailbox` attached to an existing object |
 | `mail.not_tnef` | 422 | not a TNEF attachment of a mail |

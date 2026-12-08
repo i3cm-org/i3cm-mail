@@ -25,8 +25,9 @@ module relied: rights act at rooms, and every right of a profile names a fixed r
 5. New archive PDFs are objects of their own that point to their mail, frozen when stored; the
    work list becomes a task object per mail. *(Proposed.)*
 6. Profiles carry no conditions; every right names a fixed room. *(Built.)*
-   - The module declares the rooms `mail` (mailbox rooms, mails, attachments, deposits, archive
-     PDFs), `mail-private` (mailboxes of mailbox connections; no profile of a person names it) and
+   - The module declares the rooms `mail` (mailbox rooms, and the mails, attachments, deposits and
+     archive PDFs of the mailboxes below it), `mail-private` (mailboxes of mailbox connections and
+     their mails; no profile of a person names it) and
      one work room per drone or worker (`mail-work/smtp`, `mail-work/imap-proposal`,
      `mail-work/tnef`, `mail-work/archive`), all directly below the root room.
    - An object lies in several rooms: a mail in the room of its mailbox, and, while a drone or

@@ -31,7 +31,7 @@ without a room one per run (`prepareStock` handles the rest). The module rooms l
 
 | Room | Holds |
 |---|---|
-| `mail` | the mailbox rooms (one per mailbox below it), and every mail, attachment, deposit and archive PDF |
+| `mail` | the mailbox rooms (one per mailbox below it), and every mail, attachment, deposit and archive PDF of the mailboxes below it (those of connection mailboxes lie in `mail-private` and their own room) |
 | `mail-private` | the mailboxes of mailbox connections and their mails; no profile of a person names it |
 | `mail-work/smtp` | mails the sending drone may report on (in addition to their mailbox room) |
 | `mail-work/imap-proposal` | queued deposits, and mailboxes the depositing drone reaches |
@@ -149,7 +149,8 @@ After it:
 - let the tenant administrator call `mail:prepareStock` until it answers `next: null`: it gives the
   remaining mailboxes their rooms and brings the mails, attachments, mailboxes and deposits stored
   before into their rooms and work rooms, queued mails and deposits included. Attachments stored
-  before keep their own placement in the room they were created in as well (a known limitation);
+  before keep their own placement in the room they were created in as well (a known limitation:
+  whoever reads that room still reads these attachments after their mail has moved);
 - workers of `dms` that make texts of mails and attachments reach them as far as their profile
   reaches the rooms the mails lie in (`mail`, and `mail-private` for mailboxes of connections).
 

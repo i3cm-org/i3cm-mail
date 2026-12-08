@@ -70,7 +70,8 @@ created in `mail-private` and placed in the mailbox's room. An import into a mai
 attachments and nested mails out of the room they were created in, so they lie only where their
 mail lies. Attachments stored by earlier versions keep their own placement in their creation room
 as well: the kernel's view does not show which placements are an object's own, and a wrong remove
-would abort the order. While a drone or worker has work on an
+would abort the order. Whoever reads that creation room therefore still reads such an attachment
+after its mail has moved to a mailbox room or to `mail-private`. While a drone or worker has work on an
 object, the object lies in that program's work room as well: filter hooks (`placeWork`) put it there
 when it enters the filter and take it out when it leaves.
 
@@ -79,7 +80,7 @@ tenant administrator assigns to them at that room; `readers` at the mailbox reco
 mailbox of a mailbox connection has no readers: who reaches it follows from the rights at the
 connection's room, which its room lies below. The
 module checks every link of a mailbox to a room itself: the room must have been made with the
-mailbox and hold no other mailbox (see [hooks](developer/hooks.md#checkmailboxroom)). The lifecycle
+mailbox (or for it, later, by the module itself) and hold no other mailbox (see [hooks](developer/hooks.md#checkmailboxroom)). The lifecycle
 hook `setup` gives up to 100 mailboxes without a room one when the module is activated or
 upgraded, and `prepareStock` gives the rest their rooms and brings what earlier versions stored
 into these rooms.

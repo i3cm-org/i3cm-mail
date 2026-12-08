@@ -15,8 +15,9 @@ works on them: their files, the texts `txt`, `html`, `md` and `mdplain`, `title`
   attachments, as far as their profile reaches the rooms the mails lie in (`mail` with the mailbox
   rooms below it, and `mail-private` for mailboxes of mailbox connections).
 - A mail relinked to another mailbox moves into that mailbox's room. The module is prepared to let
-  `dms` align the rooms of the mail's loose objects (`dms:alignRooms`), but calls it only where the
-  kernel lets module code call other modules' operations, which no kernel offers yet.
+  `dms` align the rooms of the mail's loose objects (`dms:alignRooms`), but this is switched off: it
+  needs a later `dms` that brings `alignRooms`, and is switched on once the module requires that
+  `dms`.
 - Rights: a right on `mail:Mail` does not cover the inherited document part. Every profile of the
   module that reads or writes mails names `dms:Document` as well; profiles of other modules must do
   the same.
@@ -93,7 +94,11 @@ or DavMail (filter `reachedOverImap`).
    class `pending` while not ready) or `failed`. Only `class` and `code` of an error are kept.
 5. For a mailbox connection: `mail:createConnectionMailbox {connection}` makes its mailbox after
    the first sign-in; the caller must read the connection and may create a `mail:Mailbox` in the
-   connection's room (`rights.denied` otherwise).
+   connection's room (`rights.denied` otherwise). Answer `{mailbox, room, created, adopted?,
+   stockPending?, hint?}`. With `stockPending: true` (a mailbox of the same address was taken
+   over) its mails still lie in the old room: report it to the tenant administrator, who calls
+   `prepareStock` with `after` `"rooms:"` until `next` no longer starts with `rooms:`. On
+   `version.changed` or `integrity.not_unique`, call again.
 
 ## Workers: archive PDF and TNEF
 

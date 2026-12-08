@@ -82,7 +82,8 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 - Profiles have no conditions. `mailboxReader` is gone: the tenant administrator assigns
   `mail:reader` at a mailbox's room to its readers; `readers` is a record only. `dispatcher` and
   `depositor` are gone from `mail`: the sending drone gets `mail-smtp:dispatcher` from the way module
-  `mail-smtp` (in `ways/`), the depositing drone `mail-imap-proposal:depositor` from the way module
+  `mail-smtp` (in `ways/`, not yet packaged: install it from source and activate it first, see
+  [Way modules from source](docs/operator/README.md#way-modules-from-source)), the depositing drone `mail-imap-proposal:depositor` from the way module
   `mail-imap-proposal` (not in this repository). A fetching drone gets the new `mail:fetcher`.
   Assign drone and worker profiles without a room.
 - The filters `readyToDepositImap` and `mailboxesWithoutDraftsFolder` are gone; the lists of a way
@@ -162,7 +163,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `deposited` | `id` (the deposit), `status` (`deposited`, `retry` or `failed`), `folder` (required for `deposited`), `uid`?, `uidValidity`?, `error`? (`{class, code}`), `retryAfter`? (seconds), `at`? (RFC 3339) | `{"deposit", "depositStatus", "depositAttempts", "folderMismatch"}` |
 | `checkDeposit` | `id` (a deposit) | `{}`; runs as a hook before every create or update of a `mail:Deposit` (only the module writes deposits) and at the end of every order that links or unlinks a deposit at `mail` (`mail.deposit_fixed`) |
 | `draftsFolderFound` | `mailbox` (id), `name`, `uidValidity` | `{"mailbox", "draftsFolderName", "draftsUidValidity", "draftsResolvedAt"}` |
-| `createConnectionMailbox` | `connection` (id of a mailbox connection) | `{"mailbox", "room", "created", "adopted"?}` (see Deposit) |
+| `createConnectionMailbox` | `connection` (id of a mailbox connection) | `{"mailbox", "room", "created", "adopted"?, "stockPending"?, "hint"?}` (see Deposit) |
 | `prepareStock` | `limit`? (1 to 200, default 50), `after`? (the `next` of the previous answer) | `{"phase", "done", "skipped", "next"}`: what earlier versions stored brought into the rooms, in batches; call again with `after` set to `next` until `next` is `null` (see Rooms) |
 | `placeWork`, `followMailbox`, `setup` | as hooks only | see Rooms |
 
@@ -489,18 +490,20 @@ room as well:
   module room (`mail`, or `mail-private` for a mailbox of a mailbox connection). Attachments follow
   their mail as its parts. Known limitation: attachments stored by earlier versions keep their own
   placement in the room they were created in as well, since the kernel's view does not show which
-  placements of an object are its own and a wrong remove would abort the order. Room alignment of `dms` for the loose objects of a moved mail
-  (`dms:alignRooms`) is prepared, but called only where the kernel lets module code call
-  operations of other modules, which no kernel offers yet.
+  placements of an object are its own and a wrong remove would abort the order; whoever reads that
+  room still reads these attachments after their mail has moved. Room alignment of `dms` for the loose objects of a moved mail
+  (`dms:alignRooms`) is prepared but switched off: it needs a later `dms` that brings
+  `alignRooms`, and is switched on once the module requires that `dms`.
 - `setup` (lifecycle hooks `activate` and `upgrade`): up to 100 mailboxes without a `room` get one
   per run (linked to the room `createMailbox` made with it, or a new room below `mail`); mailboxes
-  of connections and mailboxes outside `mail` are skipped; it moves no mails and never touches
+  of connections and mailboxes outside `mail` are skipped (it looks past them, up to 2000
+  mailboxes per run, and lists at most 100 in `skipped`); it moves no mails and never touches
   readers. It answers `{"linked", "created", "skipped", "more"}`; `prepareStock` handles the rest.
 - `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, as the
   hooks would have, in the phases `mailboxRooms` (mailboxes without a room, as `setup`),
   `mailboxes`, `rooms` (mails into the room of their mailbox, those of connection mailboxes into
-  `mail-private` as well; at most 50 mails per call, each then aligned by `dms`, so a run again
-  realigns), `smtp`, `archive`, `tnef`, `ways` (sets `way` at deposits) and `deposits`: at most
+  `mail-private` as well; at most 50 mails per call; their loose `dms` objects will be aligned once that `dms` is
+  required), `smtp`, `archive`, `tnef`, `ways` (sets `way` at deposits) and `deposits`: at most
   `limit` objects (default 50, at most 200) per call; it answers `{"phase", "done", "skipped",
   "next"}`; call it again with `after` set to `next` until `next` is `null`. It touches only objects
   of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all;
@@ -525,8 +528,9 @@ phase `mailboxRooms` of `prepareStock` link it or give it a room at the upgrade,
 `linkMailboxRoom` (caller with write on the mailbox, profile `mailboxAdmin`) does so for a single
 mailbox. `linkMailboxRoom` links only the room `createMailbox` made with
 the mailbox. It refuses with `mail.no_room_of_its_own` when the mailbox lies in the module room
-`mail`, when the room was made before the mailbox or more than 10 seconds after it, or when the
-room points to another mailbox; and with `mail.room_shared` when another mailbox lies in the room.
+`mail`, when the room was made before the mailbox or more than 10 seconds after it (unless the
+carrier `system` made it after the mailbox: the module gives existing mailboxes their rooms this
+way), or when the room points to another mailbox; and with `mail.room_shared` when another mailbox lies in the room.
 These checks read as the carrier `system`, which reads every mailbox in the room tree, also those
 the caller cannot read. Once linked, the readers read
 what lies in the room and nothing else: mails of the mailbox kept in other rooms (imported with
@@ -662,7 +666,7 @@ and stores the result, it renders nothing itself.
   the number of archive PDFs deleted. A successful call uses the caller's upload up; when the call
   fails, the upload stays the caller's to use again or to delete. A repeated call after a lost answer
   by the worker gives `mail.not_waiting` (the mail is archived already). When the kernel refuses
-  the carrier the worker's upload (kernel 0.12 does not; older kernels did), the store fails with
+  the carrier the worker's upload (kernel 0.12 allows it; older kernels refused), the store fails with
   `mail.kernel_too_old`; that is the operator's to fix and no try of the worker: it releases the mail
   without a report, deletes or keeps its upload, and stops archiving until the kernel is updated
   (otherwise every new attempt leaves another open upload).
@@ -869,7 +873,12 @@ nothing.
   address (`server` `postzugang`) whose connection the caller no longer reads (the connection was
   removed) is taken over: in one order its `connection` is set to the new one, it gets a new room
   below the new connection's room and leaves its old room (`{mailbox, room, created: false,
-  adopted: true}`), so the mails stay with one mailbox. Otherwise it returns `{mailbox, room,
+  adopted: true, stockPending: true, hint}`), so the mails stay with one mailbox. The order moves
+  no mails: they stay in the old room until `prepareStock` moves them, so after `stockPending`
+  someone who may write the mailbox (the tenant administrator) calls `prepareStock` with `after`
+  `"rooms:"` until `next` no longer starts with `rooms:`. An existing mailbox without a room is
+  repaired in an order that expects its version, so of two calls at the same moment one fails
+  with `version.changed` and finds the room when called again. Otherwise it returns `{mailbox, room,
   created: true}`. `connection` is unique among mailboxes, so two calls at the same time cannot
   make two mailboxes (the second fails with the kernel's `integrity.not_unique` and finds the
   mailbox when called again). Only the carrier sets `connection` at a mailbox: the

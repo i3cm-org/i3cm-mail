@@ -23,8 +23,8 @@ kernel's rule for assignments:
 - An assignment **at a room** (`room` on the assignment) makes every right of the profile act at
   that room. Assigned at the room of a mailbox, a profile reaches that mailbox and what lies in its
   room.
-- **Do not assign profiles of people at the root room.** Every right would then act at the root
-  room and reach everything below it: `mail-private`, the work rooms, and the rooms of other
+- **Do not assign profiles of people with `room` set to the root room's id.** Every right would
+  then act at the root room and reach everything below it: `mail-private`, the work rooms, and the rooms of other
   modules.
 
 Create mailbox rooms below `mail` (`createMailbox` does).
@@ -38,7 +38,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail:mailboxUser` | modules that build their own messages | reads mailboxes and letterheads only (`compose`) |
 | `mail:letterheadEditor` | whoever designs letterheads | writes letterheads and their files |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
-| `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged) | reads mailboxes; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
+| `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
 | `mail-imap-proposal:depositor` | the depositing drone only (way module `mail-imap-proposal`) | reads mailboxes; reads and writes the deposits in `mail-work/imap-proposal` and reports on them; reads no mails |
 | `mail:archiver` | the archiving worker only | reads mails and archive PDFs; locks (writes) and reports on the mails in `mail-work/archive` |
 | `mail:tnefReader` | the TNEF worker only | reads mails and attachments; locks (writes) and reports on the attachments in `mail-work/tnef` |
@@ -140,7 +140,9 @@ Module 0.13 (kernel 0.12) replaces the profiles with conditions:
 - `mailboxReader` is gone: give the readers of each mailbox `mail:reader` at the mailbox's room.
   The module records `readers` but does not assign profiles itself.
 - `mail:dispatcher` and `mail:depositor` are gone: the drones get `mail-smtp:dispatcher` and
-  `mail-imap-proposal:depositor` from their way modules; `archiver` and `tnefReader` keep their
+  `mail-imap-proposal:depositor` from their way modules (`mail-smtp` is not yet packaged: the
+  operator installs it from source and activates it before `mail-smtp:dispatcher` can be assigned,
+  see [Way modules from source](../operator/README.md#way-modules-from-source)); `archiver` and `tnefReader` keep their
   names with new rights. Assign all of them without a room.
 - Call `prepareStock` until `next` is `null`. It brings what earlier versions stored into the
   rooms, phase by phase: mailboxes without a room get one (those `setup` left), mailboxes the
