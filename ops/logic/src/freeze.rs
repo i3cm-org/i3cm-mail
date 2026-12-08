@@ -171,6 +171,18 @@ pub fn task_ops(
     task_create(host, mail, &room, r)
 }
 
+/// The operation that ends the link of a mail to its letterhead, when it has one. A frozen mail
+/// would hold the link for good, and the letterhead could then never be deleted; the mail keeps
+/// the name `send` recorded in `letterheadName`.
+pub fn letterhead_ops(mail: &str, view: &Value) -> Vec<Value> {
+    if refs(view, "letterhead").is_empty() {
+        return vec![];
+    }
+    vec![
+        json!({ "op": "unlink", "id": mail, "end": "letterhead", "reference": crate::LINK_LETTERHEAD }),
+    ]
+}
+
 /// The operation that freezes a top mail with its parts.
 pub fn freeze_op(mail: &str) -> Value {
     json!({ "op": "freeze", "id": mail })
@@ -301,8 +313,8 @@ fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// in `preview` or `confirmed` are deleted, `queued` ones become `failed` (and leave the depositing
 /// drone's work room); a received mail with a TNEF attachment the worker has not finished gets
 /// `waitsFor` and waits (its attachments into `mail-work/tnef`), not frozen; a sent mail's
-/// unfinished TNEF attachments become `skipped`; the archive task is made when needed; the mail is
-/// frozen. Left alone: mails in `Trash` or `Drafts` (`open`), and mails the caller does not read,
+/// unfinished TNEF attachments become `skipped`; the archive task is made when needed; a link to a
+/// letterhead is ended; the mail is frozen. Left alone: mails in `Trash` or `Drafts` (`open`), and mails the caller does not read,
 /// whose mailbox it may not write, or whose room cannot be told, and mails in a room where the
 /// module's carrier may not freeze (`skipped`, by reason in `skippedFor`). The caller must manage
 /// a mailbox (`rights.denied` otherwise); everything is written as the carrier in one order. With
@@ -456,6 +468,8 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             }
         }
         ops.extend(task_ops(host, id, &sv, false, &format!("task{n}"))?);
+        // a mail sent by an earlier version may still point to its letterhead
+        ops.extend(letterhead_ops(id, &sv));
         ops.push(freeze_op(id));
         frozen += 1;
     }

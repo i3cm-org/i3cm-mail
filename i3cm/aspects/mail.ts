@@ -1,6 +1,9 @@
 import { aspect } from "@i3cm/lib";
 
-/** An attachment below its mail: the file under its own name, its Markdown, and what it concerns. */
+/**
+ * An attachment below its mail: the file under its own name, its Markdown, and what it concerns. At
+ * a frozen mail `concerns` is fixed; the tab shows what was set before the mail froze.
+ */
 const attachmentNode = {
   attributes: { file: "_content.filename", title: "title" },
   files: { "{_content.filename}": "_content", "text.md": "_texts.md" },
@@ -12,10 +15,11 @@ const attachmentNode = {
  * to `attachments/<file>/<file>`, so the attachments are a folder of sub nodes next to it. The tab
  * `attachments` lists them with file name and date added. An archive PDF stored by an earlier version
  * is the direct sub node `archive`; archive PDFs stored beside the frozen mail are the folder
- * `archiveCopies`.
+ * `archiveCopies`. `waitsFor` shows `tnef` while the mail waits for the TNEF worker before it freezes.
+ * A file dropped into `attachments` becomes an attachment only at a mail that is not frozen.
  */
 const mailNode = {
-  attributes: { sender: "sender", from: "from", subject: "title", received: "receivedAt", folder: "folder", attachmentCount: "attachments.count()" },
+  attributes: { sender: "sender", from: "from", subject: "title", received: "receivedAt", folder: "folder", attachmentCount: "attachments.count()", waitsFor: "waitsFor" },
   subNodes: {
     attachments: { path: "attachments", folder: true, dropType: "mail:MailAttachment" }, // files copied in become attachments
     embedded: { path: "embedded", folder: true },

@@ -10204,3 +10204,148 @@ fn freeze_stock_asks_at_most_a_thousand_mailboxes_first() {
         .push(("mb0009".into(), "write@mail:Mailbox".into(), true));
     freeze_stock(&h, &json!({ "dryRun": true })).unwrap();
 }
+
+// ---------------------------------------------------------------- links of frozen mails
+
+#[test]
+fn freeze_stock_ends_the_link_to_a_letterhead_before_freezing() {
+    let h = stock_host();
+    set_view(&h, "s4", &["references", "letterhead"], json!(["lh1"]));
+    // a dry run writes nothing, the link included
+    freeze_stock(&h, &json!({ "dryRun": true })).unwrap();
+    assert!(h.system_orders.borrow().is_empty());
+    freeze_stock(&h, &json!({})).unwrap();
+    let ops = sys_ops(&h);
+    let unlink =
+        json!({ "op": "unlink", "id": "s4", "end": "letterhead", "reference": LINK_LETTERHEAD });
+    let at = |o: &Value| ops.iter().position(|x| x == o);
+    assert!(
+        at(&unlink).unwrap() < at(&json!({ "op": "freeze", "id": "s4" })).unwrap(),
+        "ended before the freeze"
+    );
+    // a mail without a letterhead gets no unlink
+    assert_eq!(ops.iter().filter(|o| o["op"] == "unlink").count(), 1);
+}
+
+/// A frozen received mail, a frozen sent mail, a queued mail and a draft, with their attachments.
+fn frozen_links_host() -> Fake {
+    let h = Fake::new();
+    let mail = |id: &str, frozen: bool, attrs: Value| {
+        json!({ "id": id, "rooms": ["r1"], "frozen": frozen, "parts": [ { "type": MAIL, "attributes": attrs } ],
+            "references": { "mailbox": ["mb1"], "attachments": [format!("a-{id}")] } })
+    };
+    add_view(&h, "fr", mail("fr", true, json!({ "folder": "INBOX" })));
+    add_view(&h, "fs", mail("fs", true, json!({ "sendStatus": "sent" })));
+    add_view(
+        &h,
+        "q1",
+        mail("q1", false, json!({ "sendStatus": "queued" })),
+    );
+    add_view(
+        &h,
+        "dr",
+        mail("dr", false, json!({ "sendStatus": "draft" })),
+    );
+    for m in ["fr", "fs", "q1", "dr"] {
+        let a = format!("a-{m}");
+        add_view(
+            &h,
+            &a,
+            json!({ "id": a, "rooms": ["r1"], "frozen": m.starts_with('f'), "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ],
+                "references": { "mail": [m] } }),
+        );
+    }
+    add_view(
+        &h,
+        "new",
+        json!({ "id": "new", "rooms": ["r1"], "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ] }),
+    );
+    h
+}
+
+#[test]
+fn links_at_the_ends_of_a_frozen_mail_are_left_to_the_kernel() {
+    // The kernel refuses links and unlinks at the datum ends of a frozen mail with object.frozen
+    // (after the hooks); the module's guard does not answer for it with an error of its own, so
+    // the caller sees object.frozen. Only a queued mail (or one waiting for TNEF) is refused by the
+    // module itself.
+    let h = frozen_links_host();
+    for end in crate::guard::MAIL_ENDS {
+        for on in ["link", "unlink"] {
+            for id in ["fr", "fs", "dr"] {
+                let p = json!({ "phase": "before", "on": on, "type": MAIL, "end": end, "id": id, "other": "task1" });
+                assert_eq!(check_mail(&h, &p).unwrap(), json!({}), "{on} {end} {id}");
+            }
+            let p = json!({ "phase": "before", "on": on, "type": MAIL, "end": end, "id": "q1", "other": "task1" });
+            assert_eq!(
+                err_id(&check_mail(&h, &p).unwrap_err()),
+                "mail.module_only",
+                "{on} {end}"
+            );
+        }
+    }
+    // the same at the attachment's own ends
+    for end in ["concerns", "duplicateOf"] {
+        for id in ["a-fr", "a-fs", "a-dr"] {
+            let p = json!({ "phase": "before", "on": "link", "type": ATTACHMENT, "end": end, "id": id, "other": "task1" });
+            assert_eq!(check_attachment(&h, &p).unwrap(), json!({}), "{end} {id}");
+        }
+        let p = json!({ "phase": "before", "on": "link", "type": ATTACHMENT, "end": end, "id": "a-q1", "other": "task1" });
+        assert_eq!(
+            err_id(&check_attachment(&h, &p).unwrap_err()),
+            "mail.module_only"
+        );
+    }
+    // deleting a frozen mail: the kernel refuses (object.frozen), the guard lets it through
+    for id in ["fr", "fs"] {
+        let p = json!({ "phase": "before", "on": "delete", "type": MAIL, "id": id });
+        assert_eq!(check_mail(&h, &p).unwrap(), json!({}), "{id}");
+    }
+}
+
+#[test]
+fn a_new_attachment_at_a_frozen_mail_is_left_to_the_kernel_and_one_at_a_draft_passes() {
+    // a file dropped into the folder `attachments` creates an attachment linked at `mail`: at a
+    // draft it passes the guard, at a frozen mail the kernel refuses (object.frozen), at a queued
+    // mail the module refuses
+    let h = frozen_links_host();
+    let link = |mail: &str| json!({ "phase": "before", "on": "link", "type": ATTACHMENT, "end": "mail", "id": "new", "other": mail });
+    for m in ["dr", "fr", "fs"] {
+        assert_eq!(check_attachment(&h, &link(m)).unwrap(), json!({}), "{m}");
+    }
+    assert_eq!(
+        err_id(&check_attachment(&h, &link("q1")).unwrap_err()),
+        "mail.module_only"
+    );
+}
+
+#[test]
+fn the_module_registers_no_hook_at_ends_of_other_types() {
+    // links whose datum end lies at another object (a task pointing to a mail, a binder holding it
+    // in its items) stay free also at a frozen mail: the module guards only the ends a mail and an
+    // attachment hold themselves, and its guard ignores any other end it is called for
+    let h = frozen_links_host();
+    for end in [
+        "relatedTasks",
+        "binders",
+        "documents",
+        "archiveCopies",
+        "sources",
+    ] {
+        let p = json!({ "phase": "before", "on": "link", "type": MAIL, "end": end, "id": "q1", "other": "x1" });
+        assert_eq!(check_mail(&h, &p).unwrap(), json!({}), "{end}");
+    }
+    let module = include_str!("../../../i3cm/module.ts");
+    let ends: Vec<&str> = module
+        .lines()
+        .filter(|l| l.contains("type: \"mail:Mail\"") && l.contains("end: \""))
+        .filter_map(|l| l.split("end: \"").nth(1)?.split('"').next())
+        .collect();
+    for e in &ends {
+        assert!(
+            crate::guard::MAIL_ENDS.contains(e) || *e == "letterhead",
+            "hook at end {e} of mail:Mail"
+        );
+    }
+    assert!(ends.contains(&"concerns") && ends.contains(&"duplicateOf"));
+}
