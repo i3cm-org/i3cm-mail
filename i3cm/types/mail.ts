@@ -49,6 +49,9 @@ export class Mailbox {
   @unique @indexed connection?: string;
   sendRate?: Int;
   sendWindow?: Int;
+  /** Counted up by `sendRendered` in every order that queues mails into the mailbox, so that two
+   * calls at the same moment cannot both queue the same key. Written only by the module. */
+  queueSeq?: Int;
   readers!: Ref<Carrier, "readableMailboxes">[];
   /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;

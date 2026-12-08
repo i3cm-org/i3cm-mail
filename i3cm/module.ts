@@ -79,6 +79,7 @@ export const profiles: ProfileDef[] = [
     selfService: "the archiving worker ends the waiting of a mail it archived; that it then may no longer write the mail is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document", "dms:Image"], room: "mail-private" },
+    // write only for the write lock it takes the mail by (`@mail:readyToArchive`)
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail-work/archive" },
     { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/archive" } ] },
   /**
@@ -91,6 +92,7 @@ export const profiles: ProfileDef[] = [
     selfService: "the unpacking worker ends the waiting of a TNEF attachment it unpacked; that it then may no longer write it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail-private" },
+    // write only for the write lock it takes the attachment by (`@mail:readyForTnef`)
     { sign: "+", art: ["read", "write"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
     { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/tnef" } ] },
   /**
@@ -120,31 +122,29 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write"], types: ["mail:MailAttachment", "dms:Document"], room: "mail-private" },
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail-private" },
-    // write: for kernels that require write at both ends to link a room (linkMailboxRoom)
-    { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "mail" },
-    { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "mail-private" },
-    { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
-    // the room of a connection's mailbox lies below the connection's room, wherever that lies
-    // (createConnectionMailbox, after its own checks at the connection)
-    { sign: "+", art: ["create", "write"], types: ["base:Room"], room: "root" },
+    // rooms of mailboxes: below `mail`, and below the room of a mailbox connection, wherever that
+    // lies (createConnectionMailbox, after its own checks at the connection)
+    { sign: "+", art: ["read", "create"], types: ["base:Room"], room: "root" },
     // create: the mailbox of a mailbox connection (createConnectionMailbox)
-    { sign: "+", art: ["read", "create", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail" },
-    { sign: "+", art: ["read", "create", "write", "remove", "place"], types: ["mail:Mailbox"], room: "mail-private" },
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:Mailbox"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:Mailbox"], room: "mail-private" },
     // the room checks see every mailbox in the room tree, also outside the module room
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail-private" },
-    // placements: mails follow their mailbox's room, and objects with work lie in a work room too
-    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail" },
-    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-private" },
-    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/smtp" },
-    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/imap-proposal" },
-    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/tnef" },
-    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/archive" },
-    // into the rooms of connections' mailboxes, below the connections' rooms
-    { sign: "+", art: ["place", "remove"], types: ["*"], room: "root" },
-    // `createConnectionMailbox` reads the creator's account before making it a reader
-    { sign: "+", art: ["read"], types: ["base:Carrier", "base:PersonAccount"], room: "root" } ] },
+    // placements, per room only the types placed there: a mailbox moves into its room and a mail
+    // follows its mailbox (imported attachments and nested mails leave the room they were made in
+    // and follow their mail); objects with work lie in a work room too
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment"], room: "mail" },
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment"], room: "mail-private" },
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mail"], room: "mail-work/smtp" },
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Deposit"], room: "mail-work/imap-proposal" },
+    { sign: "+", art: ["place", "remove"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mail"], room: "mail-work/archive" },
+    // the rooms of connections' mailboxes lie below the connections' rooms, outside the module's
+    // rooms: a mailbox is placed there (and leaves an earlier one when taken over), and its mails
+    // follow it
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Mail"], room: "root" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
@@ -214,7 +214,7 @@ export const filters: Record<string, FilterDef> = {
  * - `linkMailboxRoom {id}` points a mailbox created before 0.7 to the room `createMailbox` made
  *   with it (as carrier `system` after checking that the caller may write the mailbox, ending an
  *   earlier link; the room is checked as `system`: made with the mailbox, no other mailbox in it or
- *   linked to it); until then its readers read its mails through the mailbox reference;
+ *   linked to it); `setup` and `prepareStock` do the same for every mailbox without a room;
  * - `checkMailboxRoom` (hook, on the end state of every order that creates a mailbox, or links
  *   one at `room` or unlinks it there): as carrier `system`, the mailbox must lie in the room it
  *   points to and that room must pass the checks of `linkMailboxRoom`, otherwise the order is refused
@@ -291,7 +291,7 @@ export const filters: Record<string, FilterDef> = {
  *   one is replaced) and sets `archivePdfAt`, as carrier `system` after checking that the mail lies in
  *   `mail-work/archive` and the caller holds `mail:Report` there (profile `archiver`); of `metrics` only `pages` is used, when `pages` is missing; `note` is ignored; with `sha256` (from
  *   the job) a PDF of an original that has changed since is refused; the carrier assigns the worker's
- *   upload itself, which uses it up (the handle must come unchanged; kernel 0.11.1 or later, else
+ *   upload itself, which uses it up (the handle must come unchanged; kernel 0.12 or later, else
  *   `mail.kernel_too_old`);
  * - `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
  *   failed try of the worker and keeps its error, as carrier `system` after the same check; `retry`
@@ -318,9 +318,10 @@ export const filters: Record<string, FilterDef> = {
  *   mailbox in the connection's room, `rights.denied` otherwise): the connection must be
  *   `verbunden` and have an address; as carrier `system` the mailbox (`access` `davmail`, `server`
  *   `postzugang`, `account` the address, `connection`) in `mail-private`, its room below the
- *   connection's room with the mailbox placed there too, its creator recorded as reader; at most one per connection
- *   (`{mailbox, created: false}` for an existing one); a mailbox of the same address whose
- *   connection the caller no longer reads is taken over (`adopted: true`); `connection` at a
+ *   connection's room with the mailbox placed there too, in one order; nobody is made a reader;
+ *   at most one per connection (`{mailbox, room, created: false}` for an existing one, which gets
+ *   its room if it has none); a mailbox of the same address whose connection the caller no longer
+ *   reads is taken over with a new room below the new connection's room (`adopted: true`); `connection` at a
  *   mailbox is written only by the carrier (`checkMailboxRoom`, `mail.connection_fixed`);
  * - `send` refuses a draft whose mailbox has no `smtpServer` (`mail.no_smtp`) and one queued for
  *   the drafts folder (`mail.deposit_queued`); `cancelSend {id}` takes a queued mail out of the
@@ -333,9 +334,11 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail-imap-proposal:depositor`);
  * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
  *   `followMailbox` (hook) keeps a mail in the room of its mailbox; `setup` (lifecycle hooks)
- *   gives every mailbox without a room one, except mailboxes of connections; `prepareStock {limit?,
- *   after?}` brings what earlier versions stored into these rooms, in batches (`{phase, done,
- *   skipped, next}`), for mailboxes the caller may write.
+ *   gives up to 100 mailboxes without a room one per run, except mailboxes of connections;
+ *   `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
+ *   batches and phases (`mailboxRooms` for the mailboxes `setup` left, then mailboxes, mails (at
+ *   most 50 per call), work rooms, ways and deposits; `{phase, done, skipped, next}`), for
+ *   mailboxes the caller may write.
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */

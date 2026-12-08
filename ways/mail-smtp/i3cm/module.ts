@@ -21,7 +21,9 @@ export const profiles: ProfileDef[] = [
     selfService: "the sending drone ends the queue entry of a mail it sent; that it then may no longer write the mail is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "mail-private" },
-    { sign: "+", art: ["read", "write"], types: ["mail:Mail", "dms:Document"], room: "mail-work/smtp" },
-    { sign: "+", art: ["read"], types: ["mail:MailAttachment"], room: "mail-work/smtp" },
+    // write on the mail only for the write lock it takes the mail by (`@mail:readyToSend`); the
+    // mail itself is changed by `sent`, as the carrier of `mail`
+    { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail-work/smtp" },
+    { sign: "+", art: ["read"], types: ["dms:Document", "mail:MailAttachment"], room: "mail-work/smtp" },
     { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/smtp" } ] },
 ];
