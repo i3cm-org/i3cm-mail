@@ -25,8 +25,8 @@ exception per reference.
    PDF and an archive task point to their mail (`source`), a further origin too (`mail:Source`).
    `forwarded` and `campaign` stay ids. The link to a letterhead ends before the mail freezes:
    with the drone's report `sent`, and in `freezeStock` for mails sent by earlier versions.
-4. The module's guards refuse links and deletes only at mails that are queued or wait for TNEF
-   (`mail.module_only`). At a frozen mail they let everything pass, so that the caller gets the
+4. The module's guards refuse links and deletes only at mails that are queued, cancelled while
+   still in the send window, or wait for TNEF (`mail.module_only`). At a frozen mail they let everything pass, so that the caller gets the
    kernel's `object.frozen`.
 5. Views show `waitsFor` at the mail. A file dropped into the folder `attachments` creates an
    attachment only at a mail that is not frozen. Showing whether a mail is frozen, and a tab of
