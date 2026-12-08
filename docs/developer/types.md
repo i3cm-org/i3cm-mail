@@ -30,8 +30,9 @@ reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 | `connection?` | `string`, unique, indexed | id of a mailbox connection; set only by `createConnectionMailbox` |
 | `sendRate?` | `Int` | mails per minute the sending drone sends, 1 to 600, default 30 |
 | `sendWindow?` | `Int` | how many queued mails the drone sees at once, 1 to 1000, default 10 |
-| `readers` | `Ref<base:Carrier>[]` (other end `readableMailboxes`) | accounts and groups meant to read the mailbox; a record only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room |
+| `readers` | `Ref<base:Carrier>[]` (other end `readableMailboxes`) | accounts and groups meant to read the mailbox; a record only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room. Empty at a mailbox of a mailbox connection |
 | `room?` | `Ref<base:Room, "roomMailbox", "0..1">` | the room of the mailbox; set by the module |
+| `queueSeq?` | `Int` | counted up by `sendRendered` in every order that queues mails into the mailbox, so that calls into one mailbox are serialised; written only by the module (`checkMailboxRoom`, `mail.module_only`) |
 
 The sender address of a mailbox is `sendFrom`, else `smtpAccount`, else `account`; it must be an
 address.
@@ -41,9 +42,10 @@ address.
 An e-mail. Content: the original message (`message/rfc822`). It lies in the room of its mailbox
 (and in a work room while a drone or worker has work on it). Nothing is declared unique per room,
 since work rooms hold mails of several mailboxes: `import` refuses a second mail with the same
-`contentHash` in the mailbox's room (`mail.duplicate`), and `sendRendered` queues a `campaignSlot`
-once per mailbox; two imports, or two `sendRendered` calls with the same key, at the same moment are
-not caught.
+`contentHash` in the mailbox's room (`mail.duplicate`), but two imports of the same mail at the
+same moment are not caught. `sendRendered` queues a `campaignSlot` once per mailbox; its calls into
+one mailbox are serialised through the mailbox's `queueSeq`. Attachments and nested mails are parts
+of their mail and lie where it lies.
 
 Inherited from `dms:Document` and used by the module: `title` (the subject, or "(no subject)"),
 `sender` (display name, else the address), `documentDate`, `contentHash`, `duplicateOf`,
@@ -77,7 +79,7 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `letterheadName?` | `string` | name of the letterhead the message was built in |
 | `campaign?` | `string`, indexed | id of the mailing (an id, not a reference); module only |
 | `campaignKey?` | `string`, indexed | key of the `sendRendered` item; module only |
-| `campaignSlot?` | `string`, indexed | `<campaign>\|<key>`; queued once per mailbox room; module only |
+| `campaignSlot?` | `string`, indexed | `<campaign>\|<key>`; queued once per mailbox; module only |
 | `prerendered?` | `boolean` | queued by `sendRendered`, never rebuilt; module only |
 | `inWindow?` | `boolean` | a queued mail is in the send window; module only |
 | `queueMailbox?` | `string`, indexed | the mailbox a queued mail waits in; module only |

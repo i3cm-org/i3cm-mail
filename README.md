@@ -78,7 +78,7 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 **Upgrading to 0.13 (kernel 0.12):**
 - The module is mandatory and declares the rooms `mail`, `mail-private`, `mail-work/smtp`,
   `mail-work/imap-proposal`, `mail-work/tnef` and `mail-work/archive` (see Rooms). The upgrade runs
-  `setup`, which gives every mailbox without a room one.
+  `setup`, which gives up to 100 mailboxes without a room one; `prepareStock` handles the rest.
 - Profiles have no conditions. `mailboxReader` is gone: the tenant administrator assigns
   `mail:reader` at a mailbox's room to its readers; `readers` is a record only. `dispatcher` and
   `depositor` are gone from `mail`: the sending drone gets `mail-smtp:dispatcher` from the way module
@@ -92,15 +92,17 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
   may create the marker `mail:Report` there; a clerk can no longer store archive PDFs or report for
   workers.
 - `import` into a mailbox writes as the carrier; `contentHash` and `campaignSlot` are no longer
-  unique per room, so two imports (or two `sendRendered` calls with one key) at the same moment
-  are not caught.
+  declared unique per room. Two imports of the same mail at the same moment are not caught;
+  `sendRendered` calls into one mailbox are serialised through the mailbox's `queueSeq`. An
+  original in another room (`duplicateOf`) is found only among the mails the caller reads.
 - `send` refuses a mailbox without `smtpServer` (`mail.no_smtp`) and a draft queued for the drafts
   folder (`mail.deposit_queued`); `cancelSend` takes a queued mail out of the queue. A queued mail
   is fixed as a whole and keeps its mailbox.
 - `createMailbox` refuses a `parent` outside `mail` (`mail.bad_parent`); `deposit` refuses a deposit
   no way module takes (`mail.no_deposit_way`); `createConnectionMailbox` is open to whoever may
-  create a mailbox in the connection's room (`rights.denied` otherwise) and puts the mailbox into
-  `mail-private`.
+  create a mailbox in the connection's room (`rights.denied` otherwise), puts the mailbox into
+  `mail-private` with its room below the connection's room, and makes nobody its reader (no
+  `reader` in the answer).
 - Call `prepareStock` until `next` is `null` to bring what earlier versions stored into the rooms.
 - Operations that take `upload` also take `ticket`, the name kernels from 0.12 use.
 
@@ -108,7 +110,7 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 
 | Type | What it is |
 |---|---|
-| `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (the login, default `account` and `credentialRef`), `sendFrom`? (the sender address, for logins that are not addresses such as SES; the From of sent mails is `sendFrom`, else `smtpAccount`, else `account`, and must be an address; `sendFrom` is checked as an address when written), `appendSent`? (the drone also stores sent mails in the IMAP sent folder), `room`? (its room, set by the module), `connection`? (the mailbox connection it is reached through, set only by `createConnectionMailbox`); for depositing drafts `access`? (`imap-password` when missing, `imap-oauth`, `graph`, `davmail`), `draftsFolder`? (the drafts folder to use instead of the server's `\Drafts` folder), and as the depositing drone found it `draftsFolderName`?, `draftsUidValidity`?, `draftsResolvedAt`?; `sendRate`? (mails per minute the sending drone sends, a whole number from 1 to 600, default 30), `sendWindow`? (how many of its queued mails the drone sees at once, from 1 to 1000, default 10). `readers` are a record: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room. It lives in a room of its own, together with its mails. |
+| `mail:Mailbox` | One mail account: `name`, `server`, `account`, `credentialRef`? (names the importer's credentials, never a secret), `description`?, `readers` (accounts and groups); for the sending drone `smtpServer`? (`host:port`), `smtpSecurity`? (`tls` or `starttls`), `smtpAccount`? and `smtpCredentialRef`? (the login, default `account` and `credentialRef`), `sendFrom`? (the sender address, for logins that are not addresses such as SES; the From of sent mails is `sendFrom`, else `smtpAccount`, else `account`, and must be an address; `sendFrom` is checked as an address when written), `appendSent`? (the drone also stores sent mails in the IMAP sent folder), `room`? (its room, set by the module), `queueSeq`? (counted up by `sendRendered`, written only by the module), `connection`? (the mailbox connection it is reached through, set only by `createConnectionMailbox`); for depositing drafts `access`? (`imap-password` when missing, `imap-oauth`, `graph`, `davmail`), `draftsFolder`? (the drafts folder to use instead of the server's `\Drafts` folder), and as the depositing drone found it `draftsFolderName`?, `draftsUidValidity`?, `draftsResolvedAt`?; `sendRate`? (mails per minute the sending drone sends, a whole number from 1 to 600, default 30), `sendWindow`? (how many of its queued mails the drone sees at once, from 1 to 1000, default 10). `readers` are a record: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room. It lives in a room of its own, together with its mails. |
 | `mail:Mail` | A mail, a `dms:Document` with the original as content (`message/rfc822`). It points to its `mailbox`; a nested mail is part of its `carrier` (other end: `embedded`). It lies in the room of its mailbox (and in a work room while a drone or worker has work on it). `import` refuses a second mail with the same `contentHash` in the mailbox's room (not declared unique, see Duplicates). Mails written here carry `sendStatus` (`draft`, `queued`, `sent`, `failed`, `cancelled`; `cancelled` only by `cancelCampaign`; a mail becomes `queued` only through the module: `send`, `sendRendered` or a retry report, else `mail.module_only`) and, once queued or reported, `queuedAt`, `sendAttempts`, `retryAfter`, `sendError` and `smtpResponse`; received mails have none of them. A draft made by `forward` names in `forwarded` the ids of objects sent along as files (see Forwarding). A draft (only a draft, hook `checkMail`) may point to a `letterhead` (other end: `mails`); `send` records its name in `letterheadName`, and the reference goes when the drone reports the mail sent. A mail queued by `sendRendered` is `prerendered` and names its mailing in `campaign`? (an id) and its item in `campaignKey`? (both together in `campaignSlot`?, queued once per mailbox); these four are written only by the module (`mail.module_only`), as are `inWindow`? and `queueMailbox`? of a queued mail (see Send window). For the archive PDF: `archivePdfAt`, `archiveTries`, `archiveError`, `archiveRetryAfter`. |
 | `mail:MailAttachment` | An attachment or inline part, a `dms:Document`: `mail` (other end: `attachments`), `contentId`?, `inline`; for TNEF (`winmail.dat`) `fromTnef`? (the TNEF attachment a part was unpacked from, other end: `tnefParts`), `tnefDepth`?, and at the TNEF attachment `tnefStatus`?, `tnefAt`?, `tnefTries`?, `tnefError`?, `tnefRetryAfter`?, `tnefFromSha256`?, `tnefNote`?. It is part of its mail, is deleted with it, and is read and written with the rights the caller has on the mail. |
 | `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `mail` (other end: `archivePdf`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Not a `dms:Document`, so document renderers leave it alone. It lives in the room of its mail, is part of it, is deleted with it, and is read and written with the rights on the mail; a mail has at most one (`storeArchivePdf` replaces it). |
@@ -135,7 +137,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `checkForwarded` | as a hook | `{}`; runs before every create and update of a `mail:Mail` that writes `forwarded` (see Forwarding) |
 | `fillWindow` | as a hook | `{}`; runs after every update of a `mail:Mailbox` that writes `sendWindow`: the oldest waiting mails take the free places (see Send window) |
 | `checkMail` | as a hook | `{}`; runs before every create and update of a `mail:Mail` and before new content or a new `txt` or `html` text of one. Only from the module (`mail.module_only`; a value written back unchanged passes): `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow`, `queueMailbox`, `queuedAt` and `retryAfter`; a `sendStatus` that sets or ends `queued` or `cancelled`; and, while a mail is queued (or cancelled while in the send window), any change of its attributes, its content and its `txt` and `html` texts (a queued mail is sent as it was queued and cannot be withdrawn by editing it; `cancelSend` takes it back). Also before every link or unlink of `mailbox` (a queued mail keeps its mailbox: `mail.module_only`), and at the end of every order that links a letterhead to a mail (only a draft: `mail.not_a_draft`) |
-| `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox, or links one to a room or unlinks it, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`); before every create and update it refuses a `sendRate` outside 1 to 600 or not a whole number (`mail.bad_send_rate`; a `sendFrom` that is not an address: `mail.bad_params`) |
+| `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox, or links one to a room or unlinks it, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`); before every create and update it refuses a `sendRate` outside 1 to 600 or not a whole number (`mail.bad_send_rate`; a `sendFrom` that is not an address: `mail.bad_params`), and a `queueSeq` written by anyone but the module (`mail.module_only`) |
 | `checkLetterhead` | as a hook | `{}`; runs before every create and update of a `mail:Letterhead` (see Letterheads) |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (a message, base64); nothing is written or sent |
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`?, `replyTo`?, `fromName`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
@@ -160,7 +162,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `deposited` | `id` (the deposit), `status` (`deposited`, `retry` or `failed`), `folder` (required for `deposited`), `uid`?, `uidValidity`?, `error`? (`{class, code}`), `retryAfter`? (seconds), `at`? (RFC 3339) | `{"deposit", "depositStatus", "depositAttempts", "folderMismatch"}` |
 | `checkDeposit` | `id` (a deposit) | `{}`; runs as a hook before every create or update of a `mail:Deposit` (only the module writes deposits) and at the end of every order that links or unlinks a deposit at `mail` (`mail.deposit_fixed`) |
 | `draftsFolderFound` | `mailbox` (id), `name`, `uidValidity` | `{"mailbox", "draftsFolderName", "draftsUidValidity", "draftsResolvedAt"}` |
-| `createConnectionMailbox` | `connection` (id of a mailbox connection) | `{"mailbox", "room", "created", "adopted"?, "reader"?}` (see Deposit) |
+| `createConnectionMailbox` | `connection` (id of a mailbox connection) | `{"mailbox", "room", "created", "adopted"?}` (see Deposit) |
 | `prepareStock` | `limit`? (1 to 200, default 50), `after`? (the `next` of the previous answer) | `{"phase", "done", "skipped", "next"}`: what earlier versions stored brought into the rooms, in batches; call again with `after` set to `next` until `next` is `null` (see Rooms) |
 | `placeWork`, `followMailbox`, `setup` | as hooks only | see Rooms |
 
@@ -415,9 +417,10 @@ failures.
   whatever that is. A key whose mail `failed` stays taken: call `send` on that id to send it again
   as it is, or give a new key to send changed data. A key whose mail was `cancelled` also comes
   back as `existing` (with `sendStatus` `cancelled`) and cannot be queued again: give a new key. `campaignSlot` (`<campaign>|<key>`) is
-  looked up per mailbox but no longer declared unique (a mail also lies in work rooms shared by
-  mailboxes), so two calls at the same moment with the same key are not caught; send one batch at
-  a time.
+  looked up per mailbox. Calls into one mailbox are serialised: the order expects the mailbox's
+  version and counts up its `queueSeq` (written only by the module), so of two calls at the same
+  moment the later one fails with `version.changed`; called again, it finds the keys the first one
+  queued as `existing`.
   Each message is uploaded as soon as it is built, so a call holds handles, not 50 messages. When
   the call then fails, those uploads are not used and stay until the kernel cleans up unused
   uploads.
@@ -451,8 +454,11 @@ failures.
 Into a mailbox the caller must read the mailbox and be allowed to create mails and attachments at it
 (`may(mailbox, "create@mail:Mail")` and `create@mail:MailAttachment`; profile `importer` or
 `fetcher`), else `mail.not_importer`; the module then searches duplicates and writes the mail as
-its carrier `system`, so a fetching drone stores mails without reading any. The mails of a mailbox
-of a mailbox connection are created in `mail-private` and placed in the mailbox's room. With `room`
+its carrier `system`, so a fetching drone stores mails without reading any. The attachments and
+nested mails are then taken out of the room they were created in: they are parts of their mail,
+lie only where it lies and follow it when it moves. The mails of a mailbox of a mailbox connection
+are created in `mail-private` and placed in the mailbox's room. Imports into one mailbox are not
+serialised: two imports of the same mail at the same moment can both be stored. With `room`
 the import runs in the caller's identity and needs `create` on `mail:Mail`, `mail:MailAttachment`
 and `dms:Document` there.
 `filename` names the original (default `mail.eml`); `folder` and `flags` (a list of strings) come
@@ -477,21 +483,28 @@ room as well:
   `way`, and a mailbox the depositing drone reaches (`reachedOverImap`) in
   `mail-work/imap-proposal`; leaving the filter takes it out again.
 - `followMailbox` (hook after linking or unlinking `mailbox` of a mail): the mail lies in the room of
-  its mailbox; without a mailbox it falls back to the module room (`mail`, or `mail-private` for a
-  mailbox of a mailbox connection). Room alignment of `dms` for the loose objects of a moved mail
+  its mailbox. Linked to a mailbox of a mailbox connection, it is placed in the mailbox's room and
+  in `mail-private` and taken out of `mail`; linked to a mailbox below `mail`, it is placed in the
+  mailbox's room and taken out of `mail` and `mail-private`. Without a mailbox it falls back to the
+  module room (`mail`, or `mail-private` for a mailbox of a mailbox connection). Attachments follow
+  their mail as its parts. Known limitation: attachments stored by earlier versions keep their own
+  placement in the room they were created in as well, since the kernel's view does not show which
+  placements of an object are its own and a wrong remove would abort the order. Room alignment of `dms` for the loose objects of a moved mail
   (`dms:alignRooms`) is prepared, but called only where the kernel lets module code call
   operations of other modules, which no kernel offers yet.
-- `setup` (lifecycle hooks `activate` and `upgrade`): every mailbox without a `room` gets one (it is
-  linked to the room `createMailbox` made with it, or gets a new room below `mail`); mailboxes of
-  connections and mailboxes outside `mail` are skipped; it moves no mails and never touches
-  readers. It answers `{"linked", "created", "skipped"}`.
+- `setup` (lifecycle hooks `activate` and `upgrade`): up to 100 mailboxes without a `room` get one
+  per run (linked to the room `createMailbox` made with it, or a new room below `mail`); mailboxes
+  of connections and mailboxes outside `mail` are skipped; it moves no mails and never touches
+  readers. It answers `{"linked", "created", "skipped", "more"}`; `prepareStock` handles the rest.
 - `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, as the
-  hooks would have, in the phases `mailboxes`, `rooms`, `smtp`, `archive`, `tnef`, `ways` (sets `way`
-  at deposits) and `deposits`: at most `limit` objects (default 50, at most 200) per call; it answers
-  `{"phase", "done", "skipped", "next"}`; call it again with `after` set to `next` until `next` is
-  `null`. It touches only objects of mailboxes the caller may write (`write@mail:Mailbox`; the
-  tenant administrator may write all; others count in `skipped`), never readers, and leaves the
-  mails of connection mailboxes where they are. Running it again changes nothing.
+  hooks would have, in the phases `mailboxRooms` (mailboxes without a room, as `setup`),
+  `mailboxes`, `rooms` (mails into the room of their mailbox, those of connection mailboxes into
+  `mail-private` as well; at most 50 mails per call, each then aligned by `dms`, so a run again
+  realigns), `smtp`, `archive`, `tnef`, `ways` (sets `way` at deposits) and `deposits`: at most
+  `limit` objects (default 50, at most 200) per call; it answers `{"phase", "done", "skipped",
+  "next"}`; call it again with `after` set to `next` until `next` is `null`. It touches only objects
+  of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all;
+  others count in `skipped`) and never readers. Running it again changes nothing.
 - Reports of drones and workers (`sent`, `deposited`, `draftsFolderFound`, `storeArchivePdf`,
   `failArchivePdf`, `addTnefParts`, `failTnef`) are taken only for an object that lies in the work
   room (`mail.not_waiting` otherwise) and from a caller who may create the marker type `mail:Report`
@@ -507,8 +520,10 @@ room once the tenant administrator assigns them `mail:reader` at it: `readers` i
 and the answer's `readers` names profile and room. A mailbox the caller can
 read with the same `server` and `account` is refused with `mail.mailbox_exists` (`params.existing`
 names it). `readers` are ids of accounts or groups; an id named twice counts once.
-A mailbox created before 0.7 does not point to its room yet; `setup` links it at the upgrade, or
-`linkMailboxRoom` (caller with write on the mailbox, profile `mailboxAdmin`) does. `linkMailboxRoom` links only the room `createMailbox` made with
+A mailbox created before 0.7 does not point to its room yet; `setup` (up to 100 per run) and the
+phase `mailboxRooms` of `prepareStock` link it or give it a room at the upgrade, and
+`linkMailboxRoom` (caller with write on the mailbox, profile `mailboxAdmin`) does so for a single
+mailbox. `linkMailboxRoom` links only the room `createMailbox` made with
 the mailbox. It refuses with `mail.no_room_of_its_own` when the mailbox lies in the module room
 `mail`, when the room was made before the mailbox or more than 10 seconds after it, or when the
 room points to another mailbox; and with `mail.room_shared` when another mailbox lies in the room.
@@ -589,9 +604,12 @@ text, the HTML without tags, and name, type, size and hash of every other part; 
 bodies in lower case, whitespace collapsed in Message-ID, subject and bodies), so the same mail delivered on different routes gets the same key. A mail already stored in the
 same room is refused with `mail.duplicate` (`params.existing` names only its id); one stored in
 another room is imported and linked as `duplicateOf` to the original, the oldest mail with this key
-that is not a duplicate itself. Into a mailbox this check searches all mails (`mail:Mail`) as the
-carrier; into a room given as `room`, only the mails the caller can read. The key is not declared
-unique per room, because a mail also lies in work rooms, where mails of several mailboxes meet: two
+that is not a duplicate itself. Into a mailbox the mail in the target room is looked for as the
+carrier (only its id is named), so a fetching drone that reads no mails finds it too; originals in
+other rooms are looked for only among the mails (`mail:Mail`) the caller can read, so no id of
+another mail leaks (a fetcher gets no `duplicateOf`). Into a room given as `room`, both are looked
+for among the mails the caller can read. The key is not declared unique per room, because a mail
+also lies in work rooms, where mails of several mailboxes meet, and imports are not serialised: two
 imports of the same mail running at the same moment are not caught, into the same mailbox or into
 different ones (which may both miss the `duplicateOf` link). Nested mails have no `contentHash`; that of an attachment is `sha256:` and the
 hash of its file, and does not count as a duplicate of a mail.
@@ -636,7 +654,7 @@ and stores the result, it renders nothing itself.
   most 16 MiB, else `mail.too_large`; it must start with `%PDF-`, else `mail.not_a_pdf`), then, as
   carrier `system`, deletes every earlier archive PDF of the mail, creates the new
   `mail:ArchivePdf` in the mail's room with the caller's upload as its content (which uses the upload
-  up; this needs kernel 0.11.1 or later, where the carrier may assign an upload of the caller handed to the operation), sets `archivePdfAt` of the mail and
+  up; kernel 0.12 lets the carrier assign an upload of the caller handed to the operation), sets `archivePdfAt` of the mail and
   clears `archiveTries`, `archiveError` and `archiveRetryAfter`, in one order. `tool`,
   `toolVersion` and `pdfA` are kept on one line of at most 2000 bytes, `pages` as a whole number
   (dropped when it is none or above a million), `warnings` as a list of at most 100 such lines; `fromSha256` is the hash of the mail's
@@ -644,7 +662,7 @@ and stores the result, it renders nothing itself.
   the number of archive PDFs deleted. A successful call uses the caller's upload up; when the call
   fails, the upload stays the caller's to use again or to delete. A repeated call after a lost answer
   by the worker gives `mail.not_waiting` (the mail is archived already). When the kernel refuses
-  the carrier the worker's upload (every kernel before 0.11.1 does), the store fails with
+  the carrier the worker's upload (kernel 0.12 does not; older kernels did), the store fails with
   `mail.kernel_too_old`; that is the operator's to fix and no try of the worker: it releases the mail
   without a report, deletes or keeps its upload, and stops archiving until the kernel is updated
   (otherwise every new attempt leaves another open upload).
@@ -838,24 +856,23 @@ nothing.
   room (asked at the connection: `may(connection, "read")` and
   `may(connection, "create@mail:Mailbox")`, a right the connection's module gives its owner and its
   drone), else `rights.denied` (404). The connection must be `verbunden` and have an address
-  (`mail.connection_unavailable`, `mail.connection_not_ready`). As the carrier `system` the module
-  creates the mailbox in `mail-private` (`name` and `account` the address in lower case, `server`
-  `postzugang`, `access` `davmail`, `connection` the id), creates its room below the room of the
-  connection, places the mailbox there (it stays in `mail-private`) and points it to that room, and
-  records the account that created the connection (attribute `createdById`, else `ownerId`, else
-  the reference `createdBy` or `owner`) as its reader; that account reads the mailbox once the
-  tenant administrator assigns it `mail:reader` at the mailbox's room. There is at most one mailbox
-  per connection: an existing one comes back as `{mailbox, created: false}`, only if it still fits
-  (`server` `postzugang`, `access` `davmail`, `account` the address; `mail.connection_mismatch`
-  otherwise). A mailbox of the same address
-  (`server` `postzugang`) whose connection the caller no longer reads (the connection was removed)
-  is taken over: its `connection` is set to the new one and the creator added as reader
-  (`{mailbox, created: false, adopted: true}`), so the mails stay in one place. Otherwise it
-  returns `{mailbox, room, created: true, reader}` (`reader` null when no creator was found; the
-  module that holds connections guards these attributes). `connection` is unique among mailboxes, so two calls at
-  the same time cannot make two mailboxes (the second fails with the kernel's
-  `integrity.not_unique` and finds the mailbox when called again). A creator id that names no
-  account names no reader. Only the carrier sets `connection` at a mailbox: the
+  (`mail.connection_unavailable`, `mail.connection_not_ready`). As the carrier `system`, in one
+  order, the module creates the mailbox in `mail-private` (`name` and `account` the address in
+  lower case, `server` `postzugang`, `access` `davmail`, `connection` the id), creates its room
+  below the room of the connection, places the mailbox there (it stays in `mail-private`) and
+  points it to that room. Nobody is made a reader: who reaches the mailbox follows from the rights
+  at the connection's room, which its room lies below; the tenant administrator may assign
+  `mail:reader` at the mailbox's room. There is at most one mailbox per connection: an existing one
+  comes back as `{mailbox, room, created: false}`, only if it still fits (`server` `postzugang`,
+  `access` `davmail`, `account` the address; `mail.connection_mismatch` otherwise); one without a
+  room (made by an earlier version, or stopped half-way) gets its room now. A mailbox of the same
+  address (`server` `postzugang`) whose connection the caller no longer reads (the connection was
+  removed) is taken over: in one order its `connection` is set to the new one, it gets a new room
+  below the new connection's room and leaves its old room (`{mailbox, room, created: false,
+  adopted: true}`), so the mails stay with one mailbox. Otherwise it returns `{mailbox, room,
+  created: true}`. `connection` is unique among mailboxes, so two calls at the same time cannot
+  make two mailboxes (the second fails with the kernel's `integrity.not_unique` and finds the
+  mailbox when called again). Only the carrier sets `connection` at a mailbox: the
   hook `checkMailboxRoom` refuses it in any other create or update (`mail.connection_fixed`), so no
   one can hang a mailbox on someone else's connection. The drone imports into it with `import`
   (profile `fetcher`, which reaches `mail-private`); the mails are created in `mail-private` and
@@ -917,9 +934,11 @@ caller can still read the upload (the kernel's error is in `params.cause`).
 no sender address, or the mail has no mailbox) and `mail.not_a_mailbox` (its mailbox cannot be
 read); `From` is then `unknown@i3cm.invalid`.
 
-**Profiles:** profiles carry no conditions; every right names a fixed room, and a profile assigned
-at a room below it acts only there. The profiles of people name the module room `mail`: create
-mailbox rooms below it.
+**Profiles:** profiles carry no conditions; every right names a fixed room. An assignment without a
+room lies in the root room and each right acts at the room it names; an assignment at a room makes
+every right of the profile act at that room. The profiles of people name the module room `mail`:
+create mailbox rooms below it, and do not assign these profiles at the root room, where their rights
+would reach everything, `mail-private` included.
 `reader` (reads mailboxes, mails, attachments with their loose `dms` documents and images,
 deposits and archive PDFs; assigned at the room of a mailbox, it reads that mailbox and what lies in
 its room: this is how the readers of a mailbox read it); `importer` (`reader`, and creates mails
@@ -932,25 +951,28 @@ For drones and workers, each assigned without a room so that each right acts at 
 `fetcher` (for the fetching drone: reads mailboxes and creates mails, attachments and documents in
 `mail` and `mail-private`; reads no mails, see Import);
 `archiver` (for the archiving worker: reads mailboxes, mails, attachments, archive PDFs and `dms`
-documents and images in `mail` and `mail-private`; reads and writes mails and creates `mail:Report`
-in `mail-work/archive`);
+documents and images in `mail` and `mail-private`; in `mail-work/archive` reads and writes mails,
+the write only for the write lock it takes them by, and creates `mail:Report`);
 `tnefReader` (for the TNEF worker: reads mailboxes, mails, attachments and `dms` documents and
-images in `mail` and `mail-private`; reads and writes attachments and creates `mail:Report` in
-`mail-work/tnef`).
+images in `mail` and `mail-private`; in `mail-work/tnef` reads and writes attachments, the write
+only for the write lock, and creates `mail:Report`).
 The way module `mail-smtp` brings `mail-smtp:dispatcher` (for the sending drone: reads mailboxes in
-`mail` and `mail-private`; reads and writes mails and their document part, reads attachments and
-creates `mail:Report` in `mail-work/smtp`). The depositing drone's profile
+`mail` and `mail-private`; in `mail-work/smtp` reads and writes mails, the write only for the write
+lock it takes them by, reads their document part and attachments, and creates `mail:Report`). The depositing drone's profile
 `mail-imap-proposal:depositor` comes from the way module `mail-imap-proposal`, which is not part of
 this repository (reads mailboxes in `mail` and `mail-private`; reads and writes deposits and creates
 `mail:Report` in `mail-work/imap-proposal`; reads no mails or attachments). The way module
 `mail-imap` of the fetching drone brings no profile yet.
 The carrier `system` (profile `keeper`) creates mailbox rooms and points mailboxes to them, creates
-the mailboxes of connections and their rooms below the connections' rooms, places and removes
-objects in all module rooms and in the root room (mails in their mailbox's room, objects with work
-in the work rooms), imports into mailboxes, records the drones' and workers' reports, stores
-archive PDFs and the parts of TNEF attachments, writes deposits, and reads accounts
-(`base:Carrier`, `base:PersonAccount`) to record the creator of a connection as reader of its
-mailbox.
+the mailboxes of connections and their rooms below the connections' rooms, imports into
+mailboxes, records the drones' and workers' reports, stores archive PDFs and the parts of TNEF
+attachments, and writes deposits. Its rights are kept small: it reads and creates rooms
+(`base:Room`) at the root room but writes none, since the rooms of connection mailboxes lie below
+the connections' rooms, outside the module's rooms; and it places and removes, per room, only the
+types placed there: mailboxes, mails and attachments in `mail` and `mail-private`, mails in
+`mail-work/smtp` and `mail-work/archive`, mailboxes and deposits in `mail-work/imap-proposal`,
+attachments in `mail-work/tnef`, and mailboxes and mails at the root room (for the rooms of
+connection mailboxes).
 
 ## Views
 
@@ -995,8 +1017,22 @@ ways/
   mail-imap/i3cm/      way module "mail-imap" of the fetching drone: empty for now
 ```
 
-The way modules are packages of their own, with `module.ts` and display texts only (no
-WebAssembly component); their packaging and CI are not set up yet.
+The way modules are modules of their own, with `module.ts` and display texts only (no WebAssembly
+component); they require `base`, `dms` and `mail`. They are **not yet packaged**: the CI and the
+release workflow do not build them. To install `mail-smtp` from source, check and pack its
+directory like any module without code, giving `dms` and `mail` as required modules (`pack.mjs`
+packs a module without code when `--wasm` is left out):
+
+```sh
+node $KERNEL/tools/typecat/typecat.mjs check $KERNEL/types --module $KERNEL/deploy/modules/src/dms \
+     --module . --module ways/mail-smtp
+node $KERNEL/tools/typecat/pack.mjs $KERNEL/types ways/mail-smtp --module $KERNEL/deploy/modules/src/dms \
+     --module . --version <version> --out dist
+```
+
+Install the package as described in the [operator guide](docs/operator/README.md#installing)
+(unsigned packages only on a development instance, or sign it with your own key and add that key
+as trusted, see the kernel's module documentation).
 
 Check against the kernel with its type compiler (`$KERNEL` is a checkout of the kernel at the
 revision the CI names: kernel 0.12 is not tagged yet). The kernel ships the type sources of `dms` in `deploy/modules/src/dms`; mail needs no checkout

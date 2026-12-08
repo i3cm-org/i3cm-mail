@@ -9,15 +9,25 @@ and the profiles of people, agents, drones and workers. Profiles are assigned wi
 The module is mandatory: it is active in every tenant from the start, together with `base` and
 `dms`. Activation creates the module rooms (`mail`, `mail-private` and the work rooms
 `mail-work/smtp`, `mail-work/imap-proposal`, `mail-work/tnef`, `mail-work/archive`), the profiles
-below and the carrier `system`, and gives every mailbox without a room one (lifecycle hook
-`setup`).
+below and the carrier `system`, and gives up to 100 mailboxes without a room one (lifecycle hook
+`setup`; `prepareStock` handles the rest).
 
 ## Profiles
 
-Rights act at rooms. Profiles carry no conditions: every right names a fixed room, and a profile
-assigned at a room below it acts only there. The profiles of people name the module room `mail`;
-create mailbox rooms below it. Assigned at `mail`, a profile reaches every mailbox below it;
-assigned at the room of a mailbox, only that mailbox and what lies in its room.
+Rights act at rooms. Profiles carry no conditions: every right names a fixed room. This is the
+kernel's rule for assignments:
+
+- An assignment **without a room** lies in the root room, and each right of its profile acts at
+  the room the profile names. The profiles of people name the module room `mail`, so assigned
+  without a room they reach every mailbox below `mail` (not `mail-private`).
+- An assignment **at a room** (`room` on the assignment) makes every right of the profile act at
+  that room. Assigned at the room of a mailbox, a profile reaches that mailbox and what lies in its
+  room.
+- **Do not assign profiles of people at the root room.** Every right would then act at the root
+  room and reach everything below it: `mail-private`, the work rooms, and the rooms of other
+  modules.
+
+Create mailbox rooms below `mail` (`createMailbox` does).
 
 | Profile | For | What it allows |
 |---|---|---|
@@ -28,10 +38,10 @@ assigned at the room of a mailbox, only that mailbox and what lies in its room.
 | `mail:mailboxUser` | modules that build their own messages | reads mailboxes and letterheads only (`compose`) |
 | `mail:letterheadEditor` | whoever designs letterheads | writes letterheads and their files |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
-| `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`) | reads mailboxes; reads and writes the mails in `mail-work/smtp` and reports on them |
+| `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged) | reads mailboxes; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
 | `mail-imap-proposal:depositor` | the depositing drone only (way module `mail-imap-proposal`) | reads mailboxes; reads and writes the deposits in `mail-work/imap-proposal` and reports on them; reads no mails |
-| `mail:archiver` | the archiving worker only | reads mails and archive PDFs; writes and reports on the mails in `mail-work/archive` |
-| `mail:tnefReader` | the TNEF worker only | reads mails and attachments; writes and reports on the attachments in `mail-work/tnef` |
+| `mail:archiver` | the archiving worker only | reads mails and archive PDFs; locks (writes) and reports on the mails in `mail-work/archive` |
+| `mail:tnefReader` | the TNEF worker only | reads mails and attachments; locks (writes) and reports on the attachments in `mail-work/tnef` |
 
 Assign the drone and worker profiles (the last five) **without a room**: each of their rights then
 acts at the room it names (reading in `mail` and `mail-private`, writing in the program's work
@@ -42,12 +52,23 @@ room). A drone or worker reports only on objects in its work room, through the m
 
 **Readers of a mailbox.** A mailbox's `readers` are recorded only; they give no rights. To let an
 account or group read a mailbox, assign it `mail:reader` at the mailbox's room. `createMailbox`
-names the profile and the room in its answer (`readers`).
+names the profile and the room in its answer (`readers`):
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"profile": "mail:reader", "carrier": "<account or group id>", "room": "<mailbox room id>"}' \
+     $SERVER/v1/assignments
+```
+
+Assigning needs the right to grant rights in that room. The module records `readers` but never
+assigns profiles itself; keep the assignments in step with the record.
 
 **`mail-private`.** The mailboxes of mailbox connections, and their mails, lie in `mail-private`
 as well as in the mailbox's own room below the connection's room. No profile of a person names
-`mail-private`, so `reader` or `clerk` at `mail` does not read them; only drone and worker profiles
-do. Give the owner of such a mailbox `mail:reader` at its room.
+`mail-private`, so `reader`, `importer` or `clerk` assigned without a room (acting at `mail`) does
+not reach them; only drone and worker profiles do. Such a mailbox has no readers: who reaches it
+follows from the rights at the connection's room, which its room lies below. To give a person or
+an importer a connection mailbox, assign `mail:reader` or `mail:importer` at the mailbox's room.
 
 Points to watch:
 
@@ -96,12 +117,14 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   assignments are yours to keep in step.
 - Sending and depositing fields, `sendRate` and `sendWindow` are listed in the
   [operator guide](../operator/README.md#mailbox-fields).
-- A mailbox created before module 0.7 does not point to its room yet: call
-  `linkMailboxRoom {id}` once.
+- A mailbox without a room (made before module 0.7) gets one automatically: at activation and
+  upgrade `setup` links or creates rooms for up to 100 such mailboxes, and the first phase of
+  `prepareStock` (`mailboxRooms`) handles the rest. `linkMailboxRoom {id}` remains for a single
+  mailbox.
 - A mailbox reached through a mailbox connection is created with `createConnectionMailbox` by an
   account that may read the connection and create a mailbox in the connection's room (its owner or
-  its drone). The mailbox lies in `mail-private` and in its own room below the connection's room;
-  the creator of the connection is recorded as its reader (assign `mail:reader` at its room).
+  its drone). The mailbox lies in `mail-private` and in its own room below the connection's room.
+  Nobody is made its reader: assign `mail:reader` at its room to whoever should read it.
 
 ## Letterheads
 
@@ -120,17 +143,19 @@ Module 0.13 (kernel 0.12) replaces the profiles with conditions:
   `mail-imap-proposal:depositor` from their way modules; `archiver` and `tnefReader` keep their
   names with new rights. Assign all of them without a room.
 - Call `prepareStock` until `next` is `null`. It brings what earlier versions stored into the
-  rooms: mailboxes the depositing drone reaches into its work room, mails into the room of their
-  mailbox, mails and attachments with work into the work rooms, and deposits to their way and work
-  room. It handles at most `limit` objects per call (default 50, at most 200) and answers
+  rooms, phase by phase: mailboxes without a room get one (those `setup` left), mailboxes the
+  depositing drone reaches go into its work room, mails into the room of their mailbox (those of
+  connection mailboxes into `mail-private` as well), mails and attachments with work into the work
+  rooms, and deposits to their way and work room. It handles at most `limit` objects per call
+  (default 50, at most 200; at most 50 mails when it moves mails) and answers
   `{phase, done, skipped, next}`; call it again with `after` set to `next`. It touches only objects
-  of mailboxes you may write (the tenant administrator may write all), never readers, and leaves
-  the mails of connection mailboxes where they are. Running it again changes nothing.
+  of mailboxes you may write (the tenant administrator may write all) and never readers. Running it
+  again changes nothing.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -X POST $SERVER/v1/modules/mail/ops/prepareStock -d '{"limit": 200}'
-# {"phase": "mailboxes", "done": 12, "skipped": 0, "next": "rooms:"}
+# {"phase": "mailboxRooms", "done": 3, "skipped": 0, "next": "mailboxes:"}
 ```
 
 A queued mail is fixed as a whole for everyone but the module, and keeps its mailbox; take it back

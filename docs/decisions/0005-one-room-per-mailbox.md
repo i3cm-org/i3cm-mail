@@ -1,6 +1,6 @@
 # 0005 — Each mailbox has a room of its own, and its readers read that room
 
-- Status: accepted; point 2 superseded by [0010](0010-freeze-mails-with-kernel-0-12.md)
+- Status: accepted, amended by [0010](0010-freeze-mails-with-kernel-0-12.md) (point 2)
 - Date: 2026-11-30
 
 ## Context
@@ -28,7 +28,9 @@ what other modules put next to the mails (for example objects that relate to the
 
 Since module 0.13 ([0010](0010-freeze-mails-with-kernel-0-12.md)) profiles carry no conditions:
 `mailboxReader` is gone, and the readers of a mailbox get `mail:reader` at its room from the
-tenant administrator.
+tenant administrator. That per-mailbox-room assignment, the alternative rejected above as easy to
+forget, is what is built now: the kernel no longer offers conditions, and `readers` at the mailbox
+remains a record that the module does not turn into assignments.
 
 Lists of mails page by room, at the same cost for every page. A mail moved out of its mailbox room
 is no longer read by the mailbox's readers. Whoever can move mailboxes could get one past the room

@@ -78,7 +78,7 @@ read everything in its room.
   `mail.room_shared`). A mailbox outside the room tree cannot be checked and is refused.
 - Before every create: attaching `mail:Mailbox` to an existing object is refused (`mail.no_attach`).
 - Before every create and update: `connection` is written only by the module
-  (`mail.connection_fixed`); `sendRate` must be a whole number from 1 to 600
+  (`mail.connection_fixed`), and so is `queueSeq` (`mail.module_only`); `sendRate` must be a whole number from 1 to 600
   (`mail.bad_send_rate`), `sendWindow` from 1 to 1000 (`mail.bad_send_window`), `sendFrom` an
   address (`mail.bad_params`).
 - In a tenant with more than 5000 mailboxes the check cannot finish (`mail.too_many_mailboxes`).
@@ -88,11 +88,20 @@ can read.
 
 ## `followMailbox`
 
-After a link or unlink at the end `mailbox` of a mail, as the carrier: a linked mail is put into the
-room of its mailbox and taken out of the module room; an unlinked one leaves the room of its former
-mailbox, and falls back to the module room (`mail`, or `mail-private` for a mailbox of a mailbox
-connection) when it would lie nowhere else. A mail still linked to a mailbox of that room stays.
-Nested mails lie where their carrier lies.
+After a link or unlink at the end `mailbox` of a mail, as the carrier:
+
+- linked to a mailbox of a mailbox connection: the mail is put into the mailbox's room and into
+  `mail-private`, and taken out of `mail`;
+- linked to a mailbox below `mail`: the mail is put into the mailbox's room and taken out of `mail`
+  and `mail-private`;
+- unlinked: the mail leaves the room of its former mailbox, and falls back to the module room
+  (`mail`, or `mail-private` for a mailbox of a mailbox connection) when it would lie nowhere else.
+  A mail still linked to a mailbox of that room stays.
+
+Nested mails lie where their carrier lies. Attachments are parts of their mail and follow it; an
+import into a mailbox takes them out of the room they were created in. Attachments stored by
+earlier versions keep their own placement in their creation room as well (the kernel's view does
+not show which placements are an object's own, and a wrong remove would abort the order).
 
 ## `placeWork`
 
@@ -104,7 +113,9 @@ it out again.
 
 ## `setup`
 
-On activation and upgrade, as the carrier: every mailbox without a `room` gets one. A mailbox that
+On activation and upgrade, as the carrier: up to 100 mailboxes without a `room` get one per run
+(answer `{linked, created, skipped, more}`; the phase `mailboxRooms` of `prepareStock` handles the
+rest). A mailbox that
 still lies in the room `createMailbox` made with it is linked to it (as `linkMailboxRoom` does); any
 other gets a new room below `mail` and moves there. Mailboxes of mailbox connections and mailboxes
 outside `mail` are left as they are (`skipped`). It moves no mails (`prepareStock` does that) and

@@ -34,15 +34,26 @@ there, but reads no mail; `import` checks its right at the mailbox and then sear
 and writes as the module's carrier. An importer that should also read the mails gets `importer`
 instead. The drone's way module `mail-imap` brings no profile yet. Mails over 16 MiB go as
 `upload`, `stripped` and `parts` ([ops.md](ops.md#import)). `mail.duplicate` means the mail is
-already stored; `params.existing` names only its id. Two imports of the same mail at the same
-moment are not caught.
+already stored in the mailbox's room; `params.existing` names only its id. An original in another
+mailbox (`duplicateOf`) is found only among the mails the caller reads, so a fetcher gets none.
+
+Imports into one mailbox are not serialised: two imports of the same mail at the same moment can
+both be stored. A fetching drone must not import the same message twice in parallel (for example
+from two workers on the same folder); it imports one message after the other per mailbox, or
+divides the messages between its workers.
+
+A fetcher assigned without a room reaches the mailboxes of mailbox connections through its right
+in `mail-private`. An `importer` acts at `mail` when assigned without a room; to import into a
+connection mailbox it must be assigned at that mailbox's room.
 
 ## The sending drone
 
 A drone account with the profile `mail-smtp:dispatcher` of the way module `mail-smtp`, assigned
 without a room (see the kernel's drone documentation). It reads mailboxes in `mail` and
 `mail-private`, and reads and writes the mails in the work room `mail-work/smtp`, where the module
-puts every mail it may report on (filter `reportable`):
+puts every mail it may report on (filter `reportable`). Its write right there serves only the write
+lock it takes mails by; the mail is changed only by `sent`, as the carrier. It reads, but does not
+write, the mails' document part and attachments there:
 
 1. Learn of mails through events of `@mail:needsSend`; take them by lock from `@mail:readyToSend`
    (`POST /v1/locks` with the filter; it uses `now()`, so poll it as well).
@@ -88,8 +99,10 @@ or DavMail (filter `reachedOverImap`).
 
 Both workers follow the same pattern: events of a `needs…` filter, locks from a `ready…` filter,
 a job operation that reads only, and two report operations. Only reports count as tries. Each has
-one profile, assigned without a room: it reads in `mail` and `mail-private` and writes in its work
-room, where the module puts every object it may report on. A report on an object outside the work
+one profile, assigned without a room: it reads in `mail` and `mail-private` and holds `write` on
+the mail (archive) or attachment (TNEF) in its work room, where the module puts every object it
+may report on. The write right is there only for the write lock it takes objects by; the module
+records its reports as the carrier. A report on an object outside the work
 room is `mail.not_waiting`.
 
 | | Archive PDF | TNEF |
@@ -143,14 +156,14 @@ mailbox (`access` `davmail`, `server` `postzugang`, no `credentialRef`). The mai
 `mail-private` and in its own room below the connection's room. The module reads the connection as
 a plain object by id and needs no module of it. The connection's module gives its owner and its
 drone the right to create a `mail:Mailbox` in the connection's room, which `createConnectionMailbox`
-asks for at the connection:
+asks for at the connection. Nobody is made a reader of such a mailbox: who reaches it follows from
+the rights at the connection's room, which the mailbox's room lies below.
 
 | Attribute of the connection | Use |
 |---|---|
 | `status` | must be `verbunden` (connected) |
 | `address` | must equal the mailbox's `account` (case ignored) |
 | `generation` | the sign-in generation; a deposit preview is stale after a new sign-in |
-| `createdById`, else `ownerId`, else the reference `createdBy` or `owner` | recorded as the reader of a mailbox made by `createConnectionMailbox` (it reads once assigned `mail:reader` at the mailbox's room) |
 
 The connection module guards these attributes; `mail` writes `connection` at a mailbox only itself.
 

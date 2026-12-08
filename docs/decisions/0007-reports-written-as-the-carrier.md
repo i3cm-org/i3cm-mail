@@ -1,6 +1,6 @@
 # 0007 — Reports of drones and workers are checked against the caller and written as the carrier
 
-- Status: accepted; point 1 superseded by [0010](0010-freeze-mails-with-kernel-0-12.md)
+- Status: accepted, amended by [0010](0010-freeze-mails-with-kernel-0-12.md) (point 1)
 - Date: 2026-11-29
 
 ## Context

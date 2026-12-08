@@ -13,7 +13,7 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 | Modules | `base`, and `dms` 0.5.0 or later |
 | Module world | the component is built against `i3cm:module@0.6.6`, which kernel 0.12 offers for compatibility |
 | Mandatory | yes: the module is active in every tenant |
-| Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are separate packages of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts`; their packaging and CI are not set up yet. The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
+| Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are modules of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts` and display texts; they require `base`, `dms` and `mail`. They are **not yet packaged** (see [Way modules from source](#way-modules-from-source)). The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
 
 ## Installing
 
@@ -26,8 +26,8 @@ i3cm-server module install mail@<version> --registry <url or file>
 
 The module is in force after the next start of the main containers; as a mandatory module it is
 active in every tenant. Activation creates the module rooms, the module's profiles and its carrier
-`system` (profile `keeper`), and runs the lifecycle hook `setup`, which gives every mailbox without
-a room one. The module rooms lie directly below the root room; the `/` is part of the name:
+`system` (profile `keeper`), and runs the lifecycle hook `setup`, which gives up to 100 mailboxes
+without a room one per run (`prepareStock` handles the rest). The module rooms lie directly below the root room; the `/` is part of the name:
 
 | Room | Holds |
 |---|---|
@@ -39,9 +39,11 @@ a room one. The module rooms lie directly below the root room; the `/` is part o
 | `mail-work/archive` | mails waiting for their archive PDF |
 
 An object lies in several rooms: a mail in its mailbox room, and, while a drone or worker has work
-on it, in that program's work room as well. The carrier's rights reach the root room (it reads
-rooms, mailboxes and accounts there, creates the rooms of connection mailboxes below the
-connections' rooms, and places objects), so activation reports them `red`.
+on it, in that program's work room as well; attachments lie where their mail lies. The carrier's
+rights reach the root room, so activation reports them `red`: it reads rooms and mailboxes there,
+creates (but never writes) rooms, and places and removes mailboxes and mails there, because the
+rooms of connection mailboxes lie below the connections' rooms, outside the module's rooms. In
+the module's rooms it places and removes only the types placed there.
 
 Updates reach existing tenants at the next start; profiles of the module are set to the module's
 definition by the kernel's module sync, and the lifecycle hook `setup` runs again when the module's
@@ -53,6 +55,14 @@ The code is a WebAssembly component in `ops/` (Rust, `wasm32-wasip2`), built for
 compiled at every start of the kernel). Check the types and pack as described in the repository
 README with the kernel's `typecat` (check) and `pack.mjs` (package). The release workflow packs,
 signs and publishes the package on every tag `v<x.y.z>`.
+
+### Way modules from source
+
+The way modules in `ways/` are not yet packaged: neither the CI nor the release workflow builds
+them. Pack one from its directory with the kernel's `pack.mjs`, without `--wasm` (it has no code),
+giving `dms` and `mail` as required modules; the repository README shows the commands. Then
+install the package as above: unsigned only on a development instance, else signed with your own
+key, which you add as trusted (see the kernel's operator documentation).
 
 ## Drones and workers
 
@@ -67,7 +77,7 @@ profiles without a room**, so that each right acts at the room it names (reading
 | Program | Profile (module) | Filters |
 |---|---|---|
 | Fetching drone | `mail:fetcher` (`mail`; reads mailboxes only, stores mails with `mail:import`) | none (calls `mail:import`); its way module `mail-imap` brings no profile yet |
-| Sending drone | `mail-smtp:dispatcher` (`mail-smtp`) | `mail:needsSend`, `mail:readyToSend` |
+| Sending drone | `mail-smtp:dispatcher` (`mail-smtp`, not yet packaged) | `mail:needsSend`, `mail:readyToSend` |
 | Depositing drone | `mail-imap-proposal:depositor` (`mail-imap-proposal`, not in this repository) | `mail:needsDeposit`, `mail:readyToDeposit`, and the filters of its way module |
 | Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`) | `mail:needsArchivePdf`, `mail:readyToArchive` |
 | TNEF worker (`tnef`) | `mail:tnefReader` (`mail`) | `mail:needsTnef`, `mail:readyForTnef` |
@@ -81,8 +91,12 @@ profile allows in its work room only. A clerk who may write the same object hold
 so it cannot report in a program's place. Give the drone and worker profiles only to their
 programs all the same: within its work room a program's write right is a plain one.
 
+The write right of the sending drone, the archiving worker and the TNEF worker in their work rooms
+serves the write lock they take objects by; the module records their reports as its carrier.
+
 If `storeArchivePdf` answers `mail.kernel_too_old`, the kernel does not let the carrier assign the
-worker's upload: update the kernel; the worker stops archiving until then.
+worker's upload (kernel 0.12 does): run the module on kernel 0.12; the worker stops archiving until
+then.
 
 ## Mailbox fields
 
@@ -98,7 +112,8 @@ environment.
 | Pace | `sendRate?` (mails per minute, 1 to 600, default 30), `sendWindow?` (queued mails the drone sees at once, 1 to 1000, default 10) |
 | Depositing drafts | `access?` (`imap-password` default, `imap-oauth`, `graph`, `davmail`), `draftsFolder?` (instead of the server's `\Drafts`); `draftsFolderName`, `draftsUidValidity`, `draftsResolvedAt` are recorded by the drone (clear `draftsFolderName` to let it look again) |
 | Connection | `connection` (set only by `createConnectionMailbox`) |
-| Readers | `readers` (accounts and groups meant to read the mailbox; recorded only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room) |
+| Readers | `readers` (accounts and groups meant to read the mailbox; recorded only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room; empty at a mailbox of a mailbox connection) |
+| Queue | `queueSeq` (counted up by `sendRendered`, written only by the module) |
 
 The sender address is `sendFrom`, else `smtpAccount`, else `account`, and must be an address.
 Addresses are ASCII; internationalized addresses are not supported yet.
@@ -122,16 +137,19 @@ The move to kernel 0.12 is one cut: module 0.12 was built for kernel 0.11.x, mod
 kernel 0.12. Note the profile assignments of drones, workers and mailbox readers before the cut.
 After it:
 
-- the upgrade runs the lifecycle hook `setup`: every mailbox without a room gets one (mailboxes of
+- the upgrade runs the lifecycle hook `setup`: up to 100 mailboxes without a room get one (mailboxes of
   connections and mailboxes outside `mail` are left as they are);
-- activate the way module `mail-smtp` (and the depositing drone's way module), and give each drone
+- install the way module `mail-smtp` (from source for now, see
+  [Way modules from source](#way-modules-from-source)) and the depositing drone's way module, let
+  the tenants activate them, and give each drone
   and worker its profile from the table above, without a room. The profiles `mail:dispatcher`,
   `mail:depositor` and `mail:mailboxReader` no longer exist;
 - give the readers of each mailbox `mail:reader` at the mailbox's room (see the
   [tenant administration guide](../tenant-admin/README.md));
-- let the tenant administrator call `mail:prepareStock` until it answers `next: null`: it brings
-  the mails, attachments, mailboxes and deposits stored before into their rooms and work rooms,
-  queued mails and deposits included;
+- let the tenant administrator call `mail:prepareStock` until it answers `next: null`: it gives the
+  remaining mailboxes their rooms and brings the mails, attachments, mailboxes and deposits stored
+  before into their rooms and work rooms, queued mails and deposits included. Attachments stored
+  before keep their own placement in the room they were created in as well (a known limitation);
 - workers of `dms` that make texts of mails and attachments reach them as far as their profile
   reaches the rooms the mails lie in (`mail`, and `mail-private` for mailboxes of connections).
 

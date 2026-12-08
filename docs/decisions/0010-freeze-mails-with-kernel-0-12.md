@@ -36,8 +36,22 @@ module relied: rights act at rooms, and every right of a profile names a fixed r
      its work room, assigned without a room. It may report only on an object in its work room and
      only if it may create the empty marker type `mail:Report` at that object, which its profile
      allows in its work room only; so a clerk who may write the object cannot report in its place.
+     The sending drone and the two workers keep `write` on the mail or attachment in their work
+     room only because the kernel's write lock, by which they take an object, needs it; the
+     object itself is changed by their reports, written as the carrier.
    - The readers of a mailbox get `mail:reader` at the mailbox's room from the tenant
-     administrator; `readers` at the mailbox is a record only.
+     administrator; `readers` at the mailbox is a record only. A mailbox of a mailbox connection
+     has no readers at all: who reaches it follows from the rights at the connection's room, which
+     its room lies below.
+   - The carrier `system` gets only the rights its writes need, per room. It places and removes
+     only the types placed in a room: mailboxes, mails and attachments in `mail` and
+     `mail-private` (a mailbox moves into its room, a mail follows its mailbox, imported parts
+     leave the room they were made in); mails in `mail-work/smtp` and `mail-work/archive`;
+     mailboxes and deposits in `mail-work/imap-proposal`; attachments in `mail-work/tnef`. At the
+     root room it reads rooms and mailboxes, creates rooms but writes none, and places and removes
+     mailboxes and mails: the rooms of connection mailboxes lie below the connections' rooms,
+     wherever those lie, outside the module's rooms. It no longer reads accounts, since nobody is
+     made a reader of a connection mailbox.
    - The sending drone's profile comes from a small way module `mail-smtp`; the depositing drone's
      from a way module `mail-imap-proposal` outside this repository. The way module `mail-imap` of
      the fetching drone exists but brings no profile yet (the drone uses `mail:fetcher`).
@@ -61,5 +75,9 @@ Operators reassign drone and worker profiles at the upgrade, and tenant administ
 `mailbox` puts it into the new mailbox's room. The duplicate key can no longer be declared unique
 per room, because work rooms hold mails of several mailboxes: two imports of the same mail at the
 same moment are not caught (this changes [0004](0004-duplicates-by-content-hash-per-room.md)).
+Calls of `sendRendered` into one mailbox are serialised through a counter at the mailbox
+(`queueSeq`), so a campaign key is still queued once. Attachments stored by earlier versions keep
+their own placement in the room they were created in, since the kernel's view does not show which
+placements are an object's own.
 Once freezing is built, a received mail is final once imported, a mailbox with frozen mails can no
 longer be deleted, and objects that relate to a mail keep the reference on their side.

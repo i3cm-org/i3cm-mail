@@ -1,6 +1,6 @@
-# 0004 — Duplicates are found by a content hash, unique per room
+# 0004 — Duplicates are found by a content hash, per room
 
-- Status: accepted; point 2 changed by [0010](0010-freeze-mails-with-kernel-0-12.md)
+- Status: accepted, amended by [0010](0010-freeze-mails-with-kernel-0-12.md) (point 2)
 - Date: 2026-11-29
 
 ## Context
@@ -33,7 +33,9 @@ the way, so the bytes differ although the mail is the same.
 Since module 0.13 ([0010](0010-freeze-mails-with-kernel-0-12.md)) the key is no longer declared
 unique per room, because a mail also lies in work rooms that hold mails of several mailboxes:
 `import` still refuses a second mail with the same key in the mailbox's room (`mail.duplicate`),
-but two imports of the same mail at the same moment are not caught.
+but two imports of the same mail at the same moment are not caught: imports are not serialised.
+Into a mailbox the duplicate in its room is looked for as the module's carrier; originals in other
+rooms only among the mails the caller reads, so no id of another mail leaks.
 
 Repeating an import is safe. `send` stores the key of the message it built, so a later import of
 the sent copy into the same mailbox is a duplicate. Two concurrent imports into different

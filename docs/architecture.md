@@ -66,20 +66,30 @@ rooms, all directly below the root room (the `/` is part of the name):
 in that room and follow their mailbox when it is relinked (hook `followMailbox`); attachments,
 nested mails, archive PDFs and deposits are parts and follow their mail. The mailbox of a mailbox
 connection lies in `mail-private` and in its own room below the connection's room; its mails are
-created in `mail-private` and placed in the mailbox's room. While a drone or worker has work on an
+created in `mail-private` and placed in the mailbox's room. An import into a mailbox takes the
+attachments and nested mails out of the room they were created in, so they lie only where their
+mail lies. Attachments stored by earlier versions keep their own placement in their creation room
+as well: the kernel's view does not show which placements are an object's own, and a wrong remove
+would abort the order. While a drone or worker has work on an
 object, the object lies in that program's work room as well: filter hooks (`placeWork`) put it there
 when it enters the filter and take it out when it leaves.
 
 The readers of a mailbox read what lies in its room through the profile `mail:reader`, which the
-tenant administrator assigns to them at that room; `readers` at the mailbox records them only. The
+tenant administrator assigns to them at that room; `readers` at the mailbox records them only. A
+mailbox of a mailbox connection has no readers: who reaches it follows from the rights at the
+connection's room, which its room lies below. The
 module checks every link of a mailbox to a room itself: the room must have been made with the
 mailbox and hold no other mailbox (see [hooks](developer/hooks.md#checkmailboxroom)). The lifecycle
-hook `setup` gives every mailbox without a room one when the module is activated or upgraded, and
-`prepareStock` brings what earlier versions stored into these rooms.
+hook `setup` gives up to 100 mailboxes without a room one when the module is activated or
+upgraded, and `prepareStock` gives the rest their rooms and brings what earlier versions stored
+into these rooms.
 
-**Profiles.** Profiles carry no conditions: every right names a fixed room. The profiles of people
-name `mail`. Each drone and worker has one profile that reads in `mail` and `mail-private` and
-writes in its work room, assigned without a room so that each right acts at the room it names. A
+**Profiles.** Profiles carry no conditions: every right names a fixed room. An assignment without
+a room lies in the root room and each right acts at the room it names; an assignment at a room
+makes every right act at that room. The profiles of people name `mail`. Each drone and worker has
+one profile that reads in `mail` and `mail-private` and writes in its work room, assigned without a
+room so that each right acts at the room it names; the write right serves only the write lock the
+program takes objects by. A
 report is taken only for an object that lies in the work room and only from a caller who may
 create the marker `mail:Report` at that object; a clerk who may write the object does not hold it.
 The sending drone's profile comes from the way module `mail-smtp`, the depositing drone's from the
@@ -89,7 +99,10 @@ fetching drone is empty for now: that drone uses `mail:fetcher`.
 **Carrier.** The module has one carrier, `system` (profile `keeper`). Operations check the caller's
 rights first, then write the steps the caller may not write directly (queue states, reports of
 drones and workers, rooms of mailboxes, imports into a mailbox, placements in rooms) as `system`. Every such write is listed in
-[developer/ops.md](developer/ops.md).
+[developer/ops.md](developer/ops.md). The carrier's rights are kept small: per room it places and
+removes only the types placed there, and at the root room it reads and creates rooms (never writes
+them) and places mailboxes and mails, because the rooms of connection mailboxes lie below the
+connections' rooms, outside the module's rooms.
 
 ## How a mail is stored
 
@@ -122,7 +135,8 @@ not at all.
 `import` takes a mailbox (or a room) and the original as an upload handle (or base64), parses it
 and writes the order above. Mails over 16 MiB come as the full original, a stripped copy to parse
 and the large parts by MIME path. A mail already in the same room is refused (`mail.duplicate`);
-two imports of the same mail at the same moment are not caught. Into a mailbox the caller must be
+two imports of the same mail at the same moment are not caught (imports are not serialised).
+Into a mailbox the caller must be
 allowed to create mails and attachments at the mailbox (`mail.not_importer` otherwise); the module
 then searches duplicates and writes as its carrier, so a fetching drone (profile `fetcher`) stores
 mails without reading any. The module does not fetch mail; an importer (a drone, a tool, an agent)
@@ -172,6 +186,8 @@ stateDiagram-v2
 `sendRendered` queues up to 50 mails rendered elsewhere (one per item) in one call, from a
 mailbox. With `campaign` the mailing must be approved and name the caller as its dispatcher.
 Each item's `key` makes a repeated call safe: a key already queued comes back as `existing`.
+Calls into one mailbox are serialised through the mailbox's `queueSeq`: of two at the same moment
+the later fails with `version.changed` and, called again, finds the keys of the first.
 `cancelCampaign` cancels the queued mails of a campaign, 50 per call. Such mails are `prerendered`:
 never rebuilt, no copy in the IMAP sent folder, no archive PDF.
 
@@ -233,7 +249,8 @@ Ordinary writes through the API are checked by hooks of the module
 
 Other hooks keep the rooms in order: `placeWork` (filter hooks) puts objects with work into the
 work rooms and takes them out again, `followMailbox` keeps a mail in the room of its mailbox, and
-`setup` (lifecycle hooks `activate` and `upgrade`) gives every mailbox without a room one.
+`setup` (lifecycle hooks `activate` and `upgrade`) gives up to 100 mailboxes without a room one
+per run.
 
 ## Errors
 
