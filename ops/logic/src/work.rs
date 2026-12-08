@@ -430,6 +430,8 @@ pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {
 
 /// Most mailboxes `setup` gives a room per run; `prepareStock` handles the rest.
 const SETUP_MAX: usize = 100;
+/// Most mailboxes without a room `setup` looks at per run (those it leaves count too).
+const SETUP_SCAN: usize = 2000;
 
 /// What `room_for_mailbox` did with a mailbox without a room.
 enum Setup {
@@ -468,28 +470,47 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
 }
 
 /// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): up to 100 mailboxes without
-/// a `room` get one (see `room_for_mailbox`); `prepareStock` handles any further ones. Mails are not
+/// a `room` get one (see `room_for_mailbox`), looking at up to 2000 of them, those it leaves
+/// included (at most 100 of these are listed in `skipped`); `prepareStock` handles any further
+/// ones. Mails are not
 /// moved here (`prepareStock` does that), and readers are not touched. Running it again changes
 /// nothing. Answers `{linked, created, skipped, more}`.
 pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     let module_room = room_id(host, MODULE_ROOM)?;
     let (mut linked, mut created, mut skipped) = (0, 0, vec![]);
-    let filter = json!({ "where": "room.empty()", "limit": SETUP_MAX });
-    let (page, next) = items(&host.query_as_system(MAILBOX, &filter)?);
-    for m in page.iter().take(SETUP_MAX) {
-        let Some(id) = m.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        match room_for_mailbox(host, id, &module_room)? {
-            Some(Setup::Linked) => linked += 1,
-            Some(Setup::Created) => created += 1,
-            Some(Setup::Skipped(reason)) => {
-                skipped.push(json!({ "mailbox": id, "reason": reason }))
+    // paged by id: mailboxes it leaves without a room (of connections, outside the module room)
+    // stay in the result and must not hide the ones after them
+    let (mut after, mut seen, mut more) = (None::<String>, 0, false);
+    'pages: loop {
+        let mut filter = json!({ "where": "room.empty()", "limit": SETUP_MAX });
+        if let Some(a) = &after {
+            filter["after"] = json!(a);
+        }
+        let (page, next) = items(&host.query_as_system(MAILBOX, &filter)?);
+        for m in &page {
+            if linked + created >= SETUP_MAX || seen >= SETUP_SCAN {
+                more = true;
+                break 'pages;
             }
-            None => {}
+            seen += 1;
+            let Some(id) = m.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            match room_for_mailbox(host, id, &module_room)? {
+                Some(Setup::Linked) => linked += 1,
+                Some(Setup::Created) => created += 1,
+                Some(Setup::Skipped(reason)) if skipped.len() < SETUP_MAX => {
+                    skipped.push(json!({ "mailbox": id, "reason": reason }))
+                }
+                _ => {}
+            }
+        }
+        match next {
+            Some(n) if !page.is_empty() => after = Some(n),
+            _ => break,
         }
     }
-    Ok(json!({ "linked": linked, "created": created, "skipped": skipped, "more": next.is_some() }))
+    Ok(json!({ "linked": linked, "created": created, "skipped": skipped, "more": more }))
 }
 
 /// Most mails the phase `rooms` of `prepareStock` moves per call.
@@ -526,8 +547,8 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
 /// earlier versions into their rooms, as `setup`, `placeWork` and `followMailbox` would have:
 /// mailboxes without a room get one (those `setup` left); mailboxes the depositing drone reaches
 /// into `mail-work/imap-proposal`; mails into the room of their mailbox (out of `mail`; those of
-/// mailbox connections into `mail-private` as well), at most 50 per call, each then aligned by
-/// `dms`; mails in `reportable`, `needsArchivePdf` and TNEF attachments in `needsTnef` (of received
+/// mailbox connections into `mail-private` as well), at most 50 per call (their loose
+/// `dms` objects will be aligned once the module requires a `dms` with `alignRooms`); mails in `reportable`, `needsArchivePdf` and TNEF attachments in `needsTnef` (of received
 /// or sent mails) into their work rooms; `way` on deposits from the `access` they were made for;
 /// queued deposits into the work room of their way. It handles up to `limit` objects (default 50,
 /// at most 200) of one phase per call and answers `{next, phase, done, skipped}`; call it again
@@ -616,17 +637,27 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "rooms" => match mailbox_room(host, &mb) {
                 Some((room, private)) => {
                     ops.extend(follow_ops(host, id, &view, &room, private)?);
-                    // a mail of a connection's mailbox lies only in its room and `mail-private`
-                    // (and work rooms): a taken-over mailbox's mails leave its earlier room
+                    // a taken-over connection mailbox's mails leave its earlier room. Only rooms
+                    // the module made (mailbox rooms, created by the carrier) are left: a room
+                    // another module placed the mail in stays. A mail with a `carrier` is a part
+                    // and follows its whole; a mail without one has no whole, so every placement
+                    // removed here is its own (no `placement.owned`)
                     if private && refs(&view, "carrier").is_empty() {
                         let private_room = room_id(host, PRIVATE_ROOM)?;
                         let work = work_ids(host);
                         for r in rooms_of(&view) {
-                            if r != room
-                                && r != private_room
-                                && r != module_room
-                                && !work.contains(&r)
+                            if r == room
+                                || r == private_room
+                                || r == module_room
+                                || work.contains(&r)
                             {
+                                continue;
+                            }
+                            let made_by_module = match host.get_as_system(&r) {
+                                Ok(rv) => crate::mailbox::made_by_module(host, &rv)?,
+                                Err(_) => false,
+                            };
+                            if made_by_module {
                                 ops.push(json!({ "op": "remove", "id": id, "room": r }));
                             }
                         }

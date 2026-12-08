@@ -234,8 +234,9 @@ pub(crate) fn room_for(
 /// comes from the rights at the connection's room. At most one mailbox per connection: an existing
 /// one is returned with `created: false` (and gets its room if it has none). A mailbox of the same
 /// address whose connection the caller no longer reads (removed) is taken over (`connection` set,
-/// a new room below the new connection's room, `adopted`). Returns `{mailbox, room, created,
-/// adopted?}`.
+/// a new room below the new connection's room, `adopted`); its mails stay in the earlier room
+/// until `prepareStock` moves them (`stockPending`, with a `hint`). Returns `{mailbox, room,
+/// created, adopted?, stockPending?, hint?}`.
 pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let conn = required(
         params,
@@ -318,12 +319,17 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
                 json!({ "connection": conn, "mailbox": existing, "hint": "let an administrator check the mailbox's server, access and account" }),
             ));
         }
-        // a mailbox without its room (made by an earlier version, or stopped half-way) gets it now
+        // a mailbox without its room (made by an earlier version, or stopped half-way) gets it now;
+        // the order expects the version read here, so of two calls at the same moment one fails
+        // with `version.changed` and, called again, finds the room the other made
         let room = match link_ends(&ev, "room").into_iter().next() {
             Some(r) => r,
             None => {
+                let version = version_of(&ev)?;
                 let ops = connection_room_ops(&existing, &address, &conn_room, None);
-                room_of(&host.order_as_system(&Value::Array(ops))?)?
+                room_of(&host.order_as_system(
+                    &json!({ "ops": ops, "expectVersions": { &existing: version } }),
+                )?)?
             }
         };
         return Ok(json!({ "mailbox": existing, "room": room, "created": false }));
@@ -353,13 +359,7 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
         {
             continue;
         }
-        let version = mv.get("_version").and_then(Value::as_i64).ok_or_else(|| {
-            error(
-                "mail.kernel_too_old",
-                "the kernel did not report the version of an object",
-                json!({ "hint": "run the module on a kernel that reports _version" }),
-            )
-        })?;
+        let version = version_of(&mv)?;
         let old_room = link_ends(&mv, "room").into_iter().next();
         let mut ops =
             vec![json!({ "op": "update", "id": id, "types": { MAILBOX: { "connection": conn } } })];
@@ -372,7 +372,11 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
         let room = room_of(
             &host.order_as_system(&json!({ "ops": ops, "expectVersions": { id: version } }))?,
         )?;
-        return Ok(json!({ "mailbox": id, "room": room, "created": false, "adopted": true }));
+        // the mails stay in the old room until `prepareStock` moves them: bounded orders only
+        return Ok(json!({
+            "mailbox": id, "room": room, "created": false, "adopted": true, "stockPending": true,
+            "hint": "the mails of the mailbox still lie in its earlier room: let someone who may write the mailbox (the tenant administrator) call prepareStock with after \"rooms:\" until its phase is past rooms",
+        }));
     }
     // mailbox and room in one order: the mailbox in `mail-private`, placed in its room as well
     let mut ops = vec![
@@ -385,6 +389,17 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
     let mailbox = created_mailbox(&created)?;
     let room = room_of(&created)?;
     Ok(json!({ "mailbox": mailbox, "room": room, "created": true }))
+}
+
+/// The version of an object as the kernel reported it (`_version`).
+fn version_of(view: &Value) -> Result<i64, String> {
+    view.get("_version").and_then(Value::as_i64).ok_or_else(|| {
+        error(
+            "mail.kernel_too_old",
+            "the kernel did not report the version of an object",
+            json!({ "hint": "run the module on a kernel that reports _version" }),
+        )
+    })
 }
 
 /// The operations that give a connection's mailbox (`mailbox`, an id or a local name) a room of
@@ -448,7 +463,9 @@ fn link_ends(view: &Value, end: &str) -> Vec<String> {
 /// later on purpose). A profile that may move mailboxes would undo this, and so would attaching
 /// `mail:Mailbox` to an older object (refused by `checkMailboxRoom` in phase `before`; a type of
 /// another module that brings `mail:Mailbox` along runs no hook of mail and is not caught). The second
-/// leg is `checkMailboxRoom`: a mailbox must lie in the room it points to.
+/// leg is `checkMailboxRoom`: a mailbox must lie in the room it points to. A room the carrier
+/// `system` made after the mailbox passes too: only module code creates as the carrier, and it does
+/// so only to give an existing mailbox its room; a mailbox made later than such a room still fails.
 pub const ROOM_WINDOW_SECS: i64 = 10;
 
 fn created_at(view: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -456,6 +473,17 @@ fn created_at(view: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
         .and_then(Value::as_str)
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
         .map(|t| t.with_timezone(&chrono::Utc))
+}
+
+/// Whether the carrier `system` created the object. Only module code acts as the carrier, so no
+/// one else can make a room pass as one the module made. Hooks in phase `commit` run in the
+/// identity of whoever started the order, so the creator, not the identity, tells the module's own
+/// rooms apart.
+pub(crate) fn made_by_module(host: &dyn Host, view: &Value) -> Result<bool, String> {
+    let Some(by) = view.get("created_by").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    Ok(by == host.system_account()?)
 }
 
 pub(crate) fn error_id(e: &str) -> Option<String> {
@@ -468,7 +496,8 @@ pub(crate) fn error_id(e: &str) -> Option<String> {
 
 /// The checks of a mailbox's own room, read as carrier `system` so they do not depend on what the
 /// caller can read: not the module room, made with the mailbox (at most `ROOM_WINDOW_SECS` after
-/// it), linked to no other mailbox (`mail.no_room_of_its_own`), and no other mailbox lies in it
+/// it) or made by the carrier `system` after it (the module gives an existing mailbox its room),
+/// linked to no other mailbox (`mail.no_room_of_its_own`), and no other mailbox lies in it
 /// (`mail.room_shared`). Returns the mailboxes linked to the room. `system` reads every mailbox and
 /// room in the room tree, also those the caller cannot read.
 pub(crate) fn check_own_room(
@@ -503,7 +532,11 @@ pub(crate) fn check_own_room(
     }
     let room_view = host.get_as_system(room)?;
     let made_with = match (created_at(view), created_at(&room_view)) {
-        (Some(m), Some(r)) => r >= m && (r - m).num_seconds() <= ROOM_WINDOW_SECS,
+        (Some(m), Some(r)) if r >= m => {
+            // made with the mailbox, or made for it later by the module itself (a room the
+            // carrier created after the mailbox: `createConnectionMailbox`, `setup`, `prepareStock`)
+            (r - m).num_seconds() <= ROOM_WINDOW_SECS || made_by_module(host, &room_view)?
+        }
         _ => false,
     };
     if !made_with {

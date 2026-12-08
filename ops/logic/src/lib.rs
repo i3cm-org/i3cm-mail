@@ -190,10 +190,20 @@ pub trait Host {
             json!({ "hint": "run the operation in the kernel" }),
         ))
     }
-    /// Whether the operation runs as the module's carrier `system` (a hook of an order the module
-    /// wrote as the carrier).
+    /// Whether the operation runs as the module's carrier `system`: a hook in phase `before` or
+    /// `after` of an operation the module wrote as the carrier. Hooks in phase `commit` run in the
+    /// identity of whoever started the whole order, also for operations the module wrote as the
+    /// carrier, so there it does not tell the module's own orders apart.
     fn is_system(&self) -> Result<bool, String> {
         Ok(false)
+    }
+    /// The account of the module's carrier `system` (the `created_by` of objects it creates).
+    fn system_account(&self) -> Result<String, String> {
+        Err(error(
+            "mail.bad_params",
+            "this host does not name the carrier",
+            json!({ "hint": "run the operation in the kernel" }),
+        ))
     }
     /// The current time.
     fn now(&self) -> chrono::DateTime<chrono::Utc> {

@@ -131,6 +131,10 @@ impl mail_logic::Host for Kernel<'_> {
         Ok(self.0.me() == self.0.impersonate("mail:system")?.me())
     }
 
+    fn system_account(&self) -> Result<String, String> {
+        Ok(self.0.impersonate("mail:system")?.me())
+    }
+
     fn rooms(&self) -> Result<Value, String> {
         parse(self.0.rooms()?)
     }

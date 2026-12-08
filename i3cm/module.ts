@@ -213,7 +213,8 @@ export const filters: Record<string, FilterDef> = {
  *   `mail:reader` at the mailbox's room;
  * - `linkMailboxRoom {id}` points a mailbox created before 0.7 to the room `createMailbox` made
  *   with it (as carrier `system` after checking that the caller may write the mailbox, ending an
- *   earlier link; the room is checked as `system`: made with the mailbox, no other mailbox in it or
+ *   earlier link; the room is checked as `system`: made with the mailbox (or by the carrier after
+ *   it), no other mailbox in it or
  *   linked to it); `setup` and `prepareStock` do the same for every mailbox without a room;
  * - `checkMailboxRoom` (hook, on the end state of every order that creates a mailbox, or links
  *   one at `room` or unlinks it there): as carrier `system`, the mailbox must lie in the room it
@@ -321,7 +322,8 @@ export const filters: Record<string, FilterDef> = {
  *   connection's room with the mailbox placed there too, in one order; nobody is made a reader;
  *   at most one per connection (`{mailbox, room, created: false}` for an existing one, which gets
  *   its room if it has none); a mailbox of the same address whose connection the caller no longer
- *   reads is taken over with a new room below the new connection's room (`adopted: true`); `connection` at a
+ *   reads is taken over with a new room below the new connection's room (`adopted: true`,
+ *   `stockPending: true`: its mails stay in the old room until `prepareStock` moves them); `connection` at a
  *   mailbox is written only by the carrier (`checkMailboxRoom`, `mail.connection_fixed`);
  * - `send` refuses a draft whose mailbox has no `smtpServer` (`mail.no_smtp`) and one queued for
  *   the drafts folder (`mail.deposit_queued`); `cancelSend {id}` takes a queued mail out of the

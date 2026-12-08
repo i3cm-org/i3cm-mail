@@ -551,14 +551,19 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // calls into one mailbox are serialised: the order expects the mailbox's version read here and
     // counts `queueSeq` up, so a second call at the same moment fails with `version.changed` and,
     // called again, finds the keys the first one queued
-    let seq = host.get_as_system(&mb).ok().and_then(|v| {
-        let version = v.get("_version").and_then(Value::as_i64)?;
-        let n = part(&v, MAILBOX)
-            .and_then(|a| a.get("queueSeq"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        Some((version, n))
-    });
+    // fail closed: without the version the calls would not be serialised
+    let mv = host.get_as_system(&mb)?;
+    let version = mv.get("_version").and_then(Value::as_i64).ok_or_else(|| {
+        error(
+            "mail.kernel_too_old",
+            "the kernel did not report the version of the mailbox",
+            json!({ "mailbox": mb, "hint": "run the module on a kernel that reports _version" }),
+        )
+    })?;
+    let seq = part(&mv, MAILBOX)
+        .and_then(|a| a.get("queueSeq"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     // asked beside the mailbox: a clerk who cannot read the room object still creates mails in it
     if !host.may(&mb, "create@mail:Mail")? {
         return Err(error(
@@ -772,15 +777,9 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         refs.push((n, r, mid));
     }
-    let created = match seq {
-        Some((version, n)) => {
-            ops.push(
-                json!({ "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": n + 1 } } }),
-            );
-            host.order_as_system(&json!({ "ops": ops, "expectVersions": { &mb: version } }))?
-        }
-        None => host.order_as_system(&Value::Array(ops))?,
-    };
+    ops.push(json!({ "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": seq + 1 } } }));
+    let created =
+        host.order_as_system(&json!({ "ops": ops, "expectVersions": { &mb: version } }))?;
     // a key queued at the same moment by another call: the order would fail at its end anyway
     if created
         .get("conflicts")

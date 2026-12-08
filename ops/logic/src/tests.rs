@@ -76,6 +76,9 @@ struct Fake {
     work: Vec<String>,
 }
 
+/// The account of the module's carrier `system` in the fake kernel.
+const SYSTEM_ACCOUNT: &str = "acct-system";
+
 /// The ids the fake kernel gives the module rooms.
 const ROOM_PRIVATE: &str = "room-private";
 const ROOM_SMTP: &str = "room-smtp";
@@ -283,6 +286,10 @@ impl Host for Fake {
             rooms.extend(self.work.iter().map(|w| json!(w)));
             v["rooms"] = json!(rooms);
         }
+        // the kernel reports every object's version; a mailbox of a test that names none is at 1
+        if v.get("_version").is_none() && crate::import::part(&v, MAILBOX).is_some() {
+            v["_version"] = json!(1);
+        }
         Ok(v)
     }
 
@@ -475,6 +482,10 @@ impl Host for Fake {
 
     fn is_system(&self) -> Result<bool, String> {
         Ok(self.system)
+    }
+
+    fn system_account(&self) -> Result<String, String> {
+        Ok(SYSTEM_ACCOUNT.into())
     }
 
     fn now(&self) -> chrono::DateTime<Utc> {
@@ -5484,6 +5495,9 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
         ops.iter()
             .any(|o| *o == json!({ "op": "place", "id": "mb7", "room": "r" }))
     );
+    // two calls at the same moment: the order expects the version read, so one fails and finds the
+    // room when called again
+    assert_eq!(h.system_orders.borrow()[0]["expectVersions"]["mb7"], 1);
     h.system_orders.borrow_mut().clear();
     // one that does not fit the connection (another account) is not handed out
     h.views
@@ -5549,9 +5563,17 @@ fn create_connection_mailbox_takes_over_the_mailbox_of_a_removed_connection() {
     add_view(&h, "mb9", old_box("conn0"));
     let out = create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
     assert_eq!(
-        out,
-        json!({ "mailbox": "mb9", "room": "id-r", "created": false, "adopted": true })
+        (
+            &out["mailbox"],
+            &out["room"],
+            &out["created"],
+            &out["adopted"]
+        ),
+        (&json!("mb9"), &json!("id-r"), &json!(false), &json!(true))
     );
+    // its mails are moved by prepareStock, not in this order
+    assert_eq!(out["stockPending"], true);
+    assert!(out["hint"].as_str().unwrap().contains("prepareStock"));
     let o = h.system_orders.borrow()[0].clone();
     assert_eq!(o["expectVersions"]["mb9"], 4);
     let ops = o["ops"].as_array().unwrap().clone();
@@ -9322,7 +9344,23 @@ fn prepare_stock_takes_mails_of_a_taken_over_mailbox_out_of_its_earlier_room() {
     add_view(
         &h,
         "x9",
-        mail_in("x9", &["rOld", ROOM_PRIVATE, ROOM_SMTP], Some("mbP"), None),
+        mail_in(
+            "x9",
+            &["rOld", "rProject", ROOM_PRIVATE, ROOM_SMTP],
+            Some("mbP"),
+            None,
+        ),
+    );
+    // the earlier room was made by the module; another module placed the mail in rProject
+    add_view(
+        &h,
+        "rOld",
+        json!({ "id": "rOld", "created_by": SYSTEM_ACCOUNT, "parts": [ { "type": ROOM, "attributes": { "name": "old" } } ] }),
+    );
+    add_view(
+        &h,
+        "rProject",
+        json!({ "id": "rProject", "created_by": "acct-projects", "parts": [ { "type": ROOM, "attributes": { "name": "p" } } ] }),
     );
     h.found
         .borrow_mut()
@@ -9330,6 +9368,155 @@ fn prepare_stock_takes_mails_of_a_taken_over_mailbox_out_of_its_earlier_room() {
     prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
     assert_eq!(
         last_sys(&h),
-        json!([{ "op": "place", "id": "x9", "room": "rP" }, { "op": "remove", "id": "x9", "room": "rOld" }])
+        json!([{ "op": "place", "id": "x9", "room": "rP" }, { "op": "remove", "id": "x9", "room": "rOld" }]),
+        "only the room the module made is left"
     );
+}
+
+// ---------------------------------------------------------------- rooms the module gives existing mailboxes
+
+/// The end state of a carrier order that gave mailbox `mb1` (made on 2026-11-01) the room `id-r`,
+/// made now by `by`: the mailbox lies in it and points to it.
+fn late_room_end_state(by: &str) -> Fake {
+    let mut h = hook_host(&["id-r"]);
+    {
+        let mut v = h.views.borrow_mut();
+        v[0].1["room"] = json!("id-r");
+        v[0].1["rooms"] = json!(["id-r", ROOM_PRIVATE]);
+        let mut r = room_view("id-r", "2026-11-29T18:00:00Z", &["mb1"]);
+        r["created_by"] = json!(by);
+        v[1] = ("id-r".into(), r);
+    }
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "id-r" })];
+    h
+}
+
+/// `checkMailboxRoom` in phase `commit` after such an order. The kernel runs it in the identity of
+/// whoever started the order, not as the carrier, so only the room's creator tells it apart.
+fn assert_the_hook_passes_a_room_the_module_made() {
+    let link = json!({ "phase": "commit", "on": "link", "reference": LINK_MAILBOX_ROOM, "id": "mb1", "end": "room", "other": "id-r" });
+    let h = late_room_end_state(SYSTEM_ACCOUNT);
+    assert!(!h.is_system().unwrap());
+    check_mailbox_room(&h, &link).unwrap();
+    // a room someone else made after the mailbox is still refused
+    let h = late_room_end_state("acct-admin");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &link).unwrap_err()),
+        "mail.no_room_of_its_own"
+    );
+    // and a mailbox made after the module's room cannot claim it
+    let h = late_room_end_state(SYSTEM_ACCOUNT);
+    h.views.borrow_mut()[0].1["created_at"] = json!("2026-11-29T18:00:30Z");
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &link).unwrap_err()),
+        "mail.no_room_of_its_own"
+    );
+}
+
+/// The order created a room `r` and pointed `mailbox` to it.
+fn assert_room_given(ops: &[Value], mailbox: &str) {
+    assert!(ops.iter().any(|o| o["op"] == "create" && o["ref"] == "r"));
+    assert!(ops.iter().any(|o| *o
+        == json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": "r" })));
+}
+
+#[test]
+fn repair_of_a_connection_mailbox_passes_the_room_hook() {
+    let mut h = connection_mailbox_host();
+    h.mailboxes
+        .push(json!({ "id": "mb7", "connection": "conn1" }));
+    add_view(
+        &h,
+        "mb7",
+        json!({ "id": "mb7", "parts": [ { "type": MAILBOX, "attributes": { "server": "postzugang", "access": "davmail", "account": "pia@example.org", "connection": "conn1" } } ], "references": {} }),
+    );
+    create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
+    assert_room_given(&sys_ops(&h), "mb7");
+    assert_the_hook_passes_a_room_the_module_made();
+}
+
+#[test]
+fn adopting_a_connection_mailbox_passes_the_room_hook() {
+    let mut h = connection_mailbox_host();
+    h.mailboxes
+        .push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
+    add_view(
+        &h,
+        "mb9",
+        json!({ "id": "mb9", "_version": 4, "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn0" } } ], "references": { "room": ["r9"] } }),
+    );
+    let out = create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
+    assert_eq!(out["adopted"], true);
+    assert_room_given(&sys_ops(&h), "mb9");
+    assert_the_hook_passes_a_room_the_module_made();
+}
+
+#[test]
+fn setup_rooms_pass_the_room_hook() {
+    let mut h = rooms_host();
+    add_view(
+        &h,
+        "mbN",
+        json!({ "id": "mbN", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "N", "server": "s", "account": "n" } } ] }),
+    );
+    h.mailboxes = vec![json!({ "id": "mbN" })];
+    assert_eq!(setup(&h, &json!({})).unwrap()["created"], 1);
+    assert_room_given(&sys_ops(&h), "mbN");
+    assert_the_hook_passes_a_room_the_module_made();
+}
+
+#[test]
+fn prepare_stock_mailbox_rooms_pass_the_room_hook() {
+    let mut h = rooms_host();
+    add_view(
+        &h,
+        "mbN",
+        json!({ "id": "mbN", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "N", "server": "s", "account": "n" } } ] }),
+    );
+    h.mailboxes = vec![json!({ "id": "mbN" })];
+    let out = prepare_stock(&h, &json!({ "after": "mailboxRooms:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_room_given(&sys_ops(&h), "mbN");
+    assert_the_hook_passes_a_room_the_module_made();
+}
+
+#[test]
+fn setup_reaches_mailboxes_behind_those_it_leaves() {
+    let mut h = rooms_host();
+    // 150 mailboxes of connections come first in the query; mbZ needs a room
+    for i in 0..150 {
+        let id = format!("mbC{i:03}");
+        add_view(
+            &h,
+            &id,
+            json!({ "id": id, "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "C", "server": "postzugang", "account": "c", "access": "davmail", "connection": format!("conn{i}") } } ] }),
+        );
+        h.mailboxes.push(json!({ "id": id }));
+    }
+    add_view(
+        &h,
+        "mbZ",
+        json!({ "id": "mbZ", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "Z", "server": "s", "account": "z" } } ] }),
+    );
+    h.mailboxes.push(json!({ "id": "mbZ" }));
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["created"], 1, "{out}");
+    assert_eq!(out["more"], false);
+    assert_eq!(
+        out["skipped"].as_array().unwrap().len(),
+        100,
+        "listed up to 100"
+    );
+    assert_room_given(&sys_ops(&h), "mbZ");
+}
+
+#[test]
+fn send_rendered_fails_closed_without_the_mailbox_version() {
+    let h = rendering_host();
+    h.views.borrow_mut()[0].1["_version"] = json!("x");
+    assert_eq!(
+        err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "items": [ { "to": ["a@example.com"], "subject": "Hi", "parts": { "text": "Hello" } } ] })).unwrap_err()),
+        "mail.kernel_too_old"
+    );
+    assert!(h.system_orders.borrow().is_empty());
 }
