@@ -1,4 +1,4 @@
-import { ns, hasContent, partOf, inheritsRights, indexed, unique, Ref, DateTime, Enum, Int } from "@i3cm/lib";
+import { ns, hasContent, partOf, inheritsRights, indexed, unique, autoFreeze, Ref, DateTime, Enum, Int } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
@@ -118,8 +118,17 @@ export class LetterheadFile {
  * `campaignKey` the item. Such mails are never rebuilt, get no copy in the IMAP sent folder and no
  * archive PDF.
  *
- * A received or sent mail with its original gets an archive PDF (`archivePdf`), made by an archiving
- * worker; `archivePdfAt`, `archiveTries`, `archiveError` and `archiveRetryAfter` record that work.
+ * A received mail is frozen when it is imported, a sent one when the drone reports it sent: it,
+ * its attachments, nested mails and deposit can no longer change or be deleted; derived texts
+ * (`md`, `mdplain`) may still be written. Not frozen: drafts, queued, failed and cancelled mails,
+ * and mails delivered in the folder `Trash` or `Drafts`. A received mail with a TNEF attachment
+ * waits for the unpacking worker (`waitsFor`) and freezes with its last report.
+ *
+ * A frozen mail with its original gets an archive task (`archiveTask`), and the archiving worker
+ * then stores an archive PDF pointing to it (`archiveCopies`, the newest counts). Archive PDFs of
+ * earlier versions stay parts of their mail (`archivePdf`); `archivePdfAt`, `archiveTries`,
+ * `archiveError` and `archiveRetryAfter` are what earlier versions recorded and are no longer
+ * written. Further places the same message was found are its `sources` (`addSource`).
  */
 @ns("mail") @hasContent("message/rfc822")
 export class Mail extends Document {
@@ -188,6 +197,9 @@ export class Mail extends Document {
   /** The id of the mailbox a queued mail waits in, so that the window can be counted by a query.
    * Written only by the module. */
   @indexed queueMailbox?: string;
+  /** At a received top mail: `tnef` while a TNEF attachment of it (or of a nested mail) waits for
+   * the unpacking worker; the mail freezes when it is cleared. Written only by the module. */
+  @indexed waitsFor?: Enum<"tnef">;
 }
 
 /**
@@ -226,18 +238,22 @@ export class MailAttachment extends Document {
 
 /**
  * The archive copy of a mail: one PDF/A file with the header, the body (inline images resolved) and
- * the list of attachments, made by an archiving worker from the mail's original. It is not a
- * document of `dms`, so document renderers leave it alone. It lives in the room of its mail, is part
- * of it, is deleted with it, and is read and written with the rights the caller has on the mail;
- * a mail has at most one. `storeArchivePdf` stores it and replaces an earlier one; clerks may
- * delete it and make one only through `storeArchivePdf`. `tool`, `toolVersion`, `pdfA` (the PDF/A
- * level) and `pages` are what the worker reports. `fromSha256` is the hash of the
- * original it was made from; `warnings` name what could not be shown (for example an inline image
- * that no part holds).
+ * the list of attachments, made by an archiving worker from the frozen mail's original. It is not a
+ * document of `dms`, so document renderers leave it alone. It is frozen when it is made. It lies
+ * in the room of its mail and points to it through `source`; it is read with the profiles that
+ * read archive PDFs in that room (not through other rooms the mail lies in). Archive PDFs stored
+ * by earlier versions are parts of their mail instead (`mail`) and freeze with it. Exactly one of
+ * the two is set (`checkArchivePdf`, `mail.bad_archive_ref`). `storeArchivePdf` makes it; nobody
+ * else does. `tool`, `toolVersion`, `pdfA` (the PDF/A level) and `pages` are what the worker
+ * reports. `fromSha256` is the hash of the original it was made from; `warnings` name what could
+ * not be shown (for example an inline image that no part holds).
  */
-@ns("mail") @hasContent("application/pdf")
+@ns("mail") @hasContent("application/pdf") @autoFreeze
 export class ArchivePdf {
-  @partOf @inheritsRights mail!: Ref<Mail, "archivePdf", "0..1">;
+  /** Archive PDFs stored by earlier versions: part of the mail. */
+  @partOf @inheritsRights mail?: Ref<Mail, "archivePdf", "0..1">;
+  /** The mail the PDF was made from. */
+  source?: Ref<Mail, "archiveCopies">;
   tool?: string;
   toolVersion?: string;
   pdfA?: string;
@@ -286,6 +302,38 @@ export class Deposit {
    * DavMail); `depositPreview` sets it from `access`. A queued deposit lies in the work room of its
    * way (`mail-work/imap-proposal`). Not part of the fingerprint. */
   @indexed way?: string;
+}
+
+/**
+ * The work of the archiving worker on one frozen mail (`source`): `open` while it waits for its
+ * archive PDF (then it lies in the work room `mail-work/archive` too), `failed` after the third
+ * failed try or a `failed` report, until `retryArchive` opens it again. `tries`, `error` and
+ * `retryAfter` record the worker's failed tries. It lies in the room of its mail and is deleted
+ * when the PDF is stored. Written only by the module (`checkModuleOnly`).
+ */
+@ns("mail")
+export class ArchiveTask {
+  source?: Ref<Mail, "archiveTask", "0..1">;
+  @indexed status!: Enum<"open" | "failed">;
+  tries?: Int;
+  error?: string;
+  retryAfter?: DateTime;
+}
+
+/**
+ * A further place a stored mail was found (`addSource`): `origin` how (`imap` a fetching drone,
+ * `import` an import of files, `send` sent here, `deposit` deposited into a drafts folder),
+ * `account` the mailbox account or import profile, `path` the folder or file, `at` when it was
+ * recorded. It lies in the room of its mail and points to it, so it is added to a frozen mail as
+ * well. Written only by the module (`checkModuleOnly`).
+ */
+@ns("mail")
+export class Source {
+  mail?: Ref<Mail, "sources">;
+  @indexed origin!: Enum<"imap" | "import" | "send" | "deposit">;
+  @indexed account!: string;
+  path?: string;
+  at!: DateTime;
 }
 
 /**

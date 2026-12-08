@@ -1,16 +1,22 @@
 //! Archive PDF: a faithful PDF/A copy of a mail (header, body with its inline images, list of
-//! attachments), made by a worker outside the module and stored as `mail:ArchivePdf`, part of the
-//! mail. The module only hands out the job (`archiveJob`), stores the result (`storeArchivePdf`)
-//! and records failures (`failArchivePdf`); it never renders anything itself.
+//! attachments), made by a worker outside the module from the frozen mail and stored as a
+//! `mail:ArchivePdf` of its own that points to the mail (`source`) and freezes when it is made
+//! (`@autoFreeze`). The work list is one `mail:ArchiveTask` per mail, made when the mail freezes
+//! and lying in `mail-work/archive` while it is open. The module only hands out the job
+//! (`archiveJob`), stores the result (`storeArchivePdf`), records failures (`failArchivePdf`) and
+//! opens a failed task again (`retryArchive`); it never renders anything itself. Archive PDFs
+//! stored by earlier versions stay parts of their mail (`mail`).
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
+use crate::freeze::refs;
 use crate::import::part;
 use crate::send::retry_wait;
-use crate::{ARCHIVE, Host, LINK_ARCHIVE, MAIL, clean, error};
+use crate::work::{self, Report, WORK_ARCHIVE};
+use crate::{ARCHIVE, ARCHIVE_TASK, Host, LINK_ARCHIVE_SOURCE, MAIL, MAILBOX, clean, error};
 
-/// Tries of the worker before a mail leaves `needsArchivePdf`.
+/// Tries of the worker before a task becomes `failed` and leaves `needsArchivePdf`.
 pub const MAX_TRIES: u64 = 3;
 /// Largest PDF stored, in bytes (what module code may read of an upload).
 pub const MAX_PDF: usize = 16 * 1024 * 1024;
@@ -41,58 +47,83 @@ pub(crate) fn short(params: &Value, key: &str) -> Option<String> {
     str_param(params, key).map(|s| clean::cut_bytes(&s, 2000).to_string())
 }
 
-/// The mail with its attributes, readable by the caller.
-fn mail(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), String> {
-    let view = host.get(id)?;
-    let attrs = part(&view, MAIL).cloned().ok_or_else(|| {
-        error(
-            "mail.not_a_mail",
-            "the object is not a mail",
-            json!({ "id": id, "hint": "give the id of a mail:Mail" }),
-        )
-    })?;
-    Ok((view, attrs))
+/// An archive task with its mail, read as the carrier.
+struct Task {
+    id: String,
+    view: Value,
+    mail: String,
 }
 
-/// The caller must be the archiving worker of the mail: the mail lies in the work room
-/// `mail-work/archive` (filter `needsArchivePdf`) and the caller holds the marker `mail:Report`
-/// there (profile `archiver`). Else `mail.not_waiting` when the mail is archived already (a
-/// repeated report), its tries are over or it does not lie there, `mail.not_archiver` otherwise.
-fn check_archiver(host: &dyn Host, id: &str, attrs: &Map<String, Value>) -> Result<(), String> {
-    let over = archived(attrs)
-        || attrs
-            .get("archiveTries")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            >= MAX_TRIES;
-    match crate::work::report(host, id, crate::work::WORK_ARCHIVE)? {
-        crate::work::Report::Ok if !over => Ok(()),
-        crate::work::Report::Denied if !over => Err(error(
-            "mail.not_archiver",
-            "the mail does not wait for an archive PDF from you",
-            json!({ "id": id, "hint": "report only mails taken from the filter readyToArchive, as the archiving worker" }),
-        )),
-        _ => Err(not_waiting(id, attrs)),
-    }
-}
-
-fn archived(attrs: &Map<String, Value>) -> bool {
-    attrs
-        .get("archivePdfAt")
+fn task_status(view: &Value) -> Option<String> {
+    part(view, ARCHIVE_TASK)
+        .and_then(|a| a.get("status"))
         .and_then(Value::as_str)
-        .is_some_and(|s| !s.is_empty())
+        .map(String::from)
 }
 
-fn not_waiting(id: &str, attrs: &Map<String, Value>) -> String {
+fn no_task(id: &str) -> String {
     error(
         "mail.not_waiting",
-        "the mail does not wait for an archive PDF",
-        json!({ "id": id, "archiveTries": attrs.get("archiveTries").and_then(Value::as_u64).unwrap_or(0), "hint": "nothing to report: it is archived or its tries are over" }),
+        "no archive task waits for this mail",
+        json!({ "id": id, "hint": "nothing to do: the mail is archived, its task failed (retryArchive), or it is not frozen yet" }),
     )
 }
 
-/// An order as carrier `system` that expects the mail unchanged since it was read: of two workers
-/// holding the same mail (an expired lock) only the first one writes, the second gets
+/// The archive task `id` names: the task itself, or the task of the mail `id` (as the filter gives
+/// the task, and an importer of archive PDFs knows the mail). Read as the carrier, so the answer
+/// does not depend on what the caller reads; `mail.not_waiting` when there is none.
+fn task_of(host: &dyn Host, id: &str) -> Result<Task, String> {
+    let view = host.get_as_system(id).map_err(|_| no_task(id))?;
+    if part(&view, ARCHIVE_TASK).is_some() {
+        let mail = refs(&view, "source")
+            .into_iter()
+            .next()
+            .ok_or_else(|| no_task(id))?;
+        return Ok(Task {
+            id: id.to_string(),
+            view,
+            mail,
+        });
+    }
+    if part(&view, MAIL).is_none() {
+        return Err(error(
+            "mail.not_a_mail",
+            "the object is neither a mail nor an archive task",
+            json!({ "id": id, "hint": "give the id of an archive task from needsArchivePdf, or of its mail" }),
+        ));
+    }
+    let task = refs(&view, "archiveTask")
+        .into_iter()
+        .next()
+        .ok_or_else(|| no_task(id))?;
+    let tv = host.get_as_system(&task).map_err(|_| no_task(id))?;
+    Ok(Task {
+        id: task,
+        view: tv,
+        mail: id.to_string(),
+    })
+}
+
+/// The caller must be the archiving worker of the task: it is open, lies in the work room
+/// `mail-work/archive` and the caller holds the marker `mail:Report` there (profile `archiver`).
+/// Else `mail.not_waiting` (no open task there: a repeated or late report) or `mail.not_archiver`.
+fn check_archiver(host: &dyn Host, t: &Task) -> Result<(), String> {
+    if task_status(&t.view).as_deref() != Some("open") {
+        return Err(no_task(&t.mail));
+    }
+    match work::report(host, &t.id, WORK_ARCHIVE)? {
+        Report::Ok => Ok(()),
+        Report::NotWaiting => Err(no_task(&t.mail)),
+        Report::Denied => Err(error(
+            "mail.not_archiver",
+            "the archive task does not wait for you",
+            json!({ "id": t.id, "hint": "report only tasks taken from the filter readyToArchive, as the archiving worker" }),
+        )),
+    }
+}
+
+/// An order as carrier `system` that expects the object unchanged since it was read: of two workers
+/// holding the same task (an expired lock) only the first one writes, the second gets
 /// `version.changed`.
 pub(crate) fn order_checked(
     host: &dyn Host,
@@ -106,43 +137,63 @@ pub(crate) fn order_checked(
     }
 }
 
-/// `archiveJob {id}`: what the worker needs: `{worker, task, inputs: [{name: "eml", object, sha256}]}`.
-/// `object` is the mail, `sha256` the hash of its original; a mail without original gives
-/// `mail.no_content`. It reads only.
-pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = str_param(params, "id")
-        .ok_or_else(|| bad("id", "id (the mail) is required", "give the id of a mail"))?;
-    let (view, _) = mail(host, &id)?;
-    let sha = view
-        .get("content")
+/// The sha256 of a mail's original, from its view.
+fn sha_of(view: &Value) -> Option<String> {
+    view.get("content")
         .and_then(|c| c.get("sha256"))
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    let sha = sha.ok_or_else(|| {
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// `archiveJob {id}` (`id` the archive task or its mail): what the worker needs: `{worker, task,
+/// archiveTask, inputs: [{name: "eml", object, sha256}]}`. `object` is the mail, `sha256` the hash
+/// of its original; without an open task `mail.not_waiting`, a mail without original gives
+/// `mail.no_content`. It reads only; the mail is read in the caller's identity.
+pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = str_param(params, "id").ok_or_else(|| {
+        bad(
+            "id",
+            "id (the archive task or its mail) is required",
+            "give the id of a task from readyToArchive",
+        )
+    })?;
+    let t = task_of(host, &id)?;
+    if task_status(&t.view).as_deref() != Some("open") {
+        return Err(no_task(&t.mail));
+    }
+    let view = host.get(&t.mail)?;
+    let sha = sha_of(&view).ok_or_else(|| {
         error(
             "mail.no_content",
             "the mail has no original",
-            json!({ "id": id, "hint": "only mails with their .eml can be archived" }),
+            json!({ "id": t.mail, "hint": "only mails with their .eml can be archived" }),
         )
     })?;
     Ok(
-        json!({ "worker": "archive-pdf", "task": {}, "inputs": [ { "name": "eml", "object": id, "sha256": sha } ] }),
+        json!({ "worker": "archive-pdf", "task": {}, "archiveTask": t.id, "inputs": [ { "name": "eml", "object": t.mail, "sha256": sha } ] }),
     )
 }
 
 /// `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, sha256?, tool?, toolVersion?,
-/// pdfA?, pages?, warnings?, metrics?}`: stores the PDF as the mail's `mail:ArchivePdf`, replacing an
-/// earlier one, and marks the mail as archived (`archivePdfAt`; `archiveTries`, `archiveError` and
-/// `archiveRetryAfter` are cleared). `sha256` is the hash of the original the PDF was made from (as
-/// `archiveJob` gave it); when it is given and the original has changed since, the PDF is refused
-/// (`mail.content_changed`). The upload is read in the caller's
-/// identity and must be a PDF (`mail.not_a_pdf`) of at most `MAX_PDF` bytes (`mail.too_large`);
-/// everything is written as carrier `system`, in one order, after the caller is found to be the
-/// worker; that order assigns the caller's upload itself, which uses it up. Of `metrics` only `pages` is used, when `pages` is missing. Returns `{mail, archivePdf, replaced}` (`replaced`: the number of
-/// earlier archive PDFs deleted).
+/// pdfA?, pages?, warnings?, metrics?}` (`id` the archive task or its mail): stores the PDF as a new
+/// `mail:ArchivePdf` pointing to the mail (`source`), in the room of the mail, frozen as it is made,
+/// and deletes the task. The mail must be frozen (`mail.not_frozen`); it does not change. `sha256`
+/// is the hash of the original the PDF was made from (as `archiveJob` gave it); when it is given
+/// and is not the original's, the PDF is refused (`mail.content_changed`). The upload is read in
+/// the caller's identity and must be a PDF (`mail.not_a_pdf`) of at most `MAX_PDF` bytes
+/// (`mail.too_large`); everything is written as carrier `system`, in one order expecting the
+/// task's version, after the caller is found to be the worker; that order assigns the caller's
+/// upload itself, which uses it up. Of `metrics` only `pages` is used, when `pages` is missing.
+/// Returns `{mail, archivePdf, archiveTask}`.
 pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = str_param(params, "id")
-        .ok_or_else(|| bad("id", "id (the mail) is required", "give the id of the mail"))?;
+    let id = str_param(params, "id").ok_or_else(|| {
+        bad(
+            "id",
+            "id (the archive task or its mail) is required",
+            "give the id of the task or of the mail",
+        )
+    })?;
     if str_param(params, "status").as_deref() != Some("done") {
         return Err(bad(
             "status",
@@ -180,13 +231,18 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
             "give application/pdf",
         ));
     }
-    let (view, attrs) = mail(host, &id)?;
-    check_archiver(host, &id, &attrs)?;
-    let current = view
-        .get("content")
-        .and_then(|c| c.get("sha256"))
-        .and_then(Value::as_str)
-        .map(String::from);
+    let t = task_of(host, &id)?;
+    check_archiver(host, &t)?;
+    let mail = t.mail.clone();
+    let sv = host.get_as_system(&mail)?;
+    if !crate::freeze::is_frozen(&sv) {
+        return Err(error(
+            "mail.not_frozen",
+            "the mail is not frozen yet",
+            json!({ "id": mail, "hint": "an archive PDF is made of a frozen mail only" }),
+        ));
+    }
+    let current = sha_of(&sv);
     if let Some(from) = str_param(params, "sha256")
         && !current
             .as_deref()
@@ -194,8 +250,8 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     {
         return Err(error(
             "mail.content_changed",
-            "the original changed after the job was handed out",
-            json!({ "id": id, "sha256": from, "current": current, "hint": "take a new job with archiveJob" }),
+            "the PDF was not made from this mail's original",
+            json!({ "id": mail, "sha256": from, "current": current, "hint": "take the job again with archiveJob" }),
         ));
     }
     let data = host.upload(&upload).map_err(|e| {
@@ -218,11 +274,11 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
             json!({ "upload": upload, "hint": "upload the PDF file the worker made" }),
         ));
     }
-    let room = crate::work::home_room(host, &view).ok_or_else(|| {
+    let room = crate::freeze::room_of_mail(host, &sv).ok_or_else(|| {
         error(
             "mail.not_a_mail",
             "the mail has no room",
-            json!({ "id": id, "hint": "give the id of a mail you can read" }),
+            json!({ "id": mail, "hint": "give the id of a mail in a room of the module" }),
         )
     })?;
     let filename = str_param(params, "filename")
@@ -267,41 +323,26 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
     if !warnings.is_empty() {
         a.insert("warnings".into(), json!(warnings));
     }
-    // the original the PDF was made from, to tell a stale archive
+    // the original the PDF was made from
     if let Some(sha) = &current {
         a.insert("fromSha256".into(), json!(sha));
     }
-    let mut ops: Vec<Value> = Vec::new();
-    let earlier: Vec<String> = view
-        .get("references")
-        .and_then(|r| r.get("archivePdf"))
-        .and_then(Value::as_array)
-        .map(|l| {
-            l.iter()
-                .filter_map(Value::as_str)
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
-    for old in &earlier {
-        ops.push(json!({ "op": "delete", "id": old }));
-    }
-    ops.push(json!({ "op": "create", "ref": "p", "room": room, "types": { ARCHIVE: a } }));
-    ops.push(json!({ "op": "link", "reference": LINK_ARCHIVE, "from": "p", "to": id }));
-    // the caller's own upload, handed to this operation: the kernel lets the carrier assign it, which
-    // uses it up (a copy would leave it open and count against the caller's open uploads)
-    ops.push(json!({ "op": "content", "id": "p", "mediaType": "application/pdf", "filename": filename, "upload": upload }));
-    let now = host.now();
-    // a stored archive ends the tries: archiving the mail again starts with a full budget
-    ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "archivePdfAt": stamp(now), "archiveTries": null, "archiveError": null, "archiveRetryAfter": null } } }));
-    let created = order_checked(host, &view, &id, ops).map_err(|e| {
+    let ops = vec![
+        json!({ "op": "create", "ref": "p", "room": room, "types": { ARCHIVE: a } }),
+        json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": "p", "to": mail }),
+        // the caller's own upload, handed to this operation: the kernel lets the carrier assign it,
+        // which uses it up (a copy would leave it open and count against the caller's open uploads)
+        json!({ "op": "content", "id": "p", "mediaType": "application/pdf", "filename": filename, "upload": upload }),
+        json!({ "op": "delete", "id": t.id }),
+    ];
+    let created = order_checked(host, &t.view, &t.id, ops).map_err(|e| {
         // the only upload in the order is the caller's: when the carrier cannot find it while the
         // caller still can, the kernel does not let the carrier assign it (kernels before 0.12
         // may not); an upload gone meanwhile keeps the kernel's own error
         let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
         // (the read again is the only way module code has to see that the upload still exists)
         if kernel.get("error_id").and_then(Value::as_str) == Some("upload.not_found") && host.upload(&upload).is_ok() {
-            error("mail.kernel_too_old", "the kernel refused the worker's upload for the carrier", json!({ "needs": "kernel 0.12 or later", "upload": upload, "cause": kernel, "hint": "do not report a try: release the mail, delete or keep the upload, and stop archiving until the operator has updated the kernel" }))
+            error("mail.kernel_too_old", "the kernel refused the worker's upload for the carrier", json!({ "needs": "kernel 0.12 or later", "upload": upload, "cause": kernel, "hint": "do not report a try: release the task, delete or keep the upload, and stop archiving until the operator has updated the kernel" }))
         } else {
             e
         }
@@ -317,20 +358,26 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
                 json!({ "hint": "report this to the operator of the instance" }),
             )
         })?;
-    Ok(json!({ "mail": id, "archivePdf": pdf, "replaced": earlier.len() }))
+    Ok(json!({ "mail": mail, "archivePdf": pdf, "archiveTask": t.id }))
 }
 
-/// `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}`: counts
-/// the try (`archiveTries`) and keeps the error (`archiveError`: `errorId: description`, or what is
-/// given). `failed` ends the tries (it sets them to `MAX_TRIES` at least), `retry` lets the mail
-/// wait (`archiveRetryAfter`, by `retry_wait`: 1 minute after the first try, 5 after the second)
-/// until the next try; with the third try the mail leaves `needsArchivePdf`. `hint` is ignored.
-/// Only reports count: a worker that dies without one leaves the mail waiting as it was.
-/// Written as carrier `system` after the caller is found to be the worker. Returns
-/// `{mail, archiveTries, waiting}`.
+/// `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` (`id`
+/// the archive task or its mail): counts the try (`tries` at the task) and keeps the error
+/// (`error`: `errorId: description`, or what is given). `retry` lets the task wait (`retryAfter`,
+/// by `retry_wait`: 1 minute after the first try, 5 after the second) until the next try;
+/// `failed`, and the third try, make the task `failed`: it leaves `needsArchivePdf` and the work
+/// room until `retryArchive`. `hint` is ignored. Only reports count: a worker that dies without
+/// one leaves the task waiting as it was. Written as carrier `system` after the caller is found to
+/// be the worker, expecting the task's version. Returns `{mail, archiveTask, archiveTries,
+/// waiting}`.
 pub fn fail_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = str_param(params, "id")
-        .ok_or_else(|| bad("id", "id (the mail) is required", "give the id of the mail"))?;
+    let id = str_param(params, "id").ok_or_else(|| {
+        bad(
+            "id",
+            "id (the archive task or its mail) is required",
+            "give the id of the task or of the mail",
+        )
+    })?;
     let status = str_param(params, "status");
     let status = match status.as_deref() {
         Some(s @ ("failed" | "retry")) => s.to_string(),
@@ -342,21 +389,14 @@ pub fn fail_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String
             ));
         }
     };
-    let (view, attrs) = mail(host, &id)?;
-    let tries_so_far = attrs
-        .get("archiveTries")
+    let t = task_of(host, &id)?;
+    check_archiver(host, &t)?;
+    let tries = part(&t.view, ARCHIVE_TASK)
+        .and_then(|a| a.get("tries"))
         .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if archived(&attrs) || tries_so_far >= MAX_TRIES {
-        return Err(not_waiting(&id, &attrs));
-    }
-    check_archiver(host, &id, &attrs)?;
-    let tries = tries_so_far + 1;
-    let tries = if status == "failed" {
-        tries.max(MAX_TRIES)
-    } else {
-        tries
-    };
+        .unwrap_or(0)
+        + 1;
+    let waiting = status == "retry" && tries < MAX_TRIES;
     let message = match (
         short(params, "errorId"),
         short(params, "description"),
@@ -368,26 +408,110 @@ pub fn fail_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String
         (None, None, e) => e,
     };
     let mut a = Map::new();
-    a.insert("archiveTries".into(), json!(tries));
+    a.insert("tries".into(), json!(tries));
     if let Some(m) = message {
-        a.insert("archiveError".into(), json!(clean::cut_bytes(&m, 2000)));
+        a.insert("error".into(), json!(clean::cut_bytes(&m, 2000)));
     }
-    // after the last try there is nothing to wait for, and an earlier wait no longer applies
-    if status == "retry" && tries < MAX_TRIES {
+    let mut ops = vec![];
+    if waiting {
         a.insert(
-            "archiveRetryAfter".into(),
+            "retryAfter".into(),
             json!(stamp(host.now() + retry_wait(tries))),
         );
     } else {
-        a.insert("archiveRetryAfter".into(), Value::Null);
+        // after the last try there is nothing to wait for
+        a.insert("status".into(), json!("failed"));
+        a.insert("retryAfter".into(), Value::Null);
+        let archive = work::room_id(host, WORK_ARCHIVE)?;
+        if work::lies_in(&t.view, &archive) {
+            ops.push(json!({ "op": "remove", "id": t.id, "room": archive }));
+        }
     }
-    order_checked(
-        host,
-        &view,
-        &id,
-        vec![json!({ "op": "update", "id": id, "types": { MAIL: a } })],
-    )?;
-    Ok(
-        json!({ "mail": id, "archiveTries": tries, "waiting": status == "retry" && tries < MAX_TRIES }),
-    )
+    ops.insert(
+        0,
+        json!({ "op": "update", "id": t.id, "types": { ARCHIVE_TASK: a } }),
+    );
+    order_checked(host, &t.view, &t.id, ops)?;
+    Ok(json!({ "mail": t.mail, "archiveTask": t.id, "archiveTries": tries, "waiting": waiting }))
+}
+
+/// `retryArchive {id}` (`id` the archive task or its mail): opens a `failed` task again (`open`,
+/// tries, error and wait cleared, back in `mail-work/archive`), as the carrier, for a caller who
+/// may write the mail's mailbox (`mailboxAdmin`; for a mail without mailbox, one who may write the
+/// mail), `rights.denied` otherwise. `mail.not_failed` for a task that is not `failed`.
+pub fn retry_archive(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = str_param(params, "id").ok_or_else(|| {
+        bad(
+            "id",
+            "id (the archive task or its mail) is required",
+            "give the id of a failed task or of its mail",
+        )
+    })?;
+    let t = task_of(host, &id)?;
+    let mv = host.get_as_system(&t.mail)?;
+    let allowed = match refs(&mv, "mailbox").into_iter().next() {
+        Some(mb) => host.may(&mb, &format!("write@{MAILBOX}"))?,
+        None => host.may(&t.mail, &format!("write@{MAIL}"))?,
+    };
+    if !allowed {
+        return Err(error(
+            "rights.denied",
+            "you may not manage the archive of this mail",
+            json!({ "id": id, "hint": "ask for the profile mailboxAdmin at the mailbox" }),
+        ));
+    }
+    let status = task_status(&t.view);
+    if status.as_deref() != Some("failed") {
+        return Err(error(
+            "mail.not_failed",
+            "the archive task has not failed",
+            json!({ "id": t.id, "status": status, "hint": "nothing to do: the task still waits for the worker" }),
+        ));
+    }
+    let archive = work::room_id(host, WORK_ARCHIVE)?;
+    let mut ops = vec![
+        json!({ "op": "update", "id": t.id, "types": { ARCHIVE_TASK: { "status": "open", "tries": null, "error": null, "retryAfter": null } } }),
+    ];
+    if !work::lies_in(&t.view, &archive) {
+        ops.push(json!({ "op": "place", "id": t.id, "room": archive }));
+    }
+    order_checked(host, &t.view, &t.id, ops)?;
+    Ok(json!({ "mail": t.mail, "archiveTask": t.id, "status": "open" }))
+}
+
+/// `checkModuleOnly` (hook before `create`, `update` and `delete` of `mail:ArchiveTask` and
+/// `mail:Source`): only the module writes them, as its carrier (`mail.module_only`).
+pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    if params.get("phase").and_then(Value::as_str) != Some("before") || host.is_system()? {
+        return Ok(json!({}));
+    }
+    Err(error(
+        "mail.module_only",
+        "this object is written only by the module",
+        json!({ "id": params.get("id"), "type": params.get("type"), "hint": "archive tasks change through the archiving worker's reports and retryArchive; sources through addSource" }),
+    ))
+}
+
+/// `checkArchivePdf` (hook `commit` on creating a `mail:ArchivePdf` and linking it): it points to
+/// exactly one mail, through `source` (new) or `mail` (as part, stored by earlier versions);
+/// `mail.bad_archive_ref` otherwise. A PDF gone by the end of the order is fine.
+pub fn check_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let Some(id) = params.get("id").and_then(Value::as_str) else {
+        return Ok(json!({}));
+    };
+    if params.get("phase").and_then(Value::as_str) != Some("commit") {
+        return Ok(json!({}));
+    }
+    let Ok(view) = host.get_as_system(id) else {
+        return Ok(json!({}));
+    };
+    let n = refs(&view, "source").len() + refs(&view, "mail").len();
+    if n != 1 {
+        return Err(error(
+            "mail.bad_archive_ref",
+            "an archive PDF points to exactly one mail, through source or mail",
+            json!({ "id": id, "hint": "archive PDFs are stored by storeArchivePdf" }),
+        ));
+    }
+    Ok(json!({}))
 }

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 37] = [
+const OPERATIONS: [&str; 42] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -47,6 +47,11 @@ const OPERATIONS: [&str; 37] = [
     "setup",
     "cancelSend",
     "prepareStock",
+    "freezeStock",
+    "retryArchive",
+    "checkModuleOnly",
+    "checkArchivePdf",
+    "addSource",
 ];
 
 struct Mail;
@@ -106,6 +111,10 @@ impl mail_logic::Host for Kernel<'_> {
 
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         self.0.may(id, art)
+    }
+
+    fn may_as_system(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.0.impersonate("mail:system")?.may(id, art)
     }
 
     fn call_as_system(&self, op: &str, params: &Value) -> Result<Value, String> {
@@ -215,6 +224,15 @@ impl Guest for Mail {
             "setup" => mail_logic::setup(&host, &params).map(|v| v.to_string()),
             "cancelSend" => mail_logic::cancel_send(&host, &params).map(|v| v.to_string()),
             "prepareStock" => mail_logic::prepare_stock(&host, &params).map(|v| v.to_string()),
+            "freezeStock" => mail_logic::freeze_stock(&host, &params).map(|v| v.to_string()),
+            "retryArchive" => mail_logic::retry_archive(&host, &params).map(|v| v.to_string()),
+            "checkModuleOnly" => {
+                mail_logic::check_module_only(&host, &params).map(|v| v.to_string())
+            }
+            "checkArchivePdf" => {
+                mail_logic::check_archive_pdf(&host, &params).map(|v| v.to_string())
+            }
+            "addSource" => mail_logic::add_source(&host, &params).map(|v| v.to_string()),
             other => Err(mail_logic::error(
                 "mail.unknown_operation",
                 "no such operation",

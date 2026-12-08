@@ -1056,19 +1056,27 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     }
     // a draft queued for the drafts folder lies in the depositing drone's work room: it is not
-    // sent meanwhile
+    // sent meanwhile. A deposit still in preview or confirmed is deleted with the sending (it
+    // would freeze with the sent mail); a deposited or failed one stays and freezes with it
+    let mut stale_deposits: Vec<Value> = vec![];
     if let Ok(sv) = host.get_as_system(&id) {
         for d in refs(&sv, "deposit") {
             let st = host
                 .get_as_system(&d)
                 .ok()
                 .and_then(|v| part(&v, crate::DEPOSIT).and_then(|a| attr_str(a, "depositStatus")));
-            if st.as_deref() == Some("queued") {
-                return Err(error(
-                    "mail.deposit_queued",
-                    "the draft is queued for the drafts folder",
-                    json!({ "id": id, "deposit": d, "hint": "wait until the drone has deposited it, or delete the deposit" }),
-                ));
+            match st.as_deref() {
+                Some("queued") => {
+                    return Err(error(
+                        "mail.deposit_queued",
+                        "the draft is queued for the drafts folder",
+                        json!({ "id": id, "deposit": d, "hint": "wait until the drone has deposited it, or delete the deposit" }),
+                    ));
+                }
+                Some("preview" | "confirmed") => {
+                    stale_deposits.push(json!({ "op": "delete", "id": d }))
+                }
+                _ => {}
             }
         }
     }
@@ -1117,6 +1125,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     new_attrs.remove("sentAt");
     let key = parsed.mail.key.clone();
     let mut ops = vec![json!({ "op": "update", "id": id, "types": { MAIL: new_attrs } })];
+    ops.extend(stale_deposits);
     let mut content =
         json!({ "op": "content", "id": id, "mediaType": "message/rfc822", "filename": "mail.eml" });
     if host.uploads() {
@@ -1357,6 +1366,21 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "op": "unlink", "id": id, "end": "letterhead", "reference": LINK_LETTERHEAD }),
         );
     }
+    // a sent mail is final: its TNEF attachments are not unpacked (`skipped`, before the freeze, so
+    // that it never stands in `tnefOpen`), it gets its archive task (not a mail of a mailing) and
+    // it is frozen with its parts, a deposit among them
+    if status == "sent" {
+        let sv = host.get_as_system(&id)?;
+        let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF)?;
+        for (a, av) in crate::freeze::waiting_tnef(host, &id)? {
+            list.push(json!({ "op": "update", "id": a, "types": { crate::ATTACHMENT: { "tnefStatus": "skipped", "tnefNote": SENT_TNEF_NOTE, "tnefRetryAfter": null } } }));
+            if crate::work::lies_in(&av, &tnef_room) {
+                list.push(json!({ "op": "remove", "id": a, "room": tnef_room }));
+            }
+        }
+        list.extend(crate::freeze::task_ops(host, &id, &sv, false, "task")?);
+        list.push(crate::freeze::freeze_op(&id));
+    }
     let ops = Value::Array(list);
     // two drones holding the same mail (an expired lock) must not both count: the second report
     // finds the mail changed and fails with `version.changed`
@@ -1371,6 +1395,9 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     };
     Ok(json!({ "mail": id, "sendStatus": new_status, "sendAttempts": attempts }))
 }
+
+/// The note at a TNEF attachment of a sent mail: it is not unpacked.
+pub const SENT_TNEF_NOTE: &str = "sent mail";
 
 /// `cancelSend {id}`: takes a queued mail out of the queue, for a caller who may write it (a
 /// queued mail is fixed otherwise): as the carrier it becomes `failed` with the error `cancelSend`,

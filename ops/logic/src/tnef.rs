@@ -62,13 +62,34 @@ fn media(view: &Value) -> String {
 /// Whether the attachment is TNEF as the filter `needsTnef` sees it: by media type, or as
 /// `application/octet-stream` named `winmail.dat`.
 fn is_tnef(view: &Value, attrs: &Map<String, Value>) -> bool {
-    let m = media(view);
+    tnef_by_media(&media(view), attrs.get("title").and_then(Value::as_str))
+}
+
+/// `is_tnef` for a media type (without parameters, lower case or not) and a file name.
+pub(crate) fn tnef_by_media(media: &str, title: Option<&str>) -> bool {
+    let m = media
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     TNEF_TYPES.contains(&m.as_str())
         || (m == "application/octet-stream"
-            && attrs
-                .get("title")
-                .and_then(Value::as_str)
-                .is_some_and(|t| matches!(t, "winmail.dat" | "WINMAIL.DAT" | "Winmail.dat")))
+            && title.is_some_and(|t| matches!(t, "winmail.dat" | "WINMAIL.DAT" | "Winmail.dat")))
+}
+
+/// Whether an attachment (its view, read as anyone) waits for the TNEF worker: TNEF as
+/// `needsTnef` sees it and not done (unpacked, tries over, or too deep).
+pub(crate) fn waits(view: &Value) -> bool {
+    let Some(mut attrs) = part(view, ATTACHMENT).cloned() else {
+        return false;
+    };
+    if let Some(doc) = part(view, DOCUMENT) {
+        for (k, v) in doc {
+            attrs.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+    is_tnef(view, &attrs) && !done(&attrs)
 }
 
 fn tries(attrs: &Map<String, Value>) -> u64 {
@@ -127,14 +148,20 @@ fn check_worker(
     }
 }
 
-/// The mail the TNEF attachment belongs to, read as carrier `system` (the checks must not depend on
-/// what the caller reads): `(id, view, attributes)`. Drafts, queued and failed mails are the
-/// sender's: their TNEF attachments are not unpacked (`mail.not_waiting`, as the filter `tnefOpen`).
-fn owning_mail(
-    host: &dyn Host,
-    id: &str,
-    view: &Value,
-) -> Result<(String, Value, Map<String, Value>), String> {
+/// The mail the TNEF attachment belongs to and its top mail, read as carrier `system` (the checks
+/// must not depend on what the caller reads).
+struct Owner {
+    mail: String,
+    mail_view: Value,
+    top: String,
+    top_view: Value,
+}
+
+/// The mail the TNEF attachment belongs to, read as carrier `system`, with its top mail. Only the
+/// attachments of received mails are unpacked (`mail.not_waiting` otherwise, as the filter
+/// `tnefOpen`): those of drafts, queued and failed mails are the sender's, and a sent mail's are
+/// left at `sent`.
+fn owning_mail(host: &dyn Host, id: &str, view: &Value) -> Result<Owner, String> {
     let mail = view
         .get("references")
         .and_then(|r| r.get("mail"))
@@ -150,25 +177,66 @@ fn owning_mail(
             )
         })?;
     let mail_view = host.get_as_system(&mail)?;
-    let attrs = part(&mail_view, MAIL).cloned().ok_or_else(|| {
-        error(
+    if part(&mail_view, MAIL).is_none() {
+        return Err(error(
             "mail.not_tnef",
             "the attachment belongs to no mail",
             json!({ "id": id, "mail": mail, "hint": "give an attachment of a mail" }),
-        )
-    })?;
-    if attrs
-        .get("sendStatus")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s != "sent")
+        ));
+    }
+    let (top, top_view) = crate::freeze::top_mail(host, &mail)?;
+    if crate::freeze::mail_attr(&top_view, "sendStatus").is_some()
+        || crate::freeze::is_frozen(&top_view)
     {
         return Err(error(
             "mail.not_waiting",
-            "the mail is not received or sent yet",
-            json!({ "id": id, "hint": "TNEF attachments of drafts, queued and failed mails are not unpacked" }),
+            "the mail is not a received mail waiting for its TNEF parts",
+            json!({ "id": id, "hint": "only TNEF attachments of received mails are unpacked, before the mail is frozen" }),
         ));
     }
-    Ok((mail, mail_view, attrs))
+    Ok(Owner {
+        mail,
+        mail_view,
+        top,
+        top_view,
+    })
+}
+
+/// After a report on TNEF attachment `id` (`still`: it waits further; `new_waiting`: local names
+/// of new parts that wait themselves): the operations that take `id` out of `mail-work/tnef` once
+/// done, put waiting new parts there, and, when nothing of the top mail waits any more, end its
+/// waiting and freeze it (not a mail delivered in `Trash` or `Drafts`). Answers the operations and
+/// whether the mail freezes.
+fn after_report(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+    owner: &Owner,
+    still: bool,
+    new_waiting: &[String],
+) -> Result<(Vec<Value>, bool), String> {
+    let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF)?;
+    let mut ops = vec![];
+    if !still && crate::work::lies_in(view, &tnef_room) {
+        ops.push(json!({ "op": "remove", "id": id, "room": tnef_room }));
+    }
+    for r in new_waiting {
+        ops.push(json!({ "op": "place", "id": r, "room": tnef_room }));
+    }
+    let others = crate::freeze::waiting_tnef(host, &owner.top)?
+        .into_iter()
+        .any(|(a, _)| a != id);
+    let folder_open =
+        crate::freeze::folder_stays_open(crate::freeze::mail_attr(&owner.top_view, "folder"));
+    if still || !new_waiting.is_empty() || others || folder_open {
+        return Ok((ops, false));
+    }
+    ops.extend(crate::freeze::end_wait_ops(
+        host,
+        &owner.top,
+        &owner.top_view,
+    )?);
+    Ok((ops, true))
 }
 
 fn sha_of(view: &Value) -> Option<String> {
@@ -345,14 +413,16 @@ fn has_body(host: &dyn Host, id: &str) -> Result<bool, String> {
 /// continued call). `body.md` (the RTF body) becomes the text `md` of the TNEF
 /// attachment, and of the mail when it has none of `txt`, `html` and `md`. `outcome` (`ok`,
 /// `partial`, `skipped`) goes to `tnefStatus`, `note` to `tnefNote`; tries, error and wait are
-/// cleared; an archived mail that gains a part or its body is archived again. `sha256` is the hash
+/// cleared. A new part that is TNEF itself (depth below 2) waits too and goes into
+/// `mail-work/tnef`; a finished attachment leaves it. When nothing of the top mail waits any more,
+/// the same order clears `waitsFor`, makes the archive task and freezes the mail (`frozen`). `sha256` is the hash
 /// of the TNEF the parts come from; when the attachment's content has changed since, nothing is
 /// stored (`mail.content_changed`). Written as carrier `system` in one order, expecting the version
 /// of the attachment it checked, and of the mail when the order writes to it or links parts to it; the order assigns the caller's
 /// uploads itself, which uses them up. A name another part has already gets `_2`, `_3`; a mail gets
 /// parts only up to MAX_MAIL_ATTACHMENTS attachments, parts beyond are counted in `dropped` and end
 /// the unpacking (`ok`, with a note). Returns `{id, mail, parts, skipped, outcome, bodyToMail,
-/// rearchive, dropped}`.
+/// frozen, dropped}`.
 pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id")
         .or_else(|| str_param(params, "tnef"))
@@ -393,7 +463,8 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let given = parts(params)?;
     let (view, attrs) = attachment(host, &id)?;
     // the mail first: a draft's attachment is not waiting, whoever asks
-    let (mail, mail_view, mail_attrs) = owning_mail(host, &id, &view)?;
+    let owner = owning_mail(host, &id, &view)?;
+    let (mail, mail_view) = (owner.mail.clone(), owner.mail_view.clone());
     check_worker(host, &id, &mail, &view, &attrs)?;
     let current = sha_of(&view);
     if !current
@@ -406,7 +477,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
             json!({ "id": id, "sha256": from, "current": current, "hint": "take a new job with tnefJob" }),
         ));
     }
-    let room = crate::work::home_room(host, &mail_view).ok_or_else(|| {
+    let room = crate::freeze::room_of_mail(host, &mail_view).ok_or_else(|| {
         error(
             "mail.not_a_mail",
             "the mail has no room",
@@ -478,6 +549,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let level = depth(&attrs) + 1;
     let mut ops: Vec<Value> = Vec::new();
     let mut made: Vec<String> = Vec::new();
+    let mut new_waiting: Vec<String> = Vec::new();
     let mut skipped = 0usize;
     let mut dropped = 0usize;
     for (i, p) in given.iter().enumerate() {
@@ -512,6 +584,10 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
         ops.push(json!({ "op": "link", "reference": LINK_ATTACHMENT, "from": r, "to": mail }));
         ops.push(json!({ "op": "link", "reference": LINK_FROM_TNEF, "from": r, "to": id }));
         ops.push(json!({ "op": "content", "id": r, "mediaType": p.media_type, "filename": name, "upload": p.upload }));
+        // a TNEF part of a TNEF attachment waits itself, unless it lies too deep
+        if level < MAX_DEPTH && tnef_by_media(&p.media_type, Some(&name)) {
+            new_waiting.push(r.clone());
+        }
         made.push(r);
     }
 
@@ -572,9 +648,12 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
         note.map(Value::from).unwrap_or(Value::Null),
     );
     a.insert("tnefError".into(), Value::Null);
+    // the attachment waits further only while it is `partial` and its tries are not over
+    let mut still = outcome == "partial";
     if outcome == "partial" && made.is_empty() && !new_body {
         // a partial report that adds nothing is a try: it waits, and the third ends the waiting
         let n = tries(&attrs) + 1;
+        still = n < MAX_TRIES;
         a.insert("tnefTries".into(), json!(n));
         a.insert(
             "tnefRetryAfter".into(),
@@ -589,25 +668,18 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
         a.insert("tnefRetryAfter".into(), Value::Null);
     }
     ops.push(json!({ "op": "update", "id": id, "types": { ATTACHMENT: a } }));
-    // an archived mail that gains attachments or a body is archived again
-    let archived = mail_attrs
-        .get("archivePdfAt")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.is_empty());
-    let rearchive = archived && (!made.is_empty() || body_to_mail);
-    if rearchive {
-        ops.push(json!({ "op": "update", "id": mail, "types": { MAIL: { "archivePdfAt": null, "archiveTries": null, "archiveError": null, "archiveRetryAfter": null } } }));
-    }
+    // nothing of the mail waits any more: it is frozen with its new parts, in this order
+    let (more, frozen) = after_report(host, &id, &view, &owner, still, &new_waiting)?;
+    ops.extend(more);
     // the mail is locked and changed through the new parts' links too: expect the version it was
-    // read at, so that a concurrent archive or body write is not lost
-    let created = if body_to_mail || rearchive || !made.is_empty() {
+    // read at, so that a concurrent body write is not lost; the top mail too when it freezes
+    let created = if body_to_mail || frozen || !made.is_empty() {
         // two TNEF attachments of one mail: the later write must not overwrite the earlier one
-        let mut expect = Map::new();
-        for (oid, v) in [(&id, &view), (&mail, &mail_view)] {
-            if let Some(n) = v.get("_version").and_then(Value::as_i64) {
-                expect.insert(oid.clone(), json!(n));
-            }
+        let mut list: Vec<(&str, &Value)> = vec![(id.as_str(), &view), (mail.as_str(), &mail_view)];
+        if frozen && owner.top != mail {
+            list.push((owner.top.as_str(), &owner.top_view));
         }
+        let expect = crate::freeze::versions(&list);
         host.order_as_system(&json!({ "ops": ops, "expectVersions": expect }))?
     } else {
         order_checked(host, &view, &id, ops)?
@@ -617,7 +689,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
         .map(|r| created.get(r).cloned().unwrap_or(Value::Null))
         .collect();
     Ok(
-        json!({ "id": id, "mail": mail, "parts": ids, "skipped": skipped, "outcome": outcome, "bodyToMail": body_to_mail, "rearchive": rearchive, "dropped": dropped }),
+        json!({ "id": id, "mail": mail, "parts": ids, "skipped": skipped, "outcome": outcome, "bodyToMail": body_to_mail, "frozen": frozen, "dropped": dropped }),
     )
 }
 
@@ -645,8 +717,8 @@ pub fn fail_tnef(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     };
     let (view, attrs) = attachment(host, &id)?;
-    let (mail, _, _) = owning_mail(host, &id, &view)?;
-    check_worker(host, &id, &mail, &view, &attrs)?;
+    let owner = owning_mail(host, &id, &view)?;
+    check_worker(host, &id, &owner.mail, &view, &attrs)?;
     let n = tries(&attrs) + 1;
     let n = if status == "failed" {
         n.max(MAX_TRIES)
@@ -676,13 +748,19 @@ pub fn fail_tnef(host: &dyn Host, params: &Value) -> Result<Value, String> {
     } else {
         a.insert("tnefRetryAfter".into(), Value::Null);
     }
-    order_checked(
-        host,
-        &view,
-        &id,
-        vec![json!({ "op": "update", "id": id, "types": { ATTACHMENT: a } })],
-    )?;
-    Ok(json!({ "id": id, "tnefTries": n, "waiting": status == "retry" && n < MAX_TRIES }))
+    let still = status == "retry" && n < MAX_TRIES;
+    let mut ops = vec![json!({ "op": "update", "id": id, "types": { ATTACHMENT: a } })];
+    // given up: when nothing else of the mail waits, it is frozen in this order
+    let (more, frozen) = after_report(host, &id, &view, &owner, still, &[])?;
+    ops.extend(more);
+    if frozen {
+        let expect =
+            crate::freeze::versions(&[(id.as_str(), &view), (owner.top.as_str(), &owner.top_view)]);
+        host.order_as_system(&json!({ "ops": ops, "expectVersions": expect }))?;
+    } else {
+        order_checked(host, &view, &id, ops)?;
+    }
+    Ok(json!({ "id": id, "tnefTries": n, "waiting": still, "frozen": frozen }))
 }
 
 /// The attributes that record the unpacking of a TNEF attachment.
@@ -727,6 +805,35 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
     // must not tell what exists or how it is linked)
     if host.get(&id).is_err() {
         return Ok(json!({}));
+    }
+    // an attachment of a protected mail (queued, or waiting for its TNEF parts, also through a
+    // nested mail) is written only by the module: no update (but the key `dms` derives from the
+    // content), delete, new content, message text, or link at its own ends; a new attachment is
+    // refused when it is linked to such a mail
+    if phase == Some("before")
+        && matches!(
+            on,
+            Some("update" | "delete" | "content" | "text" | "link" | "unlink")
+        )
+        && !(on == Some("text")
+            && !crate::guard::message_text(params.get("textType").and_then(Value::as_str)))
+        && !(on == Some("update") && crate::guard::only_content_hash(params))
+        && !host.is_system()?
+    {
+        let mail =
+            if on == Some("link") && params.get("end").and_then(Value::as_str) == Some("mail") {
+                params
+                    .get("other")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            } else {
+                host.get_as_system(&id)
+                    .ok()
+                    .and_then(|v| crate::freeze::refs(&v, "mail").into_iter().next())
+            };
+        if mail.is_some_and(|m| crate::guard::protected_mail(host, &m)) {
+            return Err(crate::guard::fixed(&json!(id), on.unwrap_or("update")));
+        }
     }
     match (phase, on) {
         (Some("before"), Some("update")) => {

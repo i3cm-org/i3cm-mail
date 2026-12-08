@@ -275,6 +275,8 @@ struct Refs {
     embedded: Vec<String>,
     /// attachments with a part uploaded by the importer, to check after the order
     external: Vec<(String, External)>,
+    /// TNEF attachments (`winmail.dat`) of the mail and its nested mails
+    tnef: Vec<String>,
 }
 
 /// Where a mail goes: room and mailbox; how contents are written.
@@ -372,6 +374,9 @@ fn mail_ops(
         if let Some(e) = &a.external {
             refs.external.push((ar.clone(), e.clone()));
         }
+        if crate::tnef::tnef_by_media(&a.media_type, Some(&a.name)) {
+            refs.tnef.push(ar.clone());
+        }
         refs.attachments.push(ar);
     }
     for (i, e) in m.embedded.iter().enumerate() {
@@ -392,6 +397,7 @@ fn mail_ops(
         ops.push(json!({ "op": "link", "reference": LINK_CARRIER, "from": er, "to": r }));
         refs.embedded.push(er);
         refs.embedded.extend(inner.embedded);
+        refs.tnef.extend(inner.tnef);
         // attachments of nested mails are reported with their mail, not at the top
     }
     Ok(())
@@ -422,6 +428,8 @@ pub struct Ops {
     pub embedded: Vec<String>,
     /// local names of attachments with a part uploaded by the importer, with what it declared
     pub external: Vec<(String, External)>,
+    /// local names of the TNEF attachments of the mail and its nested mails
+    pub tnef: Vec<String>,
 }
 
 /// Builds the operations of one order that store a parsed message; contents not given as a handle
@@ -463,6 +471,7 @@ pub fn import_ops(host: &dyn Host, p: &Parsed, at: &Placement<'_>) -> Result<Ops
         top,
         embedded: refs.embedded,
         external: refs.external,
+        tnef: refs.tnef,
     })
 }
 
@@ -780,6 +789,7 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         top,
         embedded,
         external,
+        tnef,
     } = import_ops(host, &parsed, &placement)?;
     let ops = if system {
         parts_follow(ops, &create_room, private.then_some(room.as_str()))
@@ -814,13 +824,55 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .iter()
         .map(|w| json!({ "error_id": w.id, "params": { "detail": w.detail } }))
         .collect();
+    let mail = id("m")?;
+    let tnef = tnef.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()?;
+    let (frozen, waiting) = settle(host, &mail, &create_room, folder.as_deref(), &tnef)?;
     Ok(json!({
-        "mail": id("m")?,
+        "mail": mail,
         "attachments": top.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()?,
         "embedded": embedded.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()?,
         "duplicateOf": original_id,
+        "frozen": frozen,
+        "waiting": waiting,
         "warnings": warnings,
     }))
+}
+
+/// After the import's order, as the carrier in a second order of the same operation: a mail
+/// delivered in `Trash` or `Drafts` stays open (`waiting: "folder"`); any other must be one the
+/// carrier may freeze (`mail.cannot_freeze` otherwise, which aborts the whole import); with a TNEF
+/// attachment it waits for the worker (`waitsFor`, the attachments into `mail-work/tnef`;
+/// `waiting: "tnef"`); otherwise it gets its archive task and is frozen. Answers `(frozen,
+/// waiting)`.
+fn settle(
+    host: &dyn Host,
+    mail: &str,
+    room: &str,
+    folder: Option<&str>,
+    tnef: &[String],
+) -> Result<(bool, Option<&'static str>), String> {
+    if crate::freeze::folder_stays_open(folder) {
+        return Ok((false, Some("folder")));
+    }
+    if !host.may_as_system(mail, "freeze")? {
+        return Err(crate::freeze::cannot_freeze(mail));
+    }
+    if !tnef.is_empty() {
+        let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF)?;
+        let mut ops = vec![
+            json!({ "op": "update", "id": mail, "types": { MAIL: { "waitsFor": crate::freeze::WAITS_TNEF } } }),
+        ];
+        ops.extend(
+            tnef.iter()
+                .map(|a| json!({ "op": "place", "id": a, "room": tnef_room })),
+        );
+        host.order_as_system(&Value::Array(ops))?;
+        return Ok((false, Some("tnef")));
+    }
+    let mut ops = crate::freeze::task_create(host, mail, room, "task")?;
+    ops.push(crate::freeze::freeze_op(mail));
+    host.order_as_system(&Value::Array(ops))?;
+    Ok((true, None))
 }
 
 /// The operations of an import, followed by taking the attachments and nested mails (parts of the

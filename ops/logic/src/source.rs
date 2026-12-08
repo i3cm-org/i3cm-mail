@@ -1,0 +1,119 @@
+//! Sources of a mail: where the same message was found (`mail:Source`, pointing to the mail; the
+//! mail lists them at `sources`). A second import of a mail already stored in the mailbox is
+//! refused as `mail.duplicate`, naming the stored mail; the importer then records the further
+//! source with `addSource`. A source is a record of its own beside the mail, so it is added to a
+//! frozen mail as well; it is never changed or deleted but by the module.
+
+use serde_json::{Value, json};
+
+use crate::freeze::{refs, room_of_mail};
+use crate::import::part;
+use crate::{Host, LINK_SOURCE_MAIL, MAIL, SOURCE, clean, error};
+
+/// Where a mail can come from.
+pub const ORIGINS: [&str; 4] = ["imap", "import", "send", "deposit"];
+/// Longest `account` and `path` kept, in bytes.
+const MAX_FIELD: usize = 1000;
+
+fn bad(param: &str, description: &str, hint: &str) -> String {
+    error(
+        "mail.bad_params",
+        description,
+        json!({ "param": param, "hint": hint }),
+    )
+}
+
+fn field(params: &Value, key: &str) -> Option<String> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .map(clean::line)
+        .filter(|s| !s.is_empty())
+        .map(|s| clean::cut_bytes(&s, MAX_FIELD).to_string())
+}
+
+/// `addSource {mail, origin, account, path?}`: records where the mail was found as well (`origin`
+/// one of `imap`, `import`, `send`, `deposit`; `account` the mailbox account or import profile;
+/// `path` the folder or file). The caller must be allowed to store mails in the mail's mailbox
+/// (`importer` or `fetcher`; for a mail without mailbox, to create mails beside it),
+/// `mail.not_importer` otherwise. A source with the same origin, account and path is there
+/// already: nothing is written (`created: false`). Written as the carrier, in the room of the
+/// mail, also at a frozen mail (the mail itself does not change). Returns `{mail, source,
+/// created}`.
+pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let mail = field(params, "mail")
+        .or_else(|| field(params, "id"))
+        .ok_or_else(|| bad("mail", "mail is required", "give the id of the stored mail"))?;
+    let origin = field(params, "origin")
+        .filter(|o| ORIGINS.contains(&o.as_str()))
+        .ok_or_else(|| {
+            bad(
+                "origin",
+                "origin must be imap, import, send or deposit",
+                "give where the mail was found",
+            )
+        })?;
+    let account = field(params, "account").ok_or_else(|| {
+        bad(
+            "account",
+            "account is required",
+            "give the mailbox account or the import profile",
+        )
+    })?;
+    let path = field(params, "path");
+    let not_a_mail = || {
+        error(
+            "mail.not_a_mail",
+            "the object is not a mail",
+            json!({ "id": mail, "hint": "give the id mail.duplicate named" }),
+        )
+    };
+    let sv = host.get_as_system(&mail).map_err(|_| not_a_mail())?;
+    if part(&sv, MAIL).is_none() {
+        return Err(not_a_mail());
+    }
+    let allowed = match refs(&sv, "mailbox").into_iter().next() {
+        Some(mb) => host.may(&mb, "create@mail:Mail")?,
+        None => host.may(&mail, "create@mail:Mail")?,
+    };
+    if !allowed {
+        return Err(error(
+            "mail.not_importer",
+            "you may not store mails in this mailbox",
+            json!({ "id": mail, "hint": "ask for the profile importer (or fetcher) in the room of the mailbox" }),
+        ));
+    }
+    for s in refs(&sv, "sources") {
+        let Ok(v) = host.get_as_system(&s) else {
+            continue;
+        };
+        let Some(a) = part(&v, SOURCE) else {
+            continue;
+        };
+        let same = |k: &str, want: Option<&str>| a.get(k).and_then(Value::as_str) == want;
+        if same("origin", Some(origin.as_str()))
+            && same("account", Some(account.as_str()))
+            && same("path", path.as_deref())
+        {
+            return Ok(json!({ "mail": mail, "source": s, "created": false }));
+        }
+    }
+    let room = room_of_mail(host, &sv).ok_or_else(not_a_mail)?;
+    let mut attrs =
+        json!({ "origin": origin, "account": account, "at": crate::archive::stamp(host.now()) });
+    if let Some(p) = &path {
+        attrs["path"] = json!(p);
+    }
+    let created = host.order_as_system(&json!([
+        { "op": "create", "ref": "s", "room": room, "types": { SOURCE: attrs } },
+        { "op": "link", "reference": LINK_SOURCE_MAIL, "from": "s", "to": mail },
+    ]))?;
+    let id = created.get("s").and_then(Value::as_str).ok_or_else(|| {
+        error(
+            "mail.order_result",
+            "the kernel did not report the source",
+            json!({ "hint": "report this to the operator of the instance" }),
+        )
+    })?;
+    Ok(json!({ "mail": mail, "source": id, "created": true }))
+}

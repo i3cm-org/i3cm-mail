@@ -28,7 +28,7 @@ export const profiles: ProfileDef[] = [
   /** Reads mailboxes, mails, attachments, deposits and archive PDFs below the room it is assigned
    * at. Assigned at the room of a mailbox, it reads that mailbox and what lies in its room. */
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source"], room: "mail" },
     // loose parts of attachments (page images, unpacked parts) are documents and images of `dms`
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail" } ] },
   /** For importers: reads and creates mails; changes and deletes nothing. */
@@ -57,11 +57,15 @@ export const profiles: ProfileDef[] = [
     // a deposit is made, confirmed and queued only through the operations; deleting one cancels it
     { sign: "+", art: ["delete"], types: ["mail:Deposit"], room: "mail" },
     // letterheads frame the drafts a clerk sends or deposits
-    { sign: "+", art: ["read"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
+    // the archive tasks show what the archiving worker still has to do
+    { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" } ] },
   /** Manages mailboxes and names their readers; may call `createMailbox` and `linkMailboxRoom`. */
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
+    // failed archive tasks are opened again with retryArchive
+    { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /** For modules that only build messages from a mailbox (`compose`): reads mailboxes and letterheads, nothing else. */
   { name: "mailboxUser", rights: [
@@ -70,17 +74,19 @@ export const profiles: ProfileDef[] = [
   { name: "letterheadEditor", rights: [
     { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
   /**
-   * For the archiving worker: reads mailboxes, mails, attachments and archive PDFs, and reports on
-   * the mails that lie in the work room `mail-work/archive` (`storeArchivePdf`, `failArchivePdf`
-   * ask for `create@mail:Report` at the mail, then write as carrier `system`). Assign it
-   * without a room.
+   * For the archiving worker: reads mailboxes, mails, attachments, archive PDFs and archive tasks,
+   * and reports on the tasks that lie in the work room `mail-work/archive` (`storeArchivePdf`,
+   * `failArchivePdf` ask for `create@mail:Report` at the task, then write as carrier `system`).
+   * Assign it without a room. An importer of archive PDFs made elsewhere stores them with this
+   * profile too.
    */
   { name: "archiver",
-    selfService: "the archiving worker ends the waiting of a mail it archived; that it then may no longer write the mail is intended", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document", "dms:Image"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document", "dms:Image"], room: "mail-private" },
-    // write only for the write lock it takes the mail by (`@mail:readyToArchive`)
-    { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail-work/archive" },
+    selfService: "the archiving worker ends the archive task it reported on; that it then may no longer write the task is intended", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:ArchiveTask", "dms:Document", "dms:Image"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:ArchiveTask", "dms:Document", "dms:Image"], room: "mail-private" },
+    // write only for the write lock it takes the task by (`@mail:readyToArchive`); `checkModuleOnly`
+    // keeps it from changing the task directly
+    { sign: "+", art: ["read", "write"], types: ["mail:ArchiveTask"], room: "mail-work/archive" },
     { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/archive" } ] },
   /**
    * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes, mails and attachments, and
@@ -101,10 +107,22 @@ export const profiles: ProfileDef[] = [
    * connection and its room below the connection's room; stores imported mails into mailboxes;
    * places objects in the work rooms and mails in the room of their mailbox;
    * records the sending drone's report on a mail (`sent`); stores and replaces archive PDFs and
-   * records the archiving worker's reports on a mail (`storeArchivePdf`, `failArchivePdf`).
+   * records the archiving worker's reports on an archive task (`storeArchivePdf`, `failArchivePdf`);
+   * freezes received and sent mails, makes their archive tasks, and records their sources.
    */
   { name: "keeper",
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
+    // received and sent mails freeze with their parts (attachments, nested mails, deposits, archive
+    // PDFs of earlier versions); derive is there for derived texts at frozen mails
+    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "dms:Document", "dms:Image"], room: "mail" },
+    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "dms:Document", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["derive"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
+    { sign: "+", art: ["derive"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" },
+    // archive tasks and the sources of mails
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail-private" },
+    { sign: "+", art: ["read", "create"], types: ["mail:Source"], room: "mail" },
+    { sign: "+", art: ["read", "create"], types: ["mail:Source"], room: "mail-private" },
     // create: the mails of `sendRendered`, after the caller was found to create mails in the room
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail-private" },
@@ -140,7 +158,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["place", "remove"], types: ["mail:Mail"], room: "mail-work/smtp" },
     { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Deposit"], room: "mail-work/imap-proposal" },
     { sign: "+", art: ["place", "remove"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mail"], room: "mail-work/archive" },
+    { sign: "+", art: ["place", "remove"], types: ["mail:ArchiveTask"], room: "mail-work/archive" },
     // the rooms of connections' mailboxes lie below the connections' rooms, outside the module's
     // rooms: a mailbox is placed there (and leaves an earlier one when taken over), and its mails
     // follow it
@@ -163,23 +181,26 @@ export const filters: Record<string, FilterDef> = {
   reportable: { type: "mail:Mail", where: "@needsSend or (sendStatus = 'cancelled' and (inWindow.empty() or inWindow = true))" },
   readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now())" },
   /**
-   * The work list of the archiving worker: received or sent mails with their original (the key
-   * `contentHash` marks a mail of its own, not one nested in another) that have no archive PDF yet
-   * and fewer than three failed tries; not the mails of a mailing (`prerendered`). It serves events; `readyToArchive` is the same without
-   * mails still waiting after a `retry`, polled for locks.
+   * The work list of the archiving worker: open archive tasks, one per frozen mail that needs an
+   * archive PDF (made when the mail freezes). It serves events and puts the tasks into the work
+   * room `mail-work/archive`; `readyToArchive` is the same without tasks still waiting after a
+   * `retry`, polled for locks. The worker reads the mail through the task's `source`.
    */
-  needsArchivePdf: { type: "mail:Mail", where: "contentHash.exists() and _content.exists() and archivePdfAt.empty() and (sendStatus.empty() or sendStatus = 'sent') and (archiveTries.empty() or archiveTries < 3) and (prerendered.empty() or prerendered = false)" },
-  readyToArchive: { type: "mail:Mail", where: "@needsArchivePdf and (archiveRetryAfter.empty() or archiveRetryAfter <= now())" },
+  needsArchivePdf: { type: "mail:ArchiveTask", where: "status = 'open'" },
+  readyToArchive: { type: "mail:ArchiveTask", where: "@needsArchivePdf and (retryAfter.empty() or retryAfter <= now())" },
+  /** Received mails waiting for the TNEF worker before they freeze: the operator's list. */
+  waitingForTnef: { type: "mail:Mail", where: "waitsFor = 'tnef'" },
   /**
    * TNEF attachments (`winmail.dat`) waiting for the unpacking worker: by media type, or sent as
    * `application/octet-stream` under the name `winmail.dat`; not yet unpacked, or only in part,
    * fewer than three failed tries, and not a TNEF part of a TNEF part (depth 2). It serves events
-   * (no path over references); `tnefOpen` adds that the mail is received or sent (not a draft,
-   * queued or failed one), and is what the worker may write. `readyForTnef` (polled) is `tnefOpen` without the ones waiting after a
-   * `retry` report.
+   * (no path over references); `tnefOpen` adds that the mail is received (a sent mail's TNEF
+   * attachments are left at `sent`). `readyForTnef` (polled) is `tnefOpen` without the ones waiting
+   * after a `retry` report. No filter hook places them: `import`, `freezeStock` and `prepareStock`
+   * put waiting attachments into `mail-work/tnef`, the worker's reports take them out.
    */
   needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or _content.mediaType = 'application/x-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },
-  tnefOpen: { type: "mail:MailAttachment", where: "@needsTnef and (mail.sendStatus.empty() or mail.sendStatus = 'sent')" },
+  tnefOpen: { type: "mail:MailAttachment", where: "@needsTnef and mail.sendStatus.empty()" },
   readyForTnef: { type: "mail:MailAttachment", where: "@tnefOpen and (tnefRetryAfter.empty() or tnefRetryAfter <= now())" },
   /**
    * The work list of the depositing drone. `needsDeposit`: deposits queued by `deposit`; it serves
@@ -394,6 +415,16 @@ export const operations: OperationDef[] = [
   { name: "cancelSend", impersonates: ["system"] },
   // brings mails, deposits and mailboxes of earlier versions into their rooms, in batches
   { name: "prepareStock", impersonates: ["system"] },
+  // freezes the mails of earlier versions, in batches, for a caller who manages mailboxes
+  { name: "freezeStock", impersonates: ["system"] },
+  // opens a failed archive task again, for a caller who may write the mailbox
+  { name: "retryArchive", impersonates: ["system"] },
+  // archive tasks and sources are written only by the module
+  { name: "checkModuleOnly", impersonates: ["system"], hookOnly: true },
+  // an archive PDF points to one mail
+  { name: "checkArchivePdf", impersonates: ["system"], hookOnly: true },
+  // records a further source of a stored mail, also of a frozen one
+  { name: "addSource", impersonates: ["system"] },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -417,6 +448,14 @@ export const hooks: HookDef[] = [
   // a queued mail keeps its mailbox; a mail follows its mailbox into the mailbox's room
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "before", op: "checkMail" },
+  // a queued mail, or one waiting for its TNEF parts, is written and deleted only by the module
+  { type: "mail:Mail", on: "delete", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "link", end: "carrier", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "unlink", end: "carrier", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "link", end: "concerns", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "unlink", end: "concerns", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "link", end: "duplicateOf", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "unlink", end: "duplicateOf", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "after", op: "followMailbox" },
   { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "after", op: "followMailbox" },
   // work rooms: what a drone or worker has to do lies in its work room as well
@@ -424,8 +463,6 @@ export const hooks: HookDef[] = [
   { filter: "@reportable", on: "leave", op: "placeWork" },
   { filter: "@needsDeposit", on: "enter", op: "placeWork" },
   { filter: "@needsDeposit", on: "leave", op: "placeWork" },
-  { filter: "@needsTnef", on: "enter", op: "placeWork" },
-  { filter: "@needsTnef", on: "leave", op: "placeWork" },
   { filter: "@needsArchivePdf", on: "enter", op: "placeWork" },
   { filter: "@needsArchivePdf", on: "leave", op: "placeWork" },
   { filter: "@reachedOverImap", on: "enter", op: "placeWork" },
@@ -441,6 +478,19 @@ export const hooks: HookDef[] = [
   { type: "mail:LetterheadFile", on: "update", phase: "before", op: "checkLetterhead" },
   { type: "mail:LetterheadFile", on: "content", phase: "before", op: "checkLetterhead" },
   { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },
+  // the attachments of a protected mail are written and deleted only by the module, and it gets
+  // no new ones
+  { type: "mail:MailAttachment", on: "delete", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "content", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "text", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "link", end: "mail", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "link", end: "fromTnef", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "unlink", end: "fromTnef", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "link", end: "concerns", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "unlink", end: "concerns", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "link", end: "duplicateOf", phase: "before", op: "checkAttachment" },
+  { type: "mail:MailAttachment", on: "unlink", end: "duplicateOf", phase: "before", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "unlink", end: "mail", phase: "commit", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "link", end: "fromTnef", phase: "commit", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "unlink", end: "fromTnef", phase: "commit", op: "checkAttachment" },
@@ -449,4 +499,15 @@ export const hooks: HookDef[] = [
   { type: "mail:Deposit", on: "update", phase: "before", op: "checkDeposit" },
   { type: "mail:Deposit", on: "link", end: "mail", phase: "commit", op: "checkDeposit" },
   { type: "mail:Deposit", on: "unlink", end: "mail", phase: "commit", op: "checkDeposit" },
+  // only the module writes archive tasks and sources
+  { type: "mail:ArchiveTask", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:ArchiveTask", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:ArchiveTask", on: "delete", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Source", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Source", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Source", on: "delete", phase: "before", op: "checkModuleOnly" },
+  // an archive PDF points to exactly one mail
+  { type: "mail:ArchivePdf", on: "create", phase: "commit", op: "checkArchivePdf" },
+  { type: "mail:ArchivePdf", on: "link", end: "source", phase: "commit", op: "checkArchivePdf" },
+  { type: "mail:ArchivePdf", on: "link", end: "mail", phase: "commit", op: "checkArchivePdf" },
 ];

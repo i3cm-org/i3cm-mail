@@ -32,6 +32,7 @@ pub mod archive;
 pub mod clean;
 pub mod deposit;
 pub mod forward;
+pub mod freeze;
 pub mod guard;
 pub mod hash;
 pub mod html;
@@ -42,18 +43,23 @@ pub mod parse;
 pub mod rendered;
 pub mod reply;
 pub mod send;
+pub mod source;
 pub mod tnef;
 pub mod window;
 pub mod work;
 
 use serde_json::{Value, json};
 
-pub use archive::{archive_job, fail_archive_pdf, store_archive_pdf};
+pub use archive::{
+    archive_job, check_archive_pdf, check_module_only, fail_archive_pdf, retry_archive,
+    store_archive_pdf,
+};
 pub use deposit::{
     check_deposit, confirm_deposit, deposit, deposit_job, deposit_preview, deposited,
     drafts_folder_found,
 };
 pub use forward::{check_forwarded, forward};
+pub use freeze::freeze_stock;
 pub use guard::check_mail;
 pub use import::import;
 pub use letterhead::check_letterhead;
@@ -63,6 +69,7 @@ pub use mailbox::{
 pub use rendered::{cancel_campaign, send_rendered};
 pub use reply::{reply, reply_subject};
 pub use send::{cancel_send, compose, draft, send, send_job, sent};
+pub use source::add_source;
 pub use tnef::{add_tnef_parts, check_attachment, fail_tnef, tnef_job};
 pub use window::fill_window;
 pub use work::{follow_mailbox, place_work, prepare_stock, setup};
@@ -73,6 +80,8 @@ pub const MAILBOX: &str = "mail:Mailbox";
 pub const DOCUMENT: &str = "dms:Document";
 pub const ROOM: &str = "base:Room";
 pub const ARCHIVE: &str = "mail:ArchivePdf";
+pub const ARCHIVE_TASK: &str = "mail:ArchiveTask";
+pub const SOURCE: &str = "mail:Source";
 pub const DEPOSIT: &str = "mail:Deposit";
 pub const LETTERHEAD: &str = "mail:Letterhead";
 pub const LETTERHEAD_FILE: &str = "mail:LetterheadFile";
@@ -85,6 +94,9 @@ pub const LINK_MAILBOX_ROOM: &str = "mail:Mailbox.room";
 pub const LINK_DUPLICATE: &str = "dms:Document.duplicateOf";
 pub const LINK_PARENT: &str = "base:Room.parent";
 pub const LINK_ARCHIVE: &str = "mail:ArchivePdf.mail";
+pub const LINK_ARCHIVE_SOURCE: &str = "mail:ArchivePdf.source";
+pub const LINK_TASK_SOURCE: &str = "mail:ArchiveTask.source";
+pub const LINK_SOURCE_MAIL: &str = "mail:Source.mail";
 pub const LINK_FROM_TNEF: &str = "mail:MailAttachment.fromTnef";
 pub const LINK_DEPOSIT: &str = "mail:Deposit.mail";
 pub const LINK_LETTERHEAD: &str = "mail:Mail.letterhead";
@@ -181,6 +193,11 @@ pub trait Host {
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// `may` as the carrier `system` (for example whether it may freeze a mail it is about to
+    /// freeze).
+    fn may_as_system(&self, _id: &str, _art: &str) -> Result<bool, String> {
+        Ok(false)
+    }
     /// The caller's account (the identity the operation runs in).
     fn me(&self) -> Result<String, String> {
         Err(error(
@@ -264,6 +281,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_deposit_queued"
         | "mail.connection_not_ready"
         | "mail.deposit_queued"
+        | "mail.not_frozen"
+        | "mail.not_failed"
         | "mail.campaign_not_released" => 409,
         "mail.not_a_mailbox"
         | "mail.not_a_mail"
@@ -297,6 +316,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.no_smtp"
         | "mail.no_deposit_way"
         | "mail.bad_parent"
+        | "mail.cannot_freeze"
+        | "mail.bad_archive_ref"
         | "mail.module_only" => 422,
         _ => 400,
     }

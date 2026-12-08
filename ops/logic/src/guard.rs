@@ -12,7 +12,8 @@ use crate::import::part;
 use crate::{Host, MAIL, error};
 
 /// Attributes of a mail written only by the module, as its carrier.
-pub const MODULE_ONLY: [&str; 8] = [
+pub const MODULE_ONLY: [&str; 9] = [
+    "waitsFor",
     "campaign",
     "campaignKey",
     "campaignSlot",
@@ -35,18 +36,28 @@ pub const QUEUED_FIXED: [&str; 9] = [
     "contentHash",
 ];
 
-/// The refusal of a change to a queued mail.
-fn fixed(id: &Value, what: &str) -> String {
+/// The ends a mail holds as data: while it is protected only the module links or unlinks them.
+pub const MAIL_ENDS: [&str; 4] = ["mailbox", "carrier", "concerns", "duplicateOf"];
+
+/// The refusal of a change to a protected mail (or a part of one).
+pub(crate) fn fixed(id: &Value, what: &str) -> String {
     error(
         "mail.module_only",
-        "a queued mail is sent as it was queued and cannot be changed",
-        json!({ "id": id, "attribute": what, "hint": "a queued mail cannot be withdrawn by editing it; wait for the drone's report" }),
+        "a queued mail, or one that waits for its TNEF parts, is written only by the module",
+        json!({ "id": id, "attribute": what, "hint": "a queued mail cannot be withdrawn by editing it (take it back with cancelSend); a mail waiting for its TNEF parts is frozen when the worker is done" }),
     )
 }
 
-/// Whether a mail's attributes make it protected: queued, or cancelled while in the send window
-/// (filter `reportable`), where the sending drone may still hold it.
+/// Whether a mail's attributes make it protected: queued, cancelled while in the send window
+/// (filter `reportable`), where the sending drone may still hold it, or waiting for the TNEF
+/// worker (`waitsFor`).
 fn protected_attrs(a: &Map<String, Value>) -> bool {
+    if a.get("waitsFor")
+        .and_then(Value::as_str)
+        .is_some_and(|w| !w.is_empty())
+    {
+        return true;
+    }
     match a.get("sendStatus").and_then(Value::as_str) {
         Some("queued") => true,
         Some("cancelled") => a.get("inWindow").and_then(Value::as_bool) != Some(false),
@@ -58,48 +69,80 @@ fn protected(view: &Value) -> bool {
     part(view, MAIL).is_some_and(protected_attrs)
 }
 
+/// Whether a mail is protected: itself, or (a nested mail) its top mail, following `carrier`, read
+/// as the carrier. A mail the carrier cannot read is not.
+pub(crate) fn protected_mail(host: &dyn Host, id: &str) -> bool {
+    crate::freeze::top_mail(host, id).is_ok_and(|(_, v)| protected(&v))
+}
+
+/// Whether a text type is one of the message's texts (content, `txt` or `html`); the derived texts
+/// (`md`, `mdplain`) stay writable, as on a frozen mail.
+pub(crate) fn message_text(t: Option<&str>) -> bool {
+    matches!(t, Some(crate::TEXT_TXT | crate::TEXT_HTML | "txt" | "html"))
+}
+
+/// The first attribute an update writes in a type other than `own`, apart from `contentHash` (the
+/// key `dms` derives from the content in its own hook).
+pub(crate) fn foreign_change(params: &Value, own: &str) -> Option<String> {
+    params
+        .get("op")?
+        .get("types")?
+        .as_object()?
+        .iter()
+        .filter(|(t, _)| t.as_str() != own)
+        .filter_map(|(_, a)| a.as_object())
+        .flat_map(|a| a.keys())
+        .find(|k| k.as_str() != "contentHash")
+        .cloned()
+}
+
+/// Whether an update writes nothing but `contentHash`, in any type.
+pub(crate) fn only_content_hash(params: &Value) -> bool {
+    params
+        .get("op")
+        .and_then(|o| o.get("types"))
+        .and_then(Value::as_object)
+        .is_some_and(|t| {
+            t.values()
+                .filter_map(Value::as_object)
+                .flat_map(|a| a.keys())
+                .all(|k| k == "contentHash")
+        })
+}
+
 pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").cloned().unwrap_or(Value::Null);
     match params.get("phase").and_then(Value::as_str) {
         Some("before") => {
             let on = params.get("on").and_then(Value::as_str);
-            // a queued mail keeps its mailbox: relinked, it would leave the queue of its mailbox
-            // and lie in a room its sender did not choose
+            // a protected mail keeps its ends: a queued one relinked to another mailbox would
+            // leave the queue of its mailbox and lie in a room its sender did not choose
             if matches!(on, Some("link" | "unlink")) {
-                if params.get("end").and_then(Value::as_str) != Some("mailbox")
-                    || host.is_system()?
-                {
+                let end = params.get("end").and_then(Value::as_str).unwrap_or("");
+                if !MAIL_ENDS.contains(&end) || host.is_system()? {
                     return Ok(json!({}));
                 }
-                if id
-                    .as_str()
-                    .and_then(|i| host.get_as_system(i).ok())
-                    .is_some_and(|v| protected(&v))
-                {
-                    return Err(fixed(&id, "mailbox"));
+                if id.as_str().is_some_and(|i| protected_mail(host, i)) {
+                    return Err(fixed(&id, end));
                 }
                 return Ok(json!({}));
             }
-            // the content of a queued mail and the texts of its message (`txt`, `html`) are fixed: the
-            // drone sends what was queued; other texts (`md`, the searchable text) are not the message
+            // a protected mail is not deleted but by the module (a nested one follows its top mail)
+            if on == Some("delete") {
+                if !host.is_system()? && id.as_str().is_some_and(|i| protected_mail(host, i)) {
+                    return Err(fixed(&id, "delete"));
+                }
+                return Ok(json!({}));
+            }
+            // the content of a protected mail and the texts of its message (`txt`, `html`) are fixed:
+            // the drone sends what was queued; the derived texts (`md`, the searchable text) are not
+            // the message and stay writable
             if matches!(on, Some("content" | "text")) {
-                let message_text = matches!(
-                    params.get("textType").and_then(Value::as_str),
-                    Some(crate::TEXT_TXT | crate::TEXT_HTML | "txt" | "html")
-                );
-                if (on == Some("text") && !message_text) || host.is_system()? {
+                let text = params.get("textType").and_then(Value::as_str);
+                if (on == Some("text") && !message_text(text)) || host.is_system()? {
                     return Ok(json!({}));
                 }
-                let queued = id
-                    .as_str()
-                    .and_then(|i| host.get_as_system(i).ok())
-                    .is_some_and(|v| {
-                        part(&v, MAIL)
-                            .and_then(|a| a.get("sendStatus"))
-                            .and_then(Value::as_str)
-                            == Some("queued")
-                    });
-                if queued {
+                if id.as_str().is_some_and(|i| protected_mail(host, i)) {
                     return Err(fixed(
                         &id,
                         params
@@ -109,6 +152,19 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     ));
                 }
                 return Ok(json!({}));
+            }
+            // the other parts of a protected mail (its document part: title, date) are fixed too;
+            // only the duplicate key `dms` derives from the content passes
+            if params
+                .get("op")
+                .and_then(|o| o.get("op"))
+                .and_then(Value::as_str)
+                == Some("update")
+                && let Some(t) = foreign_change(params, MAIL)
+                && !host.is_system()?
+                && id.as_str().is_some_and(|i| protected_mail(host, i))
+            {
+                return Err(fixed(&id, &t));
             }
             let Some(m) = params
                 .get("op")
@@ -170,9 +226,12 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     json!({ "id": id, "attribute": k, "hint": "queue rendered mails with sendRendered; leave this attribute as it is" }),
                 ));
             }
-            // a queued mail (and one cancelled from the window, which the drone may still hold)
-            // changes only through the module
-            if protected_attrs(&stored)
+            // a queued mail (and one cancelled from the window, which the drone may still hold, and
+            // one waiting for its TNEF parts, or a mail nested in such a one) changes only through
+            // the module
+            let nested_protected =
+                !stored.is_empty() && id.as_str().is_some_and(|i| protected_mail(host, i));
+            if (protected_attrs(&stored) || nested_protected)
                 && let Some(k) = QUEUED_FIXED
                     .iter()
                     .copied()

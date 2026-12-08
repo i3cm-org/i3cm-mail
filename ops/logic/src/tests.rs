@@ -74,6 +74,8 @@ struct Fake {
     answers: RefCell<Vec<Result<Value, String>>>,
     /// the work rooms (by id) an object lies in when its view names no `rooms`
     work: Vec<String>,
+    /// what `may_as_system` answers (whether the carrier may freeze)
+    system_may: bool,
 }
 
 /// The account of the module's carrier `system` in the fake kernel.
@@ -132,6 +134,7 @@ impl Fake {
                 .iter()
                 .map(|r| r.to_string())
                 .collect(),
+            system_may: true,
         }
     }
 
@@ -462,6 +465,10 @@ impl Host for Fake {
 
     fn me(&self) -> Result<String, String> {
         Ok(self.me.clone())
+    }
+
+    fn may_as_system(&self, _id: &str, _art: &str) -> Result<bool, String> {
+        Ok(self.system_may)
     }
 
     fn offers(&self, _op: &str) -> bool {

@@ -25,7 +25,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::import::{items, part};
-use crate::{ATTACHMENT, DEPOSIT, Host, MAIL, MAILBOX, error};
+use crate::{ARCHIVE_TASK, ATTACHMENT, DEPOSIT, Host, MAIL, MAILBOX, error};
 
 pub const MODULE_ROOM: &str = "mail";
 pub const PRIVATE_ROOM: &str = "mail-private";
@@ -221,24 +221,12 @@ fn mailbox_room(host: &dyn Host, mailbox: &str) -> Option<(String, bool)> {
     Some((room, attr(&view, MAILBOX, "connection").is_some()))
 }
 
-/// Whether the mail a TNEF attachment belongs to is received or sent (its attachments are
-/// unpacked; those of drafts, queued and failed mails are not).
-fn tnef_mail_open(host: &dyn Host, view: &Value) -> bool {
-    let Some(mail) = refs(view, "mail").into_iter().next() else {
-        return false;
-    };
-    host.get_as_system(&mail)
-        .ok()
-        .is_some_and(|m| matches!(attr(&m, MAIL, "sendStatus"), None | Some("sent")))
-}
-
 /// The work room an object of a filter belongs to.
 fn work_room_of(host: &dyn Host, filter: &str, view: &Value) -> Option<&'static str> {
     match filter {
         "reportable" => Some(WORK_SMTP),
         "needsArchivePdf" => Some(WORK_ARCHIVE),
         "reachedOverImap" => Some(WORK_DEPOSIT),
-        "needsTnef" => Some(WORK_TNEF),
         "needsDeposit" => attr(view, DEPOSIT, "way").and_then(way_room),
         _ => {
             let _ = host;
@@ -270,12 +258,7 @@ pub fn place_work(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let rid = room_id(host, room)?;
     let lies = lies_in(&view, &rid);
     let op = match params.get("on").and_then(Value::as_str) {
-        Some("enter") if !lies => {
-            if filter == "needsTnef" && !tnef_mail_open(host, &view) {
-                return Ok(json!({}));
-            }
-            json!({ "op": "place", "id": id, "room": rid })
-        }
+        Some("enter") if !lies => json!({ "op": "place", "id": id, "room": rid }),
         Some("leave") if lies => json!({ "op": "remove", "id": id, "room": rid }),
         _ => return Ok(json!({})),
     };
@@ -522,7 +505,7 @@ const PHASES: [(&str, &str, &str); 8] = [
     ("mailboxes", MAILBOX, "@reachedOverImap"),
     ("rooms", MAIL, "mailbox.exists()"),
     ("smtp", MAIL, "@reportable"),
-    ("archive", MAIL, "@needsArchivePdf"),
+    ("archive", ARCHIVE_TASK, "@needsArchivePdf"),
     ("tnef", ATTACHMENT, "@needsTnef"),
     ("ways", DEPOSIT, "way.empty()"),
     ("deposits", DEPOSIT, "@needsDeposit"),
@@ -534,6 +517,12 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
     match t {
         MAILBOX => view.get("id").and_then(Value::as_str).map(String::from),
         MAIL => refs(view, "mailbox").into_iter().next(),
+        ARCHIVE_TASK => {
+            let mail = refs(view, "source").into_iter().next()?;
+            refs(&host.get_as_system(&mail).ok()?, "mailbox")
+                .into_iter()
+                .next()
+        }
         _ => {
             let mail = refs(view, "mail").into_iter().next()?;
             refs(&host.get_as_system(&mail).ok()?, "mailbox")
@@ -597,6 +586,8 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut writable: Map<String, Value> = Map::new();
     let (mut done, mut skipped) = (0, 0);
     let mut ops: Vec<Value> = vec![];
+    // top mails given `waitsFor` in this call
+    let mut waits_set: Vec<String> = vec![];
     for item in &page {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
@@ -672,11 +663,29 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             },
             "smtp" => place(WORK_SMTP)?,
             "archive" => place(WORK_ARCHIVE)?,
+            // a TNEF attachment of a received mail that is not frozen and not in `Trash` or
+            // `Drafts` waits: into `mail-work/tnef`, and its top mail gets `waitsFor`
             "tnef" => {
-                if !tnef_mail_open(host, &view) {
+                let Some(mail) = refs(&view, "mail").into_iter().next() else {
+                    continue;
+                };
+                let (top, tv) = crate::freeze::top_mail(host, &mail)?;
+                if crate::freeze::mail_attr(&tv, "sendStatus").is_some()
+                    || crate::freeze::is_frozen(&tv)
+                    || crate::freeze::folder_stays_open(crate::freeze::mail_attr(&tv, "folder"))
+                {
                     continue;
                 }
-                place(WORK_TNEF)?
+                if !waits_set.contains(&top)
+                    && crate::freeze::mail_attr(&tv, "waitsFor") != Some(crate::freeze::WAITS_TNEF)
+                {
+                    ops.push(json!({ "op": "update", "id": top, "types": { MAIL: { "waitsFor": crate::freeze::WAITS_TNEF } } }));
+                    waits_set.push(top);
+                }
+                let rid = room_id(host, WORK_TNEF)?;
+                if !lies_in(&view, &rid) {
+                    ops.push(json!({ "op": "place", "id": id, "room": rid }));
+                }
             }
             "ways" => {
                 let access = attr(&view, DEPOSIT, "access");
