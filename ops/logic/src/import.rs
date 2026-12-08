@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use crate::parse::{self, External, Mail, Parsed};
 use crate::{
     ATTACHMENT, Host, LINK_ATTACHMENT, LINK_CARRIER, LINK_DUPLICATE, LINK_MAILBOX, MAIL, MAILBOX,
-    TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error,
+    TEXT_HTML, TEXT_MD, TEXT_TXT, clean, error,
 };
 
 /// Largest original read by module code, in bytes; also the largest message `send` and `compose`
@@ -261,12 +261,7 @@ pub(crate) fn mail_attributes(m: &Mail, extra: &Map<String, Value>) -> Map<Strin
 }
 
 fn texts(ops: &mut Vec<Value>, r: &str, m: &Mail) {
-    for (t, v) in [
-        (TEXT_TXT, &m.txt),
-        (TEXT_HTML, &m.html),
-        (TEXT_MD, &m.md),
-        (TEXT_MDPLAIN, &m.mdplain),
-    ] {
+    for (t, v) in [(TEXT_TXT, &m.txt), (TEXT_HTML, &m.html), (TEXT_MD, &m.md)] {
         if let Some(content) = v {
             ops.push(json!({ "op": "text", "id": r, "textType": t, "content": content }));
         }

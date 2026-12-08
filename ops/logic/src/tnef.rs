@@ -10,7 +10,7 @@ use crate::import::part;
 use crate::send::retry_wait;
 use crate::{
     ATTACHMENT, DOCUMENT, Host, LINK_ATTACHMENT, LINK_FROM_TNEF, MAIL, TEXT_HTML, TEXT_MD,
-    TEXT_MDPLAIN, TEXT_TXT, clean, error,
+    TEXT_TXT, clean, error,
 };
 
 /// Tries of the worker before a TNEF attachment leaves `needsTnef`.
@@ -342,7 +342,7 @@ fn has_body(host: &dyn Host, id: &str) -> Result<bool, String> {
 /// size?, sha256}], body?: {md}, note?, toolVersion?}`: stores each part as a `mail:MailAttachment`
 /// of the TNEF attachment's mail, in the mail's room, with `fromTnef` and `tnefDepth`; a part with
 /// the same file name and sha256 that the TNEF attachment already has is skipped (a repeated or
-/// continued call). `body.md` (the RTF body) becomes the texts `md` and `mdplain` of the TNEF
+/// continued call). `body.md` (the RTF body) becomes the text `md` of the TNEF
 /// attachment, and of the mail when it has none of `txt`, `html` and `md`. `outcome` (`ok`,
 /// `partial`, `skipped`) goes to `tnefStatus`, `note` to `tnefNote`; tries, error and wait are
 /// cleared; an archived mail that gains a part or its body is archived again. `sha256` is the hash
@@ -526,7 +526,6 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let mut new_body = false;
     if let Some(md) = &md {
         let md = clean::cut_bytes(md, MAX_BODY).to_string();
-        let plain = clean::text(&i3cm_text::to_mdplain(&md));
         new_body = match host.text(&id, TEXT_MD) {
             Ok(old) => old != md,
             Err(e)
@@ -540,13 +539,9 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
             Err(e) => return Err(e),
         };
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
-        ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": plain }));
         if !has_body(host, &mail)? {
             body_to_mail = true;
             ops.push(json!({ "op": "text", "id": mail, "textType": TEXT_MD, "content": md }));
-            ops.push(
-                json!({ "op": "text", "id": mail, "textType": TEXT_MDPLAIN, "content": plain }),
-            );
         }
     }
 

@@ -114,8 +114,9 @@ connections' rooms, outside the module's rooms.
    `sentAt`, `receivedAt`, `messageId`, `inReplyTo`, `references`, `contentType`, `folder`,
    `flags`; `documentDate` is the day sent, else the day received.
 3. **Texts** are texts of `dms:Document`: `txt` and `html` are the bodies verbatim, `md` is the best
-   Markdown (from the HTML, else the plain text; images link to the attachment files), `mdplain` is
-   the plain searchable text cut from `md`.
+   Markdown (from the HTML, else the plain text; images link to the attachment files). `txt` and
+   `html` are content; `md` and `mdplain` are derived texts of `dms`, and `dms` cuts `mdplain` from
+   `md` itself, so the module writes `txt`, `html` and `md` only.
 4. **Attachments** (inline images included) are `mail:MailAttachment` objects, each a `dms:Document`
    with its file, its texts and `concerns`. They are parts of the mail and read and written with the
    rights on the mail.

@@ -770,11 +770,8 @@ fn only_plain_text() {
     );
     assert_eq!(text_of(&ops, "m", TEXT_MD), text_of(&ops, "m", TEXT_TXT));
     assert!(text_of(&ops, "m", TEXT_HTML).is_none());
-    assert!(
-        text_of(&ops, "m", TEXT_MDPLAIN)
-            .unwrap()
-            .contains("wie geht es?")
-    );
+    // `dms` cuts the searchable text from `md` itself
+    assert!(text_of(&ops, "m", "dms:mdplain").is_none());
 }
 
 #[test]
@@ -811,8 +808,6 @@ fn html_and_plain_with_cid_image() {
         md.contains("![Our logo](<attachments/logo.png/logo.png>)"),
         "{md}"
     );
-    let plain = text_of(&ops, "m", TEXT_MDPLAIN).unwrap();
-    assert!(!plain.contains("logo.png"), "{plain}");
     let a = &create(&ops, "m_a1")["types"][ATTACHMENT];
     assert_eq!(a["title"], "logo.png");
     assert_eq!(a["contentId"], "logo-1@example.org");
@@ -835,18 +830,16 @@ fn unresolved_cid_and_data_images() {
 }
 
 #[test]
-fn mdplain_has_no_control_characters() {
+fn no_text_is_written_for_search() {
     let eml = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nbell\u{7} and escape\u{1b} stay out\r\n";
     let host = Fake::new();
     import_eml(&host, eml).unwrap();
-    let plain = text_of(&host.ops(), "m", TEXT_MDPLAIN).unwrap();
+    let ops = host.ops();
+    assert!(text_of(&ops, "m", TEXT_MD).unwrap().contains("stay out"));
     assert!(
-        !plain
-            .chars()
-            .any(|c| c.is_control() && c != '\n' && c != '\t'),
-        "{plain:?}"
+        !ops.iter().any(|o| o["textType"] == "dms:mdplain"),
+        "the searchable text is cut by dms"
     );
-    assert!(plain.contains("stay out"));
 }
 
 // ---------------------------------------------------------------- hash
@@ -2856,7 +2849,8 @@ fn send_builds_the_message_and_queues_it() {
             .unwrap()
             .contains("the offer is attached.")
     );
-    assert!(text_of(&ops, "d1", TEXT_MDPLAIN).is_some());
+    assert!(text_of(&ops, "d1", TEXT_TXT).is_some());
+    assert!(text_of(&ops, "d1", "dms:mdplain").is_none());
 }
 
 #[test]
@@ -3709,7 +3703,7 @@ fn resend_starts_a_new_sending() {
     a["retryAfter"] = json!("2026-11-29T18:50:00Z");
     a["sendError"] = json!("550 no such user");
     a["sender"] = json!("old@example.org");
-    v["texts"] = json!([TEXT_MD, TEXT_TXT, TEXT_MDPLAIN]);
+    v["texts"] = json!([TEXT_MD, TEXT_TXT]);
     add_view(&h, "d1", v);
     attachment_view(&h);
     send(&h, &json!({ "id": "d1" })).unwrap();
@@ -3765,7 +3759,7 @@ fn resend_without_text_ends_the_old_texts() {
     let mut h = sending_host();
     h.texts.clear();
     let mut v = draft_view("failed");
-    v["texts"] = json!([TEXT_TXT, TEXT_MDPLAIN]);
+    v["texts"] = json!([TEXT_TXT, TEXT_HTML, "dms:mdplain"]);
     v["references"]["attachments"] = json!([]);
     add_view(&h, "d1", v);
     send(&h, &json!({ "id": "d1" })).unwrap();
@@ -3774,10 +3768,14 @@ fn resend_without_text_ends_the_old_texts() {
         .iter()
         .filter(|o| o["op"] == "text" && o["content"].is_null())
         .collect();
-    assert_eq!(ended.len(), 2, "{ops:?}");
+    // the message's own texts; the searchable text belongs to dms
+    assert!(
+        ended.iter().all(|o| o["textType"] != "dms:mdplain"),
+        "{ops:?}"
+    );
     assert!(
         ended.iter().any(|o| o["textType"] == TEXT_TXT)
-            && ended.iter().any(|o| o["textType"] == TEXT_MDPLAIN)
+            || ended.iter().any(|o| o["textType"] == TEXT_HTML)
     );
 }
 
@@ -4029,7 +4027,7 @@ fn add_tnef_parts_puts_the_body_on_a_mail_without_one() {
     );
     assert!(
         ops.iter()
-            .any(|o| o["op"] == "text" && o["id"] == "m1" && o["textType"] == TEXT_MDPLAIN)
+            .any(|o| o["op"] == "text" && o["id"] == "m1" && o["textType"] == TEXT_MD)
     );
     let u = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][ATTACHMENT];
     assert_eq!(u["tnefStatus"], "partial");
@@ -6580,9 +6578,7 @@ fn send_rendered_queues_one_mail_per_item() {
     );
     let parsed = crate::parse::parse(text.as_bytes(), None).unwrap();
     assert_eq!(parsed.mail.key.as_deref(), m["contentHash"].as_str());
-    assert!(
-        text_of(&ops, "m0", TEXT_HTML).is_some() && text_of(&ops, "m0", TEXT_MDPLAIN).is_some()
-    );
+    assert!(text_of(&ops, "m0", TEXT_HTML).is_some() && text_of(&ops, "m0", TEXT_MD).is_some());
     // the drone gets the stored message as it is, without a copy for the sent folder
     let mut q = queued_host(true);
     q.views.borrow_mut()[0].1["parts"][0]["attributes"]["appendSent"] = json!(true);

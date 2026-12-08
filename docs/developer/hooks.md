@@ -51,7 +51,7 @@ Guards the queue and the send window.
   attribute written with a new value, its content and its `txt` and `html` texts are refused
   (`mail.module_only`). It is sent as it was queued and cannot be withdrawn by editing it; take it
   out of the queue with `cancelSend`. Other texts (`md`, `mdplain`) are not the message and stay
-  writable.
+  writable; they are derived texts of `dms`.
 - **A queued mail keeps its mailbox.** Linking or unlinking `mailbox` of such a mail is refused
   (`mail.module_only`): it would leave the queue of its mailbox and lie in a room its sender did not
   choose.

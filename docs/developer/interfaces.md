@@ -6,7 +6,8 @@ named filters and attributes; nothing is shared beyond them.
 ## The `dms` module: mails and attachments are documents
 
 `mail:Mail` and `mail:MailAttachment` extend `dms:Document`. Everything that works on documents
-works on them: their files, the texts `txt`, `html`, `md` and `mdplain`, `title`, `documentDate`,
+works on them: their files, the texts `txt`, `html`, `md` and `mdplain` (the module writes the first
+three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
 `concerns`, `contentHash` and `duplicateOf`.
 
 - A module that relates its objects to a mail or an attachment uses `concerns` of `dms:Document`

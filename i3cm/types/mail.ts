@@ -99,7 +99,7 @@ export class LetterheadFile {
  * sent, else the day it was received. `folder` and `flags` are given by the importer; mails written here get `Drafts`, then `Sent`. The texts come
  * from `dms:Document`: `txt` and
  * `html` are the bodies verbatim, `md` the best Markdown (from HTML, else the plain text; images link
- * to the files of the attachments), `mdplain` the searchable text cut from `md`. `contentHash` is
+ * to the files of the attachments); `dms` cuts the searchable text `mdplain` from `md`. `contentHash` is
  * the duplicate key (`mailv2:<hex>`); a mail already stored in another room is `duplicateOf` it.
  * A mail nested in another (`message/rfc822` part) is a mail of its own and part of its `carrier`;
  * it has no `contentHash`. Within the room of a mailbox the key is unique among mails: `import`

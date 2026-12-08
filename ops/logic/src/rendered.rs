@@ -32,10 +32,7 @@ use crate::send::{
     File, MAX_ATTACHMENTS, MAX_RECIPIENTS, Outgoing, Rendered, addresses, assemble, bad,
     check_header, envelope, mailbox, message_id, no_sender, sender_of, stamp, str_param, too_large,
 };
-use crate::{
-    Host, LINK_MAILBOX, MAIL, MAILBOX, TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error,
-    parse,
-};
+use crate::{Host, LINK_MAILBOX, MAIL, MAILBOX, TEXT_HTML, TEXT_MD, TEXT_TXT, clean, error, parse};
 
 /// A value that can stand in a filter literal: printable ASCII without quotes and backslashes, at
 /// most 200 characters.
@@ -460,7 +457,6 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
         (TEXT_TXT, parsed.mail.txt),
         (TEXT_HTML, parsed.mail.html),
         (TEXT_MD, parsed.mail.md),
-        (TEXT_MDPLAIN, parsed.mail.mdplain),
     ] {
         if let Some(text) = v {
             texts.push((t, text));

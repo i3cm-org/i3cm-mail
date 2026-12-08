@@ -124,7 +124,6 @@ pub struct Mail {
     pub txt: Option<String>,
     pub html: Option<String>,
     pub md: Option<String>,
-    pub mdplain: Option<String>,
     pub attachments: Vec<Attachment>,
     pub embedded: Vec<Embedded>,
     /// `contentHash` (with prefix); `None` for nested mails.
@@ -480,10 +479,6 @@ fn read(
         },
         None => txt.clone(),
     };
-    let mdplain = md
-        .as_deref()
-        .map(i3cm_text::to_mdplain)
-        .map(|s| clean::text(&s));
 
     let referenced: Vec<String> = html_body
         .as_deref()
@@ -578,7 +573,6 @@ fn read(
         txt,
         html: html_body,
         md,
-        mdplain,
         attachments,
         embedded,
         key,

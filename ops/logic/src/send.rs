@@ -14,7 +14,7 @@ use crate::parse;
 use crate::reply::{address_ok, id_ok};
 use crate::{
     ATTACHMENT, Host, LETTERHEAD, LETTERHEAD_FILE, LINK_ATTACHMENT, LINK_LETTERHEAD, LINK_MAILBOX,
-    MAIL, MAILBOX, TEXT_HTML, TEXT_MD, TEXT_MDPLAIN, TEXT_TXT, clean, error,
+    MAIL, MAILBOX, TEXT_HTML, TEXT_MD, TEXT_TXT, clean, error,
 };
 use i3cm_text::compose::{self, Address, Body, Format, Images, Message};
 
@@ -1130,11 +1130,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             .and_then(Value::as_array)
             .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(t)))
     };
-    for (t, v) in [
-        (TEXT_TXT, &parsed.mail.txt),
-        (TEXT_HTML, &parsed.mail.html),
-        (TEXT_MDPLAIN, &parsed.mail.mdplain),
-    ] {
+    for (t, v) in [(TEXT_TXT, &parsed.mail.txt), (TEXT_HTML, &parsed.mail.html)] {
         match v {
             Some(c) => ops.push(json!({ "op": "text", "id": id, "textType": t, "content": c })),
             // texts of an earlier message would describe a body that is no longer sent

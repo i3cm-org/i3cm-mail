@@ -92,7 +92,6 @@ pub const LINK_LETTERHEAD: &str = "mail:Mail.letterhead";
 pub const TEXT_TXT: &str = "dms:txt";
 pub const TEXT_HTML: &str = "dms:html";
 pub const TEXT_MD: &str = "dms:md";
-pub const TEXT_MDPLAIN: &str = "dms:mdplain";
 
 /// What the operations need from the kernel. Everything but `order_as_system` acts in the caller's
 /// identity, so the kernel checks every read and write against the caller's rights;

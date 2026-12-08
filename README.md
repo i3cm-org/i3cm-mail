@@ -21,8 +21,8 @@
 Mail module for [i3cm](https://github.com/i3cm-org/i3cm-base), namespace `mail:`.
 
 It stores e-mails as documents of the `dms` module: the original message as `.eml`, the header
-data as attributes, and four texts (`txt` and `html` verbatim, `md` as the best Markdown, `mdplain`
-as the searchable text). Every attachment, inline images included, is a document of its own, so it
+data as attributes, and three texts (`txt` and `html` verbatim, `md` as the best Markdown); `dms`
+cuts the searchable text `mdplain` from `md` itself. Every attachment, inline images included, is a document of its own, so it
 is searchable and can be attached to other objects. A mail forwarded as an attachment becomes a mail
 of its own. Each mailbox has a room of its own; views file mails by day, recipient, folder and with
 their attachments, and show the mails of a day, a folder or a recipient as a table or list.
@@ -194,8 +194,8 @@ back, the module itself never connects to a server.
   else `mail.too_many_parts`) as a part of `multipart/mixed`, base64, with its media type (only `charset` kept, for `text/*`; `application/octet-stream` for
   `message/*`, `multipart/*` and types that are not valid; a forwarded mail see Forwarding) and file name (repeated names get `_2`, `_3`). Bcc never goes into the message; it stays
   at the mail for the envelope. The message is read like an import and stored as the content with
-  its header data, `contentHash`, `txt`, `html` and `mdplain`, so a later import of the sent copy into the
-  same mailbox is a duplicate; a `txt`, `html` or `mdplain` of an earlier message that the new one has
+  its header data, `contentHash`, `txt` and `html`, so a later import of the sent copy into the
+  same mailbox is a duplicate; a `txt` or `html` of an earlier message that the new one has
   not is ended. The name of the letterhead goes to `letterheadName` (cleared without one); the
   reference to the letterhead stays until the drone reports the mail sent (`sent` removes it), so a
   mail sent again after a failure is built in the same frame. A failed mail of `sendRendered`
@@ -599,8 +599,8 @@ received (UTC). A line is cut at 2000 characters, a list at 500 entries. A neste
 dropped; links only with `http`, `https`, `mailto` or a resolved `cid:`, images only with `http`,
 `https` or a resolved `cid:`), else it is the plain text. Images of the mail link to
 `attachments/<file>/<file>`, the file of the attachment in the views. HTML larger than 2 MiB or
-nested deeper than 256 elements is not converted; `md` is then the plain text. `mdplain` is cut
-from `md`. In the views, `mail.md` shows `md`, else the plain text; writing `mail.md` always writes
+nested deeper than 256 elements is not converted; `md` is then the plain text. The module writes
+no `mdplain`: `dms` cuts it from `md` whenever `md` is written. In the views, `mail.md` shows `md`, else the plain text; writing `mail.md` always writes
 `md`.
 
 **Duplicates:** `contentHash` is `mailv2:` and a SHA-256 over the parsed, normalised content
@@ -743,7 +743,7 @@ of the same mail, it parses no TNEF itself.
   the same file name and SHA-256 as one the TNEF attachment has already (or one earlier in the
   call) is skipped, so a repeated or continued call stores nothing twice; the upload of a skipped
   part is not used and stays with the caller, who should delete it. `body.md` becomes the
-  texts `md` and `mdplain` of the TNEF attachment, and of the mail too when the mail has none of
+  text `md` of the TNEF attachment, and of the mail too when the mail has none of
   `txt`, `html` and `md`. When it writes to the mail (a body, new parts linked to it, or the
   archive reset) the order also expects the mail's version, so that of two TNEF attachments of one
   mail only the first body is written and a concurrent archive is not lost: the other call gets
@@ -1019,7 +1019,7 @@ i3cm/
   ui/mail.html         templates for the UI frame
 ops/
   logic/               reading messages and building orders (plain Rust, tested on the host);
-                       uses the kernel's crate i3cm-text (pinned git revision) to cut mdplain from md
+                       uses the kernel's crate i3cm-text (pinned git revision) to build messages
   component/           WebAssembly component (world i3cm:module@0.6.6)
   wit/module.wit       the kernel's WIT world (a copy; its first line names the kernel tag)
 ways/
