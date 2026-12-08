@@ -10,8 +10,8 @@ export const module = { name: "mail", requires: ["base", "dms"], mandatory: true
 export const color = { start: 12 };
 /**
  * `mail` holds the mailbox rooms (one per mailbox below it) and every mail, attachment, deposit and
- * archive PDF. `mail-private` holds the rooms of mailboxes of mailbox connections: no profile of a
- * person names it, so a clerk or reader of `mail` does not read them; the tenant administrator
+ * archive PDF of the mailboxes below it. `mail-private` holds the mailboxes of mailbox connections and
+ * their mails: no profile of a person names it, so a clerk or reader of `mail` does not read them; the tenant administrator
  * assigns `mail:reader` at the room of such a mailbox to its owner. The work rooms lie beside them:
  * an object lies there in addition, while a drone or worker has work on it. Module rooms lie
  * directly below the root room; the `/` is part of the name. A drone or worker gets one profile

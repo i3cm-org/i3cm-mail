@@ -54,7 +54,7 @@ rooms, all directly below the root room (the `/` is part of the name):
 
 | Room | Holds |
 |---|---|
-| `mail` | the mailbox rooms (one per mailbox, below it), and every mail, attachment, deposit and archive PDF |
+| `mail` | the mailbox rooms (one per mailbox, below it), and every mail, attachment, deposit and archive PDF of the mailboxes below it |
 | `mail-private` | the mailboxes of mailbox connections and their mails; no profile of a person names it |
 | `mail-work/smtp` | mails the sending drone may report on (filter `reportable`) |
 | `mail-work/imap-proposal` | queued deposits of the way `mail-imap-proposal`, and mailboxes the depositing drone reaches (filter `reachedOverImap`) |

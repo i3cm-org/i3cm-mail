@@ -153,7 +153,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 | `prepareStock` (as system) | `limit?` (1 to 200, default 50), `after?` (the `next` of the previous answer) | objects of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all); others count in `skipped` | `{phase, done, skipped, next}`; call again with `after: next` until `next` is `null` |
 | `placeWork` (as system, hook only) | from the filter hook | | see [hooks.md](hooks.md#placework) |
 | `followMailbox` (as system, hook only) | from the hook | | see [hooks.md](hooks.md#followmailbox) |
-| `setup` (as system, hook only) | from the lifecycle hook | | `{linked, created, skipped, more}`: up to 100 mailboxes per run, looking past skipped ones (up to 2000 looked at, at most 100 listed in `skipped`); see [hooks.md](hooks.md#setup) |
+| `setup` (as system, hook only) | from the lifecycle hook | | `{linked, created, skipped, more}`: up to 100 mailboxes per run, looking past skipped ones (up to 2000 looked at, at most 100 listed in `skipped`; beyond 2000 skipped ones `prepareStock` takes over); see [hooks.md](hooks.md#setup) |
 
 - `prepareStock` brings what earlier versions stored into the rooms, as `setup`, `placeWork` and
   `followMailbox` would have, in the phases `mailboxRooms` (mailboxes without a room get one, as

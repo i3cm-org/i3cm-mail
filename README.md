@@ -473,7 +473,7 @@ of the original in another room or `null`, and `warnings` a list of
 
 **Rooms:** rights act at rooms, and an object may lie in several rooms. The module declares, directly
 below the root room (the `/` is part of the name): `mail` (the mailbox rooms below it, and every
-mail, attachment, deposit and archive PDF), `mail-private` (the mailboxes of mailbox connections and
+mail, attachment, deposit and archive PDF of the mailboxes below it), `mail-private` (the mailboxes of mailbox connections and
 their mails; no profile of a person names it, so a `reader` or `clerk` at `mail` does not read
 them), and the work rooms `mail-work/smtp`, `mail-work/imap-proposal`, `mail-work/tnef` and
 `mail-work/archive`. While a drone or worker has work on an object, the object lies in its work
@@ -497,7 +497,8 @@ room as well:
 - `setup` (lifecycle hooks `activate` and `upgrade`): up to 100 mailboxes without a `room` get one
   per run (linked to the room `createMailbox` made with it, or a new room below `mail`); mailboxes
   of connections and mailboxes outside `mail` are skipped (it looks past them, up to 2000
-  mailboxes per run, and lists at most 100 in `skipped`); it moves no mails and never touches
+  mailboxes per run, and lists at most 100 in `skipped`; beyond 2000 skipped mailboxes it gets no
+  further on any run, and the phase `mailboxRooms` of `prepareStock` pages through all of them); it moves no mails and never touches
   readers. It answers `{"linked", "created", "skipped", "more"}`; `prepareStock` handles the rest.
 - `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, as the
   hooks would have, in the phases `mailboxRooms` (mailboxes without a room, as `setup`),
@@ -946,8 +947,8 @@ read); `From` is then `unknown@i3cm.invalid`.
 **Profiles:** profiles carry no conditions; every right names a fixed room. An assignment without a
 room lies in the root room and each right acts at the room it names; an assignment at a room makes
 every right of the profile act at that room. The profiles of people name the module room `mail`:
-create mailbox rooms below it, and do not assign these profiles at the root room, where their rights
-would reach everything, `mail-private` included.
+create mailbox rooms below it, and do not assign these profiles with `room` set to the root room's id,
+where their rights would reach everything, `mail-private` included.
 `reader` (reads mailboxes, mails, attachments with their loose `dms` documents and images,
 deposits and archive PDFs; assigned at the room of a mailbox, it reads that mailbox and what lies in
 its room: this is how the readers of a mailbox read it); `importer` (`reader`, and creates mails

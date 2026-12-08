@@ -122,8 +122,10 @@ rest). A mailbox that
 still lies in the room `createMailbox` made with it is linked to it (as `linkMailboxRoom` does); any
 other gets a new room below `mail` and moves there. Mailboxes of mailbox connections and mailboxes
 outside `mail` are left as they are (`skipped`, at most 100 listed); it pages past them, looking
-at up to 2000 mailboxes per run, so they do not hide the ones after them. It moves no mails (`prepareStock` does that) and
-never touches readers. Running it again changes nothing.
+at up to 2000 mailboxes per run, so up to that many do not hide the ones after them. Beyond 2000
+skipped mailboxes it gets no further on any run (`more: true`); the phase `mailboxRooms` of
+`prepareStock` pages through all of them. It moves no mails (`prepareStock` does that) and never
+touches readers. Running it again changes nothing.
 
 ## `fillWindow`
 
