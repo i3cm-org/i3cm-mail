@@ -842,10 +842,9 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// atomic with the store: an operation runs in one database transaction, the module's orders write
 /// into it, and any error the operation returns (or the kernel's deadline) aborts all of it. Every
 /// error here is returned with `?`, none is dropped, so a refused freeze leaves nothing stored. A
-/// mail
-/// delivered in `Trash` or `Drafts` stays open (`waiting: "folder"`); any other must be one the
-/// carrier may freeze (`mail.cannot_freeze` otherwise, which aborts the whole import); with a TNEF
-/// attachment it waits for the worker (`waitsFor`, the attachments into `mail-work/tnef`;
+/// mail delivered in `Trash` or `Drafts` stays open (`waiting: "folder"`); any other must be one
+/// the carrier may freeze (`mail.cannot_freeze` otherwise, which aborts the whole import); with a
+/// TNEF attachment it waits for the worker (`waitsFor`, the attachments into `mail-work/tnef`;
 /// `waiting: "tnef"`); otherwise it gets its archive task and is frozen. Answers `(frozen,
 /// waiting)`.
 fn settle(

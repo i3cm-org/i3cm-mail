@@ -106,7 +106,7 @@ export const profiles: ProfileDef[] = [
    * points the mailbox to it (also for `linkMailboxRoom`); creates the mailbox of a mailbox
    * connection and its room below the connection's room; stores imported mails into mailboxes;
    * places objects in the work rooms and mails in the room of their mailbox;
-   * records the sending drone's report on a mail (`sent`); stores and replaces archive PDFs and
+   * records the sending drone's report on a mail (`sent`); stores archive PDFs and
    * records the archiving worker's reports on an archive task (`storeArchivePdf`, `failArchivePdf`);
    * freezes received and sent mails, makes their archive tasks, and records their sources.
    */

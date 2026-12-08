@@ -190,7 +190,16 @@ them must run it as well) and mails in rooms where the module may not freeze
 **A mail waiting for TNEF** (`waitsFor: "tnef"`, filter `mail:waitingForTnef`) stays open and is
 written only by the module until the TNEF worker reports on its last TNEF attachment. There is no
 deadline: a worker that never reports leaves the mail waiting. The way out is to give up on the
-attachment by hand with the TNEF worker's account (only it holds the marker in `mail-work/tnef`): `mail:failTnef {id: <the TNEF attachment>, status: "failed"}`; the mail then freezes without the unpacked parts.
+attachment by hand. Only the TNEF worker's account holds the marker in `mail-work/tnef`, so the
+call needs that account's token: ask whoever runs the worker, stop the worker first, and send
+`mail:failTnef {id: <the TNEF attachment>, status: "failed"}` with it:
+
+```sh
+curl -s -H "Authorization: Bearer $TNEF_WORKER_TOKEN" -H 'Content-Type: application/json' \
+  -X POST $SERVER/v1/modules/mail/ops/failTnef -d '{"id": "<attachment id>", "status": "failed"}'
+```
+
+The mail then freezes without the unpacked parts; start the worker again afterwards.
 
 ## Planned
 

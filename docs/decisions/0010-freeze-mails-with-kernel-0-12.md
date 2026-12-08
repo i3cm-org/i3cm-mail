@@ -100,4 +100,7 @@ mail, and `Deposit.mail`) and notes `@inheritsRights` as redundant at the three 
 (`MailAttachment.mail`, `ArchivePdf.mail`, `LetterheadFile.letterhead`). Both are expected and
 left visible: the widening is intended (a nested mail and a deposit belong to their mail), and the
 redundant marker records that those parts always took the rights of their whole. Dropping it would
-turn the three notes into three more warnings.
+turn the three notes into three more warnings. The check runs over the catalog with the required
+modules, whose parts add warnings of their own: with `dms` (`Image.document`) and `tasks`
+(`Task.parent`) next to the two of `mail`, four `partOf.rights_widened` warnings are expected (the
+check's output does not name the attributes).

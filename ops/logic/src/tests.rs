@@ -10184,3 +10184,23 @@ fn tasks_and_sources_are_linked_only_by_the_module() {
     h.system = true;
     check_module_only(&h, &json!({ "phase": "before", "on": "link", "type": ARCHIVE_TASK, "end": "source", "id": "k1" })).unwrap();
 }
+
+#[test]
+fn freeze_stock_asks_at_most_a_thousand_mailboxes_first() {
+    let mut h = stock_host();
+    h.may = false;
+    h.mailboxes = (0..1500)
+        .map(|i| json!({ "id": format!("mb{i:04}") }))
+        .collect();
+    // only the 1200th may be written: past the limit of the check, refused
+    h.grants
+        .push(("mb1199".into(), "write@mail:Mailbox".into(), true));
+    assert_eq!(
+        err_id(&freeze_stock(&h, &json!({ "dryRun": true })).unwrap_err()),
+        "rights.denied"
+    );
+    // one early in the list: taken
+    h.grants
+        .push(("mb0009".into(), "write@mail:Mailbox".into(), true));
+    freeze_stock(&h, &json!({ "dryRun": true })).unwrap();
+}

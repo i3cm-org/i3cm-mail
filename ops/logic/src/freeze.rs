@@ -244,9 +244,12 @@ pub fn versions(list: &[(&str, &Value)]) -> Map<String, Value> {
 /// 100 keeps a call well inside the kernel's 10 s per order.
 pub const STOCK_MAX: usize = 100;
 pub const STOCK_DEFAULT: usize = 50;
-/// Mailboxes `manages_mailboxes` looks at per query page, and pages at most.
+/// Mailboxes `manages_mailboxes` looks at per query page, and pages at most: at most 1000 right
+/// checks before `rights.denied`, well inside the kernel's 10 s. A caller who manages none of the
+/// first 1000 readable mailboxes is refused; the check per mail decides for the rest.
 const MAILBOX_PAGE: usize = 500;
-const MAILBOX_PAGES: usize = 20;
+const MAILBOX_PAGES: usize = 2;
+const MAILBOX_CHECKS: usize = MAILBOX_PAGE * MAILBOX_PAGES;
 /// The candidates of `freezeStock`: top mails with their original, received or sent, not frozen and
 /// not waiting for TNEF parts (those freeze with the worker's report).
 pub const STOCK_WHERE: &str = "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and (sendStatus.empty() or sendStatus = 'sent')";
@@ -262,9 +265,10 @@ fn bad(param: &str, description: &str, hint: &str) -> String {
 }
 
 /// Whether the caller manages mailboxes: it may write one of the mailboxes it reads (looking at
-/// up to 50).
+/// up to `MAILBOX_CHECKS` of them).
 fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
     let mut after: Option<String> = None;
+    let mut checks = 0;
     for _ in 0..MAILBOX_PAGES {
         let mut q = json!({ "where": "name.exists()", "limit": MAILBOX_PAGE });
         if let Some(a) = &after {
@@ -272,6 +276,10 @@ fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
         }
         let (page, next) = crate::import::items(&host.query(MAILBOX, &q)?);
         for m in page {
+            if checks >= MAILBOX_CHECKS {
+                return Ok(false);
+            }
+            checks += 1;
             if let Some(id) = m.get("id").and_then(Value::as_str)
                 && host.may(id, &format!("write@{MAILBOX}"))?
             {

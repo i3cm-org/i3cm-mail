@@ -716,7 +716,10 @@ writable: the workers of `dms` write them at frozen attachments with their own p
 - A mail waiting for TNEF (`waitsFor: "tnef"`, filter `mail:waitingForTnef`) stays open and is
   written only by the module until the TNEF worker reports on its last TNEF attachment. There is no
   deadline: a worker that never reports leaves the mail waiting. The way out is to give up on the
-  attachment by hand with the TNEF worker's account (only it holds the marker in `mail-work/tnef`): `mail:failTnef {id: <the TNEF attachment>, status: "failed"}`; the mail then freezes without the unpacked parts.
+  attachment by hand: with the TNEF worker's account (only it holds the marker in
+  `mail-work/tnef`; ask whoever runs the worker for its token and stop the worker first) call
+  `mail:failTnef {id: <the TNEF attachment>, status: "failed"}`; the mail then freezes without
+  the unpacked parts.
 
 **Archive PDF:** a separate archiving worker makes a faithful PDF/A copy of each frozen mail
 (header, body with its inline images, list of attachments) from the original; the module hands out
