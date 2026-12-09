@@ -485,7 +485,8 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
 /// `room` is left for `prepareStock`.
 pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     // a reference in a query of module code only through a named filter alone
-    let (page, _) = items(&host.query_as_system(MAILBOX, &json!({ "where": "@withoutRoom", "limit": 1 }))?);
+    let (page, _) =
+        items(&host.query_as_system(MAILBOX, &json!({ "where": "@withoutRoom", "limit": 1 }))?);
     Ok(json!({ "linked": 0, "created": 0, "skipped": [], "more": !page.is_empty() }))
 }
 
