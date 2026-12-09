@@ -496,10 +496,8 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
 /// the module room, which `prepareStock` leaves, counts too).
 pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     // a reference in a query of module code only through a named filter alone
-    let (page, _) = items(&host.query_as_system(
-        MAILBOX,
-        &json!({ "where": "@roomToGive", "limit": 1 }),
-    )?);
+    let (page, _) =
+        items(&host.query_as_system(MAILBOX, &json!({ "where": "@roomToGive", "limit": 1 }))?);
     Ok(json!({ "linked": 0, "created": 0, "skipped": [], "more": !page.is_empty() }))
 }
 
@@ -590,7 +588,14 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let module_room = room_id(host, MODULE_ROOM)?;
     let mut aligned: Vec<String> = vec![];
     // in phase `rooms` the alignments after the loop take their time too
-    let budget = Budget::start_with(host, if phase == "rooms" { BUDGET_MS / 2 } else { BUDGET_MS });
+    let budget = Budget::start_with(
+        host,
+        if phase == "rooms" {
+            BUDGET_MS / 2
+        } else {
+            BUDGET_MS
+        },
+    );
     let mut q = json!({ "where": filter, "limit": limit });
     if !after.is_empty() {
         q["after"] = json!(after);
