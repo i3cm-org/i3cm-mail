@@ -661,7 +661,8 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             break;
         }
         last = Some(id.to_string());
-        if phase == "rooms" && in_place(host, item, &module_room, &private_room, &mut mailbox_rooms) {
+        if phase == "rooms" && in_place(host, item, &module_room, &private_room, &mut mailbox_rooms)
+        {
             continue;
         }
         // the kernel's query answers whole objects: a mail whose folder needs no new name is

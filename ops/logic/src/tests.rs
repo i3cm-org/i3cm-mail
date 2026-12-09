@@ -10622,5 +10622,10 @@ fn prepare_stock_rooms_passes_over_mails_already_in_place() {
     assert_eq!(out["skipped"], 0);
     assert!(h.system_orders.borrow().is_empty());
     // the query asked for the references
-    assert!(h.queries.borrow().iter().any(|(_, f)| f["references"] == true));
+    assert!(
+        h.queries
+            .borrow()
+            .iter()
+            .any(|(_, f)| f["references"] == true)
+    );
 }
