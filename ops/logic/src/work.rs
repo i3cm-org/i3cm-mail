@@ -500,7 +500,9 @@ pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     let (page, _) =
         items(&host.query_as_system(MAILBOX, &json!({ "where": "@roomToGive", "limit": 1 }))?);
     // never `more`: the kernel would call it again at once, for nothing
-    Ok(json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms": !page.is_empty() }))
+    Ok(
+        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms": !page.is_empty() }),
+    )
 }
 
 /// Most mails the phase `rooms` of `prepareStock` moves per call.
