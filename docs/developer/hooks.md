@@ -134,7 +134,7 @@ taken out by the worker's reports.
 On activation and upgrade, as the carrier. It does no work over the stock: the kernel runs it as one
 order with a fixed time limit (10 s) and holds the module back in the tenant until it succeeds, so a
 large stock would never fit. It answers `{linked: 0, created: 0, skipped: [], more}`, `more` true
-when a mailbox without a `room` is left; the phase `mailboxRooms` of `prepareStock` gives those
+when a mailbox without a `room` and without a connection is left; the phase `mailboxRooms` of `prepareStock` gives those
 their rooms, in pieces (a mailbox that still lies in the room `createMailbox` made with it is
 linked to it, as `linkMailboxRoom` does; any other gets a new room below `mail` and moves there;
 mailboxes of mailbox connections and mailboxes outside `mail` are left as they are).

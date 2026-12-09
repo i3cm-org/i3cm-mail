@@ -18,7 +18,7 @@
 //!   attachment lies in the rooms of its mail as well, so a TNEF report is refused to a caller who
 //!   holds the marker at the mail itself (the archiving worker, while the mail waits for its
 //!   archive PDF).
-//! * `setup` (lifecycle hooks `activate` and `upgrade`) gives up to 100 mailboxes without a room one.
+//! * `setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock.
 //! * `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
 //!   batches: call it again with `after` = `next` until `next` is null.
 
@@ -428,16 +428,26 @@ pub const BUDGET_MS: i64 = 5000;
 /// The time budget of one call over the stock.
 pub struct Budget {
     start: chrono::DateTime<chrono::Utc>,
+    ms: i64,
 }
 
 impl Budget {
     pub fn start(host: &dyn Host) -> Budget {
-        Budget { start: host.now() }
+        Budget::start_with(host, BUDGET_MS)
     }
 
-    /// Whether the budget is spent.
+    pub fn start_with(host: &dyn Host, ms: i64) -> Budget {
+        Budget {
+            start: host.now(),
+            ms,
+        }
+    }
+
+    /// Whether the budget is spent (a clock that went back counts as spent: better a short call
+    /// than one the kernel ends).
     pub fn spent(&self, host: &dyn Host) -> bool {
-        (host.now() - self.start).num_milliseconds() >= BUDGET_MS
+        let ms = (host.now() - self.start).num_milliseconds();
+        !(0..self.ms).contains(&ms)
     }
 }
 
@@ -445,7 +455,7 @@ impl Budget {
 enum Setup {
     Linked,
     Created,
-    Skipped(&'static str),
+    Skipped,
 }
 
 /// Gives one mailbox without a `room` its room, as the carrier: one that still lies in the room
@@ -458,13 +468,13 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
         return Ok(None);
     }
     if attr(&view, MAILBOX, "connection").is_some() {
-        return Ok(Some(Setup::Skipped("connection")));
+        return Ok(Some(Setup::Skipped));
     }
     let Some(at) = home_room(host, &view) else {
         return Ok(None);
     };
     if !within(host, &at, module_room)? {
-        return Ok(Some(Setup::Skipped("outside")));
+        return Ok(Some(Setup::Skipped));
     }
     if at != module_room && crate::mailbox::check_own_room(host, id, &view, &at, "").is_ok() {
         host.order_as_system(&json!([
@@ -482,11 +492,14 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
 /// tenant until it succeeds; a large stock (many mailboxes, one with very many mails) would never
 /// fit. Mailboxes without a `room` get one in the phase `mailboxRooms` of `prepareStock`, in pieces.
 /// Answers `{linked: 0, created: 0, skipped: [], more}`, `more` true when a mailbox without a
-/// `room` is left for `prepareStock`.
+/// `room` and without a connection is left for `prepareStock` (filter `roomToGive`; one outside
+/// the module room, which `prepareStock` leaves, counts too).
 pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     // a reference in a query of module code only through a named filter alone
-    let (page, _) =
-        items(&host.query_as_system(MAILBOX, &json!({ "where": "@withoutRoom", "limit": 1 }))?);
+    let (page, _) = items(&host.query_as_system(
+        MAILBOX,
+        &json!({ "where": "@roomToGive", "limit": 1 }),
+    )?);
     Ok(json!({ "linked": 0, "created": 0, "skipped": [], "more": !page.is_empty() }))
 }
 
@@ -529,10 +542,10 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
 }
 
 /// `prepareStock {limit?, after?}`: brings mailboxes, mails, attachments and deposits stored by
-/// earlier versions into their rooms, as `setup`, `placeWork` and `followMailbox` would have:
+/// earlier versions into their rooms, as `placeWork` and `followMailbox` would have:
 /// first open received mails under a localized or prefixed drafts or trash folder (`Entwürfe`,
 /// `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash`, so `freezeStock` leaves them open;
-/// mailboxes without a room get one (those `setup` left); mailboxes the depositing drone reaches
+/// mailboxes without a room get one; mailboxes the depositing drone reaches
 /// into `mail-work/imap-proposal`; mails into the room of their mailbox (out of `mail`; those of
 /// mailbox connections into `mail-private` as well), at most 50 per call (the loose `dms`
 /// objects of their attachments are aligned with `dms:alignRooms`); mails in `reportable`, `needsArchivePdf` and TNEF attachments in `needsTnef` (of received
@@ -576,7 +589,8 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     };
     let module_room = room_id(host, MODULE_ROOM)?;
     let mut aligned: Vec<String> = vec![];
-    let budget = Budget::start(host);
+    // in phase `rooms` the alignments after the loop take their time too
+    let budget = Budget::start_with(host, if phase == "rooms" { BUDGET_MS / 2 } else { BUDGET_MS });
     let mut q = json!({ "where": filter, "limit": limit });
     if !after.is_empty() {
         q["after"] = json!(after);
