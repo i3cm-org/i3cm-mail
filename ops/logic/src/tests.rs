@@ -9917,7 +9917,7 @@ fn stock_host() -> Fake {
         .map(|i| json!({ "id": i }))
         .collect();
     h.found.borrow_mut().push((
-        "_frozen = false".into(),
+        "@stockToFreeze".into(),
         json!({ "items": ids, "next": "s8" }),
     ));
     h
