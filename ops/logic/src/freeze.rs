@@ -27,6 +27,28 @@ pub const WAITS_TNEF: &str = "tnef";
 /// How many levels `top_mail` climbs and `attachments_of` descends.
 const MAX_LEVELS: usize = 8;
 
+/// Localized or prefixed names of the drafts and trash folders that earlier versions stored as they
+/// came, lower case, with the name the module knows. `prepareStock` renames them; the filter
+/// `localFolder` of the catalog lists the same names.
+pub const LOCAL_FOLDERS: [(&str, &str); 10] = [
+    ("entwürfe", "Drafts"),
+    ("inbox.entwürfe", "Drafts"),
+    ("inbox/entwürfe", "Drafts"),
+    ("inbox.drafts", "Drafts"),
+    ("inbox/drafts", "Drafts"),
+    ("papierkorb", "Trash"),
+    ("inbox.papierkorb", "Trash"),
+    ("inbox/papierkorb", "Trash"),
+    ("inbox.trash", "Trash"),
+    ("inbox/trash", "Trash"),
+];
+
+/// The name the module knows for a localized or prefixed drafts or trash folder.
+pub fn known_folder(folder: &str) -> Option<&'static str> {
+    let f = folder.trim().to_lowercase();
+    LOCAL_FOLDERS.iter().find(|(l, _)| *l == f).map(|(_, k)| *k)
+}
+
 /// Whether a mail in `folder` stays open for good (`Trash`, `Drafts`).
 pub fn folder_stays_open(folder: Option<&str>) -> bool {
     folder

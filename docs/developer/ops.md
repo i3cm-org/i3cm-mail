@@ -185,10 +185,13 @@ assigned without a room cannot read. A clerk who may write the object does not h
 | `setup` (as system, hook only) | from the lifecycle hook | | `{linked, created, skipped, more}`: up to 100 mailboxes per run, looking past skipped ones (up to 2000 looked at, at most 100 listed in `skipped`; beyond 2000 skipped ones `prepareStock` takes over); see [hooks.md](hooks.md#setup) |
 
 - `prepareStock` brings what earlier versions stored into the rooms, as `setup`, `placeWork` and
-  `followMailbox` would have, in the phases `mailboxRooms` (mailboxes without a room get one, as
+  `followMailbox` would have, in the phases `folders` (open received mails stored under a
+  localized or prefixed drafts or trash folder, `Entwürfe`, `INBOX.Drafts`, `INBOX/Drafts`,
+  `Papierkorb`, `INBOX.Trash` and the like, get `Drafts` or `Trash`, so `freezeStock` leaves them
+  open; run it before `freezeStock`), `mailboxRooms` (mailboxes without a room get one, as
   `setup` gives them; those `setup` left), `mailboxes` (mailboxes the depositing drone reaches into
   `mail-work/imap-proposal`), `rooms` (mails into the room of their mailbox and out of `mail`; those
-  of connection mailboxes into their room and `mail-private`; at most 50 mails per call; their
+  of connection mailboxes into their room and `mail-private`; at most 50 mails per call; the
   loose `dms` objects of their attachments follow them, see interfaces), `smtp` and `archive` (mails in
   `reportable` and open archive tasks into their work rooms), `tnef` (a received mail that is
   neither frozen nor in `Trash` or `Drafts` with an unfinished TNEF attachment gets `waitsFor`, the

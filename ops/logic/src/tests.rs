@@ -9063,7 +9063,11 @@ fn prepare_stock_works_in_phases_and_batches() {
     h.found
         .borrow_mut()
         .push(("@reachedOverImap".into(), json!([{ "id": "mbA" }])));
+    h.found.borrow_mut().push(("@localFolder".into(), json!([])));
     let out = prepare_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["phase"], "folders");
+    assert_eq!(out["next"], "mailboxRooms:");
+    let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(out["phase"], "mailboxRooms");
     assert_eq!(out["next"], "mailboxes:");
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
@@ -10465,4 +10469,62 @@ fn a_mail_needs_its_archive_task_with_the_key_on_the_document_part() {
     let mut has_task = view.clone();
     has_task["references"] = json!({ "archiveTask": ["t1"] });
     assert!(!crate::freeze::needs_task(&has_task, false));
+}
+
+#[test]
+fn prepare_stock_renames_localized_drafts_and_trash_folders() {
+    let h = rooms_host();
+    let mail = |id: &str, folder: &str, extra: Value| {
+        let mut a = json!({ "folder": folder });
+        for (k, v) in extra.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        add_view(
+            &h,
+            id,
+            json!({ "id": id, "rooms": ["rA"], "parts": [ { "type": MAIL, "attributes": a } ], "references": { "mailbox": ["mbA"] } }),
+        );
+    };
+    mail("m1", "Entwürfe", json!({}));
+    mail("m2", "INBOX/Papierkorb", json!({}));
+    mail("m3", "INBOX.Drafts", json!({ "sendStatus": "sent" }));
+    add_view(
+        &h,
+        "m4",
+        json!({ "id": "m4", "frozen": true, "rooms": ["rA"], "parts": [ { "type": MAIL, "attributes": { "folder": "Entwürfe" } } ], "references": { "mailbox": ["mbA"] } }),
+    );
+    mail("m5", "Archiv", json!({}));
+    h.found.borrow_mut().push((
+        "@localFolder".into(),
+        json!([{ "id": "m1" }, { "id": "m2" }, { "id": "m3" }, { "id": "m4" }, { "id": "m5" }]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "folders:" })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "phase": "folders", "done": 2, "skipped": 3, "next": "mailboxRooms:" })
+    );
+    let ops = sys_ops(&h);
+    assert_eq!(
+        ops,
+        vec![
+            json!({ "op": "update", "id": "m1", "types": { MAIL: { "folder": "Drafts" } } }),
+            json!({ "op": "update", "id": "m2", "types": { MAIL: { "folder": "Trash" } } }),
+        ]
+    );
+    // the catalog filter lists the same names as the module
+    let catalog = include_str!("../../../i3cm/module.ts");
+    let line = catalog
+        .lines()
+        .find(|l| l.trim_start().starts_with("localFolder:"))
+        .unwrap();
+    let in_filter = line.matches("folder = '").count();
+    assert_eq!(in_filter, crate::freeze::LOCAL_FOLDERS.len());
+    for (l, _) in crate::freeze::LOCAL_FOLDERS {
+        assert!(
+            line.to_lowercase().contains(&format!("folder = '{l}'")),
+            "{l} missing in localFolder"
+        );
+        assert!(crate::freeze::known_folder(&l.to_uppercase()).is_some());
+    }
+    assert_eq!(crate::freeze::known_folder("Drafts"), None);
 }

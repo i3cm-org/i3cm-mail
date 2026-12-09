@@ -98,8 +98,8 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
   `sendRendered` calls into one mailbox are serialised through the mailbox's `queueSeq`. An
   original in another room (`duplicateOf`) is found only among the mails the caller reads.
 - Received mails freeze at import and sent mails when the drone reports them sent (see Freezing);
-  run `freezeStock` until `next` is `null` to freeze the mails of earlier versions (`dryRun: true`
-  counts first). Deposits in `preview` or `confirmed` of a sent mail are deleted, and a mailbox
+  run `prepareStock` first, then `freezeStock` until `next` is `null` to freeze the mails of
+  earlier versions (`dryRun: true` counts first). Deposits in `preview` or `confirmed` of a sent mail are deleted, and a mailbox
   with frozen mails can no longer be deleted.
 - The archive work list is now `mail:ArchiveTask`: the filters `needsArchivePdf` and
   `readyToArchive` list tasks, and the archiving worker takes a task (or its mail) as `id`. New
@@ -115,6 +115,9 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
   `mail-private` with its room below the connection's room, and makes nobody its reader (no
   `reader` in the answer).
 - Call `prepareStock` until `next` is `null` to bring what earlier versions stored into the rooms.
+  Its first phase `folders` renames localized or prefixed drafts and trash folders of open received
+  mails (`Entwürfe`, `INBOX.Drafts`, `Papierkorb`, …) to `Drafts` and `Trash`, so `freezeStock`
+  leaves those mails open.
 - Operations that take `upload` also take `ticket`, the name kernels from 0.12 use.
 
 ## Types

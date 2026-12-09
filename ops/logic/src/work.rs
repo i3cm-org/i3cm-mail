@@ -511,7 +511,8 @@ const ROOMS_MAX: usize = 50;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 8] = [
+const PHASES: [(&str, &str, &str); 9] = [
+    ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("mailboxes", MAILBOX, "@reachedOverImap"),
     ("rooms", MAIL, "@inMailbox"),
@@ -545,6 +546,8 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
 
 /// `prepareStock {limit?, after?}`: brings mailboxes, mails, attachments and deposits stored by
 /// earlier versions into their rooms, as `setup`, `placeWork` and `followMailbox` would have:
+/// first open received mails under a localized or prefixed drafts or trash folder (`Entwürfe`,
+/// `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash`, so `freezeStock` leaves them open;
 /// mailboxes without a room get one (those `setup` left); mailboxes the depositing drone reaches
 /// into `mail-work/imap-proposal`; mails into the room of their mailbox (out of `mail`; those of
 /// mailbox connections into `mail-private` as well), at most 50 per call (the loose `dms`
@@ -572,7 +575,7 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let cursor = params
         .get("after")
         .and_then(Value::as_str)
-        .unwrap_or("mailboxRooms:");
+        .unwrap_or("folders:");
     let (phase, after) = cursor.split_once(':').unwrap_or((cursor, ""));
     let Some(n) = PHASES.iter().position(|(p, _, _)| *p == phase) else {
         return Err(error(
@@ -628,6 +631,24 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             Ok(())
         };
         match phase {
+            // a received open mail under a localized drafts or trash folder gets the name the
+            // module knows, so `freezeStock` leaves it open
+            "folders" => {
+                let known = crate::freeze::mail_attr(&view, "folder")
+                    .and_then(crate::freeze::known_folder);
+                match known {
+                    Some(k)
+                        if !crate::freeze::is_frozen(&view)
+                            && crate::freeze::mail_attr(&view, "sendStatus").is_none() =>
+                    {
+                        ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "folder": k } } }));
+                    }
+                    _ => {
+                        skipped += 1;
+                        continue;
+                    }
+                }
+            }
             "mailboxRooms" => match room_for_mailbox(host, id, &module_room)? {
                 Some(Setup::Linked | Setup::Created) => {}
                 _ => {
