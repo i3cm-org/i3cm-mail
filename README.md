@@ -77,8 +77,8 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
   editor's letterheads: give it with care.
 
 **Upgrading to 0.13 (kernel 0.12):**
-- The module is mandatory and declares the rooms `mail`, `mail-private`, `mail-work/smtp`,
-  `mail-work/imap-proposal`, `mail-work/tnef` and `mail-work/archive` (see Rooms). The upgrade runs
+- The module is mandatory and declares the rooms `mail`, `mail-private`, `mail-work` and below it
+  `mail-work/smtp`, `mail-work/imap-proposal`, `mail-work/tnef` and `mail-work/archive` (see Rooms). The upgrade runs
   `setup`, which gives up to 100 mailboxes without a room one; `prepareStock` handles the rest.
 - Profiles have no conditions. `mailboxReader` is gone: the tenant administrator assigns
   `mail:reader` at a mailbox's room to its readers; `readers` is a record only. `dispatcher` and

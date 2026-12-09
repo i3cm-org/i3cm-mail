@@ -18,7 +18,7 @@ export const color = { start: 12 };
  * with rights to read in `mail` and `mail-private` and to write in its work room, assigned without
  * a room, so that each right acts at the room it names.
  */
-export const rooms: string[] = ["mail", "mail-private", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive"];
+export const rooms: string[] = ["mail", "mail-private", "mail-work", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive"];
 
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
 // inherited document part of a mail. Rights carry no conditions: who may report on what a drone or
