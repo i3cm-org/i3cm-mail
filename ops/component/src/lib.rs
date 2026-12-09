@@ -79,8 +79,8 @@ impl mail_logic::Host for Kernel<'_> {
         true
     }
 
-    fn upload(&self, handle: &str) -> Result<Vec<u8>, String> {
-        self.0.upload(handle)
+    fn upload(&self, ticket: &str) -> Result<Vec<u8>, String> {
+        self.0.upload(ticket)
     }
 
     fn put_upload(
@@ -103,6 +103,14 @@ impl mail_logic::Host for Kernel<'_> {
 
     fn content(&self, id: &str) -> Result<Vec<u8>, String> {
         self.0.content(id)
+    }
+
+    fn content_ticket(&self, id: &str) -> Result<String, String> {
+        self.0.content_ticket(id)
+    }
+
+    fn content_ticket_as_system(&self, id: &str) -> Result<String, String> {
+        self.0.impersonate("mail:system")?.content_ticket(id)
     }
 
     fn text(&self, id: &str, text_type: &str) -> Result<String, String> {

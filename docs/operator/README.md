@@ -11,7 +11,7 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 |---|---|
 | Kernel | 0.12 (rights at rooms, profiles without conditions, filter and lifecycle hooks, mandatory modules). Module 0.13.0 is built and checked against kernel 0.12.4 (tag `v0.12.4-rc.1`) and `dms` 0.5.0. It is not meant to run on kernel 0.11.x. |
 | Modules | `base`, and `dms` 0.5.0 or later |
-| Module world | the component is built against `i3cm:module@0.6.6`, which kernel 0.12 offers for compatibility |
+| Module world | the component is built against `i3cm:module@0.8.0` (pickup tickets, `content-ticket`), which kernel 0.12 offers for compatibility |
 | Mandatory | yes: the module is active in every tenant |
 | Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are modules of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts` and display texts; they require `base`, `dms` and `mail`. They are **not yet packaged** (see [Way modules from source](#way-modules-from-source)). The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
 

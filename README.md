@@ -1131,7 +1131,7 @@ i3cm/
 ops/
   logic/               reading messages and building orders (plain Rust, tested on the host);
                        uses the kernel's crate i3cm-text (pinned git revision) to build messages
-  component/           WebAssembly component (world i3cm:module@0.6.6)
+  component/           WebAssembly component (world i3cm:module@0.8.0)
   wit/module.wit       the kernel's WIT world (a copy; its first line names the kernel tag)
 ways/
   mail-smtp/i3cm/      way module "mail-smtp" of the sending drone: profile dispatcher

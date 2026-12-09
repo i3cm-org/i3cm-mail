@@ -161,6 +161,19 @@ pub trait Host {
     ) -> Result<String, String> {
         self.put_upload(data, media_type, filename)
     }
+    /// A new pickup ticket for the content of object `id` (the caller reads it), to attach the same
+    /// content to another object, of any size.
+    fn content_ticket(&self, id: &str) -> Result<String, String> {
+        Err(error(
+            "mail.bad_params",
+            "this host cannot hand out tickets",
+            json!({ "id": id, "hint": "run the operation in the kernel" }),
+        ))
+    }
+    /// `content_ticket` as the carrier `system`.
+    fn content_ticket_as_system(&self, id: &str) -> Result<String, String> {
+        self.content_ticket(id)
+    }
     /// The content of an object the caller can read (its bytes).
     fn content(&self, id: &str) -> Result<Vec<u8>, String> {
         Err(error(
