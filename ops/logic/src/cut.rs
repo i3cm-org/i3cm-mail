@@ -303,7 +303,8 @@ fn texts(
                     ));
                 }
                 *budget -= bytes.len();
-                Ok(Some(clean::text(&String::from_utf8_lossy(&bytes))).filter(|s| !s.trim().is_empty()))
+                Ok(Some(clean::text(&String::from_utf8_lossy(&bytes)))
+                    .filter(|s| !s.trim().is_empty()))
             }
         }
     };
@@ -521,22 +522,40 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut new_nested: Vec<(String, String)> = vec![];
     let mut declared: Vec<Declared> = vec![];
     for (i, n) in nested.iter().enumerate() {
-        let path = n.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+        let path = n
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         let ticket = n.get("ticket").and_then(Value::as_str).ok_or_else(|| {
-            bad("nested.ticket", "every nested mail needs its ticket", "give the ticket of its raw bytes")
+            bad(
+                "nested.ticket",
+                "every nested mail needs its ticket",
+                "give the ticket of its raw bytes",
+            )
         })?;
         let filename = n
             .get("filename")
             .and_then(Value::as_str)
             .and_then(clean::filename)
             .ok_or_else(|| {
-                bad("nested.filename", "every nested mail needs its file name", "give the name the reading gives it")
+                bad(
+                    "nested.filename",
+                    "every nested mail needs its file name",
+                    "give the name the reading gives it",
+                )
             })?;
         if path.is_empty() || totals.paths.contains_key(&path) {
-            return Err(bad("nested.path", "a nested mail needs a new MIME path", "give each nested mail its own path"));
+            return Err(bad(
+                "nested.path",
+                "a nested mail needs a new MIME path",
+                "give each nested mail its own path",
+            ));
         }
         let h = n.get("headers").cloned().unwrap_or(Value::Null);
-        let at = time(&h, "sentAt")?.or(received_at).unwrap_or_else(|| host.now());
+        let at = time(&h, "sentAt")?
+            .or(received_at)
+            .unwrap_or_else(|| host.now());
         let r = format!("n{i}");
         let carrier = totals.carrier_of(&path, &id);
         let carrier_ref = new_nested
@@ -567,9 +586,17 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .unwrap_or_else(|| day(host.now()));
     let mut tnef: Vec<String> = vec![];
     for (i, p) in parts.iter().enumerate() {
-        let path = p.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+        let path = p
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         let ticket = p.get("ticket").and_then(Value::as_str).ok_or_else(|| {
-            bad("parts.ticket", "every part needs its ticket", "give the ticket of its decoded bytes")
+            bad(
+                "parts.ticket",
+                "every part needs its ticket",
+                "give the ticket of its decoded bytes",
+            )
         })?;
         let filename = p
             .get("filename")
@@ -594,7 +621,10 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         a.insert("title".into(), json!(filename));
         a.insert("documentDate".into(), json!(date));
         a.insert("contentHash".into(), json!(format!("sha256:{sha}")));
-        a.insert("inline".into(), json!(p.get("inline").and_then(Value::as_bool).unwrap_or(false)));
+        a.insert(
+            "inline".into(),
+            json!(p.get("inline").and_then(Value::as_bool).unwrap_or(false)),
+        );
         if let Some(c) = p.get("contentId").and_then(Value::as_str) {
             a.insert("contentId".into(), json!(clean::content_id(c)));
         }
@@ -639,8 +669,13 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         };
         if let Ok(v) = host.get_as_system(cid) {
             let stored_sha = sha_of(&v);
-            let stored_size = v.get("content").and_then(|c| c.get("size")).and_then(Value::as_u64);
-            if stored_sha.is_some_and(|s| s != d.sha256) || stored_size.is_some_and(|s| d.size > 0 && s != d.size) {
+            let stored_size = v
+                .get("content")
+                .and_then(|c| c.get("size"))
+                .and_then(Value::as_u64);
+            if stored_sha.is_some_and(|s| s != d.sha256)
+                || stored_size.is_some_and(|s| d.size > 0 && s != d.size)
+            {
                 return Err(error(
                     "mail.part_mismatch",
                     "a stored part differs from its declared size or sha256",
@@ -659,7 +694,9 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .filter_map(|r| created.get(r).and_then(Value::as_str).map(String::from))
         .collect();
     let mut known_tnef: Vec<String> = serde_json::from_str::<Value>(
-        attr(&view, "cutTotals").and_then(Value::as_str).unwrap_or("{}"),
+        attr(&view, "cutTotals")
+            .and_then(Value::as_str)
+            .unwrap_or("{}"),
     )
     .ok()
     .and_then(|v| v.get("tnef").cloned())
@@ -673,7 +710,15 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Ok(json!({ "id": id, "group": group, "done": false,
             "attachments": parts.len(), "nested": nested.len(), "frozen": false, "waiting": WAITS_CUT, "warnings": [] }));
     }
-    finish(host, &id, &room, group, &known_tnef, parts.len(), nested.len())
+    finish(
+        host,
+        &id,
+        &room,
+        group,
+        &known_tnef,
+        parts.len(),
+        nested.len(),
+    )
 }
 
 /// The end of a cut: `md` of the top mail, the key, stage 2 of the duplicates, then as the import
@@ -691,37 +736,65 @@ fn finish(
     let view = host.get_as_system(id)?;
     let a = part(&view, MAIL).cloned().unwrap_or_default();
     let doc = part(&view, crate::DOCUMENT).cloned().unwrap_or_default();
-    let get = |k: &str| a.get(k).or_else(|| doc.get(k)).and_then(Value::as_str).map(String::from);
+    let get = |k: &str| {
+        a.get(k)
+            .or_else(|| doc.get(k))
+            .and_then(Value::as_str)
+            .map(String::from)
+    };
     let txt = host.text(id, TEXT_TXT).ok().filter(|s| !s.is_empty());
     let html = host.text(id, TEXT_HTML).ok().filter(|s| !s.is_empty());
     // the top mail's attachments and its nested mails of the first level, for `md` and the key
     let mut files: HashMap<String, String> = HashMap::new();
     let mut keys: Vec<(String, String, u64, String)> = vec![];
     for aid in crate::freeze::refs(&view, "attachments") {
-        let Ok(av) = host.get_as_system(&aid) else { continue };
+        let Ok(av) = host.get_as_system(&aid) else {
+            continue;
+        };
         let at = part(&av, ATTACHMENT).cloned().unwrap_or_default();
         let ad = part(&av, crate::DOCUMENT).cloned().unwrap_or_default();
-        let name = at.get("title").or_else(|| ad.get("title")).and_then(Value::as_str).unwrap_or("").to_string();
+        let name = at
+            .get("title")
+            .or_else(|| ad.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         if let Some(c) = at.get("contentId").and_then(Value::as_str) {
             let enc = clean::percent(&name);
-            files.entry(c.to_string()).or_insert_with(|| format!("attachments/{enc}/{enc}"));
+            files
+                .entry(c.to_string())
+                .or_insert_with(|| format!("attachments/{enc}/{enc}"));
         }
         let c = av.get("content").cloned().unwrap_or(Value::Null);
         keys.push((
             name,
-            c.get("mediaType").and_then(Value::as_str).unwrap_or("").to_string(),
+            c.get("mediaType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
             c.get("size").and_then(Value::as_u64).unwrap_or(0),
-            c.get("sha256").and_then(Value::as_str).unwrap_or("").to_string(),
+            c.get("sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         ));
     }
     for nid in crate::freeze::refs(&view, "embedded") {
-        let Ok(nv) = host.get_as_system(&nid) else { continue };
+        let Ok(nv) = host.get_as_system(&nid) else {
+            continue;
+        };
         let c = nv.get("content").cloned().unwrap_or(Value::Null);
         keys.push((
-            c.get("filename").and_then(Value::as_str).unwrap_or("").to_string(),
+            c.get("filename")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
             "message/rfc822".to_string(),
             c.get("size").and_then(Value::as_u64).unwrap_or(0),
-            c.get("sha256").and_then(Value::as_str).unwrap_or("").to_string(),
+            c.get("sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         ));
     }
     let mut warnings: Vec<Value> = vec![];
@@ -729,9 +802,13 @@ fn finish(
         Some(h) => match crate::html::to_markdown(h, &files) {
             Ok(c) => {
                 for u in c.unresolved {
-                    warnings.push(json!({ "error_id": "mail.cid_unresolved", "params": { "detail": u } }));
+                    warnings.push(
+                        json!({ "error_id": "mail.cid_unresolved", "params": { "detail": u } }),
+                    );
                 }
-                Some(c.markdown).filter(|s| !s.trim().is_empty()).or_else(|| txt.clone())
+                Some(c.markdown)
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| txt.clone())
             }
             Err(skip) => {
                 if txt.is_none() {
@@ -745,7 +822,12 @@ fn finish(
     let to: Vec<String> = a
         .get("to")
         .and_then(Value::as_array)
-        .map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect())
+        .map(|l| {
+            l.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
     let sent_at = get("sentAt")
         .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
@@ -801,7 +883,10 @@ fn finish(
     } else if !tnef.is_empty() {
         upd.insert("waitsFor".into(), json!(crate::freeze::WAITS_TNEF));
         let tnef_room = room_id(host, crate::work::WORK_TNEF)?;
-        ops.extend(tnef.iter().map(|a| json!({ "op": "place", "id": a, "room": tnef_room })));
+        ops.extend(
+            tnef.iter()
+                .map(|a| json!({ "op": "place", "id": a, "room": tnef_room })),
+        );
         (false, Some("tnef"))
     } else if !host.may_as_system(id, "freeze")? {
         warnings.push(json!({ "error_id": "mail.cannot_freeze", "params": { "id": id } }));
@@ -814,8 +899,10 @@ fn finish(
     let mut all = vec![json!({ "op": "update", "id": id, "types": { MAIL: upd } })];
     all.extend(ops);
     crate::archive::order_checked(host, &view, id, all)?;
-    Ok(json!({ "id": id, "group": group, "done": true, "attachments": n_parts, "nested": n_nested,
-        "duplicateOf": duplicate, "contentHash": key, "frozen": frozen, "waiting": waiting, "warnings": warnings }))
+    Ok(
+        json!({ "id": id, "group": group, "done": true, "attachments": n_parts, "nested": n_nested,
+        "duplicateOf": duplicate, "contentHash": key, "frozen": frozen, "waiting": waiting, "warnings": warnings }),
+    )
 }
 
 /// The parts made by earlier groups (attachments and nested mails of the mail and of its nested
@@ -884,12 +971,19 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (n, waiting) = match status.as_str() {
         "restart" => {
             ops = reset_ops(host, &id, &view);
-            a.insert("cutRound".into(), json!(attr_u64(&view, "cutRound").max(1) + 1));
+            a.insert(
+                "cutRound".into(),
+                json!(attr_u64(&view, "cutRound").max(1) + 1),
+            );
             a.insert("cutRestarts".into(), json!(restarts + 1));
             (tries, true)
         }
         s => {
-            let n = if s == "failed" { (tries + 1).max(MAX_TRIES) } else { tries + 1 };
+            let n = if s == "failed" {
+                (tries + 1).max(MAX_TRIES)
+            } else {
+                tries + 1
+            };
             a.insert("cutTries".into(), json!(n));
             if n >= MAX_TRIES {
                 a.insert("cutStatus".into(), json!("failed"));
@@ -897,7 +991,10 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 ops = reset_ops(host, &id, &view);
                 (n, false)
             } else {
-                a.insert("cutRetryAfter".into(), json!(stamp(host.now() + crate::send::retry_wait(n))));
+                a.insert(
+                    "cutRetryAfter".into(),
+                    json!(stamp(host.now() + crate::send::retry_wait(n))),
+                );
                 (n, true)
             }
         }

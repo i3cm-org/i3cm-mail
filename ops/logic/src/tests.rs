@@ -10701,13 +10701,22 @@ fn cut_job_hands_out_the_original() {
     // not the drone of the room
     let mut h = cut_host(json!({}));
     h.may = false;
-    assert_eq!(err_id(&crate::cut::cut_job(&h, &json!({ "id": "u1" })).unwrap_err()), "mail.not_cutter");
+    assert_eq!(
+        err_id(&crate::cut::cut_job(&h, &json!({ "id": "u1" })).unwrap_err()),
+        "mail.not_cutter"
+    );
     // failed for good
     let h = cut_host(json!({ "cutStatus": "failed" }));
-    assert_eq!(err_id(&crate::cut::cut_job(&h, &json!({ "id": "u1" })).unwrap_err()), "mail.cut_failed");
+    assert_eq!(
+        err_id(&crate::cut::cut_job(&h, &json!({ "id": "u1" })).unwrap_err()),
+        "mail.cut_failed"
+    );
     // a cut mail
     let h = cut_host(json!({ "waitsFor": null }));
-    assert_eq!(err_id(&crate::cut::cut_job(&h, &json!({ "id": "u1" })).unwrap_err()), "mail.not_waiting");
+    assert_eq!(
+        err_id(&crate::cut::cut_job(&h, &json!({ "id": "u1" })).unwrap_err()),
+        "mail.not_waiting"
+    );
 }
 
 #[test]
@@ -10731,18 +10740,49 @@ fn cut_mail_in_one_group_stores_header_texts_parts_and_freezes() {
     assert_eq!(first["types"][MAIL]["subject"], "Big one");
     assert_eq!(first["types"][MAIL]["cutGroups"], 1);
     assert_eq!(first["types"][MAIL]["cutKey"], cut_key(1, 1));
-    assert!(first["types"][MAIL].get("receivedAt").is_none(), "the import's receivedAt stays");
-    assert!(ops.iter().any(|o| o["op"] == "text" && o["textType"] == TEXT_TXT && o["content"] == "Hello"));
-    assert!(ops.iter().any(|o| o["op"] == "text" && o["textType"] == TEXT_HTML && o["content"] == "long text"));
-    assert!(ops.iter().any(|o| o["op"] == "create" && o["types"][ATTACHMENT]["contentHash"] == format!("sha256:{PART_SHA}")));
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_ATTACHMENT && o["to"] == "u1"));
-    assert!(ops.iter().any(|o| o["op"] == "content" && o["upload"] == "tk-p"));
+    assert!(
+        first["types"][MAIL].get("receivedAt").is_none(),
+        "the import's receivedAt stays"
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "text" && o["textType"] == TEXT_TXT && o["content"] == "Hello")
+    );
+    assert!(
+        ops.iter().any(|o| o["op"] == "text"
+            && o["textType"] == TEXT_HTML
+            && o["content"] == "long text")
+    );
+    assert!(ops.iter().any(|o| o["op"] == "create"
+        && o["types"][ATTACHMENT]["contentHash"] == format!("sha256:{PART_SHA}")));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "link" && o["reference"] == LINK_ATTACHMENT && o["to"] == "u1")
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "content" && o["upload"] == "tk-p")
+    );
     // the end: key, waiting ended, out of the work room, archive task, frozen
-    let end = ops.iter().rfind(|o| o["op"] == "update" && o["id"] == "u1").unwrap();
-    assert!(end["types"][MAIL]["contentHash"].as_str().unwrap().starts_with("mailv2:"));
+    let end = ops
+        .iter()
+        .rfind(|o| o["op"] == "update" && o["id"] == "u1")
+        .unwrap();
+    assert!(
+        end["types"][MAIL]["contentHash"]
+            .as_str()
+            .unwrap()
+            .starts_with("mailv2:")
+    );
     assert_eq!(end["types"][MAIL]["waitsFor"], Value::Null);
-    assert!(ops.iter().any(|o| o["op"] == "remove" && o["id"] == "u1" && o["room"] == ROOM_CUT));
-    assert!(ops.iter().any(|o| o["op"] == "create" && o["types"][ARCHIVE_TASK]["status"] == "open"));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "remove" && o["id"] == "u1" && o["room"] == ROOM_CUT)
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "create" && o["types"][ARCHIVE_TASK]["status"] == "open")
+    );
     assert!(ops.iter().any(|o| o["op"] == "freeze" && o["id"] == "u1"));
 }
 
@@ -10750,21 +10790,36 @@ fn cut_mail_in_one_group_stores_header_texts_parts_and_freezes() {
 fn cut_mail_checks_order_round_content_and_totals() {
     let h = cut_host(json!({}));
     let mut r = cut_report(2, false);
-    assert_eq!(err_id(&crate::cut::cut_mail(&h, &r).unwrap_err()), "mail.cut_out_of_order");
+    assert_eq!(
+        err_id(&crate::cut::cut_mail(&h, &r).unwrap_err()),
+        "mail.cut_out_of_order"
+    );
     r = cut_report(1, false);
     r["idempotencyKey"] = json!(format!("cut:u1:{CUT_SHA}:2:1:1"));
-    assert_eq!(err_id(&crate::cut::cut_mail(&h, &r).unwrap_err()), "mail.cut_stale_round");
+    assert_eq!(
+        err_id(&crate::cut::cut_mail(&h, &r).unwrap_err()),
+        "mail.cut_stale_round"
+    );
     r = cut_report(1, false);
     r["sha256"] = json!(PART_SHA);
-    assert_eq!(err_id(&crate::cut::cut_mail(&h, &r).unwrap_err()), "mail.content_changed");
+    assert_eq!(
+        err_id(&crate::cut::cut_mail(&h, &r).unwrap_err()),
+        "mail.content_changed"
+    );
     // group 1 without totals or headers
     r = cut_report(1, false);
-    assert_eq!(err_id(&crate::cut::cut_mail(&h, &r).unwrap_err()), "mail.bad_params");
+    assert_eq!(
+        err_id(&crate::cut::cut_mail(&h, &r).unwrap_err()),
+        "mail.bad_params"
+    );
     // the last group does not match the totals
     r = cut_report(1, false);
     r["totals"] = json!({ "parts": 2, "nested": 0, "groups": 1 });
     r["headers"] = json!({ "subject": "x" });
-    assert_eq!(err_id(&crate::cut::cut_mail(&h, &r).unwrap_err()), "mail.cut_incomplete");
+    assert_eq!(
+        err_id(&crate::cut::cut_mail(&h, &r).unwrap_err()),
+        "mail.cut_incomplete"
+    );
     assert!(h.system_orders.borrow().is_empty());
     // the same report again: nothing more
     let h = cut_host(json!({ "cutKey": cut_key(1, 1), "cutGroups": 1 }));
@@ -10783,7 +10838,10 @@ fn cut_mail_in_groups_keeps_totals_and_paths() {
     let out = crate::cut::cut_mail(&h, &r).unwrap();
     assert_eq!(out["done"], false, "{out}");
     let ops = sys_ops(&h);
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_CARRIER && o["to"] == "u1"));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "link" && o["reference"] == LINK_CARRIER && o["to"] == "u1")
+    );
     let totals = ops
         .iter()
         .rev()
@@ -10798,14 +10856,23 @@ fn cut_mail_in_groups_keeps_totals_and_paths() {
 #[test]
 fn fail_cut_retries_gives_up_and_restarts() {
     let h = cut_host(json!({}));
-    let out = crate::cut::fail_cut(&h, &json!({ "id": "u1", "status": "retry", "errorId": "cut.io" })).unwrap();
+    let out = crate::cut::fail_cut(
+        &h,
+        &json!({ "id": "u1", "status": "retry", "errorId": "cut.io" }),
+    )
+    .unwrap();
     assert_eq!(out["waiting"], true);
     let a = &sys_ops(&h)[0]["types"][MAIL];
     assert_eq!(a["cutTries"], 1);
     assert!(a["cutRetryAfter"].is_string());
     // the last try: failed, the parts made so far deleted
     let h = cut_host(json!({ "cutTries": 2 }));
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "u1").unwrap().1["references"]["attachments"] = json!(["pa"]);
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "u1")
+        .unwrap()
+        .1["references"]["attachments"] = json!(["pa"]);
     let out = crate::cut::fail_cut(&h, &json!({ "id": "u1", "status": "retry" })).unwrap();
     assert_eq!(out["waiting"], false);
     let ops = sys_ops(&h);
@@ -10813,7 +10880,11 @@ fn fail_cut_retries_gives_up_and_restarts() {
     assert!(ops.iter().any(|o| o["op"] == "delete" && o["id"] == "pa"));
     // restart: a new round, no try counted
     let h = cut_host(json!({ "cutGroups": 2, "cutKey": "k" }));
-    crate::cut::fail_cut(&h, &json!({ "id": "u1", "status": "restart", "errorId": "cut.parser_changed" })).unwrap();
+    crate::cut::fail_cut(
+        &h,
+        &json!({ "id": "u1", "status": "restart", "errorId": "cut.parser_changed" }),
+    )
+    .unwrap();
     let a = &sys_ops(&h)[0]["types"][MAIL];
     assert_eq!(a["cutRound"], 2);
     assert_eq!(a["cutRestarts"], 1);
@@ -10832,5 +10903,8 @@ fn retry_cut_opens_a_failed_mail() {
     let a = &sys_ops(&h)[0]["types"][MAIL];
     assert_eq!(a["cutStatus"], Value::Null);
     let h = cut_host(json!({}));
-    assert_eq!(err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()), "mail.not_failed");
+    assert_eq!(
+        err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()),
+        "mail.not_failed"
+    );
 }
