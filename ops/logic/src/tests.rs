@@ -10915,6 +10915,8 @@ fn retry_cut_opens_a_failed_mail() {
     assert_eq!(
         err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()),
         "mail.not_failed"
+    );
+}
 
 #[test]
 fn stock_operations_stop_within_their_time_budget() {
