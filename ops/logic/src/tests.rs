@@ -10448,3 +10448,21 @@ fn queries_of_module_code_follow_no_reference() {
         assert!(r.is_err(), "{w}");
     }
 }
+
+#[test]
+fn a_mail_needs_its_archive_task_with_the_key_on_the_document_part() {
+    // as the kernel shows a mail: `contentHash` lies on the document part, not on `mail:Mail`
+    let view = json!({ "id": "m1", "content": { "sha256": "ab", "mediaType": "message/rfc822" },
+        "parts": [
+            { "type": DOCUMENT, "attributes": { "contentHash": "mailv2:k", "title": "t" } },
+            { "type": MAIL, "attributes": { "subject": "t" } }
+        ], "references": {} });
+    assert!(crate::freeze::needs_task(&view, false));
+    // without the key, or with a task already, none
+    let mut no_key = view.clone();
+    no_key["parts"][0]["attributes"] = json!({ "title": "t" });
+    assert!(!crate::freeze::needs_task(&no_key, false));
+    let mut has_task = view.clone();
+    has_task["references"] = json!({ "archiveTask": ["t1"] });
+    assert!(!crate::freeze::needs_task(&has_task, false));
+}

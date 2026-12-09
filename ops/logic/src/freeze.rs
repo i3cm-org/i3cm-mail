@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::import::part;
 use crate::work::{self, WORK_ARCHIVE, WORK_TNEF};
-use crate::{ARCHIVE_TASK, Host, LINK_TASK_SOURCE, MAIL, MAILBOX, error};
+use crate::{ARCHIVE_TASK, DOCUMENT, Host, LINK_TASK_SOURCE, MAIL, MAILBOX, error};
 
 /// Folders whose mails never freeze, lower case.
 pub const OPEN_FOLDERS: [&str; 2] = ["trash", "drafts"];
@@ -128,8 +128,15 @@ pub fn room_of_mail(host: &dyn Host, view: &Value) -> Option<String> {
 /// old PDF does not know.
 pub fn needs_task(view: &Value, waited: bool) -> bool {
     let a = part(view, MAIL).cloned().unwrap_or_default();
-    let original = a.get("contentHash").and_then(Value::as_str).is_some()
-        && view.get("content").is_some_and(Value::is_object);
+    // `contentHash` belongs to the document part (`dms:Document`), as the kernel's view shows it
+    let hash = |t: &str| {
+        part(view, t)
+            .and_then(|p| p.get("contentHash"))
+            .and_then(Value::as_str)
+            .is_some()
+    };
+    let original =
+        (hash(MAIL) || hash(DOCUMENT)) && view.get("content").is_some_and(Value::is_object);
     let prerendered = a.get("prerendered").and_then(Value::as_bool) == Some(true);
     original
         && !prerendered

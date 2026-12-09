@@ -217,7 +217,10 @@ fn after_report(
 ) -> Result<(Vec<Value>, bool, Vec<Value>), String> {
     let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF)?;
     let mut ops = vec![];
-    if !still && crate::work::lies_in(view, &tnef_room) {
+    // the caller's view lists only the rooms whose room object it reads (the worker reads none):
+    // where the attachment lies is read as the carrier
+    let placed = host.get_as_system(id).unwrap_or_else(|_| view.clone());
+    if !still && crate::work::lies_in(&placed, &tnef_room) {
         ops.push(json!({ "op": "remove", "id": id, "room": tnef_room }));
     }
     for r in new_waiting {
