@@ -9079,7 +9079,7 @@ fn prepare_stock_works_in_phases_and_batches() {
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "mailboxes", "done": 1, "skipped": 0, "next": "rooms:" })
+        json!({ "phase": "mailboxes", "done": 1, "skipped": 0, "passed": 0, "next": "rooms:" })
     );
     assert_eq!(
         last_sys(&h),
@@ -9104,7 +9104,7 @@ fn prepare_stock_works_in_phases_and_batches() {
     let out = prepare_stock(&h, &json!({ "after": "rooms:", "limit": 3 })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "rooms", "done": 2, "skipped": 1, "next": "rooms:x3" })
+        json!({ "phase": "rooms", "done": 2, "skipped": 1, "passed": 0, "next": "rooms:x3" })
     );
     // a connection's mail goes into mail-private as well, never into mail
     assert_eq!(
@@ -10518,7 +10518,7 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
     let out = prepare_stock(&h, &json!({ "after": "folders:" })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "folders", "done": 3, "skipped": 3, "next": "mailboxRooms:" })
+        json!({ "phase": "folders", "done": 3, "skipped": 3, "passed": 0, "next": "mailboxRooms:" })
     );
     let ops = sys_ops(&h);
     assert_eq!(
@@ -10549,6 +10549,7 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
     let out = prepare_stock(&h, &json!({ "after": "folders:" })).unwrap();
     assert_eq!(out["done"], 1, "{out}");
     assert_eq!(out["skipped"], 0);
+    assert_eq!(out["passed"], 2);
 }
 
 #[test]
@@ -10620,6 +10621,7 @@ fn prepare_stock_rooms_passes_over_mails_already_in_place() {
     let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
     assert_eq!(out["done"], 0, "{out}");
     assert_eq!(out["skipped"], 0);
+    assert_eq!(out["passed"], 2);
     assert!(h.system_orders.borrow().is_empty());
     // the query asked for the references
     assert!(
@@ -10628,4 +10630,25 @@ fn prepare_stock_rooms_passes_over_mails_already_in_place() {
             .iter()
             .any(|(_, f)| f["references"] == true)
     );
+}
+
+#[test]
+fn passing_over_does_not_count_against_the_budget() {
+    // the clock moves 3 s per reading: the budget of phase rooms (2 s) is spent before the loop,
+    // yet every mail already in place is passed over in the same call
+    let mut h = rooms_host();
+    h.tick_ms = 3000;
+    add_view(
+        &h,
+        "mbR",
+        json!({ "id": "mbR", "rooms": ["rR"], "parts": [ { "type": MAILBOX, "attributes": { "name": "R", "server": "s", "account": "r" } } ], "references": { "room": ["rR"] } }),
+    );
+    let item = |id: &str| json!({ "id": id, "rooms": ["rR"], "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mbR"] } });
+    h.found.borrow_mut().push((
+        "@inMailbox".into(),
+        json!([item("p1"), item("p2"), item("p3"), item("p4")]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(out["passed"], 4, "{out}");
+    assert_eq!(out["next"], "smtp:");
 }

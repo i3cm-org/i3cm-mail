@@ -647,6 +647,7 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // the last object handled, when the time budget ends the page early
     let mut last: Option<String> = None;
     let mut stopped = false;
+    let mut passed = 0;
     let mut writable: Map<String, Value> = Map::new();
     let (mut done, mut skipped) = (0, 0);
     let mut ops: Vec<Value> = vec![];
@@ -656,25 +657,30 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
         };
+        // the kernel's query answers whole objects: a mail already in place (phase `rooms`) or
+        // whose folder needs no new name (phase `folders`) is passed over without reading it
+        // again (most of a large stock); passing over costs nothing, so it does not count against
+        // the budget, which the query itself may have spent
+        let pass = match phase {
+            "rooms" => in_place(host, item, &module_room, &private_room, &mut mailbox_rooms),
+            "folders" => {
+                item.get("parts").is_some()
+                    && crate::freeze::mail_attr(item, "folder")
+                        .and_then(crate::freeze::known_folder)
+                        .is_none()
+            }
+            _ => false,
+        };
+        if pass {
+            last = Some(id.to_string());
+            passed += 1;
+            continue;
+        }
         if last.is_some() && budget.spent(host) {
             stopped = true;
             break;
         }
         last = Some(id.to_string());
-        if phase == "rooms" && in_place(host, item, &module_room, &private_room, &mut mailbox_rooms)
-        {
-            continue;
-        }
-        // the kernel's query answers whole objects: a mail whose folder needs no new name is
-        // passed over without reading it again (most of a large stock)
-        if phase == "folders"
-            && item.get("parts").is_some()
-            && crate::freeze::mail_attr(item, "folder")
-                .and_then(crate::freeze::known_folder)
-                .is_none()
-        {
-            continue;
-        }
         let view = host.get_as_system(id)?;
         let Some(mb) = mailbox_of(host, t, &view) else {
             // a mail imported into a room without a mailbox: renamed if the caller may write it,
@@ -831,5 +837,5 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         (true, Some(id), _) | (false, _, Some(id)) => Some(format!("{phase}:{id}")),
         _ => PHASES.get(n + 1).map(|(p, _, _)| format!("{p}:")),
     };
-    Ok(json!({ "phase": phase, "done": done, "skipped": skipped, "next": next }))
+    Ok(json!({ "phase": phase, "done": done, "skipped": skipped, "passed": passed, "next": next }))
 }
