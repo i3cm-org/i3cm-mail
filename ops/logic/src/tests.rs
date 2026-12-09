@@ -9941,7 +9941,7 @@ fn freeze_stock_freezes_waits_and_counts() {
     let out = freeze_stock(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 3, "waiting": 1, "open": 1, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0 }, "deposits": { "deleted": 1, "failed": 1 }, "next": "s8", "dryRun": false })
+        json!({ "frozen": 3, "waiting": 1, "open": 1, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0, "waiting": 0 }, "deposits": { "deleted": 1, "failed": 1 }, "next": "s8", "dryRun": false })
     );
     assert_eq!(h.system_orders.borrow().len(), 1, "one order for the page");
     let ops = sys_ops(&h);
@@ -10240,7 +10240,7 @@ fn freeze_stock_skips_mails_the_module_may_not_freeze() {
     assert_eq!(out["waiting"], 0);
     assert_eq!(
         out["skippedFor"],
-        json!({ "notWritable": 2, "cannotFreeze": 4 })
+        json!({ "notWritable": 2, "cannotFreeze": 4, "waiting": 0 })
     );
     assert_eq!(out["skipped"], 6);
     assert!(h.system_orders.borrow().is_empty());
