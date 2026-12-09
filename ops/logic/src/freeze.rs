@@ -411,7 +411,11 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(a) = &after {
         q["after"] = json!(a);
     }
+    let budget = work::Budget::start(host);
     let (page, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
+    // the last mail handled, when the time budget ends the page early
+    let mut last: Option<String> = None;
+    let mut stopped = false;
     let deposit_room = work::room_id(host, work::WORK_DEPOSIT)?;
     let tnef_room = work::room_id(host, WORK_TNEF)?;
     let mut writable: Map<String, Value> = Map::new();
@@ -425,6 +429,11 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
         };
+        if last.is_some() && budget.spent(host) {
+            stopped = true;
+            break;
+        }
+        last = Some(id.to_string());
         let sv = host.get_as_system(id)?;
         if is_frozen(&sv) || !refs(&sv, "carrier").is_empty() || part(&sv, MAIL).is_none() {
             continue;
@@ -507,6 +516,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if !dry && !ops.is_empty() {
         host.order_as_system(&Value::Array(ops))?;
     }
+    let next = if stopped { last } else { next };
     Ok(json!({
         "frozen": frozen,
         "waiting": waiting,

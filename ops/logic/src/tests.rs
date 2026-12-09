@@ -76,6 +76,8 @@ struct Fake {
     work: Vec<String>,
     /// what `may_as_system` answers (whether the carrier may freeze)
     system_may: bool,
+    clock_ms: std::cell::Cell<i64>,
+    tick_ms: i64,
 }
 
 /// The account of the module's carrier `system` in the fake kernel.
@@ -135,6 +137,8 @@ impl Fake {
                 .map(|r| r.to_string())
                 .collect(),
             system_may: true,
+            clock_ms: std::cell::Cell::new(0),
+            tick_ms: 0,
         }
     }
 
@@ -556,7 +560,10 @@ impl Host for Fake {
     }
 
     fn now(&self) -> chrono::DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap()
+        // a clock that moves on by `tick_ms` at every reading (0: stands still)
+        let t = self.clock_ms.get();
+        self.clock_ms.set(t + self.tick_ms);
+        Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap() + chrono::Duration::milliseconds(t)
     }
 
     fn put_upload(
@@ -10524,4 +10531,33 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
         assert!(crate::freeze::known_folder(&format!(" {} ", l.to_uppercase())).is_some());
     }
     assert_eq!(crate::freeze::known_folder("Drafts"), None);
+}
+
+#[test]
+fn stock_operations_stop_within_their_time_budget() {
+    // setup: the clock moves 3 s per reading, so after two mailboxes the budget is spent
+    let mut h = rooms_host();
+    h.tick_ms = 3000;
+    for i in 0..5 {
+        let id = format!("mbT{i}");
+        add_view(
+            &h,
+            &id,
+            json!({ "id": id, "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": id, "server": "s", "account": id } } ] }),
+        );
+    }
+    h.mailboxes = (0..5).map(|i| json!({ "id": format!("mbT{i}") })).collect();
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert!(out["created"].as_u64().unwrap() < 5);
+    // prepareStock: stops early and goes on after the last mailbox it handled
+    let mut h = rooms_host();
+    h.tick_ms = 3000;
+    h.found.borrow_mut().push((
+        "@reachedOverImap".into(),
+        json!({ "items": [{ "id": "mbA" }, { "id": "mbP" }, { "id": "mbA" }], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "mailboxes:" })).unwrap();
+    assert_eq!(out["phase"], "mailboxes");
+    assert!(out["next"].as_str().unwrap().starts_with("mailboxes:mb"), "{out}");
 }

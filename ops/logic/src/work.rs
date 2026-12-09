@@ -420,6 +420,27 @@ pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How long an operation over the stock (`setup`, `prepareStock`, `freezeStock`) works on its
+/// objects before it stops and answers with what is left (`more`, `next`): well below the
+/// kernel's limit of 10 s per call, whose end would abort all of it.
+pub const BUDGET_MS: i64 = 5000;
+
+/// The time budget of one call over the stock.
+pub struct Budget {
+    start: chrono::DateTime<chrono::Utc>,
+}
+
+impl Budget {
+    pub fn start(host: &dyn Host) -> Budget {
+        Budget { start: host.now() }
+    }
+
+    /// Whether the budget is spent.
+    pub fn spent(&self, host: &dyn Host) -> bool {
+        (host.now() - self.start).num_milliseconds() >= BUDGET_MS
+    }
+}
+
 /// Most mailboxes `setup` gives a room per run; `prepareStock` handles the rest.
 const SETUP_MAX: usize = 100;
 /// Most mailboxes without a room `setup` looks at per run (those it leaves count too).
@@ -468,6 +489,7 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
 /// moved here (`prepareStock` does that), and readers are not touched. Running it again changes
 /// nothing. Answers `{linked, created, skipped, more}`.
 pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
+    let budget = Budget::start(host);
     let module_room = room_id(host, MODULE_ROOM)?;
     let (mut linked, mut created, mut skipped) = (0, 0, vec![]);
     // paged by id: mailboxes it leaves without a room (of connections, outside the module room)
@@ -481,7 +503,7 @@ pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
         }
         let (page, next) = items(&host.query_as_system(MAILBOX, &filter)?);
         for m in &page {
-            if linked + created >= SETUP_MAX || seen >= SETUP_SCAN {
+            if linked + created >= SETUP_MAX || seen >= SETUP_SCAN || budget.spent(host) {
                 more = true;
                 break 'pages;
             }
@@ -592,11 +614,15 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     };
     let module_room = room_id(host, MODULE_ROOM)?;
     let mut aligned: Vec<String> = vec![];
+    let budget = Budget::start(host);
     let mut q = json!({ "where": filter, "limit": limit });
     if !after.is_empty() {
         q["after"] = json!(after);
     }
     let (page, next) = items(&host.query_as_system(t, &q)?);
+    // the last object handled, when the time budget ends the page early
+    let mut last: Option<String> = None;
+    let mut stopped = false;
     let mut writable: Map<String, Value> = Map::new();
     let (mut done, mut skipped) = (0, 0);
     let mut ops: Vec<Value> = vec![];
@@ -606,6 +632,11 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
         };
+        if last.is_some() && budget.spent(host) {
+            stopped = true;
+            break;
+        }
+        last = Some(id.to_string());
         let view = host.get_as_system(id)?;
         let Some(mb) = mailbox_of(host, t, &view) else {
             // a mail imported into a room without a mailbox: renamed if the caller may write it,
@@ -758,9 +789,9 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     for mail in aligned {
         align_rooms(host, &mail)?;
     }
-    let next = match next {
-        Some(id) => Some(format!("{phase}:{id}")),
-        None => PHASES.get(n + 1).map(|(p, _, _)| format!("{p}:")),
+    let next = match (stopped, last, next) {
+        (true, Some(id), _) | (false, _, Some(id)) => Some(format!("{phase}:{id}")),
+        _ => PHASES.get(n + 1).map(|(p, _, _)| format!("{p}:")),
     };
     Ok(json!({ "phase": phase, "done": done, "skipped": skipped, "next": next }))
 }

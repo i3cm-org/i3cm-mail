@@ -131,7 +131,8 @@ taken out by the worker's reports.
 
 ## `setup`
 
-On activation and upgrade, as the carrier: up to 100 mailboxes without a `room` get one per run
+On activation and upgrade, as the carrier: up to 100 mailboxes without a `room` get one per run,
+within about 5 s of work (the kernel ends a call after 10 s, which would hold the module back)
 (answer `{linked, created, skipped, more}`; the phase `mailboxRooms` of `prepareStock` handles the
 rest). A mailbox that
 still lies in the room `createMailbox` made with it is linked to it (as `linkMailboxRoom` does); any
