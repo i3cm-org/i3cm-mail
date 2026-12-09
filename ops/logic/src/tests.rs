@@ -222,13 +222,33 @@ impl Fake {
 /// `where` is one named filter alone, which the catalog declares.
 fn no_reference_path(filter: &Value) {
     const ENDS: [&str; 17] = [
-        "attachments", "carrier", "concerns", "deposit", "duplicateOf", "embedded", "files",
-        "fromTnef", "letterhead", "mail", "mailbox", "mails", "readableMailboxes", "readers",
-        "room", "roomMailbox", "source",
+        "attachments",
+        "carrier",
+        "concerns",
+        "deposit",
+        "duplicateOf",
+        "embedded",
+        "files",
+        "fromTnef",
+        "letterhead",
+        "mail",
+        "mailbox",
+        "mails",
+        "readableMailboxes",
+        "readers",
+        "room",
+        "roomMailbox",
+        "source",
     ];
-    let w = filter.get("where").and_then(Value::as_str).unwrap_or_default().trim();
+    let w = filter
+        .get("where")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
     let alone = w.starts_with('@')
-        && w[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_');
+        && w[1..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_');
     if alone {
         return;
     }
@@ -10407,7 +10427,11 @@ fn queries_of_module_code_follow_no_reference() {
     // the fake host refuses as the kernel does: a reference only through a named filter alone
     no_reference_path(&json!({ "where": "@withoutRoom" }));
     no_reference_path(&json!({ "where": "way.empty() and title = 'room.x'" }));
-    for w in ["room.empty()", "@inMailbox and mailbox.exists()", "a = 1 and carrier.empty()"] {
+    for w in [
+        "room.empty()",
+        "@inMailbox and mailbox.exists()",
+        "a = 1 and carrier.empty()",
+    ] {
         let r = std::panic::catch_unwind(|| no_reference_path(&json!({ "where": w })));
         assert!(r.is_err(), "{w}");
     }
