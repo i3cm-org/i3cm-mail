@@ -55,7 +55,9 @@ assigned without a room: it reads mailboxes (in `mail` and `mail-private`) and m
 there, but reads no mail; `import` checks its right at the mailbox and then searches duplicates
 and writes as the module's carrier. An importer that should also read the mails gets `importer`
 instead. The drone's way module `mail-imap` brings no profile yet. Mails over 16 MiB go as
-`upload`, `stripped` and `parts` ([ops.md](ops.md#import)). `mail.duplicate` means the mail is
+`upload`, `stripped` and `parts` ([ops.md](ops.md#import)), or as the original alone: a mail the
+module cannot read or cut itself (over 16 MiB, too many parts, too deep) is stored uncut and cut
+by the cutting drone (see below; `cut: "pending"`, `waiting: "cut"` in the answer). `mail.duplicate` means the mail is
 already stored in the mailbox's room; `params.existing` names only its id. An original in another
 mailbox (`duplicateOf`) is found only among the mails the caller reads, so a fetcher gets none.
 After `mail.duplicate` the importer records where it found the mail as well with `addSource {mail,
@@ -161,6 +163,42 @@ room is `mail.not_waiting`.
   for the TNEF worker (`waitsFor`) and freezes with the report that ends the waiting of its last
   TNEF attachment; until then it is written only by the module. TNEF attachments of sent mails are
   not unpacked (`skipped` when the mail freezes).
+
+## The cutting drone
+
+A mail the module cannot read or cut itself is stored uncut ([decision 0012](../decisions/0012-large-mails-are-cut-by-a-drone.md)):
+its original as content, header data empty, `waitsFor: "cut"`, in the work room `mail-work/cut`.
+The cutting drone gets the profile `mail:cutter`, assigned without a room: it reads in `mail` and
+`mail-private` and holds `write` on mails in `mail-work/cut` for its write lock; the module writes
+its reports as the carrier. It follows `@mail:needsCut` and takes mails by lock from
+`@mail:readyToCut` (whose wait after a `retry` is over; poll it, it uses `now()`).
+
+- `cutJob {id}` → `{worker: "mail-cut", task: {id, groups, round, lastKey?, receivedAt?}, inputs:
+  [{name: "eml", object, sha256}]}`. `groups` counts the groups already stored in this round and
+  `lastKey` names the last one: a drone that stopped goes on with group `groups + 1`.
+- `cutMail {id, sha256, idempotencyKey, group, more?, totals?, headers?, texts?, parts?, nested?,
+  warnings?}`, one call per group, in order from 1:
+  - `idempotencyKey` is `cut:<id>:<sha256>:<round>:<group>:<rev>`; the same key again answers
+    `{repeated: true}` and writes nothing. A key of another round is `mail.cut_stale_round`, a
+    group out of order `mail.cut_out_of_order`, a changed original `mail.content_changed`.
+  - Group 1 carries `totals {parts, nested, groups}` and `headers` (as the module's own reading
+    gives them), and the texts `txt`, `html` (each inline up to 64 KiB, else `{ticket}`); later
+    groups carry neither.
+  - `parts` (at most 100 per group) and `nested` (at most 20) each name `path` (the MIME path),
+    `ticket` (the uploaded bytes), `filename`, `mediaType`, `size`, `sha256`, `contentId?`,
+    `inline?`; nested mails add their `headers`, and a part inside a nested mail names it by the
+    path prefix. A part whose upload does not match its `sha256` and `size` is
+    `mail.part_mismatch`.
+  - The group with `more` absent or `false` is the last: the stored parts must match `totals`
+    (`mail.cut_incomplete`). It writes the key, the duplicate of stage 2, ends the waiting and
+    settles the mail as `import` does (open folder, TNEF, or archive task and freezing).
+- `failCut {id, status, errorId?, description?, error?}`: `retry` counts a try (after three the
+  cut fails, `cutStatus: "failed"`); `failed` gives up at once; `restart` starts a new round
+  (the drone's reading changed, the groups so far are void; at most three restarts, then it counts
+  as a try). A given-up or restarted cut deletes the parts stored so far.
+- `retryCut {id}`, for whoever may write the mailbox: opens a failed cut again in a new round.
+- `lock.held`, `version.changed` and `order.retry` are not tries: send the same group again (with
+  the same key); a group that was stored meanwhile answers `{repeated: true}`.
 
 ## Modules that send their own letters
 

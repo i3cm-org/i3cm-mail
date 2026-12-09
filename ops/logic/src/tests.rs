@@ -10935,3 +10935,17 @@ fn stock_operations_stop_within_their_time_budget() {
         "{out}"
     );
 }
+
+#[test]
+fn freeze_stock_leaves_an_uncut_mail_to_the_drone() {
+    let mut h = cut_host(json!({}));
+    h.mailboxes = vec![json!({ "id": "mb1" })];
+    h.found.borrow_mut().push((
+        "@stockToFreeze".into(),
+        json!({ "items": [{ "id": "u1" }], "next": null }),
+    ));
+    let out = crate::freeze::freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["skippedFor"]["waiting"], 1, "{out}");
+    assert_eq!(out["frozen"], 0);
+    assert!(h.system_orders.borrow().is_empty());
+}

@@ -21,3 +21,4 @@ New records start from [the template](0000-template.md).
 | [0009](0009-deposit-only-what-was-confirmed.md) | A draft is deposited only as the exact bytes an account confirmed | accepted |
 | [0010](0010-freeze-mails-with-kernel-0-12.md) | Mails freeze on import and when sent; the module becomes mandatory | accepted |
 | [0011](0011-links-to-a-frozen-mail-lie-at-the-other-object.md) | Links to a frozen mail lie at the other object; the module never writes `concerns` | accepted |
+| [0012](0012-large-mails-are-cut-by-a-drone.md) | Mails the module cannot read are stored uncut and cut by a drone | accepted |

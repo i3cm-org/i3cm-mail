@@ -422,7 +422,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (mut frozen, mut waiting, mut open, mut skipped) = (0, 0, 0, 0);
     // why mails were skipped: not readable or their mailbox not writable by the caller, or in a
     // room where the module's carrier may not freeze
-    let (mut not_writable, mut cannot) = (0, 0);
+    let (mut not_writable, mut cannot, mut uncut) = (0, 0, 0);
     let (mut deleted, mut failed) = (0, 0);
     let mut ops: Vec<Value> = vec![];
     for (n, item) in page.iter().enumerate() {
@@ -441,6 +441,12 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         if host.get(id).is_err() {
             skipped += 1;
             not_writable += 1;
+            continue;
+        }
+        // an uncut mail freezes when the cutting drone's last report comes in
+        if crate::uncut::is_uncut(&sv) {
+            skipped += 1;
+            uncut += 1;
             continue;
         }
         let may = match refs(&sv, "mailbox").into_iter().next() {
@@ -522,7 +528,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "waiting": waiting,
         "open": open,
         "skipped": skipped,
-        "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot },
+        "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot, "waiting": uncut },
         "deposits": { "deleted": deleted, "failed": failed },
         "next": next,
         "dryRun": dry,
