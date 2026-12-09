@@ -221,7 +221,10 @@ impl Fake {
 /// As the kernel: a query of module code follows no reference (`query.path_not_allowed`), unless its
 /// `where` is one named filter alone, which the catalog declares.
 fn no_reference_path(filter: &Value) {
-    const ENDS: [&str; 17] = [
+    const ENDS: [&str; 22] = [
+        "archiveCopies",
+        "archivePdf",
+        "archiveTask",
         "attachments",
         "carrier",
         "concerns",
@@ -239,6 +242,8 @@ fn no_reference_path(filter: &Value) {
         "room",
         "roomMailbox",
         "source",
+        "sources",
+        "tnefParts",
     ];
     let w = filter
         .get("where")

@@ -208,8 +208,6 @@ export const filters: Record<string, FilterDef> = {
    */
   needsDeposit: { type: "mail:Deposit", where: "depositStatus = 'queued'" },
   readyToDeposit: { type: "mail:Deposit", where: "@needsDeposit and (retryAfter.empty() or retryAfter <= now())" },
-  /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
-   * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   /**
    * For the module's own paging (`setup`, `freezeStock`, `prepareStock`): a query from module code
    * may follow no reference unless its `where` is one named filter alone, so these conditions over
@@ -220,6 +218,8 @@ export const filters: Record<string, FilterDef> = {
   withoutRoom: { type: "mail:Mailbox", where: "room.empty()" },
   inMailbox: { type: "mail:Mail", where: "mailbox.exists()" },
   stockToFreeze: { type: "mail:Mail", where: "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and (sendStatus.empty() or sendStatus = 'sent')" },
+  /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
+   * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   reachedOverImap: { type: "mail:Mailbox", where: "access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail'" },
 };
 
