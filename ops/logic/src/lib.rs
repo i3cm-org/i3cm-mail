@@ -30,6 +30,7 @@
 
 pub mod archive;
 pub mod clean;
+pub mod cut;
 pub mod deposit;
 pub mod forward;
 pub mod freeze;

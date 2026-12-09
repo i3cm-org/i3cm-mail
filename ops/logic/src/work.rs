@@ -101,7 +101,7 @@ pub fn rooms_of(view: &Value) -> Vec<String> {
 }
 
 /// The ids of the work rooms the kernel names (none when it names no module rooms).
-fn work_ids(host: &dyn Host) -> Vec<String> {
+pub(crate) fn work_ids(host: &dyn Host) -> Vec<String> {
     let Ok(rooms) = host.rooms() else {
         return vec![];
     };

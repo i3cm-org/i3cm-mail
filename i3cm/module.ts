@@ -379,6 +379,22 @@ export const filters: Record<string, FilterDef> = {
  * - `failTnef {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
  *   failed try of the unpacking worker like `failArchivePdf`; the report that ends the waiting of
  *   the mail's last TNEF attachment freezes the mail (`frozen`).
+ * - `import` stores an original the module cannot read or cut itself (larger than 16 MiB, or too
+ *   many parts or too deep for its own reading), given as a complete `upload`, uncut: content from
+ *   the ticket, header data empty, `waitsFor: "cut"`, in `mail-work/cut`; a mail with the same
+ *   original in the room is refused (`mail.duplicate`), elsewhere it points to it (`duplicateOf`);
+ * - `cutJob {id}` gives the cutting drone its job: `{worker: "mail-cut", task: {id, groups,
+ *   lastKey?, receivedAt?, round}, inputs: [{name: "eml", object, sha256}]}`; it reads only;
+ * - `cutMail {id, sha256, idempotencyKey, group, more?, totals?, headers?, texts?, parts?,
+ *   nested?, warnings?}` takes one group of the drone's report (header data, texts and totals in
+ *   group 1; at most 100 parts and 20 nested mails per group); the last group checks the totals,
+ *   sets the key and the duplicate of stage 2, ends the waiting and settles the mail as the import
+ *   does (open folder, TNEF, else archive task and freeze);
+ * - `failCut {id, status: "failed" | "retry" | "restart", errorId?, description?, error?}` counts a
+ *   failed try (three, then `cutStatus: "failed"`), or starts the cut again in a new round
+ *   (`restart`, at most three without a finished cut); a given-up or restarted cut deletes the
+ *   parts stored so far;
+ * - `retryCut {id}` opens a mail whose cutting failed, for whoever may write its mailbox;
  *
  * - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection for the
  *   owner or drone of the connection (it must read the connection and be allowed to create a
@@ -434,6 +450,10 @@ export const operations: OperationDef[] = [
   { name: "tnefJob", impersonates: ["system"] },
   { name: "addTnefParts", impersonates: ["system"] },
   { name: "failTnef", impersonates: ["system"] },
+  { name: "cutJob", impersonates: ["system"] },
+  { name: "cutMail", impersonates: ["system"] },
+  { name: "failCut", impersonates: ["system"] },
+  { name: "retryCut", impersonates: ["system"] },
   { name: "checkAttachment", impersonates: ["system"] },
   { name: "depositPreview", impersonates: ["system"] },
   { name: "confirmDeposit", impersonates: ["system"] },

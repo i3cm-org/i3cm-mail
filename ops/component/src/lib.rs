@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 42] = [
+const OPERATIONS: [&str; 46] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -52,6 +52,10 @@ const OPERATIONS: [&str; 42] = [
     "checkModuleOnly",
     "checkArchivePdf",
     "addSource",
+    "cutJob",
+    "cutMail",
+    "failCut",
+    "retryCut",
 ];
 
 struct Mail;
@@ -213,6 +217,10 @@ impl Guest for Mail {
             "tnefJob" => mail_logic::tnef_job(&host, &params).map(|v| v.to_string()),
             "addTnefParts" => mail_logic::add_tnef_parts(&host, &params).map(|v| v.to_string()),
             "failTnef" => mail_logic::fail_tnef(&host, &params).map(|v| v.to_string()),
+            "cutJob" => mail_logic::cut::cut_job(&host, &params).map(|v| v.to_string()),
+            "cutMail" => mail_logic::cut::cut_mail(&host, &params).map(|v| v.to_string()),
+            "failCut" => mail_logic::cut::fail_cut(&host, &params).map(|v| v.to_string()),
+            "retryCut" => mail_logic::cut::retry_cut(&host, &params).map(|v| v.to_string()),
             "checkAttachment" => {
                 mail_logic::check_attachment(&host, &params).map(|v| v.to_string())
             }
