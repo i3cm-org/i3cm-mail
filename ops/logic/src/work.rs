@@ -610,16 +610,14 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         let Some(mb) = mailbox_of(host, t, &view) else {
             // a mail imported into a room without a mailbox: renamed if the caller may write it,
             // as `freezeStock` decides for it
-            if phase == "folders" && host.may(id, "write@mail:Mail")? {
-                if let Some(k) =
+            if phase == "folders"
+                && host.may(id, "write@mail:Mail")?
+                && let Some(k) =
                     crate::freeze::mail_attr(&view, "folder").and_then(crate::freeze::known_folder)
-                {
-                    ops.push(
-                        json!({ "op": "update", "id": id, "types": { MAIL: { "folder": k } } }),
-                    );
-                    done += 1;
-                    continue;
-                }
+            {
+                ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "folder": k } } }));
+                done += 1;
+                continue;
             }
             skipped += 1;
             continue;
