@@ -10559,5 +10559,8 @@ fn stock_operations_stop_within_their_time_budget() {
     ));
     let out = prepare_stock(&h, &json!({ "after": "mailboxes:" })).unwrap();
     assert_eq!(out["phase"], "mailboxes");
-    assert!(out["next"].as_str().unwrap().starts_with("mailboxes:mb"), "{out}");
+    assert!(
+        out["next"].as_str().unwrap().starts_with("mailboxes:mb"),
+        "{out}"
+    );
 }
