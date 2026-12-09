@@ -144,8 +144,10 @@ Module 0.13 (kernel 0.12) replaces the profiles with conditions:
   operator installs it from source and activates it before `mail-smtp:dispatcher` can be assigned,
   see [Way modules from source](../operator/README.md#way-modules-from-source)); `archiver` and `tnefReader` keep their
   names with new rights. Assign all of them without a room.
-- Call `prepareStock` until `next` is `null`. It brings what earlier versions stored into the
-  rooms, phase by phase: mailboxes without a room get one (those `setup` left), mailboxes the
+- Call `prepareStock` until `next` is `null`, before `freezeStock`. It brings what earlier versions
+  stored into the rooms, phase by phase: open received mails under a localized or prefixed drafts
+  or trash folder (`Entwürfe`, `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash`, so
+  `freezeStock` leaves them open; mailboxes without a room get one (those `setup` left), mailboxes the
   depositing drone reaches go into its work room, mails into the room of their mailbox (those of
   connection mailboxes into `mail-private` as well), mails and attachments with work into the work
   rooms, and deposits to their way and work room. It handles at most `limit` objects per call
@@ -157,7 +159,7 @@ Module 0.13 (kernel 0.12) replaces the profiles with conditions:
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -X POST $SERVER/v1/modules/mail/ops/prepareStock -d '{"limit": 200}'
-# {"phase": "mailboxRooms", "done": 3, "skipped": 0, "next": "mailboxes:"}
+# {"phase": "folders", "done": 3, "skipped": 0, "next": "mailboxRooms:"}
 ```
 
 A queued mail is fixed as a whole for everyone but the module, and keeps its mailbox; take it back

@@ -5,6 +5,6 @@ import type { ProfileDef } from "@i3cm/lib";
  * `mail:import` and gets the profile `mail:fetcher` (or `mail:importer`). The module exists so that
  * an operator activates the way explicitly.
  */
-export const module = { name: "mail-imap", requires: ["base", "dms", "mail"], version: "0.13.0-rc.5" };
+export const module = { name: "mail-imap", requires: ["base", "dms", "mail"], version: "0.13.0-rc.6" };
 export const rooms: string[] = [];
 export const profiles: ProfileDef[] = [];

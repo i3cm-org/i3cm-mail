@@ -10496,14 +10496,20 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
         json!({ "id": "m4", "frozen": true, "rooms": ["rA"], "parts": [ { "type": MAIL, "attributes": { "folder": "Entwürfe" } } ], "references": { "mailbox": ["mbA"] } }),
     );
     mail("m5", "Archiv", json!({}));
+    // a mail imported into a room, without a mailbox
+    add_view(
+        &h,
+        "m6",
+        json!({ "id": "m6", "rooms": ["rA"], "parts": [ { "type": MAIL, "attributes": { "folder": "entwürfe" } } ], "references": {} }),
+    );
     h.found.borrow_mut().push((
         "@localFolder".into(),
-        json!([{ "id": "m1" }, { "id": "m2" }, { "id": "m3" }, { "id": "m4" }, { "id": "m5" }]),
+        json!([{ "id": "m1" }, { "id": "m2" }, { "id": "m3" }, { "id": "m4" }, { "id": "m5" }, { "id": "m6" }]),
     ));
     let out = prepare_stock(&h, &json!({ "after": "folders:" })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "folders", "done": 2, "skipped": 3, "next": "mailboxRooms:" })
+        json!({ "phase": "folders", "done": 3, "skipped": 3, "next": "mailboxRooms:" })
     );
     let ops = sys_ops(&h);
     assert_eq!(
@@ -10511,22 +10517,11 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
         vec![
             json!({ "op": "update", "id": "m1", "types": { MAIL: { "folder": "Drafts" } } }),
             json!({ "op": "update", "id": "m2", "types": { MAIL: { "folder": "Trash" } } }),
+            json!({ "op": "update", "id": "m6", "types": { MAIL: { "folder": "Drafts" } } }),
         ]
     );
-    // the catalog filter lists the same names as the module
-    let catalog = include_str!("../../../i3cm/module.ts");
-    let line = catalog
-        .lines()
-        .find(|l| l.trim_start().starts_with("localFolder:"))
-        .unwrap();
-    let in_filter = line.matches("folder = '").count();
-    assert_eq!(in_filter, crate::freeze::LOCAL_FOLDERS.len());
     for (l, _) in crate::freeze::LOCAL_FOLDERS {
-        assert!(
-            line.to_lowercase().contains(&format!("folder = '{l}'")),
-            "{l} missing in localFolder"
-        );
-        assert!(crate::freeze::known_folder(&l.to_uppercase()).is_some());
+        assert!(crate::freeze::known_folder(&format!(" {} ", l.to_uppercase())).is_some());
     }
     assert_eq!(crate::freeze::known_folder("Drafts"), None);
 }

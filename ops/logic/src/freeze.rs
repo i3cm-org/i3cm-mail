@@ -28,8 +28,8 @@ pub const WAITS_TNEF: &str = "tnef";
 const MAX_LEVELS: usize = 8;
 
 /// Localized or prefixed names of the drafts and trash folders that earlier versions stored as they
-/// came, lower case, with the name the module knows. `prepareStock` renames them; the filter
-/// `localFolder` of the catalog lists the same names.
+/// came, lower case, with the name the module knows. `prepareStock` renames them, matched ignoring
+/// case and surrounding spaces, among the open received mails of the filter `localFolder`.
 pub const LOCAL_FOLDERS: [(&str, &str); 10] = [
     ("entwürfe", "Drafts"),
     ("inbox.entwürfe", "Drafts"),

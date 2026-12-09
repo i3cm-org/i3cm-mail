@@ -5,7 +5,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.0-rc.5" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.0-rc.6" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -214,12 +214,13 @@ export const filters: Record<string, FilterDef> = {
    * references are declared here. `withoutRoom`: mailboxes not yet linked to a room of their own.
    * `inMailbox`: mails linked to a mailbox. `stockToFreeze`: top mails with content and key, not
    * frozen, not waiting, received or sent, as `freezeStock` takes them. `localFolder`: open received
-   * mails stored by earlier versions under a localized or prefixed name of the drafts or trash
-   * folder, which `prepareStock` renames to `Drafts` or `Trash`.
+   * mails with a folder, among which `prepareStock` renames localized or prefixed names of the
+   * drafts or trash folder to `Drafts` or `Trash` (the names are matched in the module, ignoring
+   * case and surrounding spaces).
    */
   withoutRoom: { type: "mail:Mailbox", where: "room.empty()" },
   inMailbox: { type: "mail:Mail", where: "mailbox.exists()" },
-  localFolder: { type: "mail:Mail", where: "_frozen = false and sendStatus.empty() and (folder = 'Entwürfe' or folder = 'INBOX.Entwürfe' or folder = 'INBOX/Entwürfe' or folder = 'INBOX.Drafts' or folder = 'INBOX/Drafts' or folder = 'Papierkorb' or folder = 'INBOX.Papierkorb' or folder = 'INBOX/Papierkorb' or folder = 'INBOX.Trash' or folder = 'INBOX/Trash')" },
+  localFolder: { type: "mail:Mail", where: "_frozen = false and sendStatus.empty() and folder.exists()" },
   stockToFreeze: { type: "mail:Mail", where: "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and (sendStatus.empty() or sendStatus = 'sent')" },
   /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
