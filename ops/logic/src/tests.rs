@@ -9265,7 +9265,7 @@ fn moved_mails_let_dms_align_their_loose_objects() {
     );
     // the first batch twice (more), the second once
     h.answers.borrow_mut().extend([
-        Ok(json!({ "placed": 50, "removed": 0, "more": true })),
+        Ok(json!({ "placed": 50, "removed": 0, "more": true, "next": { "ids": ["a40", "a41"], "at": 3 } })),
         Ok(json!({ "placed": 10, "removed": 0 })),
         Ok(json!({ "placed": 12, "removed": 1 })),
     ]);
@@ -9275,7 +9275,11 @@ fn moved_mails_let_dms_align_their_loose_objects() {
     assert!(calls.iter().all(|(op, _)| op == "dms:alignRooms"));
     let ids = |i: usize| calls[i].1["ids"].as_array().unwrap().clone();
     assert_eq!(ids(0).len(), 50);
-    assert_eq!(ids(0), ids(1), "repeated while more");
+    assert_eq!(
+        calls[1].1,
+        json!({ "ids": ["a40", "a41"], "at": 3 }),
+        "next passed on unchanged while more"
+    );
     assert_eq!(ids(2).len(), 12);
     assert!(ids(2).contains(&json!("b1")) && ids(2).contains(&json!("c1")));
     // a dms without the operation: nothing to align
@@ -9291,13 +9295,26 @@ fn moved_mails_let_dms_align_their_loose_objects() {
     // at most ten rounds per batch
     h.calls.borrow_mut().clear();
     for _ in 0..12 {
-        h.answers.borrow_mut().push(Ok(json!({ "more": true })));
+        h.answers
+            .borrow_mut()
+            .push(Ok(json!({ "more": true, "next": { "ids": ["z1"], "at": 1 } })));
     }
     let mut x3 = mail_in("x3", &["room-mail"], Some("mbA"), None);
     x3["references"]["attachments"] = json!(["z1"]);
     add_view(&h, "x3", x3);
     follow_mailbox(&h, &json!({ "on": "link", "id": "x3", "other": "mbA" })).unwrap();
     assert_eq!(h.calls.borrow().len(), 10);
+    // more without next: no blind repetition
+    h.calls.borrow_mut().clear();
+    h.answers.borrow_mut().clear();
+    h.answers.borrow_mut().push(Ok(json!({ "more": true })));
+    add_view(&h, "x6", {
+        let mut x6 = mail_in("x6", &["room-mail"], Some("mbA"), None);
+        x6["references"]["attachments"] = json!(["w1"]);
+        x6
+    });
+    follow_mailbox(&h, &json!({ "on": "link", "id": "x6", "other": "mbA" })).unwrap();
+    assert_eq!(h.calls.borrow().len(), 1);
     // prepareStock aligns each mail it moved
     h.calls.borrow_mut().clear();
     h.answers.borrow_mut().clear();

@@ -506,9 +506,8 @@ room as well:
   their mail as its parts. Known limitation: attachments stored by earlier versions keep their own
   placement in the room they were created in as well, since the kernel's view does not show which
   placements of an object are its own and a wrong remove would abort the order; whoever reads that
-  room still reads these attachments after their mail has moved. Room alignment of `dms` for the loose objects of a moved mail
-  (`dms:alignRooms`) is prepared but switched off: it needs a later `dms` that brings
-  `alignRooms`, and is switched on once the module requires that `dms`.
+  room still reads these attachments after their mail has moved. The loose objects of `dms` (page images, unpacked parts) of a
+  moved mail's attachments follow it: the module calls `dms:alignRooms` for them afterwards.
 - `setup` (lifecycle hooks `activate` and `upgrade`): up to 100 mailboxes without a `room` get one
   per run (linked to the room `createMailbox` made with it, or a new room below `mail`); mailboxes
   of connections and mailboxes outside `mail` are skipped (it looks past them, up to 2000
@@ -689,8 +688,8 @@ writable: the workers of `dms` write them at frozen attachments with their own p
   texts, its links at `mailbox`, `carrier`, `concerns` and `duplicateOf`, its deletion, and every
   write to its attachments and nested mails (hooks `checkMail`, `checkAttachment`). Only
   `contentHash`, which `dms` derives from the content in its own hook, and the derived texts pass.
-- Attachments get no page images and no unpacked archive parts once their mail is frozen: they
-  depend on a later `dms`, which makes them objects of their own beside the attachment.
+- Page images and unpacked archive parts of frozen attachments are loose objects of `dms`, objects
+  of their own beside the attachment that do not freeze with it.
 - `freezeStock {limit?, after?, dryRun?}` freezes mails stored by earlier versions, in pages of top
   mails (`limit`, default 50, at most 100; a larger one counts as 100; `0` or not a number gives
   `mail.bad_params`; `after` the `next` of the

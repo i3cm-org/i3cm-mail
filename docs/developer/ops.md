@@ -201,9 +201,8 @@ assigned without a room cannot read. A clerk who may write the object does not h
   order, so the module leaves them. A mail moved out of that room then still has attachments that
   lie there too, and whoever reads that room (for example a `mail:reader` assigned without a room,
   for `mail`) still reads them, also after the mail moved into a mailbox room or `mail-private`.
-- Room alignment of `dms` (`dms:alignRooms`, so that the loose objects of a moved mail follow it) is
-  prepared for moved mails but switched off: it needs a later `dms` that brings `alignRooms`, and
-  is switched on once the module requires that `dms`.
+- Room alignment of `dms` (`dms:alignRooms`): after moving a mail, the loose objects of its
+  attachments (page images, unpacked parts) follow it, as described under interfaces.
 
 ## Errors
 

@@ -20,15 +20,16 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
   are frozen with their attachments as soon as they are stored; the workers of `dms` write the
   derived texts (`md`, `mdplain`) of frozen attachments with their own profiles (`derive`). The
   module waits for no renderer or unpacker of `dms`.
-- Page images and unpacked archive parts of an attachment would be new parts, which a frozen
-  attachment cannot get: for frozen attachments they depend on a later `dms` that makes them
-  objects of their own beside the attachment.
+- Page images and unpacked archive parts of a frozen attachment are loose objects of `dms` 0.5,
+  objects of their own beside the attachment (`looseImages`, `looseParts`); they do not freeze with
+  it.
 - `contentHash` of the documents `mail` creates is set by `dms` in its own content hook; the guards
   of `mail` let an update that writes only `contentHash` pass.
-- A mail relinked to another mailbox moves into that mailbox's room. The module is prepared to let
-  `dms` align the rooms of the mail's loose objects (`dms:alignRooms`), but this is switched off: it
-  needs a later `dms` that brings `alignRooms`, and is switched on once the module requires that
-  `dms`.
+- A mail relinked to another mailbox moves into that mailbox's room. Afterwards the module lets
+  `dms` align the rooms of the loose objects of the mail's attachments, also those of embedded
+  mails (`dms:alignRooms`, as its carrier, at most 50 ids per call, the call's `next` passed on
+  while it answers `more`, at most ten calls per 50 ids). Without the operation (a kernel that
+  does not offer it, or `dms.unknown_operation`) nothing is aligned.
 - Rights: a right on `mail:Mail` does not cover the inherited document part. Every profile of the
   module that reads or writes mails names `dms:Document` as well; profiles of other modules must do
   the same.
@@ -39,10 +40,8 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
   new version and passes no hook of `mail`. At a frozen mail the kernel refuses `concerns`,
   `mailbox`, `carrier` and `duplicateOf` (`object.frozen`), and the deletion of the objects they
   point to; the hooks of `mail` let these pass so that the caller sees the kernel's error.
-- Binders: the `dms` the module is built against files a document into a binder through the
-  document's `concerns`, so a frozen mail cannot be filed. With `dms` 0.5 a binder holds its
-  documents in `items` at the binder, and frozen mails can be filed (planned: the module requires
-  `dms` 0.5 later).
+- Binders: `dms` 0.5 holds a binder's documents in `items` at the binder, so frozen mails can be
+  filed into binders; the module takes no part in it.
 
 Other modules import the types from `@i3cm/mail` (`i3cm/index.ts`).
 
@@ -208,6 +207,6 @@ The connection module guards these attributes; `mail` writes `connection` at a m
 ## Planned
 
 Not built yet: a tab "Linked with" at the mail that lists objects of other modules pointing to it
-(needs a general form in the user interface); filing frozen mails into binders (needs `dms` 0.5).
+(needs a general form in the user interface).
 `import` recording the first origin of a mail (`mail:Source`); until then importers
 record further origins with `addSource` after `mail.duplicate`.

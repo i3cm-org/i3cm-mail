@@ -385,19 +385,26 @@ fn attachments_deep(host: &dyn Host, mail: &str) -> Vec<String> {
 }
 
 /// After the module moved a mail: lets `dms` align the rooms of the loose objects of the mail's
-/// attachments (also those of embedded mails), as the carrier, 50 ids per call, each call repeated
-/// while it answers `more`. A `dms` without the operation (`dms.unknown_operation`) has nothing to
-/// align. The call is made only where the kernel offers it (`Host::offers`): a failed call would
-/// abort the whole order.
+/// attachments (also those of embedded mails), as the carrier, 50 ids per call; while a call
+/// answers `more`, the next call takes its `next` unchanged as parameters. A `dms` without the
+/// operation (`dms.unknown_operation`) has nothing to align. The call is made only where the
+/// kernel offers it (`Host::offers`): a failed call would abort the whole order.
 pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {
     if !host.offers(ALIGN_ROOMS) {
         return Ok(());
     }
     let ids = attachments_deep(host, mail);
     for batch in ids.chunks(ALIGN_BATCH) {
+        let mut params = json!({ "ids": batch });
         for _ in 0..MAX_ALIGN {
-            match host.call_as_system(ALIGN_ROOMS, &json!({ "ids": batch })) {
-                Ok(v) if v.get("more").and_then(Value::as_bool) == Some(true) => {}
+            match host.call_as_system(ALIGN_ROOMS, &params) {
+                Ok(v) if v.get("more").and_then(Value::as_bool) == Some(true) => {
+                    // a `more` without `next` would only repeat the same call
+                    match v.get("next") {
+                        Some(n) if n.is_object() => params = n.clone(),
+                        _ => break,
+                    }
+                }
                 Ok(_) => break,
                 Err(e)
                     if crate::mailbox::error_id(&e).as_deref() == Some("dms.unknown_operation") =>
@@ -536,8 +543,8 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
 /// earlier versions into their rooms, as `setup`, `placeWork` and `followMailbox` would have:
 /// mailboxes without a room get one (those `setup` left); mailboxes the depositing drone reaches
 /// into `mail-work/imap-proposal`; mails into the room of their mailbox (out of `mail`; those of
-/// mailbox connections into `mail-private` as well), at most 50 per call (their loose
-/// `dms` objects will be aligned once the module requires a `dms` with `alignRooms`); mails in `reportable`, `needsArchivePdf` and TNEF attachments in `needsTnef` (of received
+/// mailbox connections into `mail-private` as well), at most 50 per call (the loose `dms`
+/// objects of their attachments are aligned with `dms:alignRooms`); mails in `reportable`, `needsArchivePdf` and TNEF attachments in `needsTnef` (of received
 /// or sent mails) into their work rooms; `way` on deposits from the `access` they were made for;
 /// queued deposits into the work room of their way. It handles up to `limit` objects (default 50,
 /// at most 200) of one phase per call and answers `{next, phase, done, skipped}`; call it again

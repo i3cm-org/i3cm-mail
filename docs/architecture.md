@@ -290,8 +290,9 @@ refuses every change and every deletion of the mail, its attachments and its nes
   written only by the module, like a queued mail. TNEF attachments of sent mails are not unpacked.
 - **What depends on `dms`.** The module freezes at once and waits for no renderer or unpacker of
   `dms`. The workers of `dms` write the derived texts of frozen attachments with their own
-  profiles. Page images and unpacked archive parts of frozen attachments depend on a later `dms`,
-  which makes them objects of their own beside the attachment.
+  profiles. Page images and unpacked archive parts of frozen attachments are loose objects of `dms`,
+  objects of their own beside the attachment; after moving a mail the module lets `dms` align
+  their rooms (`dms:alignRooms`).
 - **Archive PDF.** The work list is one `mail:ArchiveTask` per mail, made when it freezes and
   written only by the module; the archiving worker stores the PDF as a new frozen
   `mail:ArchivePdf` beside the mail (`source`), and the task is deleted. `retryArchive` reopens a
@@ -320,8 +321,5 @@ The following is **not built yet**. Names and details may change.
 - **Frozen state and incoming links in the views.** Showing whether a mail is frozen needs the
   kernel to resolve `_frozen` in view paths; a tab "Linked with" listing objects of other modules
   that point to a mail needs a general form in the user interface.
-- **Filing frozen mails into binders.** The `dms` the module is built against fills a binder
-  through `concerns` of the document, which a frozen mail refuses; a later `dms` (0.5) fills
-  binders through `items` at the binder, which works with frozen mails.
 - **The first origin of a mail** recorded by `import` itself as a `mail:Source`; today only further
   origins are recorded, with `addSource`.

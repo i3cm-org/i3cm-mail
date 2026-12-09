@@ -23,7 +23,7 @@ jobs:
       typecat: true
       module-dirs: |                     # required module dms, from the kernel checkout
         .i3cm-kernel/deploy/modules/src/dms
-      kernel-ref: 8b9af4cc3bc0f9b93c77ac84bfd72ef257e595e5  # kernel main (0.12, not yet tagged) the module is built against
+      kernel-ref: c724210081d655490b0b381c47086f7e47af9273  # kernel 0.12.4 (tag v0.12.4-rc.1) the module is built against
       test-command: cargo test --locked -p mail-logic
       clippy-args: -p mail-logic --all-targets -- -D warnings
 
