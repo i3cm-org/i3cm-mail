@@ -210,13 +210,13 @@ export class Mail extends Document {
   @indexed cutStatus?: Enum<"failed">;
   /** Cutting in groups: the groups reported so far, the idempotency key of the last report, the
    * round (from 1; a restart or `retryCut` counts it up), the restarts without a finished cut, and
-   * the totals of group 1 (`{parts, nested, groups}`) the last report is checked against. Written
-   * only by the module. */
+   * as JSON text the totals of group 1 (`{parts, nested, groups}`) the last report is checked
+   * against, with what was stored so far. Written only by the module. */
   cutGroups?: Int;
   cutKey?: string;
   cutRound?: Int;
   cutRestarts?: Int;
-  cutTotals?: Json;
+  cutTotals?: string;
 }
 
 /**
