@@ -5,7 +5,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.1-rc.4" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.1-rc.5" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -214,14 +214,14 @@ export const filters: Record<string, FilterDef> = {
    * references are declared here. `withoutRoom`: mailboxes not yet linked to a room of their own.
    * `inMailbox`: mails linked to a mailbox. `stockToFreeze`: top mails with content and key, not
    * frozen, not waiting, received or sent, as `freezeStock` takes them. `localFolder`: open received
-   * mails with a folder, among which `prepareStock` renames localized or prefixed names of the
-   * drafts or trash folder to `Drafts` or `Trash` (the names are matched in the module, ignoring
-   * case and surrounding spaces).
+   * mails under a localized or prefixed name of the drafts or trash folder, which `prepareStock`
+   * renames to `Drafts` or `Trash`; the filter has no case folding, so it names the spellings in
+   * lower case, capitalized and upper case (prefix `INBOX`, `Inbox` or `inbox`, with `.` or `/`).
    */
   withoutRoom: { type: "mail:Mailbox", where: "room.empty()" },
   roomToGive: { type: "mail:Mailbox", where: "room.empty() and connection.empty()" },
   inMailbox: { type: "mail:Mail", where: "mailbox.exists()" },
-  localFolder: { type: "mail:Mail", where: "_frozen = false and sendStatus.empty() and folder.exists()" },
+  localFolder: { type: "mail:Mail", where: "_frozen = false and sendStatus.empty() and folder in ('entwürfe', 'Entwürfe', 'ENTWÜRFE', 'papierkorb', 'Papierkorb', 'PAPIERKORB', 'INBOX.entwürfe', 'INBOX.Entwürfe', 'INBOX.ENTWÜRFE', 'INBOX.papierkorb', 'INBOX.Papierkorb', 'INBOX.PAPIERKORB', 'INBOX.drafts', 'INBOX.Drafts', 'INBOX.DRAFTS', 'INBOX.trash', 'INBOX.Trash', 'INBOX.TRASH', 'INBOX/entwürfe', 'INBOX/Entwürfe', 'INBOX/ENTWÜRFE', 'INBOX/papierkorb', 'INBOX/Papierkorb', 'INBOX/PAPIERKORB', 'INBOX/drafts', 'INBOX/Drafts', 'INBOX/DRAFTS', 'INBOX/trash', 'INBOX/Trash', 'INBOX/TRASH', 'Inbox.entwürfe', 'Inbox.Entwürfe', 'Inbox.ENTWÜRFE', 'Inbox.papierkorb', 'Inbox.Papierkorb', 'Inbox.PAPIERKORB', 'Inbox.drafts', 'Inbox.Drafts', 'Inbox.DRAFTS', 'Inbox.trash', 'Inbox.Trash', 'Inbox.TRASH', 'Inbox/entwürfe', 'Inbox/Entwürfe', 'Inbox/ENTWÜRFE', 'Inbox/papierkorb', 'Inbox/Papierkorb', 'Inbox/PAPIERKORB', 'Inbox/drafts', 'Inbox/Drafts', 'Inbox/DRAFTS', 'Inbox/trash', 'Inbox/Trash', 'Inbox/TRASH', 'inbox.entwürfe', 'inbox.Entwürfe', 'inbox.ENTWÜRFE', 'inbox.papierkorb', 'inbox.Papierkorb', 'inbox.PAPIERKORB', 'inbox.drafts', 'inbox.Drafts', 'inbox.DRAFTS', 'inbox.trash', 'inbox.Trash', 'inbox.TRASH', 'inbox/entwürfe', 'inbox/Entwürfe', 'inbox/ENTWÜRFE', 'inbox/papierkorb', 'inbox/Papierkorb', 'inbox/PAPIERKORB', 'inbox/drafts', 'inbox/Drafts', 'inbox/DRAFTS', 'inbox/trash', 'inbox/Trash', 'inbox/TRASH')" },
   stockToFreeze: { type: "mail:Mail", where: "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and (sendStatus.empty() or sendStatus = 'sent')" },
   /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */

@@ -10568,3 +10568,28 @@ fn stock_operations_stop_within_their_time_budget() {
         "{out}"
     );
 }
+
+#[test]
+fn the_local_folder_filter_names_every_folder_the_module_renames() {
+    let catalog = include_str!("../../../i3cm/module.ts");
+    let filter = catalog
+        .lines()
+        .find(|l| l.trim_start().starts_with("localFolder:"))
+        .unwrap();
+    for (l, _) in crate::freeze::LOCAL_FOLDERS {
+        // the folder word after a prefix is capitalized as a whole name would be
+        let (cap, upper) = match l.split_once(['.', '/']) {
+            Some((p, w)) => {
+                let sep = &l[p.len()..p.len() + 1];
+                (
+                    format!("INBOX{sep}{}{}", w[..1].to_uppercase(), &w[1..]),
+                    format!("INBOX{sep}{}", w.to_uppercase()),
+                )
+            }
+            None => (format!("{}{}", l[..1].to_uppercase(), &l[1..]), l.to_uppercase()),
+        };
+        for v in [l.to_string(), cap, upper] {
+            assert!(filter.contains(&format!("'{v}'")), "{v}");
+        }
+    }
+}
