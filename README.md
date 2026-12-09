@@ -513,7 +513,7 @@ room as well:
   moved mail's attachments follow it: the module calls `dms:alignRooms` for them afterwards.
 - `setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock (the kernel runs
   it as one order within 10 s and holds the module back until it succeeds); it answers
-  `{"linked": 0, "created": 0, "skipped": [], "more"}`, `more` true when a mailbox without a
+  `{"linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms"}`, never `more` (the kernel would call it again at once); `pendingMailboxRooms` true when a mailbox without a
   `room` and without a connection is left for the phase `mailboxRooms` of `prepareStock`.
 - `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, as the
   hooks would have, in the phases `mailboxRooms` (mailboxes without a room: linked to the room

@@ -9630,11 +9630,11 @@ fn setup_does_no_work_over_the_stock() {
     let out = setup(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "linked": 0, "created": 0, "skipped": [], "more": true })
+        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms": true })
     );
     assert!(h.system_orders.borrow().is_empty());
     h.mailboxes = vec![];
-    assert_eq!(setup(&h, &json!({})).unwrap()["more"], false);
+    assert_eq!(setup(&h, &json!({})).unwrap()["pendingMailboxRooms"], false);
 }
 
 #[test]
