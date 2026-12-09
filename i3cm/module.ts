@@ -5,7 +5,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.1-rc.3" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.1-rc.4" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**

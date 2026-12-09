@@ -423,7 +423,7 @@ pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {
 /// How long an operation over the stock (`setup`, `prepareStock`, `freezeStock`) works on its
 /// objects before it stops and answers with what is left (`more`, `next`): well below the
 /// kernel's limit of 10 s per call, whose end would abort all of it.
-pub const BUDGET_MS: i64 = 5000;
+pub const BUDGET_MS: i64 = 4000;
 
 /// The time budget of one call over the stock.
 pub struct Budget {
@@ -622,6 +622,16 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             break;
         }
         last = Some(id.to_string());
+        // the kernel's query answers whole objects: a mail whose folder needs no new name is
+        // passed over without reading it again (most of a large stock)
+        if phase == "folders"
+            && item.get("parts").is_some()
+            && crate::freeze::mail_attr(item, "folder")
+                .and_then(crate::freeze::known_folder)
+                .is_none()
+        {
+            continue;
+        }
         let view = host.get_as_system(id)?;
         let Some(mb) = mailbox_of(host, t, &view) else {
             // a mail imported into a room without a mailbox: renamed if the caller may write it,

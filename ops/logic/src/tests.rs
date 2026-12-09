@@ -10533,6 +10533,18 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
         assert!(crate::freeze::known_folder(&format!(" {} ", l.to_uppercase())).is_some());
     }
     assert_eq!(crate::freeze::known_folder("Drafts"), None);
+    // as the kernel answers: whole objects; a mail whose folder needs no new name is passed over
+    // without being read again, and counts nowhere
+    h.system_orders.borrow_mut().clear();
+    h.found.borrow_mut().clear();
+    let item = |id: &str, folder: &str| json!({ "id": id, "parts": [ { "type": MAIL, "attributes": { "folder": folder } } ] });
+    h.found.borrow_mut().push((
+        "@localFolder".into(),
+        json!([item("m1", "Entwürfe"), item("m5", "Archiv"), item("mX", "INBOX")]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "folders:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["skipped"], 0);
 }
 
 #[test]
