@@ -10602,3 +10602,25 @@ fn the_local_folder_filter_names_every_folder_the_module_renames() {
         assert!(crate::freeze::known_folder(v).is_some(), "{v}");
     }
 }
+
+#[test]
+fn prepare_stock_rooms_passes_over_mails_already_in_place() {
+    let mut h = rooms_host();
+    add_view(
+        &h,
+        "mbR",
+        json!({ "id": "mbR", "rooms": ["rR"], "parts": [ { "type": MAILBOX, "attributes": { "name": "R", "server": "s", "account": "r" } } ], "references": { "room": ["rR"] } }),
+    );
+    h.mailboxes = vec![json!({ "id": "mbR" })];
+    let item = |id: &str, rooms: Value| json!({ "id": id, "rooms": rooms, "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mbR"] } });
+    h.found.borrow_mut().push((
+        "@inMailbox".into(),
+        json!([item("in1", json!(["rR"])), item("in2", json!(["rR"]))]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["skipped"], 0);
+    assert!(h.system_orders.borrow().is_empty());
+    // the query asked for the references
+    assert!(h.queries.borrow().iter().any(|(_, f)| f["references"] == true));
+}
