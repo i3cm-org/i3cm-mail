@@ -10550,21 +10550,43 @@ fn an_original_larger_than_module_code_reads_is_stored_uncut() {
     assert_eq!(a["receivedAt"], "2026-12-09T10:00:00Z");
     assert_eq!(a["messageId"], "<big@example.org>");
     assert!(a.get("contentHash").is_none(), "no key before the cut");
-    assert!(ops.iter().any(|o| o["op"] == "content" && o["upload"] == "huge" && o["mediaType"] == "message/rfc822"));
-    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["to"] == "mb1"));
-    assert!(ops.iter().any(|o| o["op"] == "place" && o["room"] == ROOM_CUT));
-    assert!(host.orders.borrow().is_empty(), "into a mailbox as the carrier");
+    assert!(ops.iter().any(|o| o["op"] == "content"
+        && o["upload"] == "huge"
+        && o["mediaType"] == "message/rfc822"));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["to"] == "mb1")
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "place" && o["room"] == ROOM_CUT)
+    );
+    assert!(
+        host.orders.borrow().is_empty(),
+        "into a mailbox as the carrier"
+    );
     // no archive task, no freeze while it waits
     assert!(!ops.iter().any(|o| o["op"] == "freeze"));
 }
 
 #[test]
 fn errors_that_send_a_mail_to_the_cutting_drone() {
-    for id in ["mail.too_large", "mail.too_many_parts", "mail.depth_exceeded", "module.content_too_large"] {
-        assert!(crate::uncut::cut_by_drone(&error(id, "x", json!({}))), "{id}");
+    for id in [
+        "mail.too_large",
+        "mail.too_many_parts",
+        "mail.depth_exceeded",
+        "module.content_too_large",
+    ] {
+        assert!(
+            crate::uncut::cut_by_drone(&error(id, "x", json!({}))),
+            "{id}"
+        );
     }
     for id in ["mail.unparsable", "upload.not_found", "mail.no_date"] {
-        assert!(!crate::uncut::cut_by_drone(&error(id, "x", json!({}))), "{id}");
+        assert!(
+            !crate::uncut::cut_by_drone(&error(id, "x", json!({}))),
+            "{id}"
+        );
     }
 }
 
@@ -10582,9 +10604,10 @@ fn an_uncut_mail_with_the_same_original_in_the_room_is_refused() {
         "old",
         json!({ "id": "old", "rooms": ["r1"], "parts": [], "references": {} }),
     );
-    host.found
-        .borrow_mut()
-        .push(("_content.sha256 = 'ab12'".into(), json!([{ "id": "id-m" }, { "id": "old" }])));
+    host.found.borrow_mut().push((
+        "_content.sha256 = 'ab12'".into(),
+        json!([{ "id": "id-m" }, { "id": "old" }]),
+    ));
     let e = import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.duplicate");
     // in another room: stored, pointing to the original
@@ -10604,7 +10627,11 @@ fn an_uncut_mail_with_the_same_original_in_the_room_is_refused() {
         .push(("_content.sha256 = 'ab12'".into(), json!([{ "id": "old" }])));
     let out = import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap();
     assert_eq!(out["duplicateOf"], "old");
-    assert!(sys_ops(&host).iter().any(|o| o["op"] == "link" && o["reference"] == LINK_DUPLICATE && o["to"] == "old"));
+    assert!(
+        sys_ops(&host)
+            .iter()
+            .any(|o| o["op"] == "link" && o["reference"] == LINK_DUPLICATE && o["to"] == "old")
+    );
 }
 
 #[test]
@@ -10615,7 +10642,10 @@ fn reply_and_forward_wait_for_the_cut() {
         "u1",
         json!({ "id": "u1", "parts": [ { "type": MAIL, "attributes": { "waitsFor": "cut", "title": "big.eml" } } ], "references": { "mailbox": ["mb1"] } }),
     );
-    assert_eq!(err_id(&reply(&h, &json!({ "id": "u1" })).unwrap_err()), "mail.not_cut");
+    assert_eq!(
+        err_id(&reply(&h, &json!({ "id": "u1" })).unwrap_err()),
+        "mail.not_cut"
+    );
     assert_eq!(
         err_id(&forward(&h, &json!({ "id": "u1", "to": ["eve@example.com"] })).unwrap_err()),
         "mail.not_cut"

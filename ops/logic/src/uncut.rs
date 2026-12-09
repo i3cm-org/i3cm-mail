@@ -58,7 +58,10 @@ pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
     let date = u.received_at.unwrap_or_else(|| host.now());
     let mut a = Map::new();
     a.insert("title".into(), json!(u.filename));
-    a.insert("documentDate".into(), json!(date.format("%Y-%m-%d").to_string()));
+    a.insert(
+        "documentDate".into(),
+        json!(date.format("%Y-%m-%d").to_string()),
+    );
     a.insert("waitsFor".into(), json!(WAITS_CUT));
     a.insert("cutRound".into(), json!(1));
     if let Some(f) = u.folder {
@@ -101,7 +104,8 @@ pub fn same_original(
     if !sha256.chars().all(|c| c.is_ascii_hexdigit()) || sha256.is_empty() {
         return Ok(None);
     }
-    let q = json!({ "where": format!("_content.sha256 = '{sha256}'"), "limit": crate::import::PAGE });
+    let q =
+        json!({ "where": format!("_content.sha256 = '{sha256}'"), "limit": crate::import::PAGE });
     let found = if system {
         host.query_as_system(MAIL, &q)?
     } else {
@@ -159,7 +163,9 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
         .to_string();
     let duplicate = same_original(host, &mail, &sha, u.room, u.system)?;
     if let Some(o) = &duplicate {
-        host.order_as_system(&json!([{ "op": "link", "reference": LINK_DUPLICATE, "from": mail, "to": o }]))?;
+        host.order_as_system(
+            &json!([{ "op": "link", "reference": LINK_DUPLICATE, "from": mail, "to": o }]),
+        )?;
     }
     Ok(json!({
         "mail": mail,
