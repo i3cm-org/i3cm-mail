@@ -9961,7 +9961,14 @@ fn freeze_stock_freezes_waits_and_counts() {
         .unwrap()
         .1;
     assert_eq!(q["limit"], 50);
-    assert!(q["where"].as_str().unwrap().contains("waitsFor.empty()"));
+    // the named filter alone (a reference only so); the catalog declares what it holds
+    assert_eq!(q["where"], "@stockToFreeze");
+    let catalog = include_str!("../../../i3cm/module.ts");
+    let decl = catalog
+        .lines()
+        .find(|l| l.trim_start().starts_with("stockToFreeze:"))
+        .unwrap();
+    assert!(decl.contains("waitsFor.empty()") && decl.contains("carrier.empty()"));
 }
 
 #[test]
