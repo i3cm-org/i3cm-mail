@@ -10586,7 +10586,10 @@ fn the_local_folder_filter_names_every_folder_the_module_renames() {
                     format!("INBOX{sep}{}", w.to_uppercase()),
                 )
             }
-            None => (format!("{}{}", l[..1].to_uppercase(), &l[1..]), l.to_uppercase()),
+            None => (
+                format!("{}{}", l[..1].to_uppercase(), &l[1..]),
+                l.to_uppercase(),
+            ),
         };
         for v in [l.to_string(), cap, upper] {
             assert!(filter.contains(&format!("'{v}'")), "{v}");
