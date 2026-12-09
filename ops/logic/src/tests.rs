@@ -10540,7 +10540,11 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
     let item = |id: &str, folder: &str| json!({ "id": id, "parts": [ { "type": MAIL, "attributes": { "folder": folder } } ] });
     h.found.borrow_mut().push((
         "@localFolder".into(),
-        json!([item("m1", "Entwürfe"), item("m5", "Archiv"), item("mX", "INBOX")]),
+        json!([
+            item("m1", "Entwürfe"),
+            item("m5", "Archiv"),
+            item("mX", "INBOX")
+        ]),
     ));
     let out = prepare_stock(&h, &json!({ "after": "folders:" })).unwrap();
     assert_eq!(out["done"], 1, "{out}");
