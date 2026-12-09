@@ -129,7 +129,16 @@ pub fn duplicates(
     let mut same = None;
     search(host, key, false, |page| {
         if !system {
-            same = page.iter().find(|v| crate::work::lies_in(v, room)).cloned();
+            // where a mail lies is read as the carrier: the caller's view lists only the rooms whose
+            // room object it reads
+            same = page
+                .iter()
+                .find(|v| {
+                    id_of(v)
+                        .and_then(|i| host.get_as_system(&i).ok())
+                        .map_or_else(|| crate::work::lies_in(v, room), |s| crate::work::lies_in(&s, room))
+                })
+                .cloned();
             if same.is_some() {
                 return false;
             }

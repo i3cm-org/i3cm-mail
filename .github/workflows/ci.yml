@@ -22,7 +22,7 @@ jobs:
       rust-toolchain: stable
       typecat: true
       module-deps: |                     # required module dms 0.5, its published package
-        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.5.0-rc.3/dms-0.5.0-rc.3.tar.gz 001ca7d1891729d1ebed344970abe482c05060e95620d0acd1dff207047c9abd
+        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.5.0-rc.4/dms-0.5.0-rc.4.tar.gz f17f245cec47e7275aec2b1d475799042e48abd2bb224e6d5aa2d99e4dd9bdaf
       kernel-ref: c724210081d655490b0b381c47086f7e47af9273  # kernel main at tag v0.12.4-rc.1, the module is built against it
       test-command: cargo test --locked -p mail-logic
       clippy-args: -p mail-logic --all-targets -- -D warnings

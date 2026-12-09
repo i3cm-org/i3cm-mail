@@ -125,12 +125,12 @@ impl mail_logic::Host for Kernel<'_> {
         )
     }
 
-    /// Calls of other modules' operations: none for now. A refused call aborts the whole order, and
-    /// `dms:alignRooms` of `dms` 0.5.0-rc.3 refuses the attachments of a mail
-    /// (`dms.not_a_document`), so moving an open mail with attachments would fail. The room
-    /// alignment is offered again once `dms` accepts them.
-    fn offers(&self, _op: &str) -> bool {
-        false
+    /// Calls of other modules' operations: only the room alignment of `dms`, which the `dms` the
+    /// module requires (0.5.0-rc.4 or later, accepting mail attachments) brings. The interface
+    /// offers no way to ask for an operation first while a refused call aborts the order, so
+    /// nothing else is offered.
+    fn offers(&self, op: &str) -> bool {
+        op == "dms:alignRooms"
     }
 
     fn me(&self) -> Result<String, String> {

@@ -189,7 +189,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
   `setup` gives them; those `setup` left), `mailboxes` (mailboxes the depositing drone reaches into
   `mail-work/imap-proposal`), `rooms` (mails into the room of their mailbox and out of `mail`; those
   of connection mailboxes into their room and `mail-private`; at most 50 mails per call; their
-  loose `dms` objects will be aligned once that `dms` is required), `smtp` and `archive` (mails in
+  loose `dms` objects of their attachments follow them, see interfaces), `smtp` and `archive` (mails in
   `reportable` and open archive tasks into their work rooms), `tnef` (a received mail that is
   neither frozen nor in `Trash` or `Drafts` with an unfinished TNEF attachment gets `waitsFor`, the
   attachment goes into `mail-work/tnef`), `ways` (`way` on deposits from their `access`) and `deposits`
@@ -201,9 +201,8 @@ assigned without a room cannot read. A clerk who may write the object does not h
   order, so the module leaves them. A mail moved out of that room then still has attachments that
   lie there too, and whoever reads that room (for example a `mail:reader` assigned without a room,
   for `mail`) still reads them, also after the mail moved into a mailbox room or `mail-private`.
-- Room alignment of `dms` (`dms:alignRooms`) after moving a mail is built but switched off in
-  this version, as described under interfaces: the loose objects of its attachments (page images,
-  unpacked parts) stay in the rooms they were made in.
+- Room alignment of `dms` (`dms:alignRooms`): after moving a mail, the loose objects of its
+  attachments (page images, unpacked parts) follow it, as described under interfaces.
 
 ## Errors
 

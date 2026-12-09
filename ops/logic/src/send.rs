@@ -1197,7 +1197,7 @@ fn resend_rendered(
     // what `enter` stores as `inWindow`
     let in_window = crate::window::enter(host, id, &mb)?;
     Ok(
-        json!({ "mail": id, "messageId": attr_str(attrs, "messageId"), "contentHash": attr_str(attrs, "contentHash"), "sendStatus": "queued", "inWindow": in_window, "warnings": [] }),
+        json!({ "mail": id, "messageId": attr_str(attrs, "messageId"), "contentHash": attr_str(attrs, "contentHash").or_else(|| part(view, crate::DOCUMENT).and_then(|d| attr_str(d, "contentHash"))), "sendStatus": "queued", "inWindow": in_window, "warnings": [] }),
     )
 }
 

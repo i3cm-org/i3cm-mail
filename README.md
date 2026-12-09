@@ -506,9 +506,8 @@ room as well:
   their mail as its parts. Known limitation: attachments stored by earlier versions keep their own
   placement in the room they were created in as well, since the kernel's view does not show which
   placements of an object are its own and a wrong remove would abort the order; whoever reads that
-  room still reads these attachments after their mail has moved. Aligning the loose objects of `dms` (page images, unpacked
-  parts) of a moved mail's attachments (`dms:alignRooms`) is built but switched off in this
-  version: the `dms` it is built against refuses mail attachments there.
+  room still reads these attachments after their mail has moved. The loose objects of `dms` (page images, unpacked parts) of a
+  moved mail's attachments follow it: the module calls `dms:alignRooms` for them afterwards.
 - `setup` (lifecycle hooks `activate` and `upgrade`): up to 100 mailboxes without a `room` get one
   per run (linked to the room `createMailbox` made with it, or a new room below `mail`); mailboxes
   of connections and mailboxes outside `mail` are skipped (it looks past them, up to 2000
@@ -518,8 +517,8 @@ room as well:
 - `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, as the
   hooks would have, in the phases `mailboxRooms` (mailboxes without a room, as `setup`),
   `mailboxes`, `rooms` (mails into the room of their mailbox, those of connection mailboxes into
-  `mail-private` as well; at most 50 mails per call; their loose `dms` objects will be aligned once that `dms` is
-  required), `smtp`, `archive` (open archive tasks), `tnef` (a received mail that is neither frozen
+  `mail-private` as well; at most 50 mails per call; the loose `dms` objects of their attachments follow
+  them), `smtp`, `archive` (open archive tasks), `tnef` (a received mail that is neither frozen
   nor in `Trash` or `Drafts` with an unfinished TNEF attachment: the mail waits, the attachment
   goes into `mail-work/tnef`), `ways` (sets `way` at deposits) and `deposits`: at most
   `limit` objects (default 50, at most 200) per call; it answers `{"phase", "done", "skipped",
