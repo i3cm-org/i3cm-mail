@@ -491,14 +491,16 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
 /// since the kernel runs it as one order with a fixed time limit and holds the module back in the
 /// tenant until it succeeds; a large stock (many mailboxes, one with very many mails) would never
 /// fit. Mailboxes without a `room` get one in the phase `mailboxRooms` of `prepareStock`, in pieces.
-/// Answers `{linked: 0, created: 0, skipped: [], more}`, `more` true when a mailbox without a
-/// `room` and without a connection is left for `prepareStock` (filter `roomToGive`; one outside
+/// Answers `{linked: 0, created: 0, skipped: [], more: false, pendingMailboxRooms}`, never `more`
+/// (the kernel calls `setup` again at once while it answers `more`); `pendingMailboxRooms` is true
+/// when a mailbox without a `room` and without a connection is left for `prepareStock` (filter `roomToGive`; one outside
 /// the module room, which `prepareStock` leaves, counts too).
 pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     // a reference in a query of module code only through a named filter alone
     let (page, _) =
         items(&host.query_as_system(MAILBOX, &json!({ "where": "@roomToGive", "limit": 1 }))?);
-    Ok(json!({ "linked": 0, "created": 0, "skipped": [], "more": !page.is_empty() }))
+    // never `more`: the kernel would call it again at once, for nothing
+    Ok(json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms": !page.is_empty() }))
 }
 
 /// Most mails the phase `rooms` of `prepareStock` moves per call.
