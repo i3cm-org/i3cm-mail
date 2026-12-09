@@ -28,8 +28,9 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
 - A mail relinked to another mailbox moves into that mailbox's room. Afterwards the module lets
   `dms` align the rooms of the loose objects of the mail's attachments, also those of embedded
   mails (`dms:alignRooms`, as its carrier, at most 50 ids per call, the call's `next` passed on
-  while it answers `more`, at most ten calls per 50 ids). Without the operation (a kernel that
-  does not offer it, or `dms.unknown_operation`) nothing is aligned.
+  while it answers `more`, at most ten calls per 50 ids; loose objects still left then stay in
+  the old rooms until a later `dms:alignRooms` for the attachment). Without the operation (a
+  kernel that does not offer it, or `dms.unknown_operation`) nothing is aligned.
 - Rights: a right on `mail:Mail` does not cover the inherited document part. Every profile of the
   module that reads or writes mails names `dms:Document` as well; profiles of other modules must do
   the same.

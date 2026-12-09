@@ -386,7 +386,9 @@ fn attachments_deep(host: &dyn Host, mail: &str) -> Vec<String> {
 
 /// After the module moved a mail: lets `dms` align the rooms of the loose objects of the mail's
 /// attachments (also those of embedded mails), as the carrier, 50 ids per call; while a call
-/// answers `more`, the next call takes its `next` unchanged as parameters. A `dms` without the
+/// answers `more`, the next call takes its `next` unchanged as parameters, at most `MAX_ALIGN`
+/// calls per batch (a safety limit: loose objects left then stay in the old rooms until a later
+/// `dms:alignRooms` for the attachment heals them). A `dms` without the
 /// operation (`dms.unknown_operation`) has nothing to align. The call is made only where the
 /// kernel offers it (`Host::offers`): a failed call would abort the whole order.
 pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {

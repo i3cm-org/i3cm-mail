@@ -9295,9 +9295,9 @@ fn moved_mails_let_dms_align_their_loose_objects() {
     // at most ten rounds per batch
     h.calls.borrow_mut().clear();
     for _ in 0..12 {
-        h.answers
-            .borrow_mut()
-            .push(Ok(json!({ "more": true, "next": { "ids": ["z1"], "at": 1 } })));
+        h.answers.borrow_mut().push(Ok(
+            json!({ "more": true, "next": { "ids": ["z1"], "at": 1 } }),
+        ));
     }
     let mut x3 = mail_in("x3", &["room-mail"], Some("mbA"), None);
     x3["references"]["attachments"] = json!(["z1"]);
