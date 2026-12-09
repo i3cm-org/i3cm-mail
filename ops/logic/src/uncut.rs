@@ -172,3 +172,21 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
         "warnings": [],
     }))
 }
+
+/// Whether a mail view is uncut (waits for the cutting drone).
+pub fn is_uncut(view: &Value) -> bool {
+    crate::freeze::mail_attr(view, "waitsFor") == Some(WAITS_CUT)
+}
+
+/// `reply` and `forward` need the header data and texts of a mail: refused for an uncut one
+/// (`mail.not_cut`). `send` and `deposit` take only drafts, which are never uncut.
+pub fn refuse_uncut(id: &str, view: &Value) -> Result<(), String> {
+    if is_uncut(view) {
+        return Err(error(
+            "mail.not_cut",
+            "the mail is not cut yet: its header data and texts are still missing",
+            json!({ "id": id, "hint": "try again when the cutting drone has cut it (filter waitingForCut)" }),
+        ));
+    }
+    Ok(())
+}

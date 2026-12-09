@@ -43,8 +43,8 @@ pub const MAIL_ENDS: [&str; 4] = ["mailbox", "carrier", "concerns", "duplicateOf
 pub(crate) fn fixed(id: &Value, what: &str) -> String {
     error(
         "mail.module_only",
-        "a queued mail, or one that waits for its TNEF parts, is written only by the module",
-        json!({ "id": id, "attribute": what, "hint": "a queued mail cannot be withdrawn by editing it (take it back with cancelSend); a mail waiting for its TNEF parts is frozen when the worker is done" }),
+        "a queued mail, or one that waits for its TNEF parts or for being cut, is written only by the module",
+        json!({ "id": id, "attribute": what, "hint": "a queued mail cannot be withdrawn by editing it (take it back with cancelSend); a mail waiting for its TNEF parts or for the cutting drone is frozen when the worker or drone is done" }),
     )
 }
 

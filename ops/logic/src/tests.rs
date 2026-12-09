@@ -10606,3 +10606,20 @@ fn an_uncut_mail_with_the_same_original_in_the_room_is_refused() {
     assert_eq!(out["duplicateOf"], "old");
     assert!(sys_ops(&host).iter().any(|o| o["op"] == "link" && o["reference"] == LINK_DUPLICATE && o["to"] == "old"));
 }
+
+#[test]
+fn reply_and_forward_wait_for_the_cut() {
+    let h = Fake::new();
+    add_view(
+        &h,
+        "u1",
+        json!({ "id": "u1", "parts": [ { "type": MAIL, "attributes": { "waitsFor": "cut", "title": "big.eml" } } ], "references": { "mailbox": ["mb1"] } }),
+    );
+    assert_eq!(err_id(&reply(&h, &json!({ "id": "u1" })).unwrap_err()), "mail.not_cut");
+    assert_eq!(
+        err_id(&forward(&h, &json!({ "id": "u1", "to": ["eve@example.com"] })).unwrap_err()),
+        "mail.not_cut"
+    );
+    assert_eq!(crate::status("mail.not_cut"), 409);
+    assert!(h.orders.borrow().is_empty());
+}

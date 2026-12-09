@@ -297,7 +297,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.deposit_queued"
         | "mail.not_frozen"
         | "mail.not_failed"
-        | "mail.campaign_not_released" => 409,
+        | "mail.campaign_not_released"
+        | "mail.not_cut" => 409,
         "mail.not_a_mailbox"
         | "mail.not_a_mail"
         | "mail.not_dispatcher"

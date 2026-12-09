@@ -90,6 +90,7 @@ pub fn reply(host: &dyn Host, params: &Value) -> Result<Value, String> {
         )
     })?;
     let view = host.get(id)?;
+    crate::uncut::refuse_uncut(id, &view)?;
     let attrs = part(&view, MAIL).ok_or_else(|| {
         error(
             "mail.not_a_mail",

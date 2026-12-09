@@ -243,6 +243,7 @@ pub fn forward(host: &dyn Host, params: &Value) -> Result<Value, String> {
             )
         })?;
     let view = host.get(id)?;
+    crate::uncut::refuse_uncut(id, &view)?;
     if part(&view, MAIL).is_none() {
         return Err(error(
             "mail.not_a_mail",
