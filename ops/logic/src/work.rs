@@ -32,8 +32,10 @@ pub const PRIVATE_ROOM: &str = "mail-private";
 pub const WORK_SMTP: &str = "mail-work/smtp";
 pub const WORK_DEPOSIT: &str = "mail-work/imap-proposal";
 pub const WORK_TNEF: &str = "mail-work/tnef";
+/// The work room of uncut mails waiting for the cutting drone.
+pub const WORK_CUT: &str = "mail-work/cut";
 pub const WORK_ARCHIVE: &str = "mail-work/archive";
-pub const WORK_ROOMS: [&str; 4] = [WORK_SMTP, WORK_DEPOSIT, WORK_TNEF, WORK_ARCHIVE];
+pub const WORK_ROOMS: [&str; 5] = [WORK_SMTP, WORK_DEPOSIT, WORK_TNEF, WORK_ARCHIVE, WORK_CUT];
 
 /// The marker type of the work rooms: a drone or worker holds `create` on it in its work room.
 pub const REPORT: &str = "mail:Report";

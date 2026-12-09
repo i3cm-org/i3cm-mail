@@ -18,7 +18,7 @@ export const color = { start: 12 };
  * with rights to read in `mail` and `mail-private` and to write in its work room, assigned without
  * a room, so that each right acts at the room it names.
  */
-export const rooms: string[] = ["mail", "mail-private", "mail-work", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive"];
+export const rooms: string[] = ["mail", "mail-private", "mail-work", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive", "mail-work/cut"];
 
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
 // inherited document part of a mail. Rights carry no conditions: who may report on what a drone or
@@ -102,6 +102,19 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
     { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/tnef" } ] },
   /**
+   * For the cutting drone (mails larger than module code reads): reads mailboxes, mails and
+   * attachments, and reports on the uncut mails that lie in the work room `mail-work/cut`
+   * (`cutMail`, `failCut` ask for `create@mail:Report` at the mail, then write as carrier
+   * `system`; `checkMail` keeps it from changing them directly). Assign it without a room.
+   */
+  { name: "cutter",
+    selfService: "the cutting drone ends the waiting of a mail it cut; that it then may no longer write it is intended", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail-private" },
+    // write only for the write lock it takes the mail by (`@mail:readyToCut`)
+    { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail-work/cut" },
+    { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/cut" } ] },
+  /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
    * points the mailbox to it (also for `linkMailboxRoom`); creates the mailbox of a mailbox
    * connection and its room below the connection's room; stores imported mails into mailboxes;
@@ -157,6 +170,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Deposit"], room: "mail-work/imap-proposal" },
     { sign: "+", art: ["place", "remove"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
     { sign: "+", art: ["place", "remove"], types: ["mail:ArchiveTask"], room: "mail-work/archive" },
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mail"], room: "mail-work/cut" },
     // the rooms of connections' mailboxes lie below the connections' rooms, outside the module's
     // rooms: a mailbox is placed there (and leaves an earlier one when taken over), and its mails
     // follow it
@@ -188,6 +202,14 @@ export const filters: Record<string, FilterDef> = {
   readyToArchive: { type: "mail:ArchiveTask", where: "@needsArchivePdf and (retryAfter.empty() or retryAfter <= now())" },
   /** Received mails waiting for the TNEF worker before they freeze: the operator's list. */
   waitingForTnef: { type: "mail:Mail", where: "waitsFor = 'tnef'" },
+  /**
+   * Uncut mails (larger than module code reads) waiting for the cutting drone: `needsCut` those it
+   * still tries, `readyToCut` (polled) those not waiting for a retry, `waitingForCut` all of them,
+   * failed ones too (the operator's list). They lie in the work room `mail-work/cut`.
+   */
+  needsCut: { type: "mail:Mail", where: "waitsFor = 'cut' and cutStatus.empty() and (cutTries.empty() or cutTries < 3)" },
+  readyToCut: { type: "mail:Mail", where: "@needsCut and (cutRetryAfter.empty() or cutRetryAfter <= now())" },
+  waitingForCut: { type: "mail:Mail", where: "waitsFor = 'cut'" },
   /**
    * TNEF attachments (`winmail.dat`) waiting for the unpacking worker: by media type, or sent as
    * `application/octet-stream` under the name `winmail.dat`; not yet unpacked, or only in part,

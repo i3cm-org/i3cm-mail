@@ -198,8 +198,25 @@ export class Mail extends Document {
    * Written only by the module. */
   @indexed queueMailbox?: string;
   /** At a received top mail: `tnef` while a TNEF attachment of it (or of a nested mail) waits for
-   * the unpacking worker; the mail freezes when it is cleared. Written only by the module. */
-  @indexed waitsFor?: Enum<"tnef">;
+   * the unpacking worker; `cut` while the mail is stored uncut (only its original, larger than
+   * module code reads) and waits for the cutting drone. The mail freezes when it is cleared.
+   * Written only by the module. */
+  @indexed waitsFor?: Enum<"tnef" | "cut">;
+  /** Cutting an uncut mail: the drone's failed tries (`failCut`), when it may try again, the last
+   * error, and `failed` after the last try or a final failure. Written only by the module. */
+  cutTries?: Int;
+  cutRetryAfter?: DateTime;
+  cutError?: string;
+  @indexed cutStatus?: Enum<"failed">;
+  /** Cutting in groups: the groups reported so far, the idempotency key of the last report, the
+   * round (from 1; a restart or `retryCut` counts it up), the restarts without a finished cut, and
+   * the totals of group 1 (`{parts, nested, groups}`) the last report is checked against. Written
+   * only by the module. */
+  cutGroups?: Int;
+  cutKey?: string;
+  cutRound?: Int;
+  cutRestarts?: Int;
+  cutTotals?: Json;
 }
 
 /**

@@ -86,6 +86,7 @@ const ROOM_PRIVATE: &str = "room-private";
 const ROOM_SMTP: &str = "room-smtp";
 const ROOM_DEPOSIT: &str = "room-deposit";
 const ROOM_TNEF: &str = "room-tnef";
+const ROOM_CUT: &str = "room-cut";
 const ROOM_ARCHIVE: &str = "room-archive";
 
 impl Fake {
@@ -439,7 +440,7 @@ impl Host for Fake {
         let mut r = json!({
             "mail-private": ROOM_PRIVATE, "mail-work/smtp": ROOM_SMTP,
             "mail-work/imap-proposal": ROOM_DEPOSIT, "mail-work/tnef": ROOM_TNEF,
-            "mail-work/archive": ROOM_ARCHIVE,
+            "mail-work/archive": ROOM_ARCHIVE, "mail-work/cut": ROOM_CUT,
         });
         if self.uploads.is_some() {
             r["mail"] = json!("room-mail");
@@ -2275,13 +2276,9 @@ fn upload_errors() {
         err_id(&import(&host, &json!({ "mailbox": "mb1", "upload": "nope" })).unwrap_err()),
         "upload.not_found"
     );
-    // larger than module code may read: mail.too_large with the way out
-    let e: Value = serde_json::from_str(
-        &import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap_err(),
-    )
-    .unwrap();
-    assert_eq!(e["error_id"], "mail.too_large");
-    assert!(e["hint"].as_str().unwrap().contains("stripped"));
+    // larger than module code may read: stored uncut for the cutting drone (see uncut tests)
+    let out = import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap();
+    assert_eq!(out["cut"], "pending");
     // stripped and parts need each other and upload
     assert_eq!(
         err_id(
@@ -10524,4 +10521,88 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
         assert!(crate::freeze::known_folder(&format!(" {} ", l.to_uppercase())).is_some());
     }
     assert_eq!(crate::freeze::known_folder("Drafts"), None);
+}
+
+// ---------------------------------------------------------------- uncut mails (cutting drone)
+
+#[test]
+fn an_original_larger_than_module_code_reads_is_stored_uncut() {
+    let host = Fake::with_uploads(&[]);
+    let out = import(
+        &host,
+        &json!({ "mailbox": "mb1", "ticket": "huge", "filename": "big.eml", "folder": "INBOX",
+            "flags": ["\\Seen"], "receivedAt": "2026-12-09T10:00:00Z", "messageId": "<big@example.org>" }),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "mail": "id-m", "cut": "pending", "attachments": [], "embedded": [],
+            "duplicateOf": null, "frozen": false, "waiting": "cut", "warnings": [] })
+    );
+    let ops = sys_ops(&host);
+    let create = ops.iter().find(|o| o["op"] == "create").unwrap();
+    let a = &create["types"][MAIL];
+    assert_eq!(a["waitsFor"], "cut");
+    assert_eq!(a["cutRound"], 1);
+    assert_eq!(a["title"], "big.eml");
+    assert_eq!(a["documentDate"], "2026-12-09");
+    assert_eq!(a["folder"], "INBOX");
+    assert_eq!(a["receivedAt"], "2026-12-09T10:00:00Z");
+    assert_eq!(a["messageId"], "<big@example.org>");
+    assert!(a.get("contentHash").is_none(), "no key before the cut");
+    assert!(ops.iter().any(|o| o["op"] == "content" && o["upload"] == "huge" && o["mediaType"] == "message/rfc822"));
+    assert!(ops.iter().any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["to"] == "mb1"));
+    assert!(ops.iter().any(|o| o["op"] == "place" && o["room"] == ROOM_CUT));
+    assert!(host.orders.borrow().is_empty(), "into a mailbox as the carrier");
+    // no archive task, no freeze while it waits
+    assert!(!ops.iter().any(|o| o["op"] == "freeze"));
+}
+
+#[test]
+fn errors_that_send_a_mail_to_the_cutting_drone() {
+    for id in ["mail.too_large", "mail.too_many_parts", "mail.depth_exceeded", "module.content_too_large"] {
+        assert!(crate::uncut::cut_by_drone(&error(id, "x", json!({}))), "{id}");
+    }
+    for id in ["mail.unparsable", "upload.not_found", "mail.no_date"] {
+        assert!(!crate::uncut::cut_by_drone(&error(id, "x", json!({}))), "{id}");
+    }
+}
+
+#[test]
+fn an_uncut_mail_with_the_same_original_in_the_room_is_refused() {
+    let host = Fake::with_uploads(&[]);
+    // the stored original of the new mail, and another mail with the same content in the room
+    add_view(
+        &host,
+        "id-m",
+        json!({ "id": "id-m", "content": { "sha256": "ab12", "mediaType": "message/rfc822" }, "parts": [], "references": {} }),
+    );
+    add_view(
+        &host,
+        "old",
+        json!({ "id": "old", "rooms": ["r1"], "parts": [], "references": {} }),
+    );
+    host.found
+        .borrow_mut()
+        .push(("_content.sha256 = 'ab12'".into(), json!([{ "id": "id-m" }, { "id": "old" }])));
+    let e = import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.duplicate");
+    // in another room: stored, pointing to the original
+    let host = Fake::with_uploads(&[]);
+    add_view(
+        &host,
+        "id-m",
+        json!({ "id": "id-m", "content": { "sha256": "ab12", "mediaType": "message/rfc822" }, "parts": [], "references": {} }),
+    );
+    add_view(
+        &host,
+        "old",
+        json!({ "id": "old", "rooms": ["elsewhere"], "parts": [], "references": {} }),
+    );
+    host.found
+        .borrow_mut()
+        .push(("_content.sha256 = 'ab12'".into(), json!([{ "id": "old" }])));
+    let out = import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap();
+    assert_eq!(out["duplicateOf"], "old");
+    assert!(sys_ops(&host).iter().any(|o| o["op"] == "link" && o["reference"] == LINK_DUPLICATE && o["to"] == "old"));
 }

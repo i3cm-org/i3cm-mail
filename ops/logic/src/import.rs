@@ -700,36 +700,6 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "upload the complete original and give its handle",
         ));
     }
-    let original: Vec<u8> = match (upload, stripped, str_param(params, "base64")) {
-        (Some(_), Some(s), _) => read_upload(host, s)?,
-        (Some(u), None, _) => read_upload(host, u)?,
-        (None, _, Some(encoded)) => {
-            let cleaned: String = encoded
-                .chars()
-                .filter(|c| !c.is_ascii_whitespace())
-                .collect();
-            if cleaned.len() / 4 * 3 > MAX_ORIGINAL + 3 {
-                return Err(too_large(None));
-            }
-            B64.decode(cleaned.as_bytes()).map_err(|e| {
-                error(
-                    "mail.bad_base64",
-                    "base64 cannot be decoded",
-                    json!({ "reason": e.to_string(), "hint": "send standard base64 (RFC 4648)" }),
-                )
-            })?
-        }
-        (None, _, None) => {
-            return Err(bad(
-                "upload",
-                "upload (the handle of the original) or base64 is required",
-                "upload the message and give its handle",
-            ));
-        }
-    };
-    if original.len() > MAX_ORIGINAL {
-        return Err(too_large(Some(original.len())));
-    }
     let received_at = match str_param(params, "receivedAt") {
         None => None,
         Some(s) => Some(
@@ -763,8 +733,6 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         })
         .unwrap_or_default();
 
-    let parsed = parse::parse_with(&original, received_at, &parts)?;
-    let key = parsed.mail.key.clone().unwrap_or_default();
     let mailbox = target.as_ref().map(|(m, _)| m.clone());
     let private = target.as_ref().is_some_and(|(_, p)| *p);
     let create_room = if private {
@@ -773,6 +741,73 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         room.clone()
     };
     let system = mailbox.is_some();
+    let message_id = str_param(params, "messageId")
+        .map(clean::line)
+        .filter(|s| !s.is_empty());
+    // an original the module cannot read or cut itself is stored uncut for the cutting drone
+    // (only a complete original given as upload: its ticket is attached as it is)
+    let uncut = |ticket: &str| {
+        crate::uncut::import_uncut(
+            host,
+            &crate::uncut::Uncut {
+                create_room: &create_room,
+                room: &room,
+                also: private.then_some(room.as_str()),
+                mailbox: mailbox.as_deref(),
+                system,
+                ticket,
+                filename: &filename,
+                folder: folder.as_deref(),
+                flags: &flags,
+                received_at,
+                message_id: message_id.as_deref(),
+            },
+        )
+    };
+    let original: Vec<u8> = match (upload, stripped, str_param(params, "base64")) {
+        (Some(_), Some(s), _) => read_upload(host, s)?,
+        (Some(u), None, _) => match read_upload(host, u) {
+            Ok(b) if b.len() > MAX_ORIGINAL => return uncut(u),
+            Ok(b) => b,
+            Err(e) if crate::uncut::cut_by_drone(&e) => return uncut(u),
+            Err(e) => return Err(e),
+        },
+        (None, _, Some(encoded)) => {
+            let cleaned: String = encoded
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            if cleaned.len() / 4 * 3 > MAX_ORIGINAL + 3 {
+                return Err(too_large(None));
+            }
+            B64.decode(cleaned.as_bytes()).map_err(|e| {
+                error(
+                    "mail.bad_base64",
+                    "base64 cannot be decoded",
+                    json!({ "reason": e.to_string(), "hint": "send standard base64 (RFC 4648)" }),
+                )
+            })?
+        }
+        (None, _, None) => {
+            return Err(bad(
+                "upload",
+                "upload (the handle of the original) or base64 is required",
+                "upload the message and give its handle",
+            ));
+        }
+    };
+    if original.len() > MAX_ORIGINAL {
+        return Err(too_large(Some(original.len())));
+    }
+    let parsed = match parse::parse_with(&original, received_at, &parts) {
+        Ok(p) => p,
+        Err(e) if stripped.is_none() && crate::uncut::cut_by_drone(&e) => match upload {
+            Some(u) => return uncut(u),
+            None => return Err(e),
+        },
+        Err(e) => return Err(e),
+    };
+    let key = parsed.mail.key.clone().unwrap_or_default();
     let dup = duplicates(host, &key, &room, system)?;
     let original_id = match dup {
         Duplicates::SameRoom(existing) => {
