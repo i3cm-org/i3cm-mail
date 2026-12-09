@@ -474,7 +474,8 @@ pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     // stay in the result and must not hide the ones after them
     let (mut after, mut seen, mut more) = (None::<String>, 0, false);
     'pages: loop {
-        let mut filter = json!({ "where": "room.empty()", "limit": SETUP_MAX });
+        // a reference in a query of module code only through a named filter alone
+        let mut filter = json!({ "where": "@withoutRoom", "limit": SETUP_MAX });
         if let Some(a) = &after {
             filter["after"] = json!(a);
         }
@@ -508,11 +509,12 @@ pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
 /// Most mails the phase `rooms` of `prepareStock` moves per call.
 const ROOMS_MAX: usize = 50;
 
-/// The phases of `prepareStock`, in order: the type and filter it pages through.
+/// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
+/// a reference only as a named filter alone, as the kernel allows in a query of module code).
 const PHASES: [(&str, &str, &str); 8] = [
-    ("mailboxRooms", MAILBOX, "room.empty()"),
+    ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("mailboxes", MAILBOX, "@reachedOverImap"),
-    ("rooms", MAIL, "mailbox.exists()"),
+    ("rooms", MAIL, "@inMailbox"),
     ("smtp", MAIL, "@reportable"),
     ("archive", ARCHIVE_TASK, "@needsArchivePdf"),
     ("tnef", ATTACHMENT, "@needsTnef"),

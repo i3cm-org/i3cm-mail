@@ -9,7 +9,7 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 
 | Item | Requirement |
 |---|---|
-| Kernel | 0.12 (rights at rooms, profiles without conditions, filter and lifecycle hooks, mandatory modules). Module 0.13.0-rc.1 is built and checked against kernel 0.12.4 (tag `v0.12.4-rc.1`) and `dms` 0.5.0-rc.1. It is not meant to run on kernel 0.11.x. |
+| Kernel | 0.12 (rights at rooms, profiles without conditions, filter and lifecycle hooks, mandatory modules). Module 0.13.0-rc.2 is built and checked against kernel 0.12.4 (tag `v0.12.4-rc.1`) and `dms` 0.5.0-rc.1. It is not meant to run on kernel 0.11.x. |
 | Modules | `base`, and `dms` 0.5.0 or later |
 | Module world | the component is built against `i3cm:module@0.6.6`, which kernel 0.12 offers for compatibility |
 | Mandatory | yes: the module is active in every tenant |

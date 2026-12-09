@@ -264,7 +264,9 @@ const MAILBOX_PAGES: usize = 2;
 const MAILBOX_CHECKS: usize = MAILBOX_PAGE * MAILBOX_PAGES;
 /// The candidates of `freezeStock`: top mails with their original, received or sent, not frozen and
 /// not waiting for TNEF parts (those freeze with the worker's report).
-pub const STOCK_WHERE: &str = "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and (sendStatus.empty() or sendStatus = 'sent')";
+/// (the named filter `stockToFreeze`: `carrier.empty()` follows a reference, which a query of module
+/// code may do only through a named filter alone)
+pub const STOCK_WHERE: &str = "@stockToFreeze";
 /// The parameters `freezeStock` knows.
 const STOCK_PARAMS: [&str; 3] = ["limit", "after", "dryRun"];
 

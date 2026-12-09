@@ -218,6 +218,39 @@ impl Fake {
     }
 }
 
+/// As the kernel: a query of module code follows no reference (`query.path_not_allowed`), unless its
+/// `where` is one named filter alone, which the catalog declares.
+fn no_reference_path(filter: &Value) {
+    const ENDS: [&str; 17] = [
+        "attachments", "carrier", "concerns", "deposit", "duplicateOf", "embedded", "files",
+        "fromTnef", "letterhead", "mail", "mailbox", "mails", "readableMailboxes", "readers",
+        "room", "roomMailbox", "source",
+    ];
+    let w = filter.get("where").and_then(Value::as_str).unwrap_or_default().trim();
+    let alone = w.starts_with('@')
+        && w[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_');
+    if alone {
+        return;
+    }
+    let (mut word, mut quoted) = (String::new(), false);
+    for c in w.chars() {
+        // a quoted literal is no path
+        if c == '\'' {
+            quoted = !quoted;
+            word.clear();
+        } else if quoted {
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            assert!(
+                !(c == '.' && ENDS.contains(&word.as_str())),
+                "query.path_not_allowed: {w}"
+            );
+            word.clear();
+        }
+    }
+}
+
 impl Host for Fake {
     fn get(&self, id: &str) -> Result<Value, String> {
         if let Some(v) = self.created_content(id) {
@@ -246,6 +279,7 @@ impl Host for Fake {
     }
 
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        no_reference_path(filter);
         self.queries
             .borrow_mut()
             .push((type_.to_string(), filter.clone()));
@@ -297,6 +331,7 @@ impl Host for Fake {
     }
 
     fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        no_reference_path(filter);
         self.queries
             .borrow_mut()
             .push((format!("system:{type_}"), filter.clone()));
@@ -9028,7 +9063,7 @@ fn prepare_stock_works_in_phases_and_batches() {
     h.grants
         .push(("mbN".into(), "write@mail:Mailbox".into(), false));
     h.found.borrow_mut().push((
-        "mailbox.exists()".into(),
+        "@inMailbox".into(),
         json!({ "items": [{ "id": "x1" }, { "id": "x2" }, { "id": "x3" }], "next": "x3" }),
     ));
     let out = prepare_stock(&h, &json!({ "after": "rooms:", "limit": 3 })).unwrap();
@@ -9323,7 +9358,7 @@ fn moved_mails_let_dms_align_their_loose_objects() {
     add_view(&h, "x4", x4);
     h.found
         .borrow_mut()
-        .push(("mailbox.exists()".into(), json!([{ "id": "x4" }])));
+        .push(("@inMailbox".into(), json!([{ "id": "x4" }])));
     prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
     assert_eq!(
         h.calls.borrow().clone(),
@@ -9464,7 +9499,7 @@ fn prepare_stock_takes_mails_of_a_taken_over_mailbox_out_of_its_earlier_room() {
     );
     h.found
         .borrow_mut()
-        .push(("mailbox.exists()".into(), json!([{ "id": "x9" }])));
+        .push(("@inMailbox".into(), json!([{ "id": "x9" }])));
     prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
     assert_eq!(
         last_sys(&h),
@@ -10365,4 +10400,15 @@ fn the_module_registers_no_hook_at_ends_of_other_types() {
         );
     }
     assert!(ends.contains(&"concerns") && ends.contains(&"duplicateOf"));
+}
+
+#[test]
+fn queries_of_module_code_follow_no_reference() {
+    // the fake host refuses as the kernel does: a reference only through a named filter alone
+    no_reference_path(&json!({ "where": "@withoutRoom" }));
+    no_reference_path(&json!({ "where": "way.empty() and title = 'room.x'" }));
+    for w in ["room.empty()", "@inMailbox and mailbox.exists()", "a = 1 and carrier.empty()"] {
+        let r = std::panic::catch_unwind(|| no_reference_path(&json!({ "where": w })));
+        assert!(r.is_err(), "{w}");
+    }
 }

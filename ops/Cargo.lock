@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "mail-logic"
-version = "0.13.0-rc.1"
+version = "0.13.0-rc.2"
 dependencies = [
  "base64",
  "chrono",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "mail-ops"
-version = "0.13.0-rc.1"
+version = "0.13.0-rc.2"
 dependencies = [
  "mail-logic",
  "serde_json",
