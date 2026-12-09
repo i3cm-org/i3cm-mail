@@ -79,7 +79,7 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 **Upgrading to 0.13 (kernel 0.12):**
 - The module is mandatory and declares the rooms `mail`, `mail-private`, `mail-work` and below it
   `mail-work/smtp`, `mail-work/imap-proposal`, `mail-work/tnef` and `mail-work/archive` (see Rooms). The upgrade runs
-  `setup`, which gives up to 100 mailboxes without a room one; `prepareStock` handles the rest.
+  `setup`, which does no work over the stock; `prepareStock` gives mailboxes without a room one.
 - Profiles have no conditions. `mailboxReader` is gone: the tenant administrator assigns
   `mail:reader` at a mailbox's room to its readers; `readers` is a record only. `dispatcher` and
   `depositor` are gone from `mail`: the sending drone gets `mail-smtp:dispatcher` from the way module
@@ -511,14 +511,14 @@ room as well:
   placements of an object are its own and a wrong remove would abort the order; whoever reads that
   room still reads these attachments after their mail has moved. The loose objects of `dms` (page images, unpacked parts) of a
   moved mail's attachments follow it: the module calls `dms:alignRooms` for them afterwards.
-- `setup` (lifecycle hooks `activate` and `upgrade`): up to 100 mailboxes without a `room` get one
-  per run (linked to the room `createMailbox` made with it, or a new room below `mail`); mailboxes
-  of connections and mailboxes outside `mail` are skipped (it looks past them, up to 2000
-  mailboxes per run, and lists at most 100 in `skipped`; beyond 2000 skipped mailboxes it gets no
-  further on any run, and the phase `mailboxRooms` of `prepareStock` pages through all of them); it moves no mails and never touches
-  readers. It answers `{"linked", "created", "skipped", "more"}`; `prepareStock` handles the rest.
+- `setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock (the kernel runs
+  it as one order within 10 s and holds the module back until it succeeds); it answers
+  `{"linked": 0, "created": 0, "skipped": [], "more"}`, `more` true when a mailbox without a
+  `room` is left for the phase `mailboxRooms` of `prepareStock`.
 - `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, as the
-  hooks would have, in the phases `mailboxRooms` (mailboxes without a room, as `setup`),
+  hooks would have, in the phases `mailboxRooms` (mailboxes without a room: linked to the room
+  `createMailbox` made with it, or a new room below `mail`; mailboxes of connections and outside
+  `mail` are skipped),
   `mailboxes`, `rooms` (mails into the room of their mailbox, those of connection mailboxes into
   `mail-private` as well; at most 50 mails per call; the loose `dms` objects of their attachments follow
   them), `smtp`, `archive` (open archive tasks), `tnef` (a received mail that is neither frozen
@@ -543,8 +543,8 @@ room once the tenant administrator assigns them `mail:reader` at it: `readers` i
 and the answer's `readers` names profile and room. A mailbox the caller can
 read with the same `server` and `account` is refused with `mail.mailbox_exists` (`params.existing`
 names it). `readers` are ids of accounts or groups; an id named twice counts once.
-A mailbox created before 0.7 does not point to its room yet; `setup` (up to 100 per run) and the
-phase `mailboxRooms` of `prepareStock` link it or give it a room at the upgrade, and
+A mailbox created before 0.7 does not point to its room yet; the
+phase `mailboxRooms` of `prepareStock` links it or gives it a room after the upgrade, and
 `linkMailboxRoom` (caller with write on the mailbox, profile `mailboxAdmin`) does so for a single
 mailbox. `linkMailboxRoom` links only the room `createMailbox` made with
 the mailbox. It refuses with `mail.no_room_of_its_own` when the mailbox lies in the module room

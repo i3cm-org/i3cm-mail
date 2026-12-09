@@ -380,9 +380,9 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail-imap-proposal:depositor`);
  * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
  *   `followMailbox` (hook) keeps a mail in the room of its mailbox; `setup` (lifecycle hooks)
- *   gives up to 100 mailboxes without a room one per run, except mailboxes of connections;
+ *   does no work over the stock;
  *   `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
- *   batches and phases (`mailboxRooms` for the mailboxes `setup` left, then mailboxes, mails (at
+ *   batches and phases (`mailboxRooms` for mailboxes without a room, except those of connections, then mailboxes, mails (at
  *   most 50 per call), work rooms, ways and deposits; `{phase, done, skipped, next}`), for
  *   mailboxes the caller may write.
  *

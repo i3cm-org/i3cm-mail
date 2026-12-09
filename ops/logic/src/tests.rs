@@ -9022,7 +9022,7 @@ fn create_mailbox_keeps_below_the_module_room() {
 }
 
 #[test]
-fn setup_gives_rooms_and_leaves_connection_mailboxes_and_readers_alone() {
+fn mailbox_rooms_are_given_and_connection_mailboxes_and_readers_left_alone() {
     let mut h = rooms_host();
     // mbN lies in the module room without a room of its own; mbC is a connection's; mbO lies
     // outside the module room
@@ -9051,12 +9051,9 @@ fn setup_gives_rooms_and_leaves_connection_mailboxes_and_readers_alone() {
         json!({ "id": "mbN" }),
         json!({ "id": "mbO" }),
     ];
-    let out = setup(&h, &json!({})).unwrap();
-    assert_eq!(out["created"], 1, "{out}");
-    assert_eq!(
-        out["skipped"],
-        json!([{ "mailbox": "mbC", "reason": "connection" }, { "mailbox": "mbO", "reason": "outside" }])
-    );
+    let out = prepare_stock(&h, &json!({ "after": "mailboxRooms:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["skipped"], 2);
     let ops = sys_ops(&h);
     assert!(ops.iter().all(|o| o["id"] != "mbC" && o["from"] != "mbC"));
     assert!(!ops.iter().any(|o| o["reference"] == LINK_READERS));
@@ -9625,7 +9622,7 @@ fn adopting_a_connection_mailbox_passes_the_room_hook() {
 }
 
 #[test]
-fn setup_rooms_pass_the_room_hook() {
+fn setup_does_no_work_over_the_stock() {
     let mut h = rooms_host();
     add_view(
         &h,
@@ -9633,9 +9630,11 @@ fn setup_rooms_pass_the_room_hook() {
         json!({ "id": "mbN", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "N", "server": "s", "account": "n" } } ] }),
     );
     h.mailboxes = vec![json!({ "id": "mbN" })];
-    assert_eq!(setup(&h, &json!({})).unwrap()["created"], 1);
-    assert_room_given(&sys_ops(&h), "mbN");
-    assert_the_hook_passes_a_room_the_module_made();
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out, json!({ "linked": 0, "created": 0, "skipped": [], "more": true }));
+    assert!(h.system_orders.borrow().is_empty());
+    h.mailboxes = vec![];
+    assert_eq!(setup(&h, &json!({})).unwrap()["more"], false);
 }
 
 #[test]
@@ -9654,7 +9653,7 @@ fn prepare_stock_mailbox_rooms_pass_the_room_hook() {
 }
 
 #[test]
-fn setup_reaches_mailboxes_behind_those_it_leaves() {
+fn mailbox_rooms_reach_mailboxes_behind_those_left() {
     let mut h = rooms_host();
     // 150 mailboxes of connections come first in the query; mbZ needs a room
     for i in 0..150 {
@@ -9672,14 +9671,14 @@ fn setup_reaches_mailboxes_behind_those_it_leaves() {
         json!({ "id": "mbZ", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "Z", "server": "s", "account": "z" } } ] }),
     );
     h.mailboxes.push(json!({ "id": "mbZ" }));
-    let out = setup(&h, &json!({})).unwrap();
-    assert_eq!(out["created"], 1, "{out}");
-    assert_eq!(out["more"], false);
-    assert_eq!(
-        out["skipped"].as_array().unwrap().len(),
-        100,
-        "listed up to 100"
-    );
+    let (mut after, mut done, mut skipped) = ("mailboxRooms:".to_string(), 0, 0);
+    while after.starts_with("mailboxRooms:") {
+        let out = prepare_stock(&h, &json!({ "after": after, "limit": 200 })).unwrap();
+        done += out["done"].as_u64().unwrap();
+        skipped += out["skipped"].as_u64().unwrap();
+        after = out["next"].as_str().unwrap_or("").to_string();
+    }
+    assert_eq!((done, skipped), (1, 150));
     assert_room_given(&sys_ops(&h), "mbZ");
 }
 
@@ -10535,22 +10534,8 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
 
 #[test]
 fn stock_operations_stop_within_their_time_budget() {
-    // setup: the clock moves 3 s per reading, so after two mailboxes the budget is spent
-    let mut h = rooms_host();
-    h.tick_ms = 3000;
-    for i in 0..5 {
-        let id = format!("mbT{i}");
-        add_view(
-            &h,
-            &id,
-            json!({ "id": id, "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": id, "server": "s", "account": id } } ] }),
-        );
-    }
-    h.mailboxes = (0..5).map(|i| json!({ "id": format!("mbT{i}") })).collect();
-    let out = setup(&h, &json!({})).unwrap();
-    assert_eq!(out["more"], true, "{out}");
-    assert!(out["created"].as_u64().unwrap() < 5);
-    // prepareStock: stops early and goes on after the last mailbox it handled
+    // the clock moves 3 s per reading: prepareStock stops early and goes on after the last
+    // mailbox it handled
     let mut h = rooms_host();
     h.tick_ms = 3000;
     h.found.borrow_mut().push((

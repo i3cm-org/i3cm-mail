@@ -441,11 +441,6 @@ impl Budget {
     }
 }
 
-/// Most mailboxes `setup` gives a room per run; `prepareStock` handles the rest.
-const SETUP_MAX: usize = 100;
-/// Most mailboxes without a room `setup` looks at per run (those it leaves count too).
-const SETUP_SCAN: usize = 2000;
-
 /// What `room_for_mailbox` did with a mailbox without a room.
 enum Setup {
     Linked,
@@ -482,50 +477,16 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
     Ok(Some(Setup::Created))
 }
 
-/// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): up to 100 mailboxes without
-/// a `room` get one (see `room_for_mailbox`), looking at up to 2000 of them, those it leaves
-/// included (at most 100 of these are listed in `skipped`); `prepareStock` handles any further
-/// ones. Mails are not
-/// moved here (`prepareStock` does that), and readers are not touched. Running it again changes
-/// nothing. Answers `{linked, created, skipped, more}`.
+/// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): does no work over the stock,
+/// since the kernel runs it as one order with a fixed time limit and holds the module back in the
+/// tenant until it succeeds; a large stock (many mailboxes, one with very many mails) would never
+/// fit. Mailboxes without a `room` get one in the phase `mailboxRooms` of `prepareStock`, in pieces.
+/// Answers `{linked: 0, created: 0, skipped: [], more}`, `more` true when a mailbox without a
+/// `room` is left for `prepareStock`.
 pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
-    let budget = Budget::start(host);
-    let module_room = room_id(host, MODULE_ROOM)?;
-    let (mut linked, mut created, mut skipped) = (0, 0, vec![]);
-    // paged by id: mailboxes it leaves without a room (of connections, outside the module room)
-    // stay in the result and must not hide the ones after them
-    let (mut after, mut seen, mut more) = (None::<String>, 0, false);
-    'pages: loop {
-        // a reference in a query of module code only through a named filter alone
-        let mut filter = json!({ "where": "@withoutRoom", "limit": SETUP_MAX });
-        if let Some(a) = &after {
-            filter["after"] = json!(a);
-        }
-        let (page, next) = items(&host.query_as_system(MAILBOX, &filter)?);
-        for m in &page {
-            if linked + created >= SETUP_MAX || seen >= SETUP_SCAN || budget.spent(host) {
-                more = true;
-                break 'pages;
-            }
-            seen += 1;
-            let Some(id) = m.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            match room_for_mailbox(host, id, &module_room)? {
-                Some(Setup::Linked) => linked += 1,
-                Some(Setup::Created) => created += 1,
-                Some(Setup::Skipped(reason)) if skipped.len() < SETUP_MAX => {
-                    skipped.push(json!({ "mailbox": id, "reason": reason }))
-                }
-                _ => {}
-            }
-        }
-        match next {
-            Some(n) if !page.is_empty() => after = Some(n),
-            _ => break,
-        }
-    }
-    Ok(json!({ "linked": linked, "created": created, "skipped": skipped, "more": more }))
+    // a reference in a query of module code only through a named filter alone
+    let (page, _) = items(&host.query_as_system(MAILBOX, &json!({ "where": "@withoutRoom", "limit": 1 }))?);
+    Ok(json!({ "linked": 0, "created": 0, "skipped": [], "more": !page.is_empty() }))
 }
 
 /// Most mails the phase `rooms` of `prepareStock` moves per call.

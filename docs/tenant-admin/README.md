@@ -9,8 +9,8 @@ and the profiles of people, agents, drones and workers. Profiles are assigned wi
 The module is mandatory: it is active in every tenant from the start, together with `base` and
 `dms`. Activation creates the module rooms (`mail`, `mail-private` and the work rooms
 `mail-work/smtp`, `mail-work/imap-proposal`, `mail-work/tnef`, `mail-work/archive`), the profiles
-below and the carrier `system`, and gives up to 100 mailboxes without a room one (lifecycle hook
-`setup`; `prepareStock` handles the rest).
+below and the carrier `system`, and runs the lifecycle hook `setup`, which does no work over the stock (`prepareStock` gives
+mailboxes without a room one).
 
 ## Profiles
 
@@ -117,9 +117,8 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   assignments are yours to keep in step.
 - Sending and depositing fields, `sendRate` and `sendWindow` are listed in the
   [operator guide](../operator/README.md#mailbox-fields).
-- A mailbox without a room (made before module 0.7) gets one automatically: at activation and
-  upgrade `setup` links or creates rooms for up to 100 such mailboxes, and the first phase of
-  `prepareStock` (`mailboxRooms`) handles the rest. `linkMailboxRoom {id}` remains for a single
+- A mailbox without a room (made before module 0.7) gets one automatically: the first phase of
+  `prepareStock` (`mailboxRooms`) links or creates rooms for them. `linkMailboxRoom {id}` remains for a single
   mailbox.
 - A mailbox reached through a mailbox connection is created with `createConnectionMailbox` by an
   account that may read the connection and create a mailbox in the connection's room (its owner or
@@ -147,7 +146,7 @@ Module 0.13 (kernel 0.12) replaces the profiles with conditions:
 - Call `prepareStock` until `next` is `null`, before `freezeStock`. It brings what earlier versions
   stored into the rooms, phase by phase: open received mails under a localized or prefixed drafts
   or trash folder (`Entwürfe`, `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash`, so
-  `freezeStock` leaves them open; mailboxes without a room get one (those `setup` left), mailboxes the
+  `freezeStock` leaves them open; mailboxes without a room get one (phase `mailboxRooms`), mailboxes the
   depositing drone reaches go into its work room, mails into the room of their mailbox (those of
   connection mailboxes into `mail-private` as well), mails and attachments with work into the work
   rooms, and deposits to their way and work room. It handles at most `limit` objects per call

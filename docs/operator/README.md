@@ -26,8 +26,8 @@ i3cm-server module install mail@<version> --registry <url or file>
 
 The module is in force after the next start of the main containers; as a mandatory module it is
 active in every tenant. Activation creates the module rooms, the module's profiles and its carrier
-`system` (profile `keeper`), and runs the lifecycle hook `setup`, which gives up to 100 mailboxes
-without a room one per run (`prepareStock` handles the rest). The module rooms lie directly below the root room; the `/` is part of the name:
+`system` (profile `keeper`), and runs the lifecycle hook `setup`, which does no work over the stock (mailboxes without a room
+get one from `prepareStock`). The module rooms lie directly below the root room; the `/` is part of the name:
 
 | Room | Holds |
 |---|---|
@@ -137,8 +137,9 @@ The move to kernel 0.12 is one cut: module 0.12 was built for kernel 0.11.x, mod
 kernel 0.12. Note the profile assignments of drones, workers and mailbox readers before the cut.
 After it:
 
-- the upgrade runs the lifecycle hook `setup`: up to 100 mailboxes without a room get one (mailboxes of
-  connections and mailboxes outside `mail` are left as they are);
+- the upgrade runs the lifecycle hook `setup`, which does no work over the stock; mailboxes without
+  a room get one in the first phase of `prepareStock` (mailboxes of connections and mailboxes
+  outside `mail` are left as they are);
 - install the way module `mail-smtp` (from source for now, see
   [Way modules from source](#way-modules-from-source)) and the depositing drone's way module, let
   the tenants activate them, and give each drone

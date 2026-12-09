@@ -182,14 +182,14 @@ assigned without a room cannot read. A clerk who may write the object does not h
 | `prepareStock` (as system) | `limit?` (1 to 200, default 50), `after?` (the `next` of the previous answer) | objects of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all); others count in `skipped` | `{phase, done, skipped, next}`; call again with `after: next` until `next` is `null`; a call stops after about 5 s of work and goes on from there with its `next` |
 | `placeWork` (as system, hook only) | from the filter hook | | see [hooks.md](hooks.md#placework) |
 | `followMailbox` (as system, hook only) | from the hook | | see [hooks.md](hooks.md#followmailbox) |
-| `setup` (as system, hook only) | from the lifecycle hook | | `{linked, created, skipped, more}`: up to 100 mailboxes per run and at most 5 s of work (the kernel ends a call after 10 s), looking past skipped ones (up to 2000 looked at, at most 100 listed in `skipped`; beyond that `prepareStock` takes over); see [hooks.md](hooks.md#setup) |
+| `setup` (as system, hook only) | from the lifecycle hook | | `{linked: 0, created: 0, skipped: [], more}`: no work over the stock (the kernel runs it as one order within 10 s); `more` true when a mailbox without a room is left for `prepareStock`; see [hooks.md](hooks.md#setup) |
 
-- `prepareStock` brings what earlier versions stored into the rooms, as `setup`, `placeWork` and
+- `prepareStock` brings what earlier versions stored into the rooms, as `placeWork` and
   `followMailbox` would have, in the phases `folders` (open received mails stored under a
   localized or prefixed drafts or trash folder, `Entwürfe`, `INBOX.Drafts`, `INBOX/Drafts`,
   `Papierkorb`, `INBOX.Trash` and the like, get `Drafts` or `Trash`, so `freezeStock` leaves them
-  open; run it before `freezeStock`), `mailboxRooms` (mailboxes without a room get one, as
-  `setup` gives them; those `setup` left), `mailboxes` (mailboxes the depositing drone reaches into
+  open; run it before `freezeStock`), `mailboxRooms` (mailboxes without a room get one: linked to
+  the room `createMailbox` made with it, or a new room below `mail`), `mailboxes` (mailboxes the depositing drone reaches into
   `mail-work/imap-proposal`), `rooms` (mails into the room of their mailbox and out of `mail`; those
   of connection mailboxes into their room and `mail-private`; at most 50 mails per call; the
   loose `dms` objects of their attachments follow them, see interfaces), `smtp` and `archive` (mails in

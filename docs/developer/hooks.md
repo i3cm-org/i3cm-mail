@@ -131,17 +131,13 @@ taken out by the worker's reports.
 
 ## `setup`
 
-On activation and upgrade, as the carrier: up to 100 mailboxes without a `room` get one per run,
-within about 5 s of work (the kernel ends a call after 10 s, which would hold the module back)
-(answer `{linked, created, skipped, more}`; the phase `mailboxRooms` of `prepareStock` handles the
-rest). A mailbox that
-still lies in the room `createMailbox` made with it is linked to it (as `linkMailboxRoom` does); any
-other gets a new room below `mail` and moves there. Mailboxes of mailbox connections and mailboxes
-outside `mail` are left as they are (`skipped`, at most 100 listed); it pages past them, looking
-at up to 2000 mailboxes per run, so up to that many do not hide the ones after them. Beyond 2000
-skipped mailboxes it gets no further on any run (`more: true`); the phase `mailboxRooms` of
-`prepareStock` pages through all of them. It moves no mails (`prepareStock` does that) and never
-touches readers. Running it again changes nothing.
+On activation and upgrade, as the carrier. It does no work over the stock: the kernel runs it as one
+order with a fixed time limit (10 s) and holds the module back in the tenant until it succeeds, so a
+large stock would never fit. It answers `{linked: 0, created: 0, skipped: [], more}`, `more` true
+when a mailbox without a `room` is left; the phase `mailboxRooms` of `prepareStock` gives those
+their rooms, in pieces (a mailbox that still lies in the room `createMailbox` made with it is
+linked to it, as `linkMailboxRoom` does; any other gets a new room below `mail` and moves there;
+mailboxes of mailbox connections and mailboxes outside `mail` are left as they are).
 
 ## `fillWindow`
 
