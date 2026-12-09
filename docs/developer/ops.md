@@ -195,7 +195,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
   loose `dms` objects of their attachments follow them, see interfaces), `smtp` and `archive` (mails in
   `reportable` and open archive tasks into their work rooms), `tnef` (a received mail that is
   neither frozen nor in `Trash` or `Drafts` with an unfinished TNEF attachment gets `waitsFor`, the
-  attachment goes into `mail-work/tnef`), `ways` (`way` on deposits from their `access`) and `deposits`
+  attachment goes into `mail-work/tnef`), `cut` (uncut mails into `mail-work/cut`), `ways` (`way` on deposits from their `access`) and `deposits`
   (queued deposits into the work room of their way). It handles at most `limit` objects of one
   phase per call. It never touches readers. Running it again changes nothing.
 - Known limitation: attachments stored by earlier versions keep their own placement in the room

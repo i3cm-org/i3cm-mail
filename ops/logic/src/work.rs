@@ -508,7 +508,7 @@ const ROOMS_MAX: usize = 50;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 9] = [
+const PHASES: [(&str, &str, &str); 10] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("mailboxes", MAILBOX, "@reachedOverImap"),
@@ -516,6 +516,7 @@ const PHASES: [(&str, &str, &str); 9] = [
     ("smtp", MAIL, "@reportable"),
     ("archive", ARCHIVE_TASK, "@needsArchivePdf"),
     ("tnef", ATTACHMENT, "@needsTnef"),
+    ("cut", MAIL, "@waitingForCut"),
     ("ways", DEPOSIT, "way.empty()"),
     ("deposits", DEPOSIT, "@needsDeposit"),
 ];
@@ -722,6 +723,8 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             },
             "smtp" => place(WORK_SMTP)?,
             "archive" => place(WORK_ARCHIVE)?,
+            // an uncut mail waits in the cutting drone's work room until its cut ends
+            "cut" => place(WORK_CUT)?,
             // a TNEF attachment of a received mail that is not frozen and not in `Trash` or
             // `Drafts` waits: into `mail-work/tnef`, and its top mail gets `waitsFor`
             "tnef" => {

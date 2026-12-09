@@ -10949,3 +10949,18 @@ fn freeze_stock_leaves_an_uncut_mail_to_the_drone() {
     assert_eq!(out["frozen"], 0);
     assert!(h.system_orders.borrow().is_empty());
 }
+
+#[test]
+fn prepare_stock_puts_uncut_mails_into_the_cut_room() {
+    let h = cut_host(json!({}));
+    // the mail lies only in the room of its mailbox
+    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "u1").unwrap().1["rooms"] = json!(["r1"]);
+    h.found.borrow_mut().push((
+        "@waitingForCut".into(),
+        json!({ "items": [{ "id": "u1" }], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "cut:" })).unwrap();
+    assert_eq!(out["phase"], "cut", "{out}");
+    assert_eq!(out["next"], "ways:");
+    assert!(sys_ops(&h).contains(&json!({ "op": "place", "id": "u1", "room": ROOM_CUT })));
+}

@@ -523,7 +523,7 @@ room as well:
   `mail-private` as well; at most 50 mails per call; the loose `dms` objects of their attachments follow
   them), `smtp`, `archive` (open archive tasks), `tnef` (a received mail that is neither frozen
   nor in `Trash` or `Drafts` with an unfinished TNEF attachment: the mail waits, the attachment
-  goes into `mail-work/tnef`), `ways` (sets `way` at deposits) and `deposits`: at most
+  goes into `mail-work/tnef`), `cut` (uncut mails into `mail-work/cut`), `ways` (sets `way` at deposits) and `deposits`: at most
   `limit` objects (default 50, at most 200) per call; it answers `{"phase", "done", "skipped",
   "next"}`; call it again with `after` set to `next` until `next` is `null`. It touches only objects
   of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all;
