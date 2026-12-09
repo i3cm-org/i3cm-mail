@@ -136,7 +136,10 @@ pub fn duplicates(
                 .find(|v| {
                     id_of(v)
                         .and_then(|i| host.get_as_system(&i).ok())
-                        .map_or_else(|| crate::work::lies_in(v, room), |s| crate::work::lies_in(&s, room))
+                        .map_or_else(
+                            || crate::work::lies_in(v, room),
+                            |s| crate::work::lies_in(&s, room),
+                        )
                 })
                 .cloned();
             if same.is_some() {

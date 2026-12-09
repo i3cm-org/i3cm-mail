@@ -634,14 +634,16 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             // a received open mail under a localized drafts or trash folder gets the name the
             // module knows, so `freezeStock` leaves it open
             "folders" => {
-                let known = crate::freeze::mail_attr(&view, "folder")
-                    .and_then(crate::freeze::known_folder);
+                let known =
+                    crate::freeze::mail_attr(&view, "folder").and_then(crate::freeze::known_folder);
                 match known {
                     Some(k)
                         if !crate::freeze::is_frozen(&view)
                             && crate::freeze::mail_attr(&view, "sendStatus").is_none() =>
                     {
-                        ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "folder": k } } }));
+                        ops.push(
+                            json!({ "op": "update", "id": id, "types": { MAIL: { "folder": k } } }),
+                        );
                     }
                     _ => {
                         skipped += 1;

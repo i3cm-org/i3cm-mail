@@ -9063,7 +9063,9 @@ fn prepare_stock_works_in_phases_and_batches() {
     h.found
         .borrow_mut()
         .push(("@reachedOverImap".into(), json!([{ "id": "mbA" }])));
-    h.found.borrow_mut().push(("@localFolder".into(), json!([])));
+    h.found
+        .borrow_mut()
+        .push(("@localFolder".into(), json!([])));
     let out = prepare_stock(&h, &json!({})).unwrap();
     assert_eq!(out["phase"], "folders");
     assert_eq!(out["next"], "mailboxRooms:");
