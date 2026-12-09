@@ -459,7 +459,11 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             not_writable += 1;
             continue;
         }
-        if folder_stays_open(mail_attr(&sv, "folder")) {
+        // a localized drafts or trash folder that `prepareStock` did not rename (a spelling its
+        // filter does not name) stays open as well
+        if folder_stays_open(mail_attr(&sv, "folder"))
+            || mail_attr(&sv, "folder").and_then(known_folder).is_some()
+        {
             open += 1;
             continue;
         }

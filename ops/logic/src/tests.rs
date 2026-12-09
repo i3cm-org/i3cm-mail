@@ -10591,8 +10591,14 @@ fn the_local_folder_filter_names_every_folder_the_module_renames() {
                 l.to_uppercase(),
             ),
         };
-        for v in [l.to_string(), cap, upper] {
+        let inbox = cap.replacen("INBOX", "Inbox", 1);
+        for v in [l.to_string(), cap, upper, inbox] {
             assert!(filter.contains(&format!("'{v}'")), "{v}");
         }
+    }
+    // and every spelling the filter names is one the module renames
+    let values = filter.split("in (").nth(1).unwrap();
+    for v in values.split('\'').skip(1).step_by(2) {
+        assert!(crate::freeze::known_folder(v).is_some(), "{v}");
     }
 }
