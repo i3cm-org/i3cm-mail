@@ -25,10 +25,12 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
   it.
 - `contentHash` of the documents `mail` creates is set by `dms` in its own content hook; the guards
   of `mail` let an update that writes only `contentHash` pass.
-- A mail relinked to another mailbox moves into that mailbox's room. Afterwards the module lets
-  `dms` align the rooms of the loose objects of the mail's attachments, also those of embedded
-  mails (`dms:alignRooms`, as its carrier, at most 50 ids per call, the call's `next` passed on
-  while it answers `more`, at most ten calls per 50 ids; loose objects still left then stay in
+- A mail relinked to another mailbox moves into that mailbox's room. The module is built to let
+  `dms` align the rooms of the loose objects of the mail's attachments afterwards, also those of
+  embedded mails, but this is switched off in this version: `dms:alignRooms` of the `dms` it is
+  built against refuses mail attachments, and a refused call would abort the move. When switched
+  on, it calls `dms:alignRooms` as its carrier, at most 50 ids per call, the call's `next` passed on
+  while it answers `more`, at most ten calls per 50 ids (loose objects still left then stay in
   the old rooms until a later `dms:alignRooms` for the attachment). Without the operation (a
   kernel that does not offer it, or `dms.unknown_operation`) nothing is aligned.
 - Rights: a right on `mail:Mail` does not cover the inherited document part. Every profile of the

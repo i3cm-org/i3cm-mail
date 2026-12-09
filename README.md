@@ -506,8 +506,9 @@ room as well:
   their mail as its parts. Known limitation: attachments stored by earlier versions keep their own
   placement in the room they were created in as well, since the kernel's view does not show which
   placements of an object are its own and a wrong remove would abort the order; whoever reads that
-  room still reads these attachments after their mail has moved. The loose objects of `dms` (page images, unpacked parts) of a
-  moved mail's attachments follow it: the module calls `dms:alignRooms` for them afterwards.
+  room still reads these attachments after their mail has moved. Aligning the loose objects of `dms` (page images, unpacked
+  parts) of a moved mail's attachments (`dms:alignRooms`) is built but switched off in this
+  version: the `dms` it is built against refuses mail attachments there.
 - `setup` (lifecycle hooks `activate` and `upgrade`): up to 100 mailboxes without a `room` get one
   per run (linked to the room `createMailbox` made with it, or a new room below `mail`); mailboxes
   of connections and mailboxes outside `mail` are skipped (it looks past them, up to 2000

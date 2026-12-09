@@ -291,8 +291,8 @@ refuses every change and every deletion of the mail, its attachments and its nes
 - **What depends on `dms`.** The module freezes at once and waits for no renderer or unpacker of
   `dms`. The workers of `dms` write the derived texts of frozen attachments with their own
   profiles. Page images and unpacked archive parts of frozen attachments are loose objects of `dms`,
-  objects of their own beside the attachment; after moving a mail the module lets `dms` align
-  their rooms (`dms:alignRooms`).
+  objects of their own beside the attachment. Aligning their rooms after a mail moved
+  (`dms:alignRooms`) is built but switched off in this version (see the interfaces).
 - **Archive PDF.** The work list is one `mail:ArchiveTask` per mail, made when it freezes and
   written only by the module; the archiving worker stores the PDF as a new frozen
   `mail:ArchivePdf` beside the mail (`source`), and the task is deleted. `retryArchive` reopens a
