@@ -10954,7 +10954,12 @@ fn freeze_stock_leaves_an_uncut_mail_to_the_drone() {
 fn prepare_stock_puts_uncut_mails_into_the_cut_room() {
     let h = cut_host(json!({}));
     // the mail lies only in the room of its mailbox
-    h.views.borrow_mut().iter_mut().find(|(i, _)| i == "u1").unwrap().1["rooms"] = json!(["r1"]);
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "u1")
+        .unwrap()
+        .1["rooms"] = json!(["r1"]);
     h.found.borrow_mut().push((
         "@waitingForCut".into(),
         json!({ "items": [{ "id": "u1" }], "next": null }),
