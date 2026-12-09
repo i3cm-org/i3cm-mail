@@ -125,11 +125,11 @@ impl mail_logic::Host for Kernel<'_> {
         )
     }
 
-    /// Calls of other modules' operations: the room alignment of `dms` arrives with a later `dms`,
-    /// and the interface offers no way to ask for it first while a refused call aborts the order,
-    /// so no call is offered until the module requires that `dms`.
-    fn offers(&self, _op: &str) -> bool {
-        false
+    /// Calls of other modules' operations: only the room alignment of `dms`, which every `dms` the
+    /// module is meant for (0.5 or later) brings. The interface offers no way to ask for an
+    /// operation first while a refused call aborts the order, so nothing else is offered.
+    fn offers(&self, op: &str) -> bool {
+        op == "dms:alignRooms"
     }
 
     fn me(&self) -> Result<String, String> {

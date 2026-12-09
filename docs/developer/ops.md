@@ -130,7 +130,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
-| `archiveJob` | `id` (an archive task or its mail) | reads the mail; an open task (`mail.not_waiting`) | `{worker: "archive-pdf", task: {}, archiveTask, inputs: [{name: "eml", object, sha256}]}`; reads only |
+| `archiveJob` (as system) | `id` (an archive task or its mail) | reads the mail; an open task (read as the carrier) (`mail.not_waiting`) | `{worker: "archive-pdf", task: {}, archiveTask, inputs: [{name: "eml", object, sha256}]}`; reads only |
 | `storeArchivePdf` (as system) | `id` (an archive task or its mail), `status: "done"`, `upload` (the PDF), `mediaType?`, `filename?` (default `archive.pdf`), `sha256?` (from the job), `tool?`, `toolVersion?`, `pdfA?`, `pages?`, `warnings?`, `metrics?`, `note?` (ignored) | the task is open, lies in `mail-work/archive` and the caller may create `mail:Report` at it (profile `archiver`; `mail.not_archiver` otherwise, `mail.not_waiting` without an open task); the mail is frozen (`mail.not_frozen`) | `{mail, archivePdf, archiveTask}` |
 | `failArchivePdf` (as system) | `id` (an archive task or its mail), `status` (`failed`, `retry`), `errorId?`, `description?`, `error?`, `hint?` (ignored) | as `storeArchivePdf`, without the frozen check | `{mail, archiveTask, archiveTries, waiting}` |
 | `retryArchive` (as system) | `id` (a failed archive task or its mail) | the caller may write the mail's mailbox (`mailboxAdmin`; for a mail without mailbox, the mail), else `rights.denied`; the task is `failed` (`mail.not_failed`) | `{mail, archiveTask, status: "open"}` |

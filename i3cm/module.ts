@@ -5,7 +5,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.0-rc.2" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.0-rc.3" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -402,7 +402,7 @@ export const operations: OperationDef[] = [
   // writes the mails as the carrier, after its own checks
   { name: "sendRendered", impersonates: ["system"] },
   { name: "sent", impersonates: ["system"] },
-  { name: "archiveJob" },
+  { name: "archiveJob", impersonates: ["system"] },
   { name: "storeArchivePdf", impersonates: ["system"] },
   { name: "failArchivePdf", impersonates: ["system"] },
   { name: "tnefJob", impersonates: ["system"] },
@@ -417,7 +417,7 @@ export const operations: OperationDef[] = [
   { name: "draftsFolderFound", impersonates: ["system"] },
   { name: "createConnectionMailbox", impersonates: ["system"] },
   { name: "checkDeposit", impersonates: ["system"] },
-  { name: "checkLetterhead" },
+  { name: "checkLetterhead", impersonates: ["system"] },
   // knows the module's own writes by the carrier
   { name: "checkMail", impersonates: ["system"] },
   // reads the queued mails of a campaign and cancels them as the carrier, after its own checks
