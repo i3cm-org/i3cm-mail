@@ -6,7 +6,7 @@ import type { ProfileDef } from "@i3cm/lib";
  * the drone may report on (filter `@mail:reportable`). The drone takes mails from
  * `@mail:readyToSend`.
  */
-export const module = { name: "mail-smtp", requires: ["base", "dms", "mail"], version: "0.13.0-rc.6" };
+export const module = { name: "mail-smtp", requires: ["base", "dms", "mail"], version: "0.13.0" };
 export const rooms: string[] = [];
 
 export const profiles: ProfileDef[] = [
