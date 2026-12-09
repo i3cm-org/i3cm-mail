@@ -701,8 +701,8 @@ writable: the workers of `dms` write them at frozen attachments with their own p
   `confirmed` are deleted, `queued` ones become `failed`; a received mail with an unfinished TNEF
   attachment starts waiting instead (`waiting`); a sent mail's unfinished TNEF attachments become
   `skipped`; the archive task is made when needed; a link to a letterhead is ended (so the
-  letterhead stays deletable); the mail freezes. Mails in `Trash` or `Drafts`
-  count in `open`; mails of mailboxes the caller may not write (or cannot read), and mails in rooms
+  letterhead stays deletable); the mail freezes. Mails in `Trash` or `Drafts`, or under a localized or prefixed name of them (`Entwürfe`,
+  `INBOX.Papierkorb`, in any casing), count in `open`; mails of mailboxes the caller may not write (or cannot read), and mails in rooms
   where the module's carrier may not freeze, and uncut mails waiting for the cutting drone, in
   `skipped` (by reason in `skippedFor`: `notWritable`, `cannotFreeze`, `waiting`). The
   caller must be allowed to write a mailbox (`mailboxAdmin`; `rights.denied` otherwise). One call

@@ -209,7 +209,7 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `prepareStock` |
 | `roomToGive` | `mail:Mailbox` | mailboxes without a room and without a connection; `setup` asks whether one is left |
 | `inMailbox` | `mail:Mail` | mails linked to a mailbox; the module's own paging in `prepareStock` |
-| `localFolder` | `mail:Mail` | open received mails with a folder; the module's own paging in `prepareStock` (phase `folders`) |
+| `localFolder` | `mail:Mail` | open received mails under a localized or prefixed drafts or trash folder, in the spellings it names (lower case, capitalized, upper case; prefix `INBOX`, `Inbox` or `inbox`); the module's own paging in `prepareStock` (phase `folders`). `freezeStock` leaves such mails open in any spelling |
 | `stockToFreeze` | `mail:Mail` | top mails with content and key, not frozen, not waiting, received or sent; the module's own paging in `freezeStock` |
 
 The lists of a delivery way (its deposits, mailboxes without a drafts folder) belong to its way

@@ -425,7 +425,7 @@ pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {
 /// How long an operation over the stock (`setup`, `prepareStock`, `freezeStock`) works on its
 /// objects before it stops and answers with what is left (`more`, `next`): well below the
 /// kernel's limit of 10 s per call, whose end would abort all of it.
-pub const BUDGET_MS: i64 = 5000;
+pub const BUDGET_MS: i64 = 4000;
 
 /// The time budget of one call over the stock.
 pub struct Budget {
@@ -525,6 +525,38 @@ const PHASES: [(&str, &str, &str); 10] = [
     ("deposits", DEPOSIT, "@needsDeposit"),
 ];
 
+/// Whether a mail of the query (with its references) already lies where phase `rooms` would put
+/// it: in the room of its mailbox, not in the module room, in `mail-private` exactly when its
+/// mailbox is a connection's. A part (`carrier`) or a mail without the data is not judged here.
+/// The rooms of mailboxes are kept in `cache` (`[room, private]`, or null without a room).
+fn in_place(
+    host: &dyn Host,
+    item: &Value,
+    module_room: &str,
+    private_room: &str,
+    cache: &mut Map<String, Value>,
+) -> bool {
+    if item.get("rooms").is_none() || item.get("references").is_none() {
+        return false;
+    }
+    if !refs(item, "carrier").is_empty() {
+        return false;
+    }
+    let Some(mb) = refs(item, "mailbox").into_iter().next() else {
+        return false;
+    };
+    let entry = cache
+        .entry(mb.clone())
+        .or_insert_with(|| match mailbox_room(host, &mb) {
+            Some((r, p)) => json!([r, p]),
+            None => Value::Null,
+        });
+    let (Some(room), Some(private)) = (entry[0].as_str(), entry[1].as_bool()) else {
+        return false;
+    };
+    lies_in(item, room) && !lies_in(item, module_room) && lies_in(item, private_room) == private
+}
+
 /// The mailbox an object of a phase belongs to (a mailbox itself, the mailbox of a mail, of the
 /// mail of an attachment or a deposit), read as the carrier.
 fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
@@ -607,7 +639,14 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if !after.is_empty() {
         q["after"] = json!(after);
     }
+    // in phase `rooms` the objects come with their references, so a mail already in place is
+    // passed over without reading it again (most of a stock)
+    if phase == "rooms" {
+        q["references"] = json!(true);
+    }
     let (page, next) = items(&host.query_as_system(t, &q)?);
+    let private_room = room_id(host, PRIVATE_ROOM)?;
+    let mut mailbox_rooms: Map<String, Value> = Map::new();
     // the last object handled, when the time budget ends the page early
     let mut last: Option<String> = None;
     let mut stopped = false;
@@ -625,6 +664,20 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             break;
         }
         last = Some(id.to_string());
+        if phase == "rooms" && in_place(host, item, &module_room, &private_room, &mut mailbox_rooms)
+        {
+            continue;
+        }
+        // the kernel's query answers whole objects: a mail whose folder needs no new name is
+        // passed over without reading it again (most of a large stock)
+        if phase == "folders"
+            && item.get("parts").is_some()
+            && crate::freeze::mail_attr(item, "folder")
+                .and_then(crate::freeze::known_folder)
+                .is_none()
+        {
+            continue;
+        }
         let view = host.get_as_system(id)?;
         let Some(mb) = mailbox_of(host, t, &view) else {
             // a mail imported into a room without a mailbox: renamed if the caller may write it,

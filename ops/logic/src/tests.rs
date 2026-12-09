@@ -10530,6 +10530,22 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
         assert!(crate::freeze::known_folder(&format!(" {} ", l.to_uppercase())).is_some());
     }
     assert_eq!(crate::freeze::known_folder("Drafts"), None);
+    // as the kernel answers: whole objects; a mail whose folder needs no new name is passed over
+    // without being read again, and counts nowhere
+    h.system_orders.borrow_mut().clear();
+    h.found.borrow_mut().clear();
+    let item = |id: &str, folder: &str| json!({ "id": id, "parts": [ { "type": MAIL, "attributes": { "folder": folder } } ] });
+    h.found.borrow_mut().push((
+        "@localFolder".into(),
+        json!([
+            item("m1", "Entwürfe"),
+            item("m5", "Archiv"),
+            item("mX", "INBOX")
+        ]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "folders:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["skipped"], 0);
 }
 
 // ---------------------------------------------------------------- uncut mails (cutting drone)
@@ -10968,4 +10984,65 @@ fn prepare_stock_puts_uncut_mails_into_the_cut_room() {
     assert_eq!(out["phase"], "cut", "{out}");
     assert_eq!(out["next"], "ways:");
     assert!(sys_ops(&h).contains(&json!({ "op": "place", "id": "u1", "room": ROOM_CUT })));
+}
+
+#[test]
+fn the_local_folder_filter_names_every_folder_the_module_renames() {
+    let catalog = include_str!("../../../i3cm/module.ts");
+    let filter = catalog
+        .lines()
+        .find(|l| l.trim_start().starts_with("localFolder:"))
+        .unwrap();
+    for (l, _) in crate::freeze::LOCAL_FOLDERS {
+        // the folder word after a prefix is capitalized as a whole name would be
+        let (cap, upper) = match l.split_once(['.', '/']) {
+            Some((p, w)) => {
+                let sep = &l[p.len()..p.len() + 1];
+                (
+                    format!("INBOX{sep}{}{}", w[..1].to_uppercase(), &w[1..]),
+                    format!("INBOX{sep}{}", w.to_uppercase()),
+                )
+            }
+            None => (
+                format!("{}{}", l[..1].to_uppercase(), &l[1..]),
+                l.to_uppercase(),
+            ),
+        };
+        let inbox = cap.replacen("INBOX", "Inbox", 1);
+        for v in [l.to_string(), cap, upper, inbox] {
+            assert!(filter.contains(&format!("'{v}'")), "{v}");
+        }
+    }
+    // and every spelling the filter names is one the module renames
+    let values = filter.split("in (").nth(1).unwrap();
+    for v in values.split('\'').skip(1).step_by(2) {
+        assert!(crate::freeze::known_folder(v).is_some(), "{v}");
+    }
+}
+
+#[test]
+fn prepare_stock_rooms_passes_over_mails_already_in_place() {
+    let mut h = rooms_host();
+    add_view(
+        &h,
+        "mbR",
+        json!({ "id": "mbR", "rooms": ["rR"], "parts": [ { "type": MAILBOX, "attributes": { "name": "R", "server": "s", "account": "r" } } ], "references": { "room": ["rR"] } }),
+    );
+    h.mailboxes = vec![json!({ "id": "mbR" })];
+    let item = |id: &str, rooms: Value| json!({ "id": id, "rooms": rooms, "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mbR"] } });
+    h.found.borrow_mut().push((
+        "@inMailbox".into(),
+        json!([item("in1", json!(["rR"])), item("in2", json!(["rR"]))]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["skipped"], 0);
+    assert!(h.system_orders.borrow().is_empty());
+    // the query asked for the references
+    assert!(
+        h.queries
+            .borrow()
+            .iter()
+            .any(|(_, f)| f["references"] == true)
+    );
 }
