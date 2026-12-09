@@ -5,7 +5,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.0" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.1-rc.1" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -241,6 +241,7 @@ export const filters: Record<string, FilterDef> = {
    * case and surrounding spaces).
    */
   withoutRoom: { type: "mail:Mailbox", where: "room.empty()" },
+  roomToGive: { type: "mail:Mailbox", where: "room.empty() and connection.empty()" },
   inMailbox: { type: "mail:Mail", where: "mailbox.exists()" },
   localFolder: { type: "mail:Mail", where: "_frozen = false and sendStatus.empty() and folder.exists()" },
   stockToFreeze: { type: "mail:Mail", where: "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and (sendStatus.empty() or sendStatus = 'sent')" },
@@ -270,7 +271,7 @@ export const filters: Record<string, FilterDef> = {
  *   with it (as carrier `system` after checking that the caller may write the mailbox, ending an
  *   earlier link; the room is checked as `system`: made with the mailbox (or by the carrier after
  *   it), no other mailbox in it or
- *   linked to it); `setup` and `prepareStock` do the same for every mailbox without a room;
+ *   linked to it); `prepareStock` does the same for every mailbox without a room;
  * - `checkMailboxRoom` (hook, on the end state of every order that creates a mailbox, or links
  *   one at `room` or unlinks it there): as carrier `system`, the mailbox must lie in the room it
  *   points to and that room must pass the checks of `linkMailboxRoom`, otherwise the order is refused
@@ -418,9 +419,9 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail-imap-proposal:depositor`);
  * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
  *   `followMailbox` (hook) keeps a mail in the room of its mailbox; `setup` (lifecycle hooks)
- *   gives up to 100 mailboxes without a room one per run, except mailboxes of connections;
+ *   does no work over the stock;
  *   `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
- *   batches and phases (`mailboxRooms` for the mailboxes `setup` left, then mailboxes, mails (at
+ *   batches and phases (`mailboxRooms` for mailboxes without a room, except those of connections, then mailboxes, mails (at
  *   most 50 per call), work rooms, ways and deposits; `{phase, done, skipped, next}`), for
  *   mailboxes the caller may write.
  *

@@ -25,7 +25,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
 | `createMailbox` (as system) | `name`, `server`, `account`, `credentialRef?`, `description?`, `readers?` (ids, at most 200), `parent?` (room id: `mail` or a room below it; default `mail`), `smtpServer?`, `smtpSecurity?`, `smtpAccount?`, `smtpCredentialRef?`, `sendFrom?`, `appendSent?` | create on `mail:Mailbox` (profile `mailboxAdmin`); a mailbox with the same `server` and `account` that the caller reads is refused; a `parent` outside `mail` is `mail.bad_parent` | `{mailbox, room, readers}`: a room named like the mailbox below `parent`, the mailbox in it and pointing to it; `readers` is `{profile: "mail:reader", room, hint}`: readers read once the tenant administrator assigns them `mail:reader` at that room (the module records them only) |
-| `linkMailboxRoom` (as system) | `id` (a mailbox created before module 0.7) | write on the mailbox | `{mailbox, room}`: the mailbox points to the room it lies in; an earlier link is ended. For one mailbox; `setup` and `prepareStock` do this for all mailboxes without a room |
+| `linkMailboxRoom` (as system) | `id` (a mailbox created before module 0.7) | write on the mailbox | `{mailbox, room}`: the mailbox points to the room it lies in; an earlier link is ended. For one mailbox; `prepareStock` does this for all mailboxes without a room |
 | `createConnectionMailbox` (as system) | `connection` (id of a mailbox connection) | the caller reads the connection and may create a `mail:Mailbox` in the connection's room (`may(<connection>, "create@mail:Mailbox")`, a right the connection's module gives its owner and drone), else `rights.denied`; the connection is connected and has an address | `{mailbox, room, created: true}`: in one order, the mailbox in `mail-private`, its room below the connection's room, the mailbox placed there; nobody is made a reader. `{mailbox, room, created: false}` for the existing one, which gets its room now if it has none (the order expects the mailbox's version, so of two calls at the same moment one fails with `version.changed` and finds the room when called again); `{mailbox, room, created: false, adopted: true, stockPending: true, hint}` when a mailbox of the same address, whose connection the caller no longer reads, was taken over: it gets a new room below the new connection's room and leaves its old room, in the same order as the change of `connection`. Its mails stay in the old room until `prepareStock` moves them: `stockPending` says so, and someone who may write the mailbox (the tenant administrator) calls `prepareStock` with `after` `"rooms:"` until `next` no longer starts with `rooms:` |
 | `checkMailboxRoom` | `id` | the caller reads the mailbox | `{}`; also a hook, see [hooks.md](hooks.md#checkmailboxroom) |
 
@@ -161,7 +161,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
-| `freezeStock` (as system) | `limit?` (default 50, at most 100; more counts as 100; `0` or not a number: `mail.bad_params`), `after?` (the `next` of the previous answer), `dryRun?`; any other parameter gives `mail.bad_params` | the caller may write at least one mailbox (`mailboxAdmin`), else `rights.denied`; per mail it reads the mail and may write its mailbox, and the carrier may freeze it, else the mail counts in `skipped` (`skippedFor: {notWritable, cannotFreeze}`) | `{frozen, waiting, open, skipped, skippedFor, deposits: {deleted, failed}, next, dryRun}` |
+| `freezeStock` (as system) | `limit?` (default 50, at most 100; more counts as 100; `0` or not a number: `mail.bad_params`), `after?` (the `next` of the previous answer), `dryRun?`; any other parameter gives `mail.bad_params` | the caller may write at least one mailbox (`mailboxAdmin`), else `rights.denied`; per mail it reads the mail and may write its mailbox, and the carrier may freeze it, else the mail counts in `skipped` (`skippedFor: {notWritable, cannotFreeze}`) | `{frozen, waiting, open, skipped, skippedFor, deposits: {deleted, failed}, next, dryRun}`; a call stops after about 5 s of work and goes on from there with its `next` |
 | `addSource` (as system) | `mail` (or `id`), `origin` (`imap`, `import`, `send`, `deposit`), `account`, `path?` | the caller may create `mail:Mail` at the mail's mailbox (`importer`, `fetcher`), else `mail.not_importer` | `{mail, source, created}` |
 
 - `freezeStock` pages through top mails with their original that are neither frozen nor waiting,
@@ -179,17 +179,17 @@ assigned without a room cannot read. A clerk who may write the object does not h
 
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
-| `prepareStock` (as system) | `limit?` (1 to 200, default 50), `after?` (the `next` of the previous answer) | objects of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all); others count in `skipped` | `{phase, done, skipped, next}`; call again with `after: next` until `next` is `null` |
+| `prepareStock` (as system) | `limit?` (1 to 200, default 50), `after?` (the `next` of the previous answer) | objects of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all); others count in `skipped` | `{phase, done, skipped, next}`; call again with `after: next` until `next` is `null`; a call stops after about 5 s of work and goes on from there with its `next` |
 | `placeWork` (as system, hook only) | from the filter hook | | see [hooks.md](hooks.md#placework) |
 | `followMailbox` (as system, hook only) | from the hook | | see [hooks.md](hooks.md#followmailbox) |
-| `setup` (as system, hook only) | from the lifecycle hook | | `{linked, created, skipped, more}`: up to 100 mailboxes per run, looking past skipped ones (up to 2000 looked at, at most 100 listed in `skipped`; beyond 2000 skipped ones `prepareStock` takes over); see [hooks.md](hooks.md#setup) |
+| `setup` (as system, hook only) | from the lifecycle hook | | `{linked: 0, created: 0, skipped: [], more}`: no work over the stock (the kernel runs it as one order within 10 s); `more` true when a mailbox without a room and without a connection is left for `prepareStock`; see [hooks.md](hooks.md#setup) |
 
-- `prepareStock` brings what earlier versions stored into the rooms, as `setup`, `placeWork` and
+- `prepareStock` brings what earlier versions stored into the rooms, as `placeWork` and
   `followMailbox` would have, in the phases `folders` (open received mails stored under a
   localized or prefixed drafts or trash folder, `Entwürfe`, `INBOX.Drafts`, `INBOX/Drafts`,
   `Papierkorb`, `INBOX.Trash` and the like, get `Drafts` or `Trash`, so `freezeStock` leaves them
-  open; run it before `freezeStock`), `mailboxRooms` (mailboxes without a room get one, as
-  `setup` gives them; those `setup` left), `mailboxes` (mailboxes the depositing drone reaches into
+  open; run it before `freezeStock`), `mailboxRooms` (mailboxes without a room get one: linked to
+  the room `createMailbox` made with it, or a new room below `mail`), `mailboxes` (mailboxes the depositing drone reaches into
   `mail-work/imap-proposal`), `rooms` (mails into the room of their mailbox and out of `mail`; those
   of connection mailboxes into their room and `mail-private`; at most 50 mails per call; the
   loose `dms` objects of their attachments follow them, see interfaces), `smtp` and `archive` (mails in

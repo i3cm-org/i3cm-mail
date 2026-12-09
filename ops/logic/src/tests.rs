@@ -76,6 +76,8 @@ struct Fake {
     work: Vec<String>,
     /// what `may_as_system` answers (whether the carrier may freeze)
     system_may: bool,
+    clock_ms: std::cell::Cell<i64>,
+    tick_ms: i64,
 }
 
 /// The account of the module's carrier `system` in the fake kernel.
@@ -136,6 +138,8 @@ impl Fake {
                 .map(|r| r.to_string())
                 .collect(),
             system_may: true,
+            clock_ms: std::cell::Cell::new(0),
+            tick_ms: 0,
         }
     }
 
@@ -557,7 +561,10 @@ impl Host for Fake {
     }
 
     fn now(&self) -> chrono::DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap()
+        // a clock that moves on by `tick_ms` at every reading (0: stands still)
+        let t = self.clock_ms.get();
+        self.clock_ms.set(t + self.tick_ms);
+        Utc.with_ymd_and_hms(2026, 11, 29, 18, 0, 0).unwrap() + chrono::Duration::milliseconds(t)
     }
 
     fn put_upload(
@@ -9012,7 +9019,7 @@ fn create_mailbox_keeps_below_the_module_room() {
 }
 
 #[test]
-fn setup_gives_rooms_and_leaves_connection_mailboxes_and_readers_alone() {
+fn mailbox_rooms_are_given_and_connection_mailboxes_and_readers_left_alone() {
     let mut h = rooms_host();
     // mbN lies in the module room without a room of its own; mbC is a connection's; mbO lies
     // outside the module room
@@ -9041,12 +9048,9 @@ fn setup_gives_rooms_and_leaves_connection_mailboxes_and_readers_alone() {
         json!({ "id": "mbN" }),
         json!({ "id": "mbO" }),
     ];
-    let out = setup(&h, &json!({})).unwrap();
-    assert_eq!(out["created"], 1, "{out}");
-    assert_eq!(
-        out["skipped"],
-        json!([{ "mailbox": "mbC", "reason": "connection" }, { "mailbox": "mbO", "reason": "outside" }])
-    );
+    let out = prepare_stock(&h, &json!({ "after": "mailboxRooms:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["skipped"], 2);
     let ops = sys_ops(&h);
     assert!(ops.iter().all(|o| o["id"] != "mbC" && o["from"] != "mbC"));
     assert!(!ops.iter().any(|o| o["reference"] == LINK_READERS));
@@ -9615,7 +9619,7 @@ fn adopting_a_connection_mailbox_passes_the_room_hook() {
 }
 
 #[test]
-fn setup_rooms_pass_the_room_hook() {
+fn setup_does_no_work_over_the_stock() {
     let mut h = rooms_host();
     add_view(
         &h,
@@ -9623,9 +9627,14 @@ fn setup_rooms_pass_the_room_hook() {
         json!({ "id": "mbN", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "N", "server": "s", "account": "n" } } ] }),
     );
     h.mailboxes = vec![json!({ "id": "mbN" })];
-    assert_eq!(setup(&h, &json!({})).unwrap()["created"], 1);
-    assert_room_given(&sys_ops(&h), "mbN");
-    assert_the_hook_passes_a_room_the_module_made();
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(
+        out,
+        json!({ "linked": 0, "created": 0, "skipped": [], "more": true })
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    h.mailboxes = vec![];
+    assert_eq!(setup(&h, &json!({})).unwrap()["more"], false);
 }
 
 #[test]
@@ -9644,7 +9653,7 @@ fn prepare_stock_mailbox_rooms_pass_the_room_hook() {
 }
 
 #[test]
-fn setup_reaches_mailboxes_behind_those_it_leaves() {
+fn mailbox_rooms_reach_mailboxes_behind_those_left() {
     let mut h = rooms_host();
     // 150 mailboxes of connections come first in the query; mbZ needs a room
     for i in 0..150 {
@@ -9662,14 +9671,14 @@ fn setup_reaches_mailboxes_behind_those_it_leaves() {
         json!({ "id": "mbZ", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "Z", "server": "s", "account": "z" } } ] }),
     );
     h.mailboxes.push(json!({ "id": "mbZ" }));
-    let out = setup(&h, &json!({})).unwrap();
-    assert_eq!(out["created"], 1, "{out}");
-    assert_eq!(out["more"], false);
-    assert_eq!(
-        out["skipped"].as_array().unwrap().len(),
-        100,
-        "listed up to 100"
-    );
+    let (mut after, mut done, mut skipped) = ("mailboxRooms:".to_string(), 0, 0);
+    while after.starts_with("mailboxRooms:") {
+        let out = prepare_stock(&h, &json!({ "after": after, "limit": 200 })).unwrap();
+        done += out["done"].as_u64().unwrap();
+        skipped += out["skipped"].as_u64().unwrap();
+        after = out["next"].as_str().unwrap_or("").to_string();
+    }
+    assert_eq!((done, skipped), (1, 150));
     assert_room_given(&sys_ops(&h), "mbZ");
 }
 
@@ -10906,5 +10915,21 @@ fn retry_cut_opens_a_failed_mail() {
     assert_eq!(
         err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()),
         "mail.not_failed"
+
+#[test]
+fn stock_operations_stop_within_their_time_budget() {
+    // the clock moves 3 s per reading: prepareStock stops early and goes on after the last
+    // mailbox it handled
+    let mut h = rooms_host();
+    h.tick_ms = 3000;
+    h.found.borrow_mut().push((
+        "@reachedOverImap".into(),
+        json!({ "items": [{ "id": "mbA" }, { "id": "mbP" }, { "id": "mbA" }], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "mailboxes:" })).unwrap();
+    assert_eq!(out["phase"], "mailboxes");
+    assert!(
+        out["next"].as_str().unwrap().starts_with("mailboxes:mb"),
+        "{out}"
     );
 }

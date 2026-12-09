@@ -81,9 +81,8 @@ tenant administrator assigns to them at that room; `readers` at the mailbox reco
 mailbox of a mailbox connection has no readers: who reaches it follows from the rights at the
 connection's room, which its room lies below. The
 module checks every link of a mailbox to a room itself: the room must have been made with the
-mailbox (or for it, later, by the module itself) and hold no other mailbox (see [hooks](developer/hooks.md#checkmailboxroom)). The lifecycle
-hook `setup` gives up to 100 mailboxes without a room one when the module is activated or
-upgraded, and `prepareStock` gives the rest their rooms and brings what earlier versions stored
+mailbox (or for it, later, by the module itself) and hold no other mailbox (see [hooks](developer/hooks.md#checkmailboxroom)). `prepareStock`
+gives mailboxes without a room their rooms and brings what earlier versions stored
 into these rooms.
 
 **Profiles.** Profiles carry no conditions: every right names a fixed room. An assignment without
@@ -257,8 +256,8 @@ Ordinary writes through the API are checked by hooks of the module
 
 Other hooks keep the rooms in order: `placeWork` (filter hooks) puts objects with work into the
 work rooms and takes them out again, `followMailbox` keeps a mail in the room of its mailbox, and
-`setup` (lifecycle hooks `activate` and `upgrade`) gives up to 100 mailboxes without a room one
-per run.
+`setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock, so it always fits
+the kernel's time limit.
 
 ## Errors
 

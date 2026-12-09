@@ -206,7 +206,8 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `needsDeposit` | `mail:Deposit` | `depositStatus = 'queued'`; work room of its `way` |
 | `readyToDeposit` | `mail:Deposit` | `needsDeposit` and no `retryAfter` ahead (poll) |
 | `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |
-| `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `setup` and `prepareStock` |
+| `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `prepareStock` |
+| `roomToGive` | `mail:Mailbox` | mailboxes without a room and without a connection; `setup` asks whether one is left |
 | `inMailbox` | `mail:Mail` | mails linked to a mailbox; the module's own paging in `prepareStock` |
 | `localFolder` | `mail:Mail` | open received mails with a folder; the module's own paging in `prepareStock` (phase `folders`) |
 | `stockToFreeze` | `mail:Mail` | top mails with content and key, not frozen, not waiting, received or sent; the module's own paging in `freezeStock` |
