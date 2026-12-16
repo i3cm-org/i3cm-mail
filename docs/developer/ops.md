@@ -161,7 +161,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
-| `freezeStock` (as system) | `limit?` (default 50, at most 100; more counts as 100; `0` or not a number: `mail.bad_params`), `after?` (the `next` of the previous answer), `dryRun?`; any other parameter gives `mail.bad_params` | the caller may write at least one mailbox (`mailboxAdmin`), else `rights.denied`; per mail it reads the mail and may write its mailbox, and the carrier may freeze it, else the mail counts in `skipped` (`skippedFor: {notWritable, cannotFreeze}`) | `{frozen, waiting, open, skipped, skippedFor, deposits: {deleted, failed}, next, dryRun}`; a call stops after about 4 s of work and goes on from there with its `next` |
+| `freezeStock` (as system) | `limit?` (default 50, at most 100; more counts as 100; `0` or not a number: `mail.bad_params`), `after?` (the `next` of the previous answer), `dryRun?`, `count?` (see below); any other parameter gives `mail.bad_params` | the caller may write at least one mailbox (`mailboxAdmin`), else `rights.denied`; per mail it reads the mail and may write its mailbox, and the carrier may freeze it, else the mail counts in `skipped` (`skippedFor: {notWritable, cannotFreeze}`) | `{frozen, waiting, open, skipped, skippedFor, deposits: {deleted, failed}, next, dryRun}`; a call stops after about 4 s of work and goes on from there with its `next` |
 | `addSource` (as system) | `mail` (or `id`), `origin` (`imap`, `import`, `send`, `deposit`), `account`, `path?` | the caller may create `mail:Mail` at the mail's mailbox (`importer`, `fetcher`), else `mail.not_importer` | `{mail, source, created}` |
 
 - `freezeStock` pages through top mails with their original that are neither frozen nor waiting,
@@ -171,7 +171,12 @@ assigned without a room cannot read. A clerk who may write the object does not h
   letterhead (left by a version that did not end it when the mail was sent) is ended, so the
   letterhead stays deletable; the mail is frozen. Mails in `Trash` or `Drafts` count in `open`. One call writes one order (none with
   `dryRun: true`). After the kernel's time limit, call again with the same `after` and a smaller
-  `limit`.
+  `limit`. With `count: true` (a dry run; not with `dryRun: false`) it only counts, from the query page
+  alone, up to 500 mails per call (`limit` up to 500): a mail's mailbox is the one whose room it lies
+  in (`none` when none), the caller's reading and the carrier's freezing are checked once per set of
+  rooms, the mailbox once; mails waiting for TNEF parts count as `frozen`, deposits are not counted.
+  It answers `{frozen, open, skipped, skippedFor, byMailbox: {<mailbox>: {frozen, open, skipped}},
+  next, dryRun: true, count: true}`: an estimate for a whole stock in a few hundred calls.
 - `addSource` writes nothing when a source with the same origin, account and path is there
   (`created: false`); it works on frozen mails, since the source is an object of its own.
 

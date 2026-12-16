@@ -661,6 +661,17 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         // whose folder needs no new name (phase `folders`) is passed over without reading it
         // again (most of a large stock); passing over costs nothing, so it does not count against
         // the budget, which the query itself may have spent
+        // a mailbox not met before in phase `rooms` costs a read: only while the budget lasts
+        if phase == "rooms"
+            && last.is_some()
+            && refs(item, "mailbox")
+                .first()
+                .is_some_and(|mb| !mailbox_rooms.contains_key(mb))
+            && budget.spent(host)
+        {
+            stopped = true;
+            break;
+        }
         let pass = match phase {
             "rooms" => in_place(host, item, &module_room, &private_room, &mut mailbox_rooms),
             "folders" => {

@@ -10652,3 +10652,58 @@ fn passing_over_does_not_count_against_the_budget() {
     assert_eq!(out["passed"], 4, "{out}");
     assert_eq!(out["next"], "smtp:");
 }
+
+#[test]
+fn freeze_stock_counts_from_the_page_alone() {
+    let mut h = rooms_host();
+    h.grants
+        .push(("mbX".into(), "write@mail:Mailbox".into(), false));
+    h.mailboxes = vec![
+        json!({ "id": "mbA", "references": { "room": ["rA"] } }),
+        json!({ "id": "mbX", "references": { "room": ["rX"] } }),
+    ];
+    let mut s7 = stock_mail("s7", json!({}), json!({ "mailbox": ["mbX"] }));
+    s7["rooms"] = json!(["rX"]);
+    let mut s9 = stock_mail("s9", json!({}), json!({}));
+    s9["rooms"] = json!(["rQ"]);
+    let page = json!([
+        stock_mail("s1", json!({}), json!({})),
+        stock_mail("s2", json!({ "folder": "Entwürfe" }), json!({})),
+        stock_mail("s4", json!({ "sendStatus": "sent" }), json!({})),
+        stock_mail("s5", json!({ "sendStatus": "queued" }), json!({})),
+        s7,
+        s9,
+    ]);
+    h.found
+        .borrow_mut()
+        .push(("@stockToFreeze".into(), json!({ "items": page, "next": "s9" })));
+    let out = freeze_stock(&h, &json!({ "count": true, "after": "s0" })).unwrap();
+    assert_eq!(out["frozen"], 3, "{out}");
+    assert_eq!(out["open"], 1);
+    assert_eq!(out["skipped"], 1);
+    assert_eq!(
+        out["skippedFor"],
+        json!({ "notWritable": 1, "cannotFreeze": 0 })
+    );
+    assert_eq!(
+        out["byMailbox"],
+        json!({ "mbA": { "frozen": 2, "open": 1, "skipped": 0 }, "mbX": { "frozen": 0, "open": 0, "skipped": 1 }, "none": { "frozen": 1, "open": 0, "skipped": 0 } })
+    );
+    assert_eq!(out["next"], "s9");
+    assert_eq!((out["dryRun"].clone(), out["count"].clone()), (json!(true), json!(true)));
+    assert!(h.system_orders.borrow().is_empty());
+    // one page of up to 500 from `after`, the mailboxes with their rooms
+    let qs = h.queries.borrow();
+    let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
+    assert_eq!((q["limit"].clone(), q["after"].clone()), (json!(500), json!("s0")));
+    assert!(qs.iter().any(|(t, f)| t == "system:mail:Mailbox" && f["references"] == true));
+    drop(qs);
+    // the carrier may not freeze there: skipped for that
+    h.system_may = false;
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    assert_eq!(out["skippedFor"]["cannotFreeze"], 3, "{out}");
+    // count writes nothing: not with dryRun false; a count must be true or false
+    for p in [json!({ "count": true, "dryRun": false }), json!({ "count": 1 })] {
+        assert_eq!(err_id(&freeze_stock(&h, &p).unwrap_err()), "mail.bad_params");
+    }
+}
