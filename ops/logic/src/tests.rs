@@ -10725,7 +10725,7 @@ fn freeze_stock_counts_from_the_page_alone() {
 
 #[test]
 fn freeze_stock_counts_up_to_500_and_reads_what_the_page_lacks() {
-    let mut h = rooms_host();
+    let h = rooms_host();
     // an item without its parts is read; a mail in a work room only is skipped
     add_view(
         &h,
