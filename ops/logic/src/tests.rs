@@ -10674,6 +10674,10 @@ fn freeze_stock_counts_from_the_page_alone() {
         s7,
         s9,
     ]);
+    // the caller reads each mail of the page (once per set of rooms)
+    for m in page.as_array().unwrap() {
+        add_view(&h, m["id"].as_str().unwrap(), m.clone());
+    }
     h.found.borrow_mut().push((
         "@stockToFreeze".into(),
         json!({ "items": page, "next": "s9" }),
