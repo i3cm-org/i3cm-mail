@@ -615,7 +615,11 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
         }
         last = Some(id.to_string());
         let entry = by_room
-            .entry(if set.is_empty() { "none".into() } else { set.clone() })
+            .entry(if set.is_empty() {
+                "none".into()
+            } else {
+                set.clone()
+            })
             .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
         // a mail lying in work rooms only has no room of its own: skipped, as a run does
         if rooms.is_empty() {
