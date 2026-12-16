@@ -10657,11 +10657,7 @@ fn passing_over_does_not_count_against_the_budget() {
 fn freeze_stock_counts_from_the_page_alone() {
     let mut h = rooms_host();
     h.grants
-        .push(("mbX".into(), "write@mail:Mailbox".into(), false));
-    h.mailboxes = vec![
-        json!({ "id": "mbA", "references": { "room": ["rA"] } }),
-        json!({ "id": "mbX", "references": { "room": ["rX"] } }),
-    ];
+        .push(("s7".into(), "write@mail:Mail".into(), false));
     let mut s7 = stock_mail("s7", json!({}), json!({ "mailbox": ["mbX"] }));
     s7["rooms"] = json!(["rX"]);
     let mut s9 = stock_mail("s9", json!({}), json!({}));
@@ -10691,8 +10687,8 @@ fn freeze_stock_counts_from_the_page_alone() {
         json!({ "notWritable": 1, "cannotFreeze": 0 })
     );
     assert_eq!(
-        out["byMailbox"],
-        json!({ "mbA": { "frozen": 2, "open": 1, "skipped": 0 }, "mbX": { "frozen": 0, "open": 0, "skipped": 1 }, "none": { "frozen": 1, "open": 0, "skipped": 0 } })
+        out["byRoom"],
+        json!({ "rA": { "frozen": 2, "open": 1, "skipped": 0 }, "rX": { "frozen": 0, "open": 0, "skipped": 1 }, "rQ": { "frozen": 1, "open": 0, "skipped": 0 } })
     );
     assert_eq!(out["next"], "s9");
     assert_eq!(
@@ -10700,17 +10696,16 @@ fn freeze_stock_counts_from_the_page_alone() {
         (json!(true), json!(true))
     );
     assert!(h.system_orders.borrow().is_empty());
-    // one page of up to 500 from `after`, the mailboxes with their rooms
+    // one page of 200 (the default) from `after`; no mailbox is read as the carrier (with its
+    // references a mailbox brings all its mails)
     let qs = h.queries.borrow();
     let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
     assert_eq!(
         (q["limit"].clone(), q["after"].clone()),
-        (json!(500), json!("s0"))
+        (json!(200), json!("s0"))
     );
-    assert!(
-        qs.iter()
-            .any(|(t, f)| t == "system:mail:Mailbox" && f["references"] == true)
-    );
+    assert!(!qs.iter().any(|(t, _)| t == "system:mail:Mailbox"));
+    assert!(qs.iter().all(|(_, f)| f.get("references").is_none()));
     drop(qs);
     // the carrier may not freeze there: skipped for that
     h.system_may = false;
@@ -10731,7 +10726,6 @@ fn freeze_stock_counts_from_the_page_alone() {
 #[test]
 fn freeze_stock_counts_up_to_500_and_reads_what_the_page_lacks() {
     let mut h = rooms_host();
-    h.mailboxes = vec![json!({ "id": "mbA", "references": { "room": ["rA"] } })];
     // an item without its parts is read; a mail in a work room only is skipped
     add_view(
         &h,
@@ -10748,7 +10742,6 @@ fn freeze_stock_counts_up_to_500_and_reads_what_the_page_lacks() {
     assert_eq!(out["open"], 1, "{out}");
     assert_eq!(out["skippedFor"]["notWritable"], 1);
     assert_eq!(out["frozen"], 0);
-    assert_eq!(out["allMailboxes"], true);
     let qs = h.queries.borrow();
     let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
     assert_eq!(q["limit"], 300);

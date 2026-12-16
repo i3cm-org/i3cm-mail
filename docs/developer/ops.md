@@ -172,13 +172,12 @@ assigned without a room cannot read. A clerk who may write the object does not h
   letterhead stays deletable; the mail is frozen. Mails in `Trash` or `Drafts` count in `open`. One call writes one order (none with
   `dryRun: true`). After the kernel's time limit, call again with the same `after` and a smaller
   `limit`. With `count: true` (a dry run; not with `dryRun: false`) it only counts, from the query page
-  alone, up to 500 mails per call (`limit` up to 500): a mail's mailbox is the one whose room it lies
-  in (`none` when none: then `write` on the mail itself counts; `allMailboxes: false` when there
-  were more than 2000 mailboxes to look at), the caller's reading and the carrier's freezing are
-  checked once per set of rooms, the mailbox once; a mail in work rooms only is `skipped`; mails
-  waiting for TNEF parts count as `frozen`, deposits are not counted. It answers `{frozen, open,
-  skipped, skippedFor, byMailbox: {<mailbox>: {frozen, open, skipped}}, allMailboxes, next, dryRun:
-  true, count: true}`: an estimate for a whole stock in a few hundred calls.
+  alone, without reading a mail's references (`limit` default 200, at most 500): mails are grouped
+  by the set of rooms they lie in (work rooms and `mail-private` aside; in none: `skipped`), and the
+  caller's reading and writing (at the mail, as the room of its mailbox gives it) and the carrier's
+  freezing are asked once per set; mails waiting for TNEF parts count as `frozen`, deposits are not
+  counted. It answers `{frozen, open, skipped, skippedFor, byRoom: {<rooms>: {frozen, open,
+  skipped}}, next, dryRun: true, count: true}`: an estimate for a whole stock in a few hundred calls.
 - `addSource` writes nothing when a source with the same origin, account and path is there
   (`created: false`); it works on frozen mails, since the source is an object of its own.
 
