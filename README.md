@@ -711,10 +711,12 @@ writable: the workers of `dms` write them at frozen attachments with their own p
   into the kernel's time limit, call it again with the same `after` and a smaller `limit`; call it
   until `next` is `null`. Running it again changes nothing. With `count: true` (a dry run; not with `dryRun: false`) it only counts, from the query page
   alone, up to 500 mails per call (`limit` up to 500): a mail's mailbox is the one whose room it lies
-  in (`none` when none), the caller's reading and the carrier's freezing are checked once per set of
-  rooms, the mailbox once; mails waiting for TNEF parts count as `frozen`, deposits are not counted.
-  It answers `{frozen, open, skipped, skippedFor, byMailbox: {<mailbox>: {frozen, open, skipped}},
-  next, dryRun: true, count: true}`: an estimate for a whole stock in a few hundred calls.
+  in (`none` when none: then `write` on the mail itself counts; `allMailboxes: false` when there
+  were more than 2000 mailboxes to look at), the caller's reading and the carrier's freezing are
+  checked once per set of rooms, the mailbox once; a mail in work rooms only is `skipped`; mails
+  waiting for TNEF parts count as `frozen`, deposits are not counted. It answers `{frozen, open,
+  skipped, skippedFor, byMailbox: {<mailbox>: {frozen, open, skipped}}, allMailboxes, next, dryRun:
+  true, count: true}`: an estimate for a whole stock in a few hundred calls.
 - `freezeStock` cannot be undone: a frozen mail is never unfrozen. Note before running it: mails in
   `Junk` freeze too and can then no longer be deleted (spam handling is planned); objects that mails
   point to through `concerns` or `duplicateOf` can no longer be deleted while a frozen mail points to

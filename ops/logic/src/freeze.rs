@@ -367,20 +367,6 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "freezeStock takes limit, after, dryRun and count",
         ));
     }
-    let limit = match params.get("limit") {
-        None | Some(Value::Null) => STOCK_DEFAULT,
-        Some(v) => v
-            .as_u64()
-            .filter(|n| *n >= 1)
-            .ok_or_else(|| {
-                bad(
-                    "limit",
-                    "limit must be a whole number from 1",
-                    "leave it out for 50; more than 100 counts as 100",
-                )
-            })?
-            .min(STOCK_MAX as u64) as usize,
-    };
     let after = match params.get("after") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
@@ -422,6 +408,25 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "leave dryRun out or give dryRun: true",
         ));
     }
+    let (default, max) = if count {
+        (COUNT_MAX, COUNT_MAX)
+    } else {
+        (STOCK_DEFAULT, STOCK_MAX)
+    };
+    let limit = match params.get("limit") {
+        None | Some(Value::Null) => default,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n >= 1)
+            .ok_or_else(|| {
+                bad(
+                    "limit",
+                    "limit must be a whole number from 1",
+                    "leave it out for 50 (500 with count); more than 100 (500) counts as that",
+                )
+            })?
+            .min(max as u64) as usize,
+    };
     if !manages_mailboxes(host)? {
         return Err(error(
             "rights.denied",
@@ -430,10 +435,6 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ));
     }
     if count {
-        let limit = match params.get("limit") {
-            None | Some(Value::Null) => COUNT_MAX,
-            _ => limit.max(1),
-        };
         return count_stock(host, limit, after);
     }
     let mut q = json!({ "where": STOCK_WHERE, "limit": limit });
@@ -568,7 +569,7 @@ fn bump(e: &mut Value, k: &str) {
 
 /// The rooms of the mailboxes, each with its mailbox, read as the carrier (at most
 /// `COUNT_MAILBOX_PAGES` pages of 500).
-fn mailbox_rooms(host: &dyn Host) -> Result<Map<String, Value>, String> {
+fn mailbox_rooms(host: &dyn Host) -> Result<(Map<String, Value>, bool), String> {
     let mut rooms = Map::new();
     let mut after: Option<String> = None;
     for _ in 0..COUNT_MAILBOX_PAGES {
@@ -586,18 +587,20 @@ fn mailbox_rooms(host: &dyn Host) -> Result<Map<String, Value>, String> {
         }
         match next {
             Some(n) => after = Some(n),
-            None => break,
+            None => return Ok((rooms, true)),
         }
     }
-    Ok(rooms)
+    Ok((rooms, false))
 }
 
 /// `freezeStock {count: true, limit?, after?}`: counts what a run would do from the query page
 /// alone, without reading a mail: its mailbox is the one whose room it lies in, the rights are
 /// checked once per mailbox and once per set of rooms. Mails waiting for TNEF parts count as
-/// `frozen` (a run would let them wait); deposits are not counted. Answers `{frozen, open,
-/// skipped, skippedFor, byMailbox: {<mailbox or "none">: {frozen, open, skipped}}, next, dryRun:
-/// true, count: true}`.
+/// `frozen` (a run would let them wait); deposits are not counted. A mail in a room of no
+/// mailbox (`none`: of a mailbox past the first 2000, with `allMailboxes: false`, or of a mailbox
+/// connection only in `mail-private`) needs `write` on the mail itself. Answers `{frozen, open,
+/// skipped, skippedFor, byMailbox: {<mailbox or "none">: {frozen, open, skipped}}, allMailboxes,
+/// next, dryRun: true, count: true}`.
 fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<Value, String> {
     let mut q = json!({ "where": STOCK_WHERE, "limit": limit.min(COUNT_MAX) });
     if let Some(a) = &after {
@@ -605,8 +608,9 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
     }
     let budget = work::Budget::start(host);
     let (page, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
-    let rooms = mailbox_rooms(host)?;
+    let (rooms, all_mailboxes) = mailbox_rooms(host)?;
     let private = work::room_id(host, work::PRIVATE_ROOM).ok();
+    let work_rooms = work::work_ids(host);
     let (mut writable, mut by_rooms) = (Map::new(), Map::new());
     let (mut frozen, mut open, mut skipped, mut not_writable, mut cannot) = (0, 0, 0, 0, 0);
     let mut by_mailbox: Map<String, Value> = Map::new();
@@ -621,7 +625,19 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
             break;
         }
         last = Some(id.to_string());
-        let item_rooms: Vec<String> = work::rooms_of(item);
+        // the kernel's query answers whole objects; an item without them is read
+        let read;
+        let item = if item.get("parts").is_some() && item.get("rooms").is_some() {
+            item
+        } else {
+            read = host.get_as_system(id)?;
+            &read
+        };
+        // a mail lying in work rooms only has no room of its own: skipped, as a run does
+        let item_rooms: Vec<String> = work::rooms_of(item)
+            .into_iter()
+            .filter(|r| !work_rooms.contains(r))
+            .collect();
         let mailbox = item_rooms
             .iter()
             .filter(|r| Some(r.as_str()) != private.as_deref())
@@ -686,6 +702,7 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
         "skipped": skipped,
         "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot },
         "byMailbox": by_mailbox,
+        "allMailboxes": all_mailboxes,
         "next": next,
         "dryRun": true,
         "count": true,

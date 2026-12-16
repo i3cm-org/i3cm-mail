@@ -10674,9 +10674,10 @@ fn freeze_stock_counts_from_the_page_alone() {
         s7,
         s9,
     ]);
-    h.found
-        .borrow_mut()
-        .push(("@stockToFreeze".into(), json!({ "items": page, "next": "s9" })));
+    h.found.borrow_mut().push((
+        "@stockToFreeze".into(),
+        json!({ "items": page, "next": "s9" }),
+    ));
     let out = freeze_stock(&h, &json!({ "count": true, "after": "s0" })).unwrap();
     assert_eq!(out["frozen"], 3, "{out}");
     assert_eq!(out["open"], 1);
@@ -10690,20 +10691,62 @@ fn freeze_stock_counts_from_the_page_alone() {
         json!({ "mbA": { "frozen": 2, "open": 1, "skipped": 0 }, "mbX": { "frozen": 0, "open": 0, "skipped": 1 }, "none": { "frozen": 1, "open": 0, "skipped": 0 } })
     );
     assert_eq!(out["next"], "s9");
-    assert_eq!((out["dryRun"].clone(), out["count"].clone()), (json!(true), json!(true)));
+    assert_eq!(
+        (out["dryRun"].clone(), out["count"].clone()),
+        (json!(true), json!(true))
+    );
     assert!(h.system_orders.borrow().is_empty());
     // one page of up to 500 from `after`, the mailboxes with their rooms
     let qs = h.queries.borrow();
     let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
-    assert_eq!((q["limit"].clone(), q["after"].clone()), (json!(500), json!("s0")));
-    assert!(qs.iter().any(|(t, f)| t == "system:mail:Mailbox" && f["references"] == true));
+    assert_eq!(
+        (q["limit"].clone(), q["after"].clone()),
+        (json!(500), json!("s0"))
+    );
+    assert!(
+        qs.iter()
+            .any(|(t, f)| t == "system:mail:Mailbox" && f["references"] == true)
+    );
     drop(qs);
     // the carrier may not freeze there: skipped for that
     h.system_may = false;
     let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
     assert_eq!(out["skippedFor"]["cannotFreeze"], 3, "{out}");
     // count writes nothing: not with dryRun false; a count must be true or false
-    for p in [json!({ "count": true, "dryRun": false }), json!({ "count": 1 })] {
-        assert_eq!(err_id(&freeze_stock(&h, &p).unwrap_err()), "mail.bad_params");
+    for p in [
+        json!({ "count": true, "dryRun": false }),
+        json!({ "count": 1 }),
+    ] {
+        assert_eq!(
+            err_id(&freeze_stock(&h, &p).unwrap_err()),
+            "mail.bad_params"
+        );
     }
+}
+
+#[test]
+fn freeze_stock_counts_up_to_500_and_reads_what_the_page_lacks() {
+    let mut h = rooms_host();
+    h.mailboxes = vec![json!({ "id": "mbA", "references": { "room": ["rA"] } })];
+    // an item without its parts is read; a mail in a work room only is skipped
+    add_view(&h, "s1", stock_mail("s1", json!({ "folder": "Trash" }), json!({})));
+    let mut s2 = stock_mail("s2", json!({}), json!({}));
+    s2["rooms"] = json!([ROOM_SMTP]);
+    h.found.borrow_mut().push((
+        "@stockToFreeze".into(),
+        json!({ "items": [{ "id": "s1" }, s2], "next": null }),
+    ));
+    let out = freeze_stock(&h, &json!({ "count": true, "limit": 300 })).unwrap();
+    assert_eq!(out["open"], 1, "{out}");
+    assert_eq!(out["skippedFor"]["notWritable"], 1);
+    assert_eq!(out["frozen"], 0);
+    assert_eq!(out["allMailboxes"], true);
+    let qs = h.queries.borrow();
+    let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
+    assert_eq!(q["limit"], 300);
+    drop(qs);
+    freeze_stock(&h, &json!({ "count": true, "limit": 900 })).unwrap();
+    let qs = h.queries.borrow();
+    let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
+    assert_eq!(q["limit"], 500);
 }
