@@ -10729,7 +10729,11 @@ fn freeze_stock_counts_up_to_500_and_reads_what_the_page_lacks() {
     let mut h = rooms_host();
     h.mailboxes = vec![json!({ "id": "mbA", "references": { "room": ["rA"] } })];
     // an item without its parts is read; a mail in a work room only is skipped
-    add_view(&h, "s1", stock_mail("s1", json!({ "folder": "Trash" }), json!({})));
+    add_view(
+        &h,
+        "s1",
+        stock_mail("s1", json!({ "folder": "Trash" }), json!({})),
+    );
     let mut s2 = stock_mail("s2", json!({}), json!({}));
     s2["rooms"] = json!([ROOM_SMTP]);
     h.found.borrow_mut().push((
