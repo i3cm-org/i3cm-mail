@@ -5,7 +5,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.5" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.6" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -240,7 +240,7 @@ export const filters: Record<string, FilterDef> = {
  *   is written, and duplicates are searched, as carrier `system` in the room of the mailbox; two
  *   imports of the same mail at the same time are not caught;
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
- *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?}` creates
+ *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}` creates
  *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`, and
  *   points the mailbox to that room; a `parent` outside `mail` is refused (`mail.bad_parent`); the
  *   answer's `readers` says that readers read once the tenant administrator assigns them

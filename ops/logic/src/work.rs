@@ -214,6 +214,15 @@ pub fn within(host: &dyn Host, room: &str, ancestor: &str) -> Result<bool, Strin
     Ok(false)
 }
 
+/// The room of a mailbox the caller has read (`view`, the caller's view): what the mailbox points
+/// to at `room`, read as the carrier, since the kernel hides a room from a caller without an
+/// assignment in it; else what the caller's view shows.
+pub(crate) fn mailbox_home(host: &dyn Host, id: &str, view: &Value) -> Option<String> {
+    mailbox_room(host, id)
+        .map(|(r, _)| r)
+        .or_else(|| home_room(host, view))
+}
+
 /// The room a mailbox points to, read as the carrier.
 fn mailbox_room(host: &dyn Host, mailbox: &str) -> Option<(String, bool)> {
     let view = host.get_as_system(mailbox).ok()?;

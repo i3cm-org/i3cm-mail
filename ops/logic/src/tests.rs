@@ -10754,3 +10754,130 @@ fn freeze_stock_counts_up_to_500_and_reads_what_the_page_lacks() {
     let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
     assert_eq!(q["limit"], 500);
 }
+
+/// The kernel hides the room of a mailbox from a caller without an assignment in it: `send` and
+/// `import` read the room as the carrier, once the caller may read the mailbox.
+struct RoomHidden(Fake);
+impl Host for RoomHidden {
+    fn get(&self, id: &str) -> Result<Value, String> {
+        if id == "mb1" {
+            let mut v = self.0.get(id)?;
+            v.as_object_mut().unwrap().remove("room");
+            v["rooms"] = json!([]);
+            v["references"] = json!({});
+            return Ok(v);
+        }
+        self.0.get(id)
+    }
+    fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+        self.0.query(t, f)
+    }
+    fn order(&self, o: &Value) -> Result<Value, String> {
+        self.0.order(o)
+    }
+    fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+        self.0.order_as_system(o)
+    }
+    fn get_as_system(&self, id: &str) -> Result<Value, String> {
+        let mut v = self.0.get_as_system(id)?;
+        if id == "mb1" {
+            v["references"] = json!({ "room": ["rM"] });
+        }
+        Ok(v)
+    }
+    fn may(&self, i: &str, a: &str) -> Result<bool, String> {
+        self.0.may(i, a)
+    }
+    fn rooms(&self) -> Result<Value, String> {
+        self.0.rooms()
+    }
+    fn query_as_system(&self, t: &str, f: &Value) -> Result<Value, String> {
+        self.0.query_as_system(t, f)
+    }
+    fn uploads(&self) -> bool {
+        self.0.uploads()
+    }
+    fn upload(&self, h: &str) -> Result<Vec<u8>, String> {
+        self.0.upload(h)
+    }
+    fn put_upload(&self, d: &[u8], m: &str, f: &str) -> Result<String, String> {
+        self.0.put_upload(d, m, f)
+    }
+    fn put_upload_as_system(&self, d: &[u8], m: &str, f: &str) -> Result<String, String> {
+        self.0.put_upload_as_system(d, m, f)
+    }
+    fn content(&self, id: &str) -> Result<Vec<u8>, String> {
+        self.0.content(id)
+    }
+    fn text(&self, id: &str, t: &str) -> Result<String, String> {
+        self.0.text(id, t)
+    }
+    fn call_as_system(&self, op: &str, p: &Value) -> Result<Value, String> {
+        self.0.call_as_system(op, p)
+    }
+    fn offers(&self, op: &str) -> bool {
+        self.0.offers(op)
+    }
+    fn may_as_system(&self, i: &str, a: &str) -> Result<bool, String> {
+        self.0.may_as_system(i, a)
+    }
+    fn me(&self) -> Result<String, String> {
+        self.0.me()
+    }
+    fn is_system(&self) -> Result<bool, String> {
+        self.0.is_system()
+    }
+    fn system_account(&self) -> Result<String, String> {
+        self.0.system_account()
+    }
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.0.now()
+    }
+}
+
+#[test]
+fn the_room_of_a_mailbox_is_read_as_the_carrier() {
+    let h = RoomHidden(Fake::new());
+    let (_, room) = crate::send::mailbox(&h, "mb1").unwrap();
+    assert_eq!(room, "rM");
+    import(&h, &json!({ "mailbox": "mb1", "base64": b64(PLAIN) })).unwrap();
+    let all = serde_json::to_string(&*h.0.orders.borrow()).unwrap()
+        + &serde_json::to_string(&*h.0.system_orders.borrow()).unwrap();
+    assert!(
+        all.contains("\"rM\""),
+        "the mail goes to the mailbox's room: {all}"
+    );
+    // a caller who cannot read the mailbox still learns nothing
+    let mut f = Fake::new();
+    f.hidden.push("mb1".into());
+    assert_eq!(
+        err_id(&crate::send::mailbox(&RoomHidden(f), "mb1").unwrap_err()),
+        "mail.not_a_mailbox"
+    );
+}
+
+#[test]
+fn create_mailbox_takes_send_rate_and_window() {
+    let host = Fake::new();
+    create_mailbox(&host, &json!({ "name": "Out", "server": "imap.example.org:993", "account": "acc", "parent": "room-mail", "sendRate": 120, "sendWindow": 50 })).unwrap();
+    let ops = host.ops();
+    let mb = create(&ops, "mb");
+    assert_eq!(mb["types"][MAILBOX]["sendRate"], 120);
+    assert_eq!(mb["types"][MAILBOX]["sendWindow"], 50);
+    for (p, code) in [
+        (json!({ "sendRate": 0 }), "mail.bad_send_rate"),
+        (json!({ "sendRate": 601 }), "mail.bad_send_rate"),
+        (json!({ "sendRate": "30" }), "mail.bad_send_rate"),
+        (json!({ "sendWindow": 1001 }), "mail.bad_send_window"),
+    ] {
+        let mut params = json!({ "name": "Out", "server": "imap.example.org:993", "account": "acc", "parent": "room-mail" });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(p.as_object().unwrap().clone());
+        assert_eq!(
+            err_id(&create_mailbox(&Fake::new(), &params).unwrap_err()),
+            code
+        );
+    }
+}

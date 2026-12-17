@@ -50,7 +50,7 @@ fn first_id(found: &Value) -> Option<String> {
 }
 
 /// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
-/// smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?}`; without
+/// smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}`; without
 /// `parent` the room goes below the module room `mail`. The room gets the name of the mailbox;
 /// readers named twice count once. Returns `{mailbox, room}`.
 pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -155,6 +155,30 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
             )
         })?;
         attrs.insert("appendSent".into(), json!(b));
+    }
+    for (key, max, unit, code, default) in [
+        (
+            "sendRate",
+            600,
+            "mails per minute",
+            "mail.bad_send_rate",
+            30,
+        ),
+        ("sendWindow", 1000, "mails", "mail.bad_send_window", 10),
+    ] {
+        if let Some(v) = params.get(key).filter(|v| !v.is_null()) {
+            let n = v
+                .as_i64()
+                .filter(|n| (1..=max).contains(n))
+                .ok_or_else(|| {
+                    error(
+                        code,
+                        &format!("{key} must be a whole number of {unit}, from 1 to {max}"),
+                        json!({ "param": key, "value": v, "hint": format!("leave it out for the default of {default}") }),
+                    )
+                })?;
+            attrs.insert(key.into(), json!(n));
+        }
     }
     if let Some(d) = params
         .get("description")
