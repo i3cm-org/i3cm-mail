@@ -1477,6 +1477,41 @@ fn too_many_parts_and_nested_mails() {
     assert!(host.orders.borrow().is_empty());
 }
 
+#[test]
+fn reading_with_limits_of_its_own_reads_what_the_module_refuses() {
+    // the module's limits: refused; higher limits (a reader outside the module): read
+    let names: Vec<String> = (0..500).map(|i| format!("g{i}.pdf")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let eml = with_files(&refs);
+    let none = std::collections::HashMap::new();
+    assert_eq!(
+        err_id(&parse::parse_with(eml.as_bytes(), None, &none).unwrap_err()),
+        "mail.too_many_parts"
+    );
+    let high = parse::Limits {
+        objects: 10_000,
+        embedded: 1_000,
+        ..parse::Limits::MODULE
+    };
+    let read = parse::parse_limited(eml.as_bytes(), None, &none, high).unwrap();
+    assert_eq!(read.mail.attachments.len(), 500);
+    // within the module's limits both read the same, key included
+    let refs_ok: Vec<&str> = refs[..MAX_OBJECTS].to_vec();
+    let eml = with_files(&refs_ok);
+    let module = parse::parse_with(eml.as_bytes(), None, &none).unwrap();
+    let own = parse::parse_limited(eml.as_bytes(), None, &none, high).unwrap();
+    assert_eq!(module.mail.key, own.mail.key);
+    assert!(module.mail.key.is_some());
+    assert_eq!(module.mail.attachments.len(), own.mail.attachments.len());
+    assert_eq!(
+        parse::parse_limited(eml.as_bytes(), None, &none, parse::Limits::MODULE)
+            .unwrap()
+            .mail
+            .key,
+        module.mail.key
+    );
+}
+
 // ---------------------------------------------------------------- reply
 
 #[test]

@@ -52,4 +52,6 @@ read must still be stored, so that nothing fetched is lost.
   write on the mail) may report, and a report on a changed
   original is refused.
 - The module and the drone must use the same reading code, or the key of a cut mail would differ
-  from that of the same mail read by the module (the drone uses the module's crate `mail-logic`).
+  from that of the same mail read by the module. The reading code is the crate `mail-read` in
+  `ops/read` (the module's `mail-logic` uses it too); the drone pins it by tag and reads with
+  `parse::parse_limited` and limits of its own (more parts and nested mails, the same `level`).

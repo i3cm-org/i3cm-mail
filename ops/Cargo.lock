@@ -576,13 +576,11 @@ version = "0.14.0"
 dependencies = [
  "base64",
  "chrono",
- "htmd",
  "i3cm-text",
- "mail-parser",
+ "mail-read",
  "pulldown-cmark",
  "serde_json",
  "sha2",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -604,6 +602,18 @@ dependencies = [
  "hashify",
  "memchr",
  "simdutf8",
+]
+
+[[package]]
+name = "mail-read"
+version = "0.14.0"
+dependencies = [
+ "chrono",
+ "htmd",
+ "mail-parser",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -18,12 +18,38 @@ pub const MAX_EMBEDDED: usize = 20;
 /// Deepest nested mail stored as a mail; deeper ones stay attachments.
 pub const MAX_LEVEL: usize = 3;
 
-/// Nesting depth the parser follows (multiparts and nested messages count); deeper nested mails
-/// than `MAX_LEVEL` are cut by `read`, this only bounds the parser.
-const PARSER_DEPTH: usize = 4 * (MAX_LEVEL + 2);
-/// Parts the parser splits; a message reaching this many is refused (bodies and containers count
-/// too, so it is well above `MAX_OBJECTS`).
-const PARSER_PARTS: usize = MAX_OBJECTS * 4;
+/// The limits of one reading: most objects (attachments, inline parts and nested mails over all
+/// levels), most nested mails, and the deepest nested mail stored as a mail (deeper ones stay
+/// attachments). The module reads with [`Limits::MODULE`]; a reader outside it may allow more
+/// objects and nested mails. A different `level` changes which nested mails become mails, and with
+/// it the key: keep it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub objects: usize,
+    pub embedded: usize,
+    pub level: usize,
+}
+
+impl Limits {
+    /// The limits of the mail module.
+    pub const MODULE: Limits = Limits {
+        objects: MAX_OBJECTS,
+        embedded: MAX_EMBEDDED,
+        level: MAX_LEVEL,
+    };
+
+    /// Nesting depth the parser follows (multiparts and nested messages count); deeper nested
+    /// mails than `level` are cut by `read`, this only bounds the parser.
+    fn parser_depth(&self) -> usize {
+        4 * (self.level + 2)
+    }
+
+    /// Parts the parser splits; a message reaching this many is refused (bodies and containers
+    /// count too, so it is well above `objects`).
+    fn parser_parts(&self) -> usize {
+        self.objects.saturating_mul(4)
+    }
+}
 
 /// Subject used as title when the message has none.
 pub const NO_SUBJECT: &str = "(no subject)";
@@ -177,6 +203,7 @@ struct Counter {
 /// What `read` needs besides the message: MIME paths of all leaf parts and the large parts the
 /// importer uploaded separately, by path.
 struct Context<'a> {
+    limits: Limits,
     paths: HashMap<PartId, String>,
     externals: &'a HashMap<String, External>,
     used: Vec<String>,
@@ -185,14 +212,20 @@ struct Context<'a> {
 /// MIME paths in IMAP style for every leaf part: the children of a multipart are numbered from 1
 /// below the multipart's own number (the top multipart has none); a message without multipart has
 /// `1`; the message nested in a `message/rfc822` part numbered N is numbered below N (`N.1`, …).
-fn imap_paths(root: MessageRef<'_>) -> HashMap<PartId, String> {
+fn imap_paths(root: MessageRef<'_>, max_depth: usize) -> HashMap<PartId, String> {
     let mut out = HashMap::new();
-    number(root.root_part(), String::new(), &mut out, 0);
+    number(root.root_part(), String::new(), &mut out, 0, max_depth);
     out
 }
 
-fn number(part: MessagePart<'_>, n: String, out: &mut HashMap<PartId, String>, depth: usize) {
-    if depth > PARSER_DEPTH * 2 {
+fn number(
+    part: MessagePart<'_>,
+    n: String,
+    out: &mut HashMap<PartId, String>,
+    depth: usize,
+    max_depth: usize,
+) {
+    if depth > max_depth * 2 {
         return;
     }
     if part.is_multipart() {
@@ -202,7 +235,7 @@ fn number(part: MessagePart<'_>, n: String, out: &mut HashMap<PartId, String>, d
             } else {
                 format!("{n}.{}", i + 1)
             };
-            number(child, c, out, depth + 1);
+            number(child, c, out, depth + 1, max_depth);
         }
         return;
     }
@@ -211,9 +244,9 @@ fn number(part: MessagePart<'_>, n: String, out: &mut HashMap<PartId, String>, d
     if let Some(nested) = part.nested() {
         let r = nested.root_part();
         if r.is_multipart() {
-            number(r, own, out, depth + 1);
+            number(r, own, out, depth + 1, max_depth);
         } else {
-            number(r, format!("{own}.1"), out, depth + 1);
+            number(r, format!("{own}.1"), out, depth + 1, max_depth);
         }
     }
 }
@@ -370,15 +403,15 @@ fn read(
             _ => {}
         }
         counter.objects += 1;
-        if counter.objects > MAX_OBJECTS {
-            return Err(too_many("parts", MAX_OBJECTS));
+        if counter.objects > ctx.limits.objects {
+            return Err(too_many("parts", ctx.limits.objects));
         }
         let name = part.attachment_name().map(String::from);
         if let (PartKind::Message(inner), false) = (kind, cut) {
-            if level < MAX_LEVEL {
+            if level < ctx.limits.level {
                 counter.embedded += 1;
-                if counter.embedded > MAX_EMBEDDED {
-                    return Err(too_many("nested mails", MAX_EMBEDDED));
+                if counter.embedded > ctx.limits.embedded {
+                    return Err(too_many("nested mails", ctx.limits.embedded));
                 }
                 nested.push((name, inner));
                 continue;
@@ -386,7 +419,8 @@ fn read(
             warnings.push(Warning {
                 id: "mail.depth_exceeded",
                 detail: format!(
-                    "a nested mail deeper than {MAX_LEVEL} levels is kept as an attachment"
+                    "a nested mail deeper than {} levels is kept as an attachment",
+                    ctx.limits.level
                 ),
             });
             let path = ctx.paths.get(&part.id()).cloned().unwrap_or_default();
@@ -615,9 +649,21 @@ pub fn parse_with(
     received_at: Option<DateTime<Utc>>,
     externals: &HashMap<String, External>,
 ) -> Result<Parsed, String> {
+    parse_limited(raw, received_at, externals, Limits::MODULE)
+}
+
+/// Reads a message as [`parse_with`] does, with limits of the caller's own (a reader outside the
+/// module, such as a drone that cuts mails too large for the module). With [`Limits::MODULE`] it
+/// is [`parse_with`].
+pub fn parse_limited(
+    raw: &[u8],
+    received_at: Option<DateTime<Utc>>,
+    externals: &HashMap<String, External>,
+    limits: Limits,
+) -> Result<Parsed, String> {
     let message = MessageParser::default()
-        .max_depth(PARSER_DEPTH)
-        .max_parts(PARSER_PARTS)
+        .max_depth(limits.parser_depth())
+        .max_parts(limits.parser_parts())
         .parse(raw)
         .ok_or_else(|| {
             error(
@@ -627,8 +673,8 @@ pub fn parse_with(
             )
         })?;
     // the parser stops splitting at its part limit and keeps the rest unsplit: refuse instead
-    if message.parts().len() >= PARSER_PARTS {
-        return Err(too_many("parts", MAX_OBJECTS));
+    if message.parts().len() >= limits.parser_parts() {
+        return Err(too_many("parts", limits.objects));
     }
     let root = message.root();
     let received_at = received_at
@@ -647,7 +693,8 @@ pub fn parse_with(
     };
     let mut warnings = Vec::new();
     let mut ctx = Context {
-        paths: imap_paths(root),
+        limits,
+        paths: imap_paths(root, limits.parser_depth()),
         externals,
         used: Vec::new(),
     };

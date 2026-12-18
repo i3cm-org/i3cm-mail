@@ -1184,10 +1184,14 @@ of the dms repository to check or pack:
 node $KERNEL/tools/typecat/typecat.mjs check $KERNEL/types --module $KERNEL/deploy/modules/src/dms --module .
 ```
 
-Build and test the code, then pack (without signature for development instances):
+The code is a workspace of three crates in `ops`: `mail-read` (reading messages: header data,
+texts, parts, nested mails, cleaning and the key; free of host bindings, shared with readers
+outside the module such as the cutting drone, which pins it by the module's tag), `mail-logic`
+(the operations, on top of `mail-read`) and `mail-ops` (the component). Build and test the code,
+then pack (without signature for development instances):
 
 ```sh
-cd ops && cargo test -p mail-logic && cargo build --release --target wasm32-wasip2 && cd ..
+cd ops && cargo test --workspace && cargo build --release --target wasm32-wasip2 && cd ..
 node $KERNEL/tools/typecat/pack.mjs $KERNEL/types . --module $KERNEL/deploy/modules/src/dms \
      --wasm ops/target/wasm32-wasip2/release/mail_ops.wasm --version <version> --out dist
 ```

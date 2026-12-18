@@ -29,18 +29,16 @@
 //! on unchanged.
 
 pub mod archive;
-pub mod clean;
+// the reading code lives in the crate mail-read; its modules keep their paths here
+pub use mail_read::{clean, hash, html, parse};
 pub mod cut;
 pub mod deposit;
 pub mod forward;
 pub mod freeze;
 pub mod guard;
-pub mod hash;
-pub mod html;
 pub mod import;
 pub mod letterhead;
 pub mod mailbox;
-pub mod parse;
 pub mod rendered;
 pub mod reply;
 pub mod send;
