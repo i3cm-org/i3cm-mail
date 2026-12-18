@@ -11,7 +11,7 @@ use crate::import::part;
 use crate::{Host, LINK_SOURCE_MAIL, MAIL, SOURCE, clean, error};
 
 /// Where a mail can come from.
-pub const ORIGINS: [&str; 4] = ["imap", "import", "send", "deposit"];
+pub const ORIGINS: [&str; 5] = ["imap", "import", "send", "deposit", "client"];
 /// Longest `account` and `path` kept, in bytes.
 const MAX_FIELD: usize = 1000;
 
@@ -33,7 +33,7 @@ fn field(params: &Value, key: &str) -> Option<String> {
 }
 
 /// `addSource {mail, origin, account, path?}`: records where the mail was found as well (`origin`
-/// one of `imap`, `import`, `send`, `deposit`; `account` the mailbox account or import profile;
+/// one of `imap`, `import`, `send`, `deposit`, `client` (a mail client such as an add-on); `account` the mailbox account or import profile;
 /// `path` the folder or file). The caller must be allowed to store mails in the mail's mailbox
 /// (`importer` or `fetcher`; for a mail without mailbox, to create mails beside it),
 /// `mail.not_importer` otherwise. A source with the same origin, account and path is there

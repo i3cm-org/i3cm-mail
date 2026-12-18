@@ -358,7 +358,7 @@ export class ArchiveTask {
 @ns("mail")
 export class Source {
   mail?: Ref<Mail, "sources">;
-  @indexed origin!: Enum<"imap" | "import" | "send" | "deposit">;
+  @indexed origin!: Enum<"imap" | "import" | "send" | "deposit" | "client">;
   @indexed account!: string;
   path?: string;
   at!: DateTime;

@@ -173,7 +173,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
 | `freezeStock` (as system) | `limit?` (default 50, at most 100; more counts as 100; `0` or not a number: `mail.bad_params`), `after?` (the `next` of the previous answer), `dryRun?`, `count?` (see below); any other parameter gives `mail.bad_params` | the caller may write at least one mailbox (`mailboxAdmin`), else `rights.denied`; per mail it reads the mail and may write its mailbox, and the carrier may freeze it, else the mail counts in `skipped` (`skippedFor: {notWritable, cannotFreeze, waiting}`; uncut mails are not taken at all, they freeze with the cutting drone's last report, so `waiting` stays 0) | `{frozen, waiting, open, skipped, skippedFor, deposits: {deleted, failed}, next, dryRun}`; a call stops after about 4 s of work and goes on from there with its `next` |
-| `addSource` (as system) | `mail` (or `id`), `origin` (`imap`, `import`, `send`, `deposit`), `account`, `path?` | the caller may create `mail:Mail` at the mail's mailbox (`importer`, `fetcher`), else `mail.not_importer` | `{mail, source, created}` |
+| `addSource` (as system) | `mail` (or `id`), `origin` (`imap`, `import`, `send`, `deposit`, `client`), `account`, `path?` | the caller may create `mail:Mail` at the mail's mailbox (`importer`, `fetcher`), else `mail.not_importer` | `{mail, source, created}` |
 
 - `freezeStock` pages through top mails with their original that are neither frozen nor waiting,
   received or sent. Per mail: deposits in `preview` or `confirmed` are deleted, `queued` ones become

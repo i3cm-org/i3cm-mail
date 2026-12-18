@@ -10105,6 +10105,18 @@ fn add_source_records_a_further_source_once() {
     .unwrap();
     assert_eq!(again["created"], false);
     assert_eq!(h.system_orders.borrow().len(), n);
+    // a mail client (an add-on) is an origin of its own
+    let client = add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "client", "account": "thunderbird", "path": "Inbox" }),
+    )
+    .unwrap();
+    assert_eq!(client["created"], true);
+    assert!(
+        sys_ops(&h)
+            .iter()
+            .any(|o| o["op"] == "create" && o["types"][SOURCE]["origin"] == "client")
+    );
     for bad in [
         json!({ "mail": "s1", "origin": "ftp", "account": "a" }),
         json!({ "mail": "s1", "origin": "imap" }),
