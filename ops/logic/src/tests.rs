@@ -39,6 +39,8 @@ struct Fake {
     hidden: Vec<String>,
     /// objects the carrier cannot read (gone, or outside the room tree)
     system_hidden: Vec<String>,
+    /// part types the caller's `get` leaves out (no read on them)
+    hidden_parts: Vec<&'static str>,
     mailboxes: Vec<Value>,
     views: RefCell<Vec<(String, Value)>>,
     orders: RefCell<Vec<Value>>,
@@ -108,6 +110,7 @@ impl Fake {
             docs: vec![],
             hidden: vec![],
             system_hidden: vec![],
+            hidden_parts: vec![],
             mailboxes: vec![],
             views: RefCell::new(vec![("mb1".into(), mailbox)]),
             orders: RefCell::new(vec![]),
@@ -289,7 +292,11 @@ impl Host for Fake {
             return Err(error("rights.denied", "not readable", json!({})));
         }
         if let Some((_, v)) = self.views.borrow().iter().find(|(i, _)| i == id) {
-            return Ok(v.clone());
+            let mut v = v.clone();
+            if let Some(ps) = v.get_mut("parts").and_then(Value::as_array_mut) {
+                ps.retain(|p| !self.hidden_parts.iter().any(|t| p["type"] == *t));
+            }
+            return Ok(v);
         }
         if let Some(d) = self.docs.iter().find(|d| d.id == id) {
             let refs = match &d.duplicate_of {
@@ -10691,13 +10698,28 @@ fn reply_and_forward_wait_for_the_cut() {
         assert_eq!(crate::status(id), 422, "{id}");
     }
     assert!(h.orders.borrow().is_empty());
+    // also for a caller who may not read the record: the carrier reads it
+    let mut h = h;
+    h.hidden_parts = vec![CUT_RECORD];
+    assert!(crate::import::part(&h.get("u1").unwrap(), CUT_RECORD).is_none());
+    assert_eq!(
+        err_id(&reply(&h, &json!({ "id": "u1" })).unwrap_err()),
+        "mail.not_cut"
+    );
+    assert_eq!(
+        err_id(
+            &crate::forward::forward(&h, &json!({ "id": "u1", "to": ["a@example.org"] }))
+                .unwrap_err()
+        ),
+        "mail.not_cut"
+    );
 }
 
 const CUT_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PART_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-/// A host with an uncut mail `u1` of mailbox `mb1` waiting in `mail-work/cut`; the caller is the
-/// cutting drone (it holds the marker there).
+/// A host with an uncut mail `u1` of mailbox `mb1` carrying `mail:CutRecord`; the caller is the
+/// cutting drone (it may write the record).
 fn cut_host(extra: Value) -> Fake {
     let mut h = Fake::with_uploads(&[("t-txt", b"long text" as &[u8])]);
     h.may = true;
@@ -11340,7 +11362,7 @@ fn an_uncut_mail_into_a_room_waits_by_the_module() {
         && o["id"] == "id-m"
         && o["type"] == CUT_RECORD
         && o["values"]["cutRound"] == 1));
-    // a room where the carrier may not write or freeze: aborted, as a small import is
+    // a room where the carrier may not attach the record or freeze: aborted, as a small import is
     let mut host = Fake::with_uploads(&[]);
     host.system_may = false;
     assert_eq!(
@@ -11459,15 +11481,18 @@ fn a_mail_being_cut_is_written_only_by_the_module() {
             "{p}"
         );
     }
-    // the record itself only through the module
-    assert_eq!(
-        err_id(
-            &crate::archive::check_module_only(
-                &h,
-                &json!({ "phase": "before", "on": "update", "type": CUT_RECORD, "id": "u1" })
-            )
-            .unwrap_err()
-        ),
-        "mail.module_only"
-    );
+    // the record itself only through the module: attach (create), update, detach (delete)
+    for on in ["create", "update", "delete"] {
+        assert_eq!(
+            err_id(
+                &crate::archive::check_module_only(
+                    &h,
+                    &json!({ "phase": "before", "on": on, "type": CUT_RECORD, "id": "u1" })
+                )
+                .unwrap_err()
+            ),
+            "mail.module_only",
+            "{on}"
+        );
+    }
 }

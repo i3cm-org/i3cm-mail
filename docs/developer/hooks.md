@@ -22,7 +22,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:MailAttachment` | unlink at `mail`; link, unlink at `fromTnef` | commit | `checkAttachment` |
 | `mail:Deposit` | create, update | before | `checkDeposit` |
 | `mail:Deposit` | link, unlink at `mail` | commit | `checkDeposit` |
-| `mail:ArchiveTask`, `mail:Source` | create, update, delete | before | `checkModuleOnly` |
+| `mail:ArchiveTask`, `mail:Source`, `mail:CutRecord` | create, update, delete | before | `checkModuleOnly` |
 | `mail:ArchivePdf` | create; link at `source`, `mail` | commit | `checkArchivePdf` |
 
 Filter hooks run when an object enters or leaves a named filter; lifecycle hooks when the module
@@ -169,8 +169,9 @@ content) is refused as well. Missing files are checked when a mail is built.
 
 ## `checkModuleOnly`
 
-Any create, update or delete of a `mail:ArchiveTask` or a `mail:Source` that is not the module's
-own write as its carrier is refused (`mail.module_only`).
+Any create, update or delete of a `mail:ArchiveTask`, a `mail:Source` or a `mail:CutRecord` (also
+attaching and detaching it) that is not the module's own write as its carrier is refused
+(`mail.module_only`).
 
 ## `checkArchivePdf`
 

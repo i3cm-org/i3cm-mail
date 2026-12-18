@@ -207,7 +207,7 @@ export class Mail extends Document {
  * could not read or cut itself (larger than module code reads, beyond its limits, or unreadable)
  * is stored with only its original and this part, and the drone finds it by the filters
  * `needsCut` and `readyToCut` on this type. With the drone's last report the module detaches it,
- * settles the mail and freezes it. Written only by the module (`checkCutRecord`); the drone holds
+ * settles the mail and freezes it. Written only by the module (`checkModuleOnly`); the drone holds
  * `write` on it only to lock the mail.
  * - `cutRound`: from 1; a restart or `retryCut` counts it up. `cutGroups`: groups reported in this
  *   round; `cutKey`: the idempotency key of the last one; `cutTotals`: as JSON text the totals of

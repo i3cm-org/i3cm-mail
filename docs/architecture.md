@@ -250,7 +250,7 @@ Ordinary writes through the API are checked by hooks of the module
 | `checkMailboxRoom` | the room of a mailbox; `connection` only by the module; `sendRate`, `sendWindow`, `sendFrom` in range |
 | `fillWindow` | refills the send window when `sendWindow` changes |
 | `checkAttachment` | TNEF state and parts; an attachment is not unlinked from its mail; attachments of a queued or waiting mail are fixed |
-| `checkModuleOnly` | archive tasks and sources are written only by the module |
+| `checkModuleOnly` | archive tasks, sources and cut records are written only by the module |
 | `checkArchivePdf` | an archive PDF points to exactly one mail (`source`, or `mail` for earlier versions) |
 | `checkDeposit` | deposits are written only by the module's operations |
 | `checkLetterhead` | a letterhead can frame a mail; no SVG files |

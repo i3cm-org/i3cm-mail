@@ -90,7 +90,8 @@ pub fn reply(host: &dyn Host, params: &Value) -> Result<Value, String> {
         )
     })?;
     let view = host.get(id)?;
-    crate::uncut::refuse_uncut(id, &view)?;
+    // read as the carrier: a caller may not read the mail's `mail:CutRecord`
+    crate::uncut::refuse_uncut(id, &host.get_as_system(id).unwrap_or_else(|_| view.clone()))?;
     let attrs = part(&view, MAIL).ok_or_else(|| {
         error(
             "mail.not_a_mail",

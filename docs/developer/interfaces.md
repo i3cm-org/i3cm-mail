@@ -168,8 +168,8 @@ room is `mail.not_waiting`.
 ## The cutting drone
 
 A mail the module cannot read or cut itself is stored uncut ([decision 0012](../decisions/0012-large-mails-are-cut-by-a-drone.md)):
-its original as content, header data empty, and the part `mail:CutRecord` attached: the work is
-partly done work on the mail itself, not a job in a queue and not a work room. The record holds
+its original as content, header data empty, and the part `mail:CutRecord` attached. The record
+marks the mail as unfinished work; it is not a job in a queue, and there is no work room. The record holds
 the state of the cut (`cutRound`, `cutGroups`, `cutKey`, `cutTotals`, `cutTries`,
 `cutRetryAfter`, `cutError`, `cutStatus`, `cutRestarts`); only the module writes it
 (`checkModuleOnly`), and the drone's last report detaches it.

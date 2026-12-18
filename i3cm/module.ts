@@ -23,7 +23,8 @@ export const rooms: string[] = ["mail", "mail-private", "mail-work", "mail-work/
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
 // inherited document part of a mail. Rights carry no conditions: who may report on what a drone or
 // worker handled is decided by the work room the object lies in and the marker type `mail:Report`,
-// which a drone or worker may create in its work room only.
+// which a drone or worker may create in its work room only; for the cutting drone by its right to
+// write the mail's `mail:CutRecord`.
 export const profiles: ProfileDef[] = [
   /** Reads mailboxes, mails, attachments, deposits and archive PDFs below the room it is assigned
    * at. Assigned at the room of a mailbox, it reads that mailbox and what lies in its room. */
@@ -106,7 +107,7 @@ export const profiles: ProfileDef[] = [
    * and attachments, and reports on uncut mails, those carrying `mail:CutRecord` (`cutMail`,
    * `failCut` ask for `write@mail:CutRecord` at the mail, then write as carrier `system`). It
    * holds no write on the mail; `write` on the record only lets it lock the mail
-   * (`@mail:readyToCut`), and `checkCutRecord` keeps it from changing the record. Assign it
+   * (`@mail:readyToCut`), and `checkModuleOnly` keeps it from changing the record. Assign it
    * without a room.
    */
   { name: "cutter",
@@ -251,7 +252,7 @@ export const filters: Record<string, FilterDef> = {
   roomToGive: { type: "mail:Mailbox", where: "room.empty() and connection.empty()" },
   inMailbox: { type: "mail:Mail", where: "mailbox.exists()" },
   localFolder: { type: "mail:Mail", where: "_frozen = false and sendStatus.empty() and folder in ('entwürfe', 'Entwürfe', 'ENTWÜRFE', 'papierkorb', 'Papierkorb', 'PAPIERKORB', 'INBOX.entwürfe', 'INBOX.Entwürfe', 'INBOX.ENTWÜRFE', 'INBOX.papierkorb', 'INBOX.Papierkorb', 'INBOX.PAPIERKORB', 'INBOX.drafts', 'INBOX.Drafts', 'INBOX.DRAFTS', 'INBOX.trash', 'INBOX.Trash', 'INBOX.TRASH', 'INBOX/entwürfe', 'INBOX/Entwürfe', 'INBOX/ENTWÜRFE', 'INBOX/papierkorb', 'INBOX/Papierkorb', 'INBOX/PAPIERKORB', 'INBOX/drafts', 'INBOX/Drafts', 'INBOX/DRAFTS', 'INBOX/trash', 'INBOX/Trash', 'INBOX/TRASH', 'Inbox.entwürfe', 'Inbox.Entwürfe', 'Inbox.ENTWÜRFE', 'Inbox.papierkorb', 'Inbox.Papierkorb', 'Inbox.PAPIERKORB', 'Inbox.drafts', 'Inbox.Drafts', 'Inbox.DRAFTS', 'Inbox.trash', 'Inbox.Trash', 'Inbox.TRASH', 'Inbox/entwürfe', 'Inbox/Entwürfe', 'Inbox/ENTWÜRFE', 'Inbox/papierkorb', 'Inbox/Papierkorb', 'Inbox/PAPIERKORB', 'Inbox/drafts', 'Inbox/Drafts', 'Inbox/DRAFTS', 'Inbox/trash', 'Inbox/Trash', 'Inbox/TRASH', 'inbox.entwürfe', 'inbox.Entwürfe', 'inbox.ENTWÜRFE', 'inbox.papierkorb', 'inbox.Papierkorb', 'inbox.PAPIERKORB', 'inbox.drafts', 'inbox.Drafts', 'inbox.DRAFTS', 'inbox.trash', 'inbox.Trash', 'inbox.TRASH', 'inbox/entwürfe', 'inbox/Entwürfe', 'inbox/ENTWÜRFE', 'inbox/papierkorb', 'inbox/Papierkorb', 'inbox/PAPIERKORB', 'inbox/drafts', 'inbox/Drafts', 'inbox/DRAFTS', 'inbox/trash', 'inbox/Trash', 'inbox/TRASH')" },
-  stockToFreeze: { type: "mail:Mail", where: "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and (sendStatus.empty() or sendStatus = 'sent')" },
+  stockToFreeze: { type: "mail:Mail", where: "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and cutRound.empty() and (sendStatus.empty() or sendStatus = 'sent')" },
   /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   reachedOverImap: { type: "mail:Mailbox", where: "access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail'" },

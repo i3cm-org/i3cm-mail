@@ -186,6 +186,25 @@ it. A drone or worker holds `create` on it in its work room, and the operations 
 reports ask for that right at the object reported on (`create@mail:Report`), which lies in the
 work room while it waits. Other accounts that may write the object (a clerk) do not hold it.
 
+## `mail:CutRecord`
+
+A part type of `mail:Mail` (`@requires(Mail)`): the cutting drone's work on an uncut mail. Attached
+when the mail is stored uncut, detached by the drone's last report; written only by the module
+(`checkModuleOnly`). The cutting drone holds `write` on it only to lock the mail, and no write on the
+mail.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `cutRound` | `Int` | the round, from 1; a restart or `retryCut` counts it up |
+| `cutGroups?` | `Int` | groups reported in this round |
+| `cutKey?` | `string` | the idempotency key of the last group |
+| `cutTotals?` | `string` | the totals of group 1 as JSON (`{parts, nested, groups}`) |
+| `cutTries?` | `Int`, indexed | failed tries (`failCut`) |
+| `cutRetryAfter?` | `DateTime`, indexed | when the drone may try again |
+| `cutError?` | `string` | the last error |
+| `cutStatus?` | `Enum<"failed">`, indexed | `failed` after the last try or a final failure |
+| `cutRestarts?` | `Int` | restarts without a finished cut |
+
 ## Filters
 
 Named filters (`@mail:<name>`) for events, locks and the work rooms. Filters marked "work room" put
@@ -210,7 +229,10 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `roomToGive` | `mail:Mailbox` | mailboxes without a room and without a connection; `setup` asks whether one is left |
 | `inMailbox` | `mail:Mail` | mails linked to a mailbox; the module's own paging in `prepareStock` |
 | `localFolder` | `mail:Mail` | open received mails under a localized or prefixed drafts or trash folder, in the spellings it names (lower case, capitalized, upper case; prefix `INBOX`, `Inbox` or `inbox`); the module's own paging in `prepareStock` (phase `folders`). `freezeStock` leaves such mails open in any spelling |
-| `stockToFreeze` | `mail:Mail` | top mails with content and key, not frozen, not waiting, received or sent; the module's own paging in `freezeStock` |
+| `needsCut` | `mail:CutRecord` | uncut mails the drone still tries: not failed, fewer than 3 tries |
+| `readyToCut` | `mail:CutRecord` | `needsCut` and no `cutRetryAfter` ahead (poll); the drone locks by it |
+| `waitingForCut` | `mail:CutRecord` | all uncut mails, failed ones too |
+| `stockToFreeze` | `mail:Mail` | top mails with content and key, not frozen, not waiting, not uncut, received or sent; the module's own paging in `freezeStock` |
 
 The lists of a delivery way (its deposits, mailboxes without a drafts folder) belong to its way
 module.
@@ -227,7 +249,8 @@ All four views list mails that are not nested in another mail.
 | `folders` | folder, then day of receipt |
 
 A mail node shows `sender`, `from`, `subject`, `received`, `folder`, `attachmentCount` and
-`waitsFor` (`tnef` while the mail waits for the TNEF worker); the files
+`waitsFor` (`tnef` while the mail waits for the TNEF worker), `cutStatus` and `cutRound` (of its
+`mail:CutRecord`, while it is being cut); the files
 `mail.eml` (the original), `mail.md` (shows `md`, else the plain text; writing it writes `md`),
 `body.html`, `body.txt`; the folders `attachments` (a file copied in becomes an attachment) and
 `embedded`; the folder `archiveCopies` with the archive PDFs stored beside the mail; and the sub

@@ -950,7 +950,7 @@ fn finish(
 }
 
 /// The parts made by earlier groups (attachments and nested mails of the mail and of its nested
-/// mails), deleted when a cut is given up or restarted; and the cut state cleared.
+/// mails), deleted when a cut is given up or restarted (the state of the cut is cleared by the caller).
 fn reset_ops(host: &dyn Host, id: &str, view: &Value) -> Vec<Value> {
     let mut ops = vec![];
     let mut stack = vec![(id.to_string(), view.clone())];
