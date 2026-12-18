@@ -65,7 +65,6 @@ fn wait_attrs() -> Map<String, Value> {
 /// the wait and the work room are the module's (`checkMail` refuses `waitsFor` from a caller, and
 /// only the carrier places mails in `mail-work/cut`), see [`wait_ops`].
 pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
-    let cut_room = room_id(host, WORK_CUT)?;
     let date = u.received_at.unwrap_or_else(|| host.now());
     let mut a = Map::new();
     a.insert("title".into(), json!(u.filename));
@@ -99,7 +98,7 @@ pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
         ops.push(json!({ "op": "place", "id": "m", "room": r }));
     }
     if u.system {
-        ops.push(json!({ "op": "place", "id": "m", "room": cut_room }));
+        ops.push(json!({ "op": "place", "id": "m", "room": room_id(host, WORK_CUT)? }));
     }
     Ok(ops)
 }
@@ -176,6 +175,11 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
             )
         })?;
     if !u.system {
+        // the carrier writes the wait: in a room where it may not (outside the module's rooms) the
+        // mail could never be settled either, so the import aborts as a small one does
+        if !host.may_as_system(&mail, "write")? || !host.may_as_system(&mail, "freeze")? {
+            return Err(crate::freeze::cannot_freeze(&mail));
+        }
         host.order_as_system(&wait_ops(host, &mail)?)?;
     }
     // the kernel shows the attached content in the same operation; a host that does not (a test)

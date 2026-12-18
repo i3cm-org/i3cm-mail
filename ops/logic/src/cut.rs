@@ -903,10 +903,12 @@ fn finish(
         }
     };
     // a mail linked at its import (the same original in another room, stage 1) keeps that link
-    let linked = !crate::freeze::refs(&view, "duplicateOf").is_empty();
-    if let Some(o) = duplicate.as_ref().filter(|_| !linked) {
+    let earlier = crate::freeze::refs(&view, "duplicateOf").into_iter().next();
+    if let Some(o) = duplicate.as_ref().filter(|_| earlier.is_none()) {
         ops.push(json!({ "op": "link", "reference": LINK_DUPLICATE, "from": id, "to": o }));
     }
+    // the answer names the link the mail has
+    let duplicate = earlier.or(duplicate);
     let cut_room = room_id(host, WORK_CUT)?;
     ops.push(json!({ "op": "remove", "id": id, "room": cut_room }));
     let folder = get("folder");

@@ -11353,6 +11353,13 @@ fn an_uncut_mail_into_a_room_waits_by_the_module() {
         ops.iter()
             .any(|o| o["op"] == "place" && o["id"] == "id-m" && o["room"] == ROOM_CUT)
     );
+    // a room where the carrier may not write or freeze: aborted, as a small import is
+    let mut host = Fake::with_uploads(&[]);
+    host.system_may = false;
+    assert_eq!(
+        err_id(&import(&host, &json!({ "room": "r1", "upload": "huge" })).unwrap_err()),
+        "mail.cannot_freeze"
+    );
 }
 
 #[test]
