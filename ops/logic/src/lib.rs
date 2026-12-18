@@ -64,7 +64,8 @@ pub use guard::check_mail;
 pub use import::import;
 pub use letterhead::check_letterhead;
 pub use mailbox::{
-    check_mailbox_room, create_connection_mailbox, create_mailbox, link_mailbox_room,
+    check_mailbox_room, create_connection_mailbox, create_mailbox, create_own_mailbox,
+    link_mailbox_room,
 };
 pub use rendered::{cancel_campaign, send_rendered};
 pub use reply::{reply, reply_subject};
@@ -79,6 +80,7 @@ pub const ATTACHMENT: &str = "mail:MailAttachment";
 pub const MAILBOX: &str = "mail:Mailbox";
 pub const DOCUMENT: &str = "dms:Document";
 pub const ROOM: &str = "base:Room";
+pub const ASSIGNMENT: &str = "base:Assignment";
 pub const ARCHIVE: &str = "mail:ArchivePdf";
 pub const ARCHIVE_TASK: &str = "mail:ArchiveTask";
 pub const SOURCE: &str = "mail:Source";
@@ -95,6 +97,7 @@ pub const LINK_READERS: &str = "mail:Mailbox.readers";
 pub const LINK_MAILBOX_ROOM: &str = "mail:Mailbox.room";
 pub const LINK_DUPLICATE: &str = "dms:Document.duplicateOf";
 pub const LINK_PARENT: &str = "base:Room.parent";
+pub const LINK_HOLDER: &str = "base:Assignment.holder";
 pub const LINK_ARCHIVE: &str = "mail:ArchivePdf.mail";
 pub const LINK_ARCHIVE_SOURCE: &str = "mail:ArchivePdf.source";
 pub const LINK_TASK_SOURCE: &str = "mail:ArchiveTask.source";
@@ -120,6 +123,15 @@ pub trait Host {
     fn order(&self, ops: &Value) -> Result<Value, String>;
     /// Apply operations in the open order as the carrier `system`.
     fn order_as_system(&self, ops: &Value) -> Result<Value, String>;
+    /// Apply operations in the open order as the carrier `owner`, which only hands on `mail:reader`
+    /// and `mail:importer` (`createOwnMailbox`).
+    fn order_as_owner(&self, _ops: &Value) -> Result<Value, String> {
+        Err(error(
+            "mail.bad_params",
+            "this host cannot act as the carrier owner",
+            json!({ "hint": "run the operation in the kernel" }),
+        ))
+    }
     /// `get` as the carrier `system` (for checks that must not depend on what the caller can read).
     fn get_as_system(&self, id: &str) -> Result<Value, String> {
         Err(error(

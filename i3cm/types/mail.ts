@@ -18,6 +18,9 @@ import { Document } from "@i3cm/dms";
  * `draftsFolderName`, `draftsUidValidity` and `draftsResolvedAt` record the folder the depositing
  * drone found (`draftsFolderFound`); clear `draftsFolderName` to let it look again.
  *
+ * A person's own mailbox (`createOwnMailbox`) has `server` and `access` `client`: its mails come
+ * from a client on the person's computer through `import`, and the module reaches no server for it.
+ *
  * `connection` is the id of a mailbox connection (a sign-in held by the drone that reaches the
  * mailbox, `access` `davmail`, no `credentialRef`); `createConnectionMailbox` sets it. The module
  * reads the connection in the caller's identity and needs no module of it.
@@ -41,7 +44,7 @@ export class Mailbox {
   /** The address mails are sent from, when the SMTP login (`smtpAccount`) is not one. */
   sendFrom?: string;
   appendSent?: boolean;
-  access?: Enum<"imap-password" | "imap-oauth" | "graph" | "davmail">;
+  access?: Enum<"imap-password" | "imap-oauth" | "graph" | "davmail" | "client">;
   draftsFolder?: string;
   draftsFolderName?: string;
   draftsUidValidity?: Int;
@@ -372,3 +375,11 @@ export class Source {
  */
 @ns("mail")
 export class Report { note?: string; }
+
+/**
+ * Marker for own mailboxes: nobody creates objects of this type. Whoever holds `create` on it at the
+ * module room `mail` (profile `mailboxUser`) may make a mailbox of their own with
+ * `createOwnMailbox`.
+ */
+@ns("mail")
+export class OwnMailbox { note?: string; }

@@ -19,7 +19,7 @@ use crate::send::{prepare, retry_wait};
 use crate::{DEPOSIT, Host, LINK_DEPOSIT, MAIL, MAILBOX, clean, error};
 
 /// Ways a mailbox is reached; a mailbox without `access` is reached with a password over IMAP.
-pub const ACCESS: [&str; 4] = ["imap-password", "imap-oauth", "graph", "davmail"];
+pub const ACCESS: [&str; 5] = ["imap-password", "imap-oauth", "graph", "davmail", "client"];
 /// The flags a deposited draft gets.
 pub const FLAGS: [&str; 1] = ["\\Draft"];
 /// The header that marks a deposited draft, so that the drone finds it again after a crash.

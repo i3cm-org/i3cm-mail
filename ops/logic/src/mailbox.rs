@@ -9,7 +9,10 @@
 use serde_json::{Map, Value, json};
 
 use crate::import::{MAX_PAGES, PAGE, items, part};
-use crate::{Host, LINK_MAILBOX_ROOM, LINK_PARENT, LINK_READERS, MAILBOX, ROOM, clean, error};
+use crate::{
+    ASSIGNMENT, Host, LINK_HOLDER, LINK_MAILBOX_ROOM, LINK_PARENT, LINK_READERS, MAILBOX, ROOM,
+    clean, error,
+};
 
 /// Most readers named when a mailbox is created.
 pub const MAX_READERS: usize = 200;
@@ -245,6 +248,119 @@ pub(crate) fn room_for(
                 json!({ "hint": "report this to the operator of the instance" }),
             )
         })
+}
+
+/// The `server` and `access` of a person's own mailbox (`createOwnMailbox`): its mails come from a
+/// client on the person's computer, the module reaches no server for it.
+pub const SERVER_CLIENT: &str = "client";
+/// The marker type whose `create` right at the module room `mail` lets a person make an own
+/// mailbox (profile `mailboxUser`); nobody creates objects of it.
+pub const OWN_MAILBOX: &str = "mail:OwnMailbox";
+/// The profiles a person gets at the room of an own mailbox, each with the right `createOwnMailbox`
+/// asks for to see whether the person already holds it there.
+const OWN_PROFILES: [(&str, &str); 2] = [
+    ("mail:reader", "read"),
+    ("mail:importer", "create@mail:Mail"),
+];
+
+/// `createOwnMailbox {account, name?, description?}`: a mailbox of the calling person, without a
+/// connection or stored credentials (`server` and `access` `client`), whose mails a client on the
+/// person's computer brings in with `import`. The caller must hold `create@mail:OwnMailbox` at the
+/// module room `mail` (profile `mailboxUser`), else `rights.denied`. As carrier `system`: the mailbox
+/// (`name` defaults to `account`, the caller its reader) and its room below `mail`; then as carrier
+/// `owner`, each in an order of its own, the assignments of `mail:reader` and `mail:importer` at
+/// that room to the caller. A person's own mailbox of the same `account` is returned with
+/// `created: false`, and gets the assignments the caller does not hold there yet (a call that
+/// failed after the mailbox was made). Returns `{mailbox, room, created, assigned}` (`assigned`:
+/// the profiles assigned by this call).
+pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let account = required(
+        params,
+        "account",
+        "give the address of the mailbox, such as jane@example.org",
+    )?
+    .to_lowercase();
+    if !crate::reply::address_ok(&account) {
+        return Err(error(
+            "mail.bad_params",
+            "account must be an e-mail address",
+            json!({ "param": "account", "account": account, "hint": "give the address of the mailbox, such as jane@example.org" }),
+        ));
+    }
+    let module_room = crate::work::room_id(host, crate::work::MODULE_ROOM)?;
+    if !host.may(&module_room, &format!("create@{OWN_MAILBOX}"))? {
+        return Err(error(
+            "rights.denied",
+            "only a person with the profile mailboxUser makes an own mailbox",
+            json!({ "hint": "ask the tenant administrator for the profile mail:mailboxUser" }),
+        ));
+    }
+    let me = host.me()?;
+    // as the carrier: an own mailbox of the caller that the caller can no longer read still counts
+    let mut existing: Option<(String, Option<String>)> = None;
+    let (found, _) = items(&host.query_as_system(
+        MAILBOX,
+        &json!({ "server": SERVER_CLIENT, "account": account }),
+    )?);
+    for f in found {
+        let Some(id) = f.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let view = host.get_as_system(id)?;
+        if crate::freeze::refs(&view, "readers").contains(&me) {
+            let room = crate::freeze::refs(&view, "room").into_iter().next();
+            existing = Some((id.to_string(), room));
+            break;
+        }
+    }
+    let created = existing.is_none();
+    let (mailbox, room) = match existing {
+        Some((mb, Some(room))) => (mb, room),
+        Some((mb, None)) => {
+            let name = part(&host.get_as_system(&mb)?, MAILBOX)
+                .and_then(|a| a.get("name").and_then(Value::as_str).map(String::from))
+                .unwrap_or_else(|| account.clone());
+            let room = room_for(host, &mb, &name, &module_room)?;
+            (mb, room)
+        }
+        None => {
+            let name = str_param(params, "name").unwrap_or_else(|| account.clone());
+            let mut attrs = Map::new();
+            attrs.insert("name".into(), json!(name));
+            attrs.insert("server".into(), json!(SERVER_CLIENT));
+            attrs.insert("account".into(), json!(account));
+            attrs.insert("access".into(), json!(SERVER_CLIENT));
+            if let Some(d) = params
+                .get("description")
+                .and_then(Value::as_str)
+                .map(clean::text)
+                .filter(|s| !s.trim().is_empty())
+            {
+                attrs.insert("description".into(), json!(d));
+            }
+            let ops = json!([
+                { "op": "create", "ref": "mb", "room": module_room, "types": { MAILBOX: attrs } },
+                { "op": "link", "reference": LINK_READERS, "from": "mb", "to": me },
+            ]);
+            let mb = created_mailbox(&host.order_as_system(&ops)?)?;
+            let room = room_for(host, &mb, &name, &module_room)?;
+            (mb, room)
+        }
+    };
+    let mut assigned = Vec::new();
+    for (profile, art) in OWN_PROFILES {
+        if !created && host.may(&mailbox, art)? {
+            continue;
+        }
+        // an assignment carries no other type; the kernel marks it as made by the module
+        let ops = json!([
+            { "op": "create", "ref": "a", "room": room, "types": { ASSIGNMENT: { "profile": profile } } },
+            { "op": "link", "reference": LINK_HOLDER, "from": "a", "to": me },
+        ]);
+        host.order_as_owner(&ops)?;
+        assigned.push(profile);
+    }
+    Ok(json!({ "mailbox": mailbox, "room": room, "created": created, "assigned": assigned }))
 }
 
 /// `createConnectionMailbox {connection}`: the mailbox of a mailbox connection (`postzugang:Connection`,

@@ -5,7 +5,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.14.0" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.15.0" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -68,9 +68,14 @@ export const profiles: ProfileDef[] = [
     // failed archive tasks are opened again with retryArchive
     { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
-  /** For modules that only build messages from a mailbox (`compose`): reads mailboxes and letterheads, nothing else. */
+  /**
+   * For modules that only build messages from a mailbox (`compose`): reads mailboxes and letterheads.
+   * A person holding it may also make a mailbox of their own (`createOwnMailbox`, by the marker
+   * `mail:OwnMailbox`), and then reads and imports into that mailbox only.
+   */
   { name: "mailboxUser", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
+    { sign: "+", art: ["create"], types: ["mail:OwnMailbox"], room: "mail" } ] },
   /** Writes letterheads and their files (`checkLetterhead` checks each frame, and refuses SVG files). */
   { name: "letterheadEditor", rights: [
     { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
@@ -183,9 +188,20 @@ export const profiles: ProfileDef[] = [
     // rooms: a mailbox is placed there (and leaves an earlier one when taken over), and its mails
     // follow it
     { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Mail"], room: "root" } ] },
+  /**
+   * Only for the carrier `owner`: hands on `mail:reader` and `mail:importer` at the room of a
+   * person's own mailbox to that person (`createOwnMailbox`, an operation only a person starts). It
+   * holds the rights of the two profiles, since nobody hands on more than they hold, and nothing
+   * else; `system` holds no `grant`.
+   */
+  { name: "ownerGrant",
+    selfService: "only the carrier owner holds this profile; createOwnMailbox hands on reader and importer at the room of the caller's own mailbox, to the caller", rights: [
+    { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "dms:Image"], room: "mail" },
+    { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
 ];
 
-export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
+export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }, { name: "owner", profiles: ["ownerGrant"] } ];
 
 /**
  * The work list of the sending drone. `needsSend`: mails queued by `send` or `sendRendered` that are
@@ -418,6 +434,13 @@ export const filters: Record<string, FilterDef> = {
  *   reads is taken over with a new room below the new connection's room (`adopted: true`,
  *   `stockPending: true`: its mails stay in the old room until `prepareStock` moves them); `connection` at a
  *   mailbox is written only by the carrier (`checkMailboxRoom`, `mail.connection_fixed`);
+ * - `createOwnMailbox {account, name?, description?}` makes a mailbox of the calling person (only a
+ *   person starts it) without a connection or credentials (`server` and `access` `client`): the
+ *   caller needs `create@mail:OwnMailbox` at `mail` (profile `mailboxUser`, `rights.denied`
+ *   otherwise); as carrier `system` the mailbox (the caller its reader) and its room below `mail`;
+ *   as carrier `owner` the assignments of `mail:reader` and `mail:importer` at that room to the
+ *   caller; an own mailbox of the caller with the same `account` is returned with `created: false`
+ *   and gets the assignments the caller lacks there (`assigned`);
  * - `send` refuses a draft whose mailbox has no `smtpServer` (`mail.no_smtp`) and one queued for
  *   the drafts folder (`mail.deposit_queued`); `cancelSend {id}` takes a queued mail out of the
  *   queue (`failed`, `sendError` `cancelSend`) for a caller who may write it (`mail.not_queued`
@@ -441,6 +464,7 @@ export const operations: OperationDef[] = [
   // into a mailbox it writes as the carrier, after checking the caller may create mails there
   { name: "import", impersonates: ["system"] },
   { name: "createMailbox", impersonates: ["system"] },
+  { name: "createOwnMailbox", impersonates: ["system", "owner"], humanOnly: true },
   { name: "linkMailboxRoom", impersonates: ["system"] },
   { name: "checkMailboxRoom", impersonates: ["system"] },
   { name: "reply" },
@@ -584,6 +608,7 @@ export const hooks: HookDef[] = [
   { type: "mail:Source", on: "delete", phase: "before", op: "checkModuleOnly" },
   // the work on an uncut mail: attached, written and detached only by the module (also against
   // the cutting drone, which holds write on it only to lock the mail)
+  { type: "mail:OwnMailbox", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "update", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "delete", phase: "before", op: "checkModuleOnly" },

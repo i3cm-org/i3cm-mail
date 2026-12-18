@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 46] = [
+const OPERATIONS: [&str; 47] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -41,6 +41,7 @@ const OPERATIONS: [&str; 46] = [
     "deposited",
     "draftsFolderFound",
     "createConnectionMailbox",
+    "createOwnMailbox",
     "checkDeposit",
     "placeWork",
     "followMailbox",
@@ -173,6 +174,10 @@ impl mail_logic::Host for Kernel<'_> {
         )
     }
 
+    fn order_as_owner(&self, ops: &Value) -> Result<Value, String> {
+        parse(self.0.impersonate("mail:owner")?.order(&ops.to_string())?)
+    }
+
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         // the catalog names carriers qualified with the module
         let system = self.0.impersonate("mail:system")?;
@@ -231,6 +236,9 @@ impl Guest for Mail {
             "deposited" => mail_logic::deposited(&host, &params).map(|v| v.to_string()),
             "draftsFolderFound" => {
                 mail_logic::drafts_folder_found(&host, &params).map(|v| v.to_string())
+            }
+            "createOwnMailbox" => {
+                mail_logic::create_own_mailbox(&host, &params).map(|v| v.to_string())
             }
             "createConnectionMailbox" => {
                 mail_logic::create_connection_mailbox(&host, &params).map(|v| v.to_string())

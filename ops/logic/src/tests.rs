@@ -45,6 +45,8 @@ struct Fake {
     views: RefCell<Vec<(String, Value)>>,
     orders: RefCell<Vec<Value>>,
     system_orders: RefCell<Vec<Value>>,
+    /// orders of the carrier `owner` (assignments of `createOwnMailbox`)
+    owner_orders: RefCell<Vec<Value>>,
     queries: RefCell<Vec<(String, Value)>>,
     /// upload handles the fake kernel knows; `None` = no upload support
     uploads: Option<Store>,
@@ -57,6 +59,9 @@ struct Fake {
     may_read: Option<bool>,
     /// answers `may` for one object and right `(id, art)` before all else
     grants: Vec<(String, String, bool)>,
+    /// rights `(room, create@T)` the caller holds at a room, as a kernel answers that asks at a
+    /// room as an order creating there would
+    room_grants: Vec<(String, String)>,
     /// an error `order_as_system` gives instead of applying; with `uploads_gone` the uploads are
     /// gone as well (deleted or expired meanwhile)
     fail_system_order: Option<String>,
@@ -115,6 +120,7 @@ impl Fake {
             views: RefCell::new(vec![("mb1".into(), mailbox)]),
             orders: RefCell::new(vec![]),
             system_orders: RefCell::new(vec![]),
+            owner_orders: RefCell::new(vec![]),
             queries: RefCell::new(vec![]),
             uploads: None,
             texts: vec![],
@@ -126,6 +132,7 @@ impl Fake {
                 ("mb1".into(), "create@mail:Mail".into(), true),
                 ("mb1".into(), "create@mail:MailAttachment".into(), true),
             ],
+            room_grants: vec![],
             fail_system_order: None,
             conflicts: None,
             uploads_gone: false,
@@ -423,6 +430,11 @@ impl Host for Fake {
         Ok(json!({ "items": page, "next": next }))
     }
 
+    fn order_as_owner(&self, ops: &Value) -> Result<Value, String> {
+        self.owner_orders.borrow_mut().push(ops.clone());
+        Ok(result_for(ops))
+    }
+
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         if let Some(e) = &self.fail_system_order {
             if self.uploads_gone {
@@ -517,6 +529,11 @@ impl Host for Fake {
     }
 
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        // a kernel that asks `create` at a room as an order creating there would (also when the
+        // room is not readable)
+        if self.room_grants.iter().any(|(i, a)| i == id && a == art) {
+            return Ok(true);
+        }
         // as the kernel: asked at a room, `create` needs read on the room object, which lies in the
         // root room; an account assigned without a room (a drone, a worker) never reads it
         if art.starts_with("create@") && MODULE_ROOM_IDS.contains(&id) {
@@ -11927,4 +11944,124 @@ fn a_mail_being_cut_is_written_only_by_the_module() {
             "{on}"
         );
     }
+}
+
+/// A person with the profile `mailboxUser` (the marker right at the module room `mail`).
+fn own_mailbox_host() -> Fake {
+    let mut h = Fake::with_uploads(&[]);
+    h.room_grants
+        .push(("room-mail".into(), "create@mail:OwnMailbox".into()));
+    h
+}
+
+#[test]
+fn create_own_mailbox_makes_mailbox_room_and_two_assignments() {
+    let h = own_mailbox_host();
+    let out = create_own_mailbox(
+        &h,
+        &json!({ "account": " Jane@Example.org ", "description": "From the laptop" }),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "mailbox": "id-mb", "room": "id-r", "created": true, "assigned": ["mail:reader", "mail:importer"] })
+    );
+    assert!(
+        h.orders.borrow().is_empty(),
+        "nothing in the caller's identity"
+    );
+    let sys = h.system_orders.borrow();
+    assert_eq!(sys.len(), 2, "the mailbox, then its room");
+    assert_eq!(sys[0][0]["room"], "room-mail");
+    assert_eq!(
+        sys[0][0]["types"][MAILBOX],
+        json!({ "name": "jane@example.org", "server": "client", "account": "jane@example.org", "access": "client", "description": "From the laptop" })
+    );
+    assert_eq!(
+        sys[0][1],
+        json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": "acct-person" })
+    );
+    assert_eq!(sys[1][0]["room"], "room-mail", "the room below mail");
+    let own = h.owner_orders.borrow();
+    assert_eq!(own.len(), 2, "each assignment in an order of its own");
+    for (o, profile) in own.iter().zip(["mail:reader", "mail:importer"]) {
+        assert_eq!(
+            o,
+            &json!([
+                { "op": "create", "ref": "a", "room": "id-r", "types": { "base:Assignment": { "profile": profile } } },
+                { "op": "link", "reference": "base:Assignment.holder", "from": "a", "to": "acct-person" },
+            ])
+        );
+    }
+}
+
+#[test]
+fn create_own_mailbox_only_for_a_mailbox_user_and_an_address() {
+    let mut h = Fake::with_uploads(&[]);
+    let e = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap_err();
+    assert_eq!(err_id(&e), "rights.denied");
+    h.room_grants
+        .push(("room-mail".into(), "create@mail:OwnMailbox".into()));
+    for bad in [json!({}), json!({ "account": "jane" })] {
+        let e = create_own_mailbox(&h, &bad).unwrap_err();
+        assert_eq!(err_id(&e), "mail.bad_params", "{bad}");
+    }
+    assert!(h.system_orders.borrow().is_empty());
+    assert!(h.owner_orders.borrow().is_empty());
+}
+
+#[test]
+fn create_own_mailbox_again_gives_the_callers_mailbox_and_what_is_missing() {
+    let mut h = own_mailbox_host();
+    // someone else's own mailbox of the same address comes first and is not taken
+    h.mailboxes = vec![
+        json!({ "id": "other1", "server": "client", "account": "jane@example.org" }),
+        json!({ "id": "own1", "server": "client", "account": "jane@example.org" }),
+    ];
+    h.views.borrow_mut().push((
+        "other1".into(),
+        json!({ "id": "other1", "room": "r-other", "references": { "readers": ["acct-other"], "room": ["r-other"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
+    ));
+    h.views.borrow_mut().push((
+        "own1".into(),
+        json!({ "id": "own1", "room": "r-own", "references": { "readers": ["acct-person"], "room": ["r-own"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
+    ));
+    // the reader assignment was made, the importer one failed
+    h.grants.push(("own1".into(), "read".into(), true));
+    h.grants
+        .push(("own1".into(), "create@mail:Mail".into(), false));
+    let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "mailbox": "own1", "room": "r-own", "created": false, "assigned": ["mail:importer"] })
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    let own = h.owner_orders.borrow();
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0][0]["room"], "r-own");
+    assert_eq!(
+        own[0][0]["types"]["base:Assignment"]["profile"],
+        "mail:importer"
+    );
+}
+
+#[test]
+fn create_own_mailbox_gives_a_room_to_the_callers_mailbox_without_one() {
+    let mut h = own_mailbox_host();
+    h.mailboxes = vec![json!({ "id": "own1", "server": "client", "account": "jane@example.org" })];
+    h.views.borrow_mut().push((
+        "own1".into(),
+        json!({ "id": "own1", "room": "room-mail", "references": { "readers": ["acct-person"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
+    ));
+    let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
+    assert_eq!(out["room"], "id-r");
+    assert_eq!(out["created"], false);
+    let sys = h.system_orders.borrow();
+    assert_eq!(sys.len(), 1, "only the room");
+    assert_eq!(sys[0][0]["types"][ROOM]["name"], "Jane");
+    assert_eq!(
+        out["assigned"],
+        json!(["mail:reader", "mail:importer"]),
+        "the caller held nothing there"
+    );
 }

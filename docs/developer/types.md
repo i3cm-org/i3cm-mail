@@ -24,7 +24,7 @@ reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 | `smtpCredentialRef?` | `string` | names the SMTP credentials; default `credentialRef` |
 | `sendFrom?` | `string` | sender address when the SMTP login is not one; checked as an address |
 | `appendSent?` | `boolean` | the sending drone also stores each sent message in the IMAP sent folder |
-| `access?` | `Enum<"imap-password" \| "imap-oauth" \| "graph" \| "davmail">` | how a drone reaches the mailbox; `imap-password` when missing |
+| `access?` | `Enum<"imap-password" \| "imap-oauth" \| "graph" \| "davmail" \| "client">` | how a drone reaches the mailbox; `imap-password` when missing; `client` for a person's own mailbox (`createOwnMailbox`, `server` `client` too), whose mails a client on the person's computer brings in, with no drone |
 | `draftsFolder?` | `string` | drafts folder to use instead of the server's `\Drafts` folder |
 | `draftsFolderName?`, `draftsUidValidity?: Int`, `draftsResolvedAt?: DateTime` | | the drafts folder as the depositing drone found it; clear `draftsFolderName` to let it look again |
 | `connection?` | `string`, unique, indexed | id of a mailbox connection; set only by `createConnectionMailbox` |
@@ -185,6 +185,12 @@ An empty marker type of the work rooms (one optional attribute `note`); nobody c
 it. A drone or worker holds `create` on it in its work room, and the operations that record its
 reports ask for that right at the object reported on (`create@mail:Report`), which lies in the
 work room while it waits. Other accounts that may write the object (a clerk) do not hold it.
+
+## `mail:OwnMailbox`
+
+An empty marker type (one optional attribute `note`); nobody creates objects of it (`checkModuleOnly`
+refuses it). The profile `mailboxUser` holds `create` on it at the module room `mail`, and
+`createOwnMailbox` asks for that right there.
 
 ## `mail:CutRecord`
 
