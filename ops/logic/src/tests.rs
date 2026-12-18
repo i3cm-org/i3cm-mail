@@ -52,6 +52,8 @@ struct Fake {
     uploads: Option<Store>,
     /// texts `(id, text type, text)` and contents `(id, bytes)` the fake kernel returns
     texts: Vec<(String, String, String)>,
+    /// whether the caller's `text` finds none (the carrier's still does)
+    texts_hidden: bool,
     contents: Vec<(String, Vec<u8>)>,
     /// what `may` answers
     may: bool,
@@ -124,6 +126,7 @@ impl Fake {
             queries: RefCell::new(vec![]),
             uploads: None,
             texts: vec![],
+            texts_hidden: false,
             contents: vec![],
             may: false,
             may_read: None,
@@ -215,9 +218,23 @@ impl Fake {
         let c = ops.iter().find(|o| o["op"] == "content" && o["id"] == r)?;
         let h = c["upload"].as_str()?;
         let store = store.borrow();
-        let (_, d) = store.iter().find(|(k, _)| k == h)?;
+        // an uncut mail (it gets the cut record) stored from a handle the fake holds no bytes for
+        // (an upload of any size): the handle's name stands for the bytes, unless the test gave
+        // the stored object a view of its own
+        let held = store.iter().any(|(k, _)| k == h);
+        let uncut = ops
+            .iter()
+            .any(|o| (o["id"] == id || o["ref"] == r) && o.to_string().contains(CUT_RECORD));
+        if !held && (!uncut || self.views.borrow().iter().any(|(i, _)| i == id)) {
+            return None;
+        }
+        let d = store
+            .iter()
+            .find(|(k, _)| k == h)
+            .map(|(_, d)| d.clone())
+            .unwrap_or_else(|| h.as_bytes().to_vec());
         Some(
-            json!({ "id": id, "content": { "size": d.len(), "sha256": crate::hash::sha256_hex(d) } }),
+            json!({ "id": id, "content": { "size": d.len(), "sha256": crate::hash::sha256_hex(&d) } }),
         )
     }
 
@@ -515,6 +532,17 @@ impl Host for Fake {
     }
 
     fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        if self.texts_hidden {
+            return Err(error(
+                "text.none",
+                "the object has no such text",
+                json!({ "id": id }),
+            ));
+        }
+        self.text_as_system(id, text_type)
+    }
+
+    fn text_as_system(&self, id: &str, text_type: &str) -> Result<String, String> {
         self.texts
             .iter()
             .find(|(i, t, _)| i == id && t == text_type)
@@ -11067,6 +11095,9 @@ fn errors_that_send_a_mail_to_the_cutting_drone() {
     }
 }
 
+/// The sha256 of a stored original in the uncut tests.
+const AB12: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";
+
 #[test]
 fn an_uncut_mail_with_the_same_original_in_the_room_is_refused() {
     let host = Fake::with_uploads(&[]);
@@ -11074,7 +11105,7 @@ fn an_uncut_mail_with_the_same_original_in_the_room_is_refused() {
     add_view(
         &host,
         "id-m",
-        json!({ "id": "id-m", "content": { "sha256": "ab12", "mediaType": "message/rfc822" }, "parts": [], "references": {} }),
+        json!({ "id": "id-m", "content": { "sha256": AB12, "mediaType": "message/rfc822" }, "parts": [], "references": {} }),
     );
     add_view(
         &host,
@@ -11082,7 +11113,7 @@ fn an_uncut_mail_with_the_same_original_in_the_room_is_refused() {
         json!({ "id": "old", "rooms": ["r1"], "parts": [], "references": {} }),
     );
     host.found.borrow_mut().push((
-        "_content.sha256 = 'ab12'".into(),
+        format!("_content.sha256 = '{AB12}'"),
         json!([{ "id": "id-m" }, { "id": "old" }]),
     ));
     let e = import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap_err();
@@ -11092,16 +11123,17 @@ fn an_uncut_mail_with_the_same_original_in_the_room_is_refused() {
     add_view(
         &host,
         "id-m",
-        json!({ "id": "id-m", "content": { "sha256": "ab12", "mediaType": "message/rfc822" }, "parts": [], "references": {} }),
+        json!({ "id": "id-m", "content": { "sha256": AB12, "mediaType": "message/rfc822" }, "parts": [], "references": {} }),
     );
     add_view(
         &host,
         "old",
         json!({ "id": "old", "rooms": ["elsewhere"], "parts": [], "references": {} }),
     );
-    host.found
-        .borrow_mut()
-        .push(("_content.sha256 = 'ab12'".into(), json!([{ "id": "old" }])));
+    host.found.borrow_mut().push((
+        format!("_content.sha256 = '{AB12}'"),
+        json!([{ "id": "old" }]),
+    ));
     let out = import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap();
     assert_eq!(out["duplicateOf"], "old");
     assert!(
@@ -12263,4 +12295,74 @@ fn own_mailboxes_below_the_private_room_are_reached_by_whom_they_should() {
         "mail:OwnMailbox",
         "mail"
     ));
+}
+
+#[test]
+fn cut_mail_refuses_a_mime_path_twice() {
+    let nested = |p: &str| json!({ "path": p, "ticket": "tk-n", "filename": "inner.eml", "size": 10, "sha256": PART_SHA });
+    let part = |p: &str| json!({ "path": p, "ticket": "tk-p", "filename": "a.pdf", "size": 10, "sha256": PART_SHA });
+    for (n, p, param) in [
+        (json!([nested("2"), nested("2")]), json!([]), "nested.path"),
+        (json!([]), json!([part("3"), part("3")]), "parts.path"),
+        (json!([nested("2")]), json!([part("2")]), "parts.path"),
+    ] {
+        let h = cut_host(json!({}));
+        let mut r = cut_report(1, false);
+        r["totals"] = json!({ "parts": 2, "nested": 2, "groups": 1 });
+        r["headers"] = json!({ "subject": "Fwd" });
+        r["nested"] = n;
+        r["parts"] = p;
+        let e = crate::cut::cut_mail(&h, &r).unwrap_err();
+        assert_eq!(err_id(&e), "mail.bad_params", "{param}");
+        assert!(e.contains(param), "{e}");
+        assert!(h.system_orders.borrow().is_empty());
+    }
+    // a part's path that a nested mail of an earlier group holds
+    let totals = json!({ "parts": 1, "nested": 1, "groups": 2, "seenParts": 0, "seenNested": 1, "paths": { "2": "n-old" } }).to_string();
+    let h = cut_host(json!({ "cutGroups": 1, "cutTotals": totals, "cutKey": cut_key(1, 1) }));
+    let mut r = cut_report(2, false);
+    r["idempotencyKey"] = json!(cut_key(2, 1));
+    r["parts"] = json!([part("2")]);
+    let e = crate::cut::cut_mail(&h, &r).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    assert!(e.contains("parts.path"), "{e}");
+}
+
+#[test]
+fn cut_mail_ends_texts_of_an_earlier_round_and_reads_texts_as_the_carrier() {
+    // round 2: the first round wrote an HTML text this reading does not give
+    let mut h = cut_host(json!({ "cutRound": 2 }));
+    h.texts
+        .push(("u1".into(), TEXT_HTML.into(), "<p>old</p>".into()));
+    // the caller (the drone) reads no texts; the key comes from what the carrier reads
+    h.texts_hidden = true;
+    let mut r = cut_report(1, false);
+    r["idempotencyKey"] = json!(cut_key(1, 2));
+    r["totals"] = json!({ "parts": 0, "nested": 0, "groups": 1 });
+    r["headers"] = json!({ "subject": "Plain" });
+    r["texts"] = json!({ "txt": "Hello" });
+    crate::cut::cut_mail(&h, &r).unwrap();
+    let ops = sys_ops(&h);
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "text" && o["textType"] == TEXT_HTML && o["content"].is_null()),
+        "the old HTML text is ended"
+    );
+    assert!(
+        !ops.iter()
+            .any(|o| o["op"] == "text" && o["textType"] == TEXT_TXT && o["content"].is_null()),
+        "a text given is not ended"
+    );
+}
+
+#[test]
+fn an_uncut_mail_is_refused_when_the_kernel_reports_no_sha256() {
+    let host = Fake::with_uploads(&[]);
+    add_view(
+        &host,
+        "id-m",
+        json!({ "id": "id-m", "content": { "mediaType": "message/rfc822" }, "parts": [], "references": {} }),
+    );
+    let e = import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.kernel_too_old");
 }

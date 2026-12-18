@@ -232,12 +232,14 @@ those waiting after a `retry`; poll it, it uses `now()`).
     group out of order `mail.cut_out_of_order`, a changed original `mail.content_changed`.
   - Group 1 carries `totals {parts, nested, groups}` and `headers` (as the module's own reading
     gives them), and the texts `txt`, `html` (each inline up to 64 KiB, else `{ticket}`); later
-    groups carry neither.
+    groups carry neither. A text that an earlier round stored and group 1 of this round leaves
+    out is ended: only what this reading gives enters the Markdown and the key.
   - `parts` (at most 100 per group) and `nested` (at most 20) each name `path` (the MIME path),
     `ticket` (the uploaded bytes), `filename`, `mediaType`, `size`, `sha256`, `contentId?`,
     `inline?`; nested mails add their `headers`, and a part inside a nested mail names it by the
     path prefix. A part whose upload does not match its `sha256` and `size` is
-    `mail.part_mismatch`.
+    `mail.part_mismatch`. Each MIME path stands once: twice in one report, or a part at the path of
+    a nested mail stored before, is `mail.bad_params` (`nested.path`, `parts.path`).
   - The group with `more` absent or `false` is the last: the stored parts must match `totals`
     (`mail.cut_incomplete`). It writes the key, the duplicate of stage 2, ends the waiting and
     settles the mail as `import` does (open folder, TNEF, or archive task and freezing).

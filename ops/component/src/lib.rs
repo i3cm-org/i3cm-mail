@@ -122,6 +122,10 @@ impl mail_logic::Host for Kernel<'_> {
         self.0.text(id, text_type)
     }
 
+    fn text_as_system(&self, id: &str, text_type: &str) -> Result<String, String> {
+        self.0.impersonate("mail:system")?.text(id, text_type)
+    }
+
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         self.0.may(id, art)
     }

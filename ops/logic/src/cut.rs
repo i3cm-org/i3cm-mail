@@ -552,7 +552,16 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         let (txt, html) = texts(host, params.get("texts"), &mut budget)?;
         text_ops(&mut ops, &id, &txt, &html);
+        // a text an earlier round wrote that this one does not give is ended: it would enter the
+        // Markdown and the key, which must be the ones this reading gives
+        for (t, v) in [(TEXT_TXT, &txt), (TEXT_HTML, &html)] {
+            if v.is_none() && host.text_as_system(&id, t).is_ok_and(|s| !s.is_empty()) {
+                ops.push(json!({ "op": "text", "id": id, "textType": t, "content": null }));
+            }
+        }
     }
+    // every MIME path stands once: in this report, and among the nested mails stored before
+    let mut report_paths: std::collections::BTreeSet<String> = Default::default();
     // nested mails first (parts may lie below them)
     let mut new_nested: Vec<(String, String)> = vec![];
     let mut declared: Vec<Declared> = vec![];
@@ -580,7 +589,8 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     "give the name the reading gives it",
                 )
             })?;
-        if path.is_empty() || totals.paths.contains_key(&path) {
+        if path.is_empty() || totals.paths.contains_key(&path) || !report_paths.insert(path.clone())
+        {
             return Err(bad(
                 "nested.path",
                 "a nested mail needs a new MIME path",
@@ -644,6 +654,15 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             .map(|m| clean::line(&m.to_ascii_lowercase()))
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| "application/octet-stream".to_string());
+        if !path.is_empty()
+            && (totals.paths.contains_key(&path) || !report_paths.insert(path.clone()))
+        {
+            return Err(bad(
+                "parts.path",
+                "a MIME path stands twice",
+                "give each part its own path, different from those of nested mails",
+            ));
+        }
         let sha = sha_param(p, "sha256")?;
         let r = format!("p{i}");
         let carrier = new_nested
@@ -784,8 +803,15 @@ fn finish(
             .and_then(Value::as_str)
             .map(String::from)
     };
-    let txt = host.text(id, TEXT_TXT).ok().filter(|s| !s.is_empty());
-    let html = host.text(id, TEXT_HTML).ok().filter(|s| !s.is_empty());
+    // read as the carrier, as the rest of the mail: the key must not depend on what the caller reads
+    let txt = host
+        .text_as_system(id, TEXT_TXT)
+        .ok()
+        .filter(|s| !s.is_empty());
+    let html = host
+        .text_as_system(id, TEXT_HTML)
+        .ok()
+        .filter(|s| !s.is_empty());
     // the top mail's attachments and its nested mails of the first level, for `md` and the key
     let mut files: HashMap<String, String> = HashMap::new();
     let mut keys: Vec<(String, String, u64, String)> = vec![];

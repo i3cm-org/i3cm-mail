@@ -204,6 +204,10 @@ pub trait Host {
             json!({ "id": id, "hint": "run the operation in the kernel" }),
         ))
     }
+    /// `text` as the carrier `system`.
+    fn text_as_system(&self, id: &str, text_type: &str) -> Result<String, String> {
+        self.text(id, text_type)
+    }
     /// Whether the caller may now do `art` (for example `write@mail:Mail`) at the object.
     /// Calls an operation of another module (`ns:op`) as the module's carrier, in the same order.
     fn call_as_system(&self, op: &str, _params: &Value) -> Result<Value, String> {

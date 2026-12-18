@@ -245,7 +245,7 @@ the status groups them.
 | `mail.bad_letterhead` | 400 | the letterhead cannot be read or used |
 | `mail.bad_send_rate` | 400 | `sendRate` not a whole number from 1 to 600 |
 | `mail.bad_send_window` | 400 | `sendWindow` not a whole number from 1 to 1000 |
-| `mail.kernel_too_old` | 400 | the kernel cannot do what the operation needs, for example it reports no `_version` of a mailbox (`createConnectionMailbox` when it repairs or takes over a mailbox, `sendRendered`) |
+| `mail.kernel_too_old` | 400 | the kernel cannot do what the operation needs, for example it reports no `_version` of a mailbox (`createConnectionMailbox` when it repairs or takes over a mailbox, `sendRendered`); `import` of an uncut mail when the kernel reports no `sha256` of the stored original, so that the duplicate check of stage 1 cannot run |
 | `mail.upload` | 400 | a host without upload handles (not the shipped component) |
 | `mail.unknown_operation` | 400 | no such operation |
 | `mail.order_result` | 400 | the kernel did not report a created object |

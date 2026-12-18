@@ -18,6 +18,12 @@
 - `sendRendered`: an attachment may be given as `{document, sha256?, mediaType?}`; a content or
   media type other than given is refused with `mail.attachment_changed` (409) and the call writes
   nothing. `fromName` with control characters is refused (`mail.bad_params`) instead of cleaned.
+- Cutting: `import` refuses an uncut mail (`mail.kernel_too_old`) when the kernel reports no
+  `sha256` of the stored original, instead of storing it without the duplicate check of stage 1.
+  `cutMail` refuses a MIME path given twice in one report, or a part at the path of a nested
+  mail stored before (`mail.bad_params`); ends a text an earlier round stored that group 1 of
+  this round leaves out; and the last group reads the texts as the module's carrier, so the key
+  does not depend on what the drone reads.
 - `addSource` takes the origin `client`.
 - New crate `mail-read` (`ops/read`): the reading of originals, shared with drones, with limits of
   its own (`parse_limited`) and a streaming reader (`read_streaming`).

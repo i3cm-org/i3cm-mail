@@ -178,15 +178,23 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
         }
         host.order_as_system(&record_ops(&mail))?;
     }
-    // the kernel shows the attached content in the same operation; a host that does not (a test)
-    // skips the check
-    let view = host.get_as_system(&mail).unwrap_or(Value::Null);
+    // the kernel shows the attached content in the same operation; without its sha256 the
+    // duplicate check of this stage cannot run, and the import is refused (the error aborts the
+    // operation, so nothing stays stored) rather than stored unchecked
+    let view = host.get_as_system(&mail)?;
     let sha = view
         .get("content")
         .and_then(|c| c.get("sha256"))
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| {
+            error(
+                "mail.kernel_too_old",
+                "the kernel did not report the sha256 of the stored original",
+                json!({ "mail": mail, "hint": "run the module on a kernel that reports content.sha256" }),
+            )
+        })?;
     let duplicate = same_original(host, &mail, &sha, u.room, u.system)?;
     if let Some(o) = &duplicate {
         host.order_as_system(
