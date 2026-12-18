@@ -16,7 +16,8 @@ pub const WAITS_CUT: &str = "cut";
 
 /// Errors of the module's own reading after which the mail is stored uncut for the drone, whose
 /// limits are higher.
-pub const DRONE_CUTS: [&str; 3] = [
+pub const DRONE_CUTS: [&str; 4] = [
+    "mail.unparsable",
     "mail.too_many_parts",
     "mail.depth_exceeded",
     "module.content_too_large",

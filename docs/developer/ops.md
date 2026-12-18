@@ -53,8 +53,11 @@ assigned without a room cannot read. A clerk who may write the object does not h
 - Transition: `stripped` (a copy with the large bodies left empty) and `parts`
   (`[{part, upload, size, sha256}]`) are still taken from importers that cut mails over 16 MiB
   themselves. They are not part of the contract for importers and will be removed.
-- A message without `Received` and `Date` needs `receivedAt` (`mail.no_date`).
-- Limits: 100 objects and 20 nested mails per import, nesting depth 3, fewer than 400 MIME parts.
+- A message without `Received`, `Date` and `receivedAt` is taken with the time of its import
+  (warning `mail.no_date`).
+- Limits of the module's own reading: 100 objects and 20 nested mails per import, nesting depth 3,
+  fewer than 400 MIME parts. Beyond them, or when the message cannot be read at all, the mail is
+  stored uncut (as above), not refused; a `base64` original first gets an upload of its own.
 - Duplicates: the same key in the same room is `mail.duplicate` (`params.existing` names only the
   id of the stored mail). Into a mailbox the mail in the target room is looked for as the carrier,
   so a caller that reads no mails finds it too. An original in another room (`duplicateOf`) is
@@ -230,8 +233,7 @@ the status groups them.
 |---|---|---|
 | `mail.bad_params` | 400 | a parameter is missing, of the wrong form, or an address cannot be used (`params.address`) |
 | `mail.bad_base64` | 400 | `base64` is not base64 |
-| `mail.unparsable` | 400 | the message cannot be read |
-| `mail.no_date` | 400 | no `Received`, no `Date` and no `receivedAt` |
+| `mail.unparsable` | 400 | a message the module built itself cannot be read back (not from `import`, which stores such a mail uncut) |
 | `mail.too_many_parts` | 400 | over the limit of parts, attachments or forwarded objects |
 | `mail.too_many_items` | 400 | `sendRendered`: more than 50 items or more than 2 097 152 bytes |
 | `mail.item_too_large` | 400 | `sendRendered`: one item larger than 2 097 152 bytes (error of that item) |

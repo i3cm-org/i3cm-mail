@@ -803,10 +803,37 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if original.len() > MAX_ORIGINAL {
         return Err(too_large(Some(original.len())));
     }
-    let parsed = match parse::parse_with(&original, received_at, &parts) {
+    // a message without Received and Date is taken with the time of its import (a warning), not
+    // refused: the importer could not have done better (base-erp DEC-229 Nr. 4)
+    let read = match parse::parse_with(&original, received_at, &parts) {
+        Err(e)
+            if received_at.is_none()
+                && crate::mailbox::error_id(&e).as_deref() == Some("mail.no_date") =>
+        {
+            parse::parse_with(&original, Some(host.now()), &parts).map(|mut p| {
+                p.warnings.push(parse::Warning {
+                    id: "mail.no_date",
+                    detail: "neither Received nor Date: the time of the import counts".into(),
+                });
+                p
+            })
+        }
+        other => other,
+    };
+    // what the module's own reading cannot take (unparsable, too many parts, too deep) is stored
+    // uncut for the cutting drone; an original given as base64 gets an upload of its own first
+    let parsed = match read {
         Ok(p) => p,
         Err(e) if stripped.is_none() && crate::uncut::cut_by_drone(&e) => match upload {
             Some(u) => return uncut(u),
+            None if host.uploads() => {
+                let ticket = if system {
+                    host.put_upload_as_system(&original, "message/rfc822", &filename)?
+                } else {
+                    host.put_upload(&original, "message/rfc822", &filename)?
+                };
+                return uncut(&ticket);
+            }
             None => return Err(e),
         },
         Err(e) => return Err(e),

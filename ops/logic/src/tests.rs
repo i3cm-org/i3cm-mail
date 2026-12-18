@@ -774,10 +774,6 @@ fn errors() {
         "mail.not_a_mailbox"
     );
     assert_eq!(
-        err_id(&import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap_err()),
-        "mail.no_date"
-    );
-    assert_eq!(
         err_id(
             &import(
                 &host,
@@ -793,9 +789,10 @@ fn errors() {
     assert_eq!(err_id(&e), "mail.too_large");
     assert!(e.contains("upload the original"), "{e}");
     // every error names the next step
-    let e: Value =
-        serde_json::from_str(&import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap_err())
-            .unwrap();
+    let e: Value = serde_json::from_str(
+        &import(&host, &json!({ "mailbox": "mb1", "base64": "%%%" })).unwrap_err(),
+    )
+    .unwrap();
     assert!(e["params"]["hint"].is_string());
     assert!(host.orders.borrow().is_empty());
 }
@@ -10599,6 +10596,7 @@ fn an_original_larger_than_module_code_reads_is_stored_uncut() {
 fn errors_that_send_a_mail_to_the_cutting_drone() {
     for id in [
         "mail.too_large",
+        "mail.unparsable",
         "mail.too_many_parts",
         "mail.depth_exceeded",
         "module.content_too_large",
@@ -10608,7 +10606,7 @@ fn errors_that_send_a_mail_to_the_cutting_drone() {
             "{id}"
         );
     }
-    for id in ["mail.unparsable", "upload.not_found", "mail.no_date"] {
+    for id in ["upload.not_found", "mail.no_date", "mail.bad_params"] {
         assert!(
             !crate::uncut::cut_by_drone(&error(id, "x", json!({}))),
             "{id}"
@@ -11422,4 +11420,37 @@ fn the_tnef_phase_leaves_a_mail_being_cut_alone() {
         "{ops:?}"
     );
     assert!(!ops.iter().any(|o| o["room"] == ROOM_TNEF));
+}
+
+#[test]
+fn what_the_importer_cannot_fix_is_taken_not_refused() {
+    // no Received and no Date: taken with the time of the import, with a warning
+    let host = Fake::new();
+    let out = import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap();
+    assert!(
+        out["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["error_id"] == "mail.no_date"),
+        "{out}"
+    );
+    // more MIME parts than the module reads, given inline: stored uncut from an upload of its own
+    let mut eml = String::from(
+        "Subject: many\r\nDate: Tue, 8 Dec 2026 09:00:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n",
+    );
+    for i in 0..450 {
+        eml.push_str(&format!(
+            "--b\r\nContent-Type: text/plain\r\n\r\npart {i}\r\n"
+        ));
+    }
+    eml.push_str("--b--\r\n");
+    let host = Fake::with_uploads(&[]);
+    let out = import_eml(&host, &eml).unwrap();
+    assert_eq!(out["cut"], "pending", "{out}");
+    assert!(
+        sys_ops(&host)
+            .iter()
+            .any(|o| o["op"] == "content" && o["upload"] == "sys-1")
+    );
 }

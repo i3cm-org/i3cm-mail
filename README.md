@@ -483,8 +483,8 @@ the import runs in the caller's identity and needs `create` on `mail:Mail`, `mai
 and `dms:Document` there.
 `filename` names the original (default `mail.eml`); `folder` and `flags` (a list of strings) come
 from the importer and are cleaned: each value on one line and at most 2000 characters, empty
-entries dropped, at most 500 flags. A message with neither a `Received` nor a `Date` field needs
-`receivedAt`; without it the import fails with `mail.no_date`. The mail, its attachments and nested mails are written in one
+entries dropped, at most 500 flags. A message with neither a `Received` nor a `Date` field and no
+`receivedAt` is taken with the time of its import (warning `mail.no_date`). The mail, its attachments and nested mails are written in one
 order: all or nothing. In the result, `mail` is the id of the imported mail, `attachments` the ids
 of its own attachments, `embedded` the ids of all nested mails over all levels, `duplicateOf` the id
 of the original in another room or `null`, and `warnings` a list of
@@ -662,9 +662,12 @@ be stored uncut.
 (`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by MIME path). The module
 still takes them, but they are not part of the contract for importers and will be removed.
 
-**Limits:** at most 100 objects (attachments, inline parts and nested mails) and 20 nested mails per
-import, nesting depth 3 (deeper mails stay `.eml` attachments, with the warning
-`mail.depth_exceeded`); a message with 400 or more MIME parts is refused. File names are reduced to
+**Limits** of the module's own reading: at most 100 objects (attachments, inline parts and nested
+mails) and 20 nested mails per import, nesting depth 3 (deeper mails stay `.eml` attachments, with
+the warning `mail.depth_exceeded`), fewer than 400 MIME parts. A message beyond these limits, or one
+the module cannot read at all, is not refused: it is stored uncut for the cutting drone, whose
+limits are higher (a cut that fails for good stays visible with `cutStatus: "failed"`); an
+original given as `base64` first gets an upload of its own. File names are reduced to
 their last path part, cleaned and at most 200 bytes; a part without a usable name is called
 `attachment-<n>.<extension>`, and a name that occurs twice in one mail gets `_2`, `_3`, … before
 the extension.
@@ -1017,7 +1020,7 @@ nothing.
   checks the folder it appends to against the target.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
-`mail.unparsable`, `mail.no_date`, `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
+`mail.unparsable` (a message the module built itself cannot be read back; `import` stores such a mail uncut), `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
 `mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.no_room_of_its_own`, `mail.room_shared`, `mail.too_many_mailboxes` (more than 5000 mailboxes: the room checks cannot finish), `mail.no_attach` (`mail:Mailbox` attached to an existing object),
 `mail.not_a_mail`, `mail.no_recipient` (no usable address in `to`, `cc` and `bcc`),
 `mail.no_sender` (the mail has no mailbox, or the mailbox has no address in `sendFrom`,
@@ -1061,7 +1064,8 @@ caller can still read the upload (the kernel's error is in `params.cause`).
 
 **Warnings** of `import`: `mail.cid_unresolved` (an image names a `cid:` that no part has),
 `mail.html_not_rendered` (the HTML was not converted and there is no plain text),
-`mail.depth_exceeded`. Of `reply`: `mail.address_dropped`, `mail.no_sender` (the mail's mailbox has
+`mail.depth_exceeded`, `mail.no_date` (no `Received`, no `Date`, no `receivedAt`: the time of the
+import counts). Of `reply`: `mail.address_dropped`, `mail.no_sender` (the mail's mailbox has
 no sender address, or the mail has no mailbox) and `mail.not_a_mailbox` (its mailbox cannot be
 read); `From` is then `unknown@i3cm.invalid`.
 
