@@ -122,7 +122,7 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 
 | Limit | Value |
 |---|---|
-| One read of an original, upload or content | 16 MiB (larger mails: `stripped` and `parts`) |
+| One read of an original, upload or content | 16 MiB (a larger mail is stored uncut from its upload and cut by the cutting drone) |
 | Objects per import | 100, of them at most 20 nested mails; nesting depth 3; fewer than 400 MIME parts |
 | Recipients per message | 100 |
 | Attachments per draft, `compose` or send | 50 |

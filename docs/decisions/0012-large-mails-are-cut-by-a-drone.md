@@ -35,8 +35,10 @@ read must still be stored, so that nothing fetched is lost.
 
 - **Every mail uncut, always cut by the drone:** costs every mail the drone's round trip and keeps
   no parser out of the module, which needs it for composing and sending anyway.
-- **Importers cut large mails themselves** (`stripped`, `parts`): kept as a way in, but each
-  importer would have to carry the same cutting logic and its limits.
+- **Importers cut large mails themselves** (`stripped`, `parts`): every importer would have to
+  carry the same cutting logic and its limits. Rejected: an importer hands in the original and the
+  mailbox, nothing else. The module still takes `stripped` and `parts` from earlier importers as a
+  transition; they are not part of the contract for importers and will be removed.
 - **Refuse what the module cannot read:** the mail would stay on the server or be lost.
 
 ## Consequences

@@ -135,8 +135,9 @@ not at all.
 ### Import
 
 `import` takes a mailbox (or a room) and the original as an upload handle (or base64), parses it
-and writes the order above. Mails over 16 MiB come as the full original, a stripped copy to parse
-and the large parts by MIME path. A mail already in the same room is refused (`mail.duplicate`);
+and writes the order above. The importer hands in only the original, whatever its size: a mail the
+module cannot read or cut itself (over 16 MiB, or beyond its limits) is stored uncut and cut later
+by the cutting drone ([decision 0012](decisions/0012-large-mails-are-cut-by-a-drone.md)). A mail already in the same room is refused (`mail.duplicate`);
 two imports of the same mail at the same moment are not caught (imports are not serialised).
 Into a mailbox the caller must be
 allowed to create mails and attachments at the mailbox (`mail.not_importer` otherwise); the module

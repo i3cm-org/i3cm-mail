@@ -299,7 +299,10 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_frozen"
         | "mail.not_failed"
         | "mail.campaign_not_released"
-        | "mail.not_cut" => 409,
+        | "mail.not_cut"
+        | "mail.cut_failed"
+        | "mail.cut_out_of_order"
+        | "mail.cut_stale_round" => 409,
         "mail.not_a_mailbox"
         | "mail.not_a_mail"
         | "mail.not_dispatcher"
@@ -313,7 +316,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.connection_unavailable"
         | "mail.forward_unreadable"
         | "mail.not_sender"
-        | "mail.not_campaign_dispatcher" => 404,
+        | "mail.not_campaign_dispatcher"
+        | "mail.not_cutter" => 404,
         "mail.too_large"
         | "mail.no_content"
         | "mail.not_a_pdf"
@@ -334,7 +338,10 @@ pub fn status(id: &str) -> u16 {
         | "mail.bad_parent"
         | "mail.cannot_freeze"
         | "mail.bad_archive_ref"
-        | "mail.module_only" => 422,
+        | "mail.module_only"
+        | "mail.cut_incomplete"
+        | "mail.cut_too_large"
+        | "mail.part_mismatch" => 422,
         _ => 400,
     }
 }

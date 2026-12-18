@@ -33,7 +33,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
-| `import` (as system into a mailbox) | `mailbox` or `room` (one of them); `upload` or `base64` (one of them; the original); `stripped?` and `parts?` for mails over 16 MiB; `filename?` (default `mail.eml`), `receivedAt?` (RFC 3339), `folder?`, `flags?` (strings, at most 500) | with `mailbox`: the caller reads the mailbox and may create `mail:Mail` and `mail:MailAttachment` at it (profile `importer` or `fetcher`), else `mail.not_importer`; the module then searches duplicates and writes as `system`. With `room`: create on `mail:Mail`, `mail:MailAttachment` and `dms:Document` in that room, in the caller's identity; the module's carrier must be allowed to freeze the new mail (`mail.cannot_freeze` otherwise, nothing is stored) | `{mail, attachments, embedded, duplicateOf, frozen, waiting, warnings}` |
+| `import` (as system into a mailbox) | `mailbox` or `room` (one of them); `upload` (the handle of the original, any size the kernel takes; `base64`, at most 16 MiB, only for code in a module and for tests); `filename?` (default `mail.eml`), `receivedAt?` (RFC 3339), `folder?`, `flags?` (strings, at most 500) | with `mailbox`: the caller reads the mailbox and may create `mail:Mail` and `mail:MailAttachment` at it (profile `importer` or `fetcher`), else `mail.not_importer`; the module then searches duplicates and writes as `system`. With `room`: create on `mail:Mail`, `mail:MailAttachment` and `dms:Document` in that room, in the caller's identity; the module's carrier must be allowed to freeze the new mail (`mail.cannot_freeze` otherwise, nothing is stored) | `{mail, attachments, embedded, duplicateOf, frozen, waiting, warnings}`; an uncut mail adds `cut: "pending"` (`waiting: "cut"`, `frozen: false`) |
 
 - After storing, `import` settles the mail as the carrier in the same operation. Any error, the
   kernel's 10 s limit included, aborts the whole import: nothing partial remains. A mail whose
@@ -42,9 +42,17 @@ assigned without a room cannot read. A clerk who may write the object does not h
   with a TNEF attachment waits (`waitsFor: "tnef"`, the TNEF attachments into `mail-work/tnef`,
   `waiting: "tnef"`); every other mail (`Junk` included) gets its archive task and is frozen
   (`frozen: true`, `waiting: null`).
-- Mails over 16 MiB: `upload` is the complete original (stored, not read), `stripped` a copy with
-  the large bodies left empty (parsed), `parts` `[{part, upload, size, sha256}]` the decoded large
-  parts by MIME path (as IMAP `BODYSTRUCTURE`), at most 100. Delete the stripped upload afterwards.
+- An importer hands in the original and the mailbox, nothing else. An original the module cannot
+  read or cut itself (over 16 MiB, or more parts or deeper nesting than the limits below) is stored
+  **uncut**: the upload becomes its content as it is, header data stay empty, `waitsFor: "cut"`,
+  in `mail-work/cut`; the answer has `cut: "pending"` and `waiting: "cut"`. The cutting drone cuts it later
+  ([interfaces.md](interfaces.md)); until then views show it as being cut and `freezeStock` leaves
+  it out. A mail with the same original in the same room is `mail.duplicate`; one in another room
+  is linked as `duplicateOf`.
+- `base64` over 16 MiB is `mail.too_large` (only an upload can be stored uncut).
+- Transition: `stripped` (a copy with the large bodies left empty) and `parts`
+  (`[{part, upload, size, sha256}]`) are still taken from importers that cut mails over 16 MiB
+  themselves. They are not part of the contract for importers and will be removed.
 - A message without `Received` and `Date` needs `receivedAt` (`mail.no_date`).
 - Limits: 100 objects and 20 nested mails per import, nesting depth 3, fewer than 400 MIME parts.
 - Duplicates: the same key in the same room is `mail.duplicate` (`params.existing` names only the
@@ -245,6 +253,10 @@ the status groups them.
 | `mail.not_a_draft` | 409 | the mail is neither a draft nor failed; a letterhead linked to a non-draft |
 | `mail.not_queued` | 409 | a report, job or `cancelSend` for a mail that is not queued |
 | `mail.not_waiting` | 409 | a report for an object that no longer waits or does not lie in the work room |
+| `mail.not_cut` | 409 | `reply` or `forward` on a mail still waiting for the cutting drone |
+| `mail.cut_failed` | 409 | a report for a mail whose cut has failed for good (`retryCut` opens it again) |
+| `mail.cut_out_of_order` | 409 | a group of `cutMail` that is not the next one |
+| `mail.cut_stale_round` | 409 | a report of an earlier round of the cut |
 | `mail.deposit_queued` | 409 | `send` of a draft queued for the drafts folder |
 | `mail.content_changed` | 409 | the original changed since the job |
 | `mail.room_shared` | 409 | another mailbox lies in the room |
@@ -268,8 +280,12 @@ the status groups them.
 | `mail.forward_unreadable` | 404 | an object to forward cannot be read or holds no file |
 | `mail.not_sender` | 404 | the caller may not create mails in the mailbox's room |
 | `mail.not_campaign_dispatcher` | 404 | the caller of `cancelCampaign` is not the dispatcher and the mailing is not cancelled |
-| `mail.too_large` | 422 | over 16 MiB |
+| `mail.not_cutter` | 404 | the caller of `cutMail` or `failCut` may not create the marker `mail:Report` in `mail-work/cut` (not the cutting drone, profile `mail:cutter`) |
+| `mail.too_large` | 422 | over 16 MiB where no upload of any size is taken (`base64` in `import`, a PDF in `storeArchivePdf`, a draft or attachment to send) |
 | `mail.no_content` | 422 | an object without content where one is needed |
+| `mail.cut_incomplete` | 422 | the last group of `cutMail`: the stored parts do not match `totals` |
+| `mail.cut_too_large` | 422 | the texts of one `cutMail` report are larger than 32 MiB |
+| `mail.part_mismatch` | 422 | a part of `cutMail` differs from its declared `size` or `sha256` |
 | `mail.not_a_pdf` | 422 | the upload is not a PDF |
 | `mail.no_room_of_its_own` | 422 | the room was not made with the mailbox (nor by the module after it), or is the module room |
 | `mail.too_many_mailboxes` | 422 | more than 5000 mailboxes: the room check cannot finish |

@@ -787,11 +787,11 @@ fn errors() {
         ),
         "mail.bad_params"
     );
+    // a large original inline is refused: the hint sends it as an upload, which takes any size
     let big = "A".repeat(crate::import::MAX_ORIGINAL / 3 * 4 + 400);
-    assert_eq!(
-        err_id(&import(&host, &json!({ "mailbox": "mb1", "base64": big })).unwrap_err()),
-        "mail.too_large"
-    );
+    let e = import(&host, &json!({ "mailbox": "mb1", "base64": big })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.too_large");
+    assert!(e.contains("upload the original"), "{e}");
     // every error names the next step
     let e: Value =
         serde_json::from_str(&import_eml(&host, "Subject: x\r\n\r\nno date\r\n").unwrap_err())
@@ -10677,6 +10677,23 @@ fn reply_and_forward_wait_for_the_cut() {
         "mail.not_cut"
     );
     assert_eq!(crate::status("mail.not_cut"), 409);
+    // the errors of the cutting drone's reports: conflicts, a caller that is not the drone, and
+    // reports the module cannot take
+    for id in [
+        "mail.cut_failed",
+        "mail.cut_out_of_order",
+        "mail.cut_stale_round",
+    ] {
+        assert_eq!(crate::status(id), 409, "{id}");
+    }
+    assert_eq!(crate::status("mail.not_cutter"), 404);
+    for id in [
+        "mail.cut_incomplete",
+        "mail.cut_too_large",
+        "mail.part_mismatch",
+    ] {
+        assert_eq!(crate::status(id), 422, "{id}");
+    }
     assert!(h.orders.borrow().is_empty());
 }
 

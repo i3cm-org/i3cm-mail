@@ -18,7 +18,8 @@ fetched again once the server has deleted it.
    verbatim as the texts `txt` and `html`; `md` and `mdplain` are derived for reading and search.
 3. Attachments and nested mails are stored as objects of their own, but the original still
    contains them; nothing derived replaces it.
-4. Mails over 16 MiB are stored whole from the upload; only a stripped copy is parsed.
+4. Mails over 16 MiB are stored whole from the upload and cut by a drone
+   ([decision 0012](0012-large-mails-are-cut-by-a-drone.md)); nothing replaces the original.
 
 ## Alternatives considered
 

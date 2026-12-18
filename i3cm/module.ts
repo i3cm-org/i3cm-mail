@@ -5,7 +5,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.13.6" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.14.0" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -253,14 +253,15 @@ export const filters: Record<string, FilterDef> = {
 /**
  * Code in `ops/` (WebAssembly component), in the caller's identity; an operation that impersonates
  * `system` checks the caller's rights itself and then writes as that carrier:
- * - `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`
- *   stores an RFC 822
- *   original as a mail with header data, texts, attachments and nested mails in one order; a mail
- *   already in the same room is refused (`mail.duplicate`, naming only the id), one in another
+ * - `import {mailbox | room, upload | base64, filename?, receivedAt?, folder?, flags?, messageId?}`
+ *   stores an RFC 822 original (an `upload` of any size the kernel takes; `base64`, at most
+ *   16 MiB, only for code in a module and for tests) as a mail with header data, texts,
+ *   attachments and nested mails in one order; a mail already in the same room is refused (`mail.duplicate`, naming only the id), one in another
  *   room is linked as `duplicateOf`; into a mailbox the caller must be allowed to create mails and
  *   attachments at the mailbox (`importer` or `fetcher`, else `mail.not_importer`), then the mail
  *   is written, and duplicates are searched, as carrier `system` in the room of the mailbox; two
- *   imports of the same mail at the same time are not caught;
+ *   imports of the same mail at the same time are not caught; `stripped?` and `parts?` (a mail
+ *   over 16 MiB cut by the importer) are still taken from earlier importers, as a transition only;
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
  *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}` creates
  *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`, and

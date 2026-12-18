@@ -588,10 +588,12 @@ fn externals(params: &Value) -> Result<HashMap<String, External>, String> {
     Ok(out)
 }
 
-/// `import {mailbox | room, upload | base64, stripped?, parts?, filename?, receivedAt?, folder?, flags?}`:
-/// returns `{mail, attachments, embedded, duplicateOf, warnings}`. `attachments` are those of the
-/// imported mail, `embedded` all nested mails; `stripped` and `parts` only come together and with
-/// `upload`.
+/// `import {mailbox | room, upload | base64, filename?, receivedAt?, folder?, flags?, messageId?}`:
+/// returns `{mail, attachments, embedded, duplicateOf, frozen, waiting, warnings}`. `attachments`
+/// are those of the imported mail, `embedded` all nested mails. An `upload` may have any size: an
+/// original the module cannot read or cut itself is stored uncut (`cut: "pending"`). `stripped`
+/// and `parts` (only together and with `upload`) are a transition for earlier importers that cut
+/// large mails themselves; they are not part of the contract for importers.
 pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (room, target) = match (str_param(params, "mailbox"), str_param(params, "room")) {
         (Some(_), Some(_)) => {
@@ -962,10 +964,12 @@ fn read_upload(host: &dyn Host, handle: &str) -> Result<Vec<u8>, String> {
     })
 }
 
+/// An original given inline as `base64` larger than the module reads: only an upload can be
+/// stored uncut for the cutting drone, so the hint names `upload` (which takes any size).
 fn too_large(size: Option<usize>) -> String {
     error(
         "mail.too_large",
-        "the original is larger than module code can read",
-        json!({ "limit": MAX_ORIGINAL, "size": size, "hint": "upload larger mails with their large parts separately (stripped and parts)" }),
+        "an original given as base64 is larger than module code can read",
+        json!({ "limit": MAX_ORIGINAL, "size": size, "hint": "upload the original and give its handle as upload: an upload takes any size" }),
     )
 }

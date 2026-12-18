@@ -146,7 +146,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 
 | Operation | Parameters | Result |
 |---|---|---|
-| `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle) or `base64` (at most 16 MiB read); for larger mails `stripped` and `parts` (below); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "frozen", "waiting", "warnings"}` (`waiting` `folder`, `tnef` or `null`; see Freezing) |
+| `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle; any size the kernel takes, see below) or `base64` (at most 16 MiB, only for code in a module and for tests); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "frozen", "waiting", "warnings"}` (`waiting` `folder`, `tnef`, `cut` or `null`; see Freezing); an uncut mail adds `"cut": "pending"` |
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, `mail` or a room below it, default `mail`; else `mail.bad_parent`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `sendFrom`?, `appendSent`?, `sendRate`? (1–600), `sendWindow`? (1–1000) (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room", "readers"}`: a room below `parent` and the mailbox in it, pointing to it; `readers` `{"profile": "mail:reader", "room", "hint"}` says that readers read once the tenant administrator assigns them `mail:reader` at that room |
 | `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
 | `checkAttachment` | `id` (an attachment) | `{}`; runs as a hook before every update, delete, new content or new `txt` or `html` text of a `mail:MailAttachment` and before every link or unlink at its `mail`, `fromTnef`, `concerns` and `duplicateOf`: an attachment of a queued mail or of a mail waiting for TNEF is written only by the module (`mail.module_only`; `contentHash` and derived texts pass); before every update also `mail.tnef_fields` and at the end of every order that links or unlinks TNEF parts (`mail.tnef_fields`) or unlinks an attachment from its mail (`mail.attachment_fixed`) |
@@ -643,17 +643,24 @@ becomes the mail's content as it is; attachments are stored through new handles 
 Kernels from 0.12 call an upload's pickup ticket `ticket`: wherever an operation takes `upload` (the
 original of `import`, the PDF of `storeArchivePdf`, the parts of `addTnefParts`, the attachments of
 `draft`), it takes `ticket` as well; when an object gives both, `upload` counts.
-A mail larger than 16 MiB comes as three uploads: `upload` (the complete original, not read),
-`stripped` (a copy with the bodies of the large parts left empty, which is parsed; at most 16 MiB)
-and `parts` (`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by their MIME
-path as in IMAP `BODYSTRUCTURE`; `sha256` as hex); size and hash of these parts enter the duplicate
-key and are checked against the stored content (a part the caller cannot read back after the
-import is not checked). `stripped` and `parts` only come together and with
-`upload`; every upload needs a handle of its own; a part is named once, at most 100 parts. A large
-part inside a forwarded mail is not named alone: the whole `message/rfc822` part that contains it
-is cut and named (it is then stored as an `.eml` attachment, not as a mail of its own). The
-stripped copy is only read, not used up: delete it after the import (`DELETE /v1/uploads/{id}`), as
-it counts against the open uploads of the account.
+**Large mails:** an importer hands in the original as an upload and the mailbox, nothing else,
+whatever the size: the upload takes any size the kernel takes. An original the module cannot read
+or cut itself (larger than 16 MiB, or more parts or deeper nesting than the limits below) is stored
+**uncut**: the upload becomes its content as it is, its header data stay empty, it waits
+(`waitsFor: "cut"`, in the work room `mail-work/cut`), and the answer has `"cut": "pending"` and
+`"waiting": "cut"`. The cutting drone (profile `mail:cutter`) reads it outside the module and
+reports header data, texts, attachments and nested mails (`cutJob`, `cutMail`, `failCut`,
+`retryCut`; [interfaces.md](docs/developer/interfaces.md)); with its last report the mail gets its
+key and is settled like an imported one. Until then views show it as being cut, `reply` and
+`forward` refuse it (`mail.not_cut`) and `freezeStock` leaves it out. A mail with the same original
+in the same room is `mail.duplicate`; in another room the new mail points to it (`duplicateOf`).
+An original given as `base64` larger than 16 MiB is refused (`mail.too_large`): only an upload can
+be stored uncut.
+
+*Transition:* importers of earlier versions cut mails over 16 MiB themselves and hand in `stripped`
+(a copy with the bodies of the large parts left empty) and `parts`
+(`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by MIME path). The module
+still takes them, but they are not part of the contract for importers and will be removed.
 
 **Limits:** at most 100 objects (attachments, inline parts and nested mails) and 20 nested mails per
 import, nesting depth 3 (deeper mails stay `.eml` attachments, with the warning
@@ -1038,12 +1045,13 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 `mail.campaign_not_released` (the mailing is not approved, does not name the caller as its
 dispatcher, or cannot be read), `mail.not_sender` (the caller of `sendRendered` or `cancelCampaign` may not create
 mails in the mailbox's room), `mail.not_campaign_dispatcher` (the caller of `cancelCampaign` is not the mailing's dispatcher, and the mailing is not `cancelled` as far as the module's carrier can read it), `mail.module_only` (an attribute only the module writes, a change of a queued mail, or relinking its `mailbox`),
+`mail.not_cut` (`reply` or `forward` on a mail waiting for the cutting drone), `mail.not_cutter` (the caller of `cutMail` or `failCut` may not create `mail:Report` in `mail-work/cut`), `mail.cut_failed` (a report for a mail whose cut failed for good), `mail.cut_out_of_order`, `mail.cut_stale_round`, `mail.cut_incomplete`, `mail.cut_too_large`, `mail.part_mismatch` (reports of the cutting drone; see [interfaces.md](docs/developer/interfaces.md)),
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
-`mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed`, `mail.room_shared`, `mail.deposit_busy`, `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`, `mail.connection_not_ready`, `mail.deposit_queued` and `mail.campaign_not_released`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
-`mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin`, `mail.not_tnef_worker`, `mail.not_depositor`, `mail.not_importer`, `rights.denied`, `mail.connection_unavailable`, `mail.forward_unreadable` and `mail.not_sender`, `mail.not_campaign_dispatcher`, 422 for `mail.too_large`,
-`mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.folder_mismatch`, `mail.deposit_fixed`, `mail.connection_mismatch`, `mail.mailbox_access`, `mail.connection_fixed`, `mail.no_smtp`, `mail.no_deposit_way`, `mail.bad_parent` and `mail.module_only`, 400 otherwise (also for the limits
+`mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed`, `mail.room_shared`, `mail.deposit_busy`, `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`, `mail.connection_not_ready`, `mail.deposit_queued`, `mail.campaign_not_released`, `mail.not_cut`, `mail.cut_failed`, `mail.cut_out_of_order` and `mail.cut_stale_round`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
+`mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin`, `mail.not_tnef_worker`, `mail.not_depositor`, `mail.not_importer`, `rights.denied`, `mail.connection_unavailable`, `mail.forward_unreadable` and `mail.not_sender`, `mail.not_campaign_dispatcher`, `mail.not_cutter`, 422 for `mail.too_large`,
+`mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.folder_mismatch`, `mail.deposit_fixed`, `mail.connection_mismatch`, `mail.mailbox_access`, `mail.connection_fixed`, `mail.no_smtp`, `mail.no_deposit_way`, `mail.bad_parent`, `mail.module_only`, `mail.cut_incomplete`, `mail.cut_too_large` and `mail.part_mismatch`, 400 otherwise (also for the limits
 `mail.too_many_parts`, `mail.too_many_items`, `mail.item_too_large`, `mail.bad_send_rate` and `mail.bad_send_window`, and for
 `mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as
 `upload.not_found` or `upload.consumed`, or `integrity.not_unique`) come back unchanged, except that

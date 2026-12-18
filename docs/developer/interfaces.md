@@ -54,10 +54,11 @@ with the original as an upload handle (`upload`, or `ticket`), the mailbox, and 
 assigned without a room: it reads mailboxes (in `mail` and `mail-private`) and may create mails
 there, but reads no mail; `import` checks its right at the mailbox and then searches duplicates
 and writes as the module's carrier. An importer that should also read the mails gets `importer`
-instead. The drone's way module `mail-imap` brings no profile yet. Mails over 16 MiB go as
-`upload`, `stripped` and `parts` ([ops.md](ops.md#import)), or as the original alone: a mail the
-module cannot read or cut itself (over 16 MiB, too many parts, too deep) is stored uncut and cut
-by the cutting drone (see below; `cut: "pending"`, `waiting: "cut"` in the answer). `mail.duplicate` means the mail is
+instead. The drone's way module `mail-imap` brings no profile yet. Every mail goes as the original
+alone, whatever its size: a mail the module cannot read or cut itself (over 16 MiB, too many
+parts, too deep) is stored uncut and cut by the cutting drone (see below; `cut: "pending"`,
+`waiting: "cut"` in the answer). The importer does not cut mails; `stripped` and `parts` are taken
+only as a transition from earlier importers ([ops.md](ops.md#import)). `mail.duplicate` means the mail is
 already stored in the mailbox's room; `params.existing` names only its id. An original in another
 mailbox (`duplicateOf`) is found only among the mails the caller reads, so a fetcher gets none.
 After `mail.duplicate` the importer records where it found the mail as well with `addSource {mail,
