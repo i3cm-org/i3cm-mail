@@ -741,8 +741,7 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     finish(
         host,
         &id,
-        &room,
-        &home,
+        (&room, &home),
         group,
         &known_tnef,
         parts.len(),
@@ -750,14 +749,14 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     )
 }
 
-/// The end of a cut: `md` of the top mail, the key, stage 2 of the duplicates, then as the import
+/// The end of a cut (`room`: where its objects are made, `home`: where duplicates are looked
+/// for): `md` of the top mail, the key, stage 2 of the duplicates, then as the import
 /// settles a mail (open folder, TNEF, else archive task and freeze; a freeze the carrier may not do
 /// leaves the mail open with a warning).
 fn finish(
     host: &dyn Host,
     id: &str,
-    room: &str,
-    home: &str,
+    (room, home): (&str, &str),
     group: u64,
     tnef: &[String],
     n_parts: usize,
