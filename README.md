@@ -147,7 +147,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | Operation | Parameters | Result |
 |---|---|---|
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle) or `base64` (at most 16 MiB read); for larger mails `stripped` and `parts` (below); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "frozen", "waiting", "warnings"}` (`waiting` `folder`, `tnef` or `null`; see Freezing) |
-| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, `mail` or a room below it, default `mail`; else `mail.bad_parent`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `sendFrom`?, `appendSent`? (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room", "readers"}`: a room below `parent` and the mailbox in it, pointing to it; `readers` `{"profile": "mail:reader", "room", "hint"}` says that readers read once the tenant administrator assigns them `mail:reader` at that room |
+| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, `mail` or a room below it, default `mail`; else `mail.bad_parent`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `sendFrom`?, `appendSent`?, `sendRate`? (1–600), `sendWindow`? (1–1000) (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room", "readers"}`: a room below `parent` and the mailbox in it, pointing to it; `readers` `{"profile": "mail:reader", "room", "hint"}` says that readers read once the tenant administrator assigns them `mail:reader` at that room |
 | `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
 | `checkAttachment` | `id` (an attachment) | `{}`; runs as a hook before every update, delete, new content or new `txt` or `html` text of a `mail:MailAttachment` and before every link or unlink at its `mail`, `fromTnef`, `concerns` and `duplicateOf`: an attachment of a queued mail or of a mail waiting for TNEF is written only by the module (`mail.module_only`; `contentHash` and derived texts pass); before every update also `mail.tnef_fields` and at the end of every order that links or unlinks TNEF parts (`mail.tnef_fields`) or unlinks an attachment from its mail (`mail.attachment_fixed`) |
 | `checkForwarded` | as a hook | `{}`; runs before every create and update of a `mail:Mail` that writes `forwarded` (see Forwarding) |
@@ -181,7 +181,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `draftsFolderFound` | `mailbox` (id), `name`, `uidValidity` | `{"mailbox", "draftsFolderName", "draftsUidValidity", "draftsResolvedAt"}` |
 | `createConnectionMailbox` | `connection` (id of a mailbox connection) | `{"mailbox", "room", "created", "adopted"?, "stockPending"?, "hint"?}` (see Deposit) |
 | `prepareStock` | `limit`? (1 to 200, default 50), `after`? (the `next` of the previous answer) | `{"phase", "done", "skipped", "next"}`: what earlier versions stored brought into the rooms, in batches; call again with `after` set to `next` until `next` is `null` (see Rooms) |
-| `freezeStock` | `limit`? (default 50, at most 100), `after`?, `dryRun`? | `{"frozen", "waiting", "open", "skipped", "skippedFor", "deposits": {"deleted", "failed"}, "next", "dryRun"}` (see Freezing) |
+| `freezeStock` | `limit`? (default 50, at most 100; with `count` 500), `after`?, `dryRun`?, `count`? | `{"frozen", "waiting", "open", "skipped", "skippedFor", "deposits": {"deleted", "failed"}, "next", "dryRun"}` (see Freezing) |
 | `addSource` | `mail` (id), `origin`, `account`, `path`? | `{"mail", "source", "created"}` (see Sources) |
 | `checkModuleOnly`, `checkArchivePdf` | as hooks only | only the module writes archive tasks and sources (`mail.module_only`); an archive PDF points to exactly one mail (`mail.bad_archive_ref`) |
 | `placeWork`, `followMailbox`, `setup` | as hooks only | see Rooms |
@@ -709,7 +709,13 @@ writable: the workers of `dms` write them at frozen attachments with their own p
   writes one order. It answers `{"frozen", "waiting", "open", "skipped", "skippedFor", "deposits":
   {"deleted", "failed"}, "next", "dryRun"}`; with `dryRun: true` it counts and writes nothing. When a call runs
   into the kernel's time limit, call it again with the same `after` and a smaller `limit`; call it
-  until `next` is `null`. Running it again changes nothing.
+  until `next` is `null`. Running it again changes nothing. With `count: true` (a dry run; not with `dryRun: false`) it only counts, from the query page
+  alone, without reading a mail's references (`limit` default 200, at most 500): mails are grouped
+  by the set of rooms they lie in (work rooms and `mail-private` aside; in none: `skipped`), and the
+  caller's reading and writing (at the mail, as the room of its mailbox gives it) and the carrier's
+  freezing are asked once per set; mails waiting for TNEF parts count as `frozen`, deposits are not
+  counted. It answers `{frozen, open, skipped, skippedFor, byRoom: {<rooms>: {frozen, open,
+  skipped}}, next, dryRun: true, count: true}`: an estimate for a whole stock in a few hundred calls.
 - `freezeStock` cannot be undone: a frozen mail is never unfrozen. Note before running it: mails in
   `Junk` freeze too and can then no longer be deleted (spam handling is planned); objects that mails
   point to through `concerns` or `duplicateOf` can no longer be deleted while a frozen mail points to

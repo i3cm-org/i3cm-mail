@@ -147,7 +147,8 @@ pub(crate) fn sender_of(mailbox: &Map<String, Value>) -> Option<String> {
         .filter(|a| address_ok(a))
 }
 
-/// A mailbox the caller can read: its attributes and its room.
+/// A mailbox the caller can read: its attributes and its room (read as the carrier, so that a
+/// caller without an assignment in the room still finds it).
 pub(crate) fn mailbox(host: &dyn Host, id: &str) -> Result<(Map<String, Value>, String), String> {
     let view = host.get(id).map_err(|_| {
         error(
@@ -163,11 +164,11 @@ pub(crate) fn mailbox(host: &dyn Host, id: &str) -> Result<(Map<String, Value>, 
             json!({ "id": id, "hint": "give the id of a mail:Mailbox" }),
         )
     })?;
-    let room = crate::work::home_room(host, &view).ok_or_else(|| {
+    let room = crate::work::mailbox_home(host, id, &view).ok_or_else(|| {
         error(
             "mail.not_a_mailbox",
             "the mailbox has no room",
-            json!({ "id": id, "hint": "give the id of a mailbox whose room you can read" }),
+            json!({ "id": id, "hint": "ask a mailbox administrator to link the mailbox to its room (linkMailboxRoom)" }),
         )
     })?;
     Ok((attrs, room))

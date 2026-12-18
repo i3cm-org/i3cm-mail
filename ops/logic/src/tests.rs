@@ -9076,7 +9076,7 @@ fn prepare_stock_works_in_phases_and_batches() {
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "mailboxes", "done": 1, "skipped": 0, "next": "rooms:" })
+        json!({ "phase": "mailboxes", "done": 1, "skipped": 0, "passed": 0, "next": "rooms:" })
     );
     assert_eq!(
         last_sys(&h),
@@ -9101,7 +9101,7 @@ fn prepare_stock_works_in_phases_and_batches() {
     let out = prepare_stock(&h, &json!({ "after": "rooms:", "limit": 3 })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "rooms", "done": 2, "skipped": 1, "next": "rooms:x3" })
+        json!({ "phase": "rooms", "done": 2, "skipped": 1, "passed": 0, "next": "rooms:x3" })
     );
     // a connection's mail goes into mail-private as well, never into mail
     assert_eq!(
@@ -10515,7 +10515,7 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
     let out = prepare_stock(&h, &json!({ "after": "folders:" })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "folders", "done": 3, "skipped": 3, "next": "mailboxRooms:" })
+        json!({ "phase": "folders", "done": 3, "skipped": 3, "passed": 0, "next": "mailboxRooms:" })
     );
     let ops = sys_ops(&h);
     assert_eq!(
@@ -10546,6 +10546,7 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
     let out = prepare_stock(&h, &json!({ "after": "folders:" })).unwrap();
     assert_eq!(out["done"], 1, "{out}");
     assert_eq!(out["skipped"], 0);
+    assert_eq!(out["passed"], 2);
 }
 
 // ---------------------------------------------------------------- uncut mails (cutting drone)
@@ -11037,6 +11038,7 @@ fn prepare_stock_rooms_passes_over_mails_already_in_place() {
     let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
     assert_eq!(out["done"], 0, "{out}");
     assert_eq!(out["skipped"], 0);
+    assert_eq!(out["passed"], 2);
     assert!(h.system_orders.borrow().is_empty());
     // the query asked for the references
     assert!(
@@ -11045,4 +11047,254 @@ fn prepare_stock_rooms_passes_over_mails_already_in_place() {
             .iter()
             .any(|(_, f)| f["references"] == true)
     );
+}
+
+#[test]
+fn passing_over_does_not_count_against_the_budget() {
+    // the clock moves 3 s per reading: the budget of phase rooms (2 s) is spent before the loop,
+    // yet every mail already in place is passed over in the same call
+    let mut h = rooms_host();
+    h.tick_ms = 3000;
+    add_view(
+        &h,
+        "mbR",
+        json!({ "id": "mbR", "rooms": ["rR"], "parts": [ { "type": MAILBOX, "attributes": { "name": "R", "server": "s", "account": "r" } } ], "references": { "room": ["rR"] } }),
+    );
+    let item = |id: &str| json!({ "id": id, "rooms": ["rR"], "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mbR"] } });
+    h.found.borrow_mut().push((
+        "@inMailbox".into(),
+        json!([item("p1"), item("p2"), item("p3"), item("p4")]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(out["passed"], 4, "{out}");
+    assert_eq!(out["next"], "smtp:");
+}
+
+#[test]
+fn freeze_stock_counts_from_the_page_alone() {
+    let mut h = rooms_host();
+    // the caller manages a mailbox
+    h.mailboxes = vec![json!({ "id": "mbA" })];
+    h.grants
+        .push(("s7".into(), "write@mail:Mail".into(), false));
+    let mut s7 = stock_mail("s7", json!({}), json!({ "mailbox": ["mbX"] }));
+    s7["rooms"] = json!(["rX"]);
+    let mut s9 = stock_mail("s9", json!({}), json!({}));
+    s9["rooms"] = json!(["rQ"]);
+    let page = json!([
+        stock_mail("s1", json!({}), json!({})),
+        stock_mail("s2", json!({ "folder": "Entwürfe" }), json!({})),
+        stock_mail("s4", json!({ "sendStatus": "sent" }), json!({})),
+        stock_mail("s5", json!({ "sendStatus": "queued" }), json!({})),
+        s7,
+        s9,
+    ]);
+    // the caller reads each mail of the page (once per set of rooms)
+    for m in page.as_array().unwrap() {
+        add_view(&h, m["id"].as_str().unwrap(), m.clone());
+    }
+    h.found.borrow_mut().push((
+        "@stockToFreeze".into(),
+        json!({ "items": page, "next": "s9" }),
+    ));
+    let out = freeze_stock(&h, &json!({ "count": true, "after": "s0" })).unwrap();
+    assert_eq!(out["frozen"], 3, "{out}");
+    assert_eq!(out["open"], 1);
+    assert_eq!(out["skipped"], 1);
+    assert_eq!(
+        out["skippedFor"],
+        json!({ "notWritable": 1, "cannotFreeze": 0 })
+    );
+    assert_eq!(
+        out["byRoom"],
+        json!({ "rA": { "frozen": 2, "open": 1, "skipped": 0 }, "rX": { "frozen": 0, "open": 0, "skipped": 1 }, "rQ": { "frozen": 1, "open": 0, "skipped": 0 } })
+    );
+    assert_eq!(out["next"], "s9");
+    assert_eq!(
+        (out["dryRun"].clone(), out["count"].clone()),
+        (json!(true), json!(true))
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // one page of 200 (the default) from `after`; no mailbox is read as the carrier (with its
+    // references a mailbox brings all its mails)
+    let qs = h.queries.borrow();
+    let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
+    assert_eq!(
+        (q["limit"].clone(), q["after"].clone()),
+        (json!(200), json!("s0"))
+    );
+    assert!(!qs.iter().any(|(t, _)| t == "system:mail:Mailbox"));
+    assert!(qs.iter().all(|(_, f)| f.get("references").is_none()));
+    drop(qs);
+    // the carrier may not freeze there: skipped for that
+    h.system_may = false;
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    assert_eq!(out["skippedFor"]["cannotFreeze"], 3, "{out}");
+    // count writes nothing: not with dryRun false; a count must be true or false
+    for p in [
+        json!({ "count": true, "dryRun": false }),
+        json!({ "count": 1 }),
+    ] {
+        assert_eq!(
+            err_id(&freeze_stock(&h, &p).unwrap_err()),
+            "mail.bad_params"
+        );
+    }
+}
+
+#[test]
+fn freeze_stock_counts_up_to_500_and_reads_what_the_page_lacks() {
+    let mut h = rooms_host();
+    h.mailboxes = vec![json!({ "id": "mbA" })];
+    // an item without its parts is read; a mail in a work room only is skipped
+    add_view(
+        &h,
+        "s1",
+        stock_mail("s1", json!({ "folder": "Trash" }), json!({})),
+    );
+    let mut s2 = stock_mail("s2", json!({}), json!({}));
+    s2["rooms"] = json!([ROOM_SMTP]);
+    h.found.borrow_mut().push((
+        "@stockToFreeze".into(),
+        json!({ "items": [{ "id": "s1" }, s2], "next": null }),
+    ));
+    let out = freeze_stock(&h, &json!({ "count": true, "limit": 300 })).unwrap();
+    assert_eq!(out["open"], 1, "{out}");
+    assert_eq!(out["skippedFor"]["notWritable"], 1);
+    assert_eq!(out["frozen"], 0);
+    let qs = h.queries.borrow();
+    let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
+    assert_eq!(q["limit"], 300);
+    drop(qs);
+    freeze_stock(&h, &json!({ "count": true, "limit": 900 })).unwrap();
+    let qs = h.queries.borrow();
+    let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
+    assert_eq!(q["limit"], 500);
+}
+
+/// The kernel hides the room of a mailbox from a caller without an assignment in it: `send` and
+/// `import` read the room as the carrier, once the caller may read the mailbox.
+struct RoomHidden(Fake);
+impl Host for RoomHidden {
+    fn get(&self, id: &str) -> Result<Value, String> {
+        if id == "mb1" {
+            let mut v = self.0.get(id)?;
+            v.as_object_mut().unwrap().remove("room");
+            v["rooms"] = json!([]);
+            v["references"] = json!({});
+            return Ok(v);
+        }
+        self.0.get(id)
+    }
+    fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+        self.0.query(t, f)
+    }
+    fn order(&self, o: &Value) -> Result<Value, String> {
+        self.0.order(o)
+    }
+    fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+        self.0.order_as_system(o)
+    }
+    fn get_as_system(&self, id: &str) -> Result<Value, String> {
+        let mut v = self.0.get_as_system(id)?;
+        if id == "mb1" {
+            v["references"] = json!({ "room": ["rM"] });
+        }
+        Ok(v)
+    }
+    fn may(&self, i: &str, a: &str) -> Result<bool, String> {
+        self.0.may(i, a)
+    }
+    fn rooms(&self) -> Result<Value, String> {
+        self.0.rooms()
+    }
+    fn query_as_system(&self, t: &str, f: &Value) -> Result<Value, String> {
+        self.0.query_as_system(t, f)
+    }
+    fn uploads(&self) -> bool {
+        self.0.uploads()
+    }
+    fn upload(&self, h: &str) -> Result<Vec<u8>, String> {
+        self.0.upload(h)
+    }
+    fn put_upload(&self, d: &[u8], m: &str, f: &str) -> Result<String, String> {
+        self.0.put_upload(d, m, f)
+    }
+    fn put_upload_as_system(&self, d: &[u8], m: &str, f: &str) -> Result<String, String> {
+        self.0.put_upload_as_system(d, m, f)
+    }
+    fn content(&self, id: &str) -> Result<Vec<u8>, String> {
+        self.0.content(id)
+    }
+    fn text(&self, id: &str, t: &str) -> Result<String, String> {
+        self.0.text(id, t)
+    }
+    fn call_as_system(&self, op: &str, p: &Value) -> Result<Value, String> {
+        self.0.call_as_system(op, p)
+    }
+    fn offers(&self, op: &str) -> bool {
+        self.0.offers(op)
+    }
+    fn may_as_system(&self, i: &str, a: &str) -> Result<bool, String> {
+        self.0.may_as_system(i, a)
+    }
+    fn me(&self) -> Result<String, String> {
+        self.0.me()
+    }
+    fn is_system(&self) -> Result<bool, String> {
+        self.0.is_system()
+    }
+    fn system_account(&self) -> Result<String, String> {
+        self.0.system_account()
+    }
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.0.now()
+    }
+}
+
+#[test]
+fn the_room_of_a_mailbox_is_read_as_the_carrier() {
+    let h = RoomHidden(Fake::new());
+    let (_, room) = crate::send::mailbox(&h, "mb1").unwrap();
+    assert_eq!(room, "rM");
+    import(&h, &json!({ "mailbox": "mb1", "base64": b64(PLAIN) })).unwrap();
+    let all = serde_json::to_string(&*h.0.orders.borrow()).unwrap()
+        + &serde_json::to_string(&*h.0.system_orders.borrow()).unwrap();
+    assert!(
+        all.contains("\"rM\""),
+        "the mail goes to the mailbox's room: {all}"
+    );
+    // a caller who cannot read the mailbox still learns nothing
+    let mut f = Fake::new();
+    f.hidden.push("mb1".into());
+    assert_eq!(
+        err_id(&crate::send::mailbox(&RoomHidden(f), "mb1").unwrap_err()),
+        "mail.not_a_mailbox"
+    );
+}
+
+#[test]
+fn create_mailbox_takes_send_rate_and_window() {
+    let host = Fake::new();
+    create_mailbox(&host, &json!({ "name": "Out", "server": "imap.example.org:993", "account": "acc", "parent": "room-mail", "sendRate": 120, "sendWindow": 50 })).unwrap();
+    let ops = host.ops();
+    let mb = create(&ops, "mb");
+    assert_eq!(mb["types"][MAILBOX]["sendRate"], 120);
+    assert_eq!(mb["types"][MAILBOX]["sendWindow"], 50);
+    for (p, code) in [
+        (json!({ "sendRate": 0 }), "mail.bad_send_rate"),
+        (json!({ "sendRate": 601 }), "mail.bad_send_rate"),
+        (json!({ "sendRate": "30" }), "mail.bad_send_rate"),
+        (json!({ "sendWindow": 1001 }), "mail.bad_send_window"),
+    ] {
+        let mut params = json!({ "name": "Out", "server": "imap.example.org:993", "account": "acc", "parent": "room-mail" });
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(p.as_object().unwrap().clone());
+        assert_eq!(
+            err_id(&create_mailbox(&Fake::new(), &params).unwrap_err()),
+            code
+        );
+    }
 }

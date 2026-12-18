@@ -616,11 +616,13 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     json!({ "id": mb, "hint": "give the id of a mail:Mailbox" }),
                 ));
             }
-            let room = crate::work::home_room(host, &view).ok_or_else(|| {
+            // the room as the carrier reads it: the kernel hides it from a caller without an
+            // assignment in it
+            let room = crate::work::mailbox_home(host, mb, &view).ok_or_else(|| {
                 error(
                     "mail.not_a_mailbox",
                     "the mailbox has no room",
-                    json!({ "id": mb, "hint": "give the id of a mailbox whose room you can read" }),
+                    json!({ "id": mb, "hint": "ask a mailbox administrator to link the mailbox to its room (linkMailboxRoom)" }),
                 )
             })?;
             // written as the carrier below: the caller must be allowed to create mails and

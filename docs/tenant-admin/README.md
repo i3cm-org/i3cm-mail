@@ -168,12 +168,17 @@ with `cancelSend {id}` (it becomes `failed`).
 drone reports them sent (frozen): nobody, the tenant administrator included, can change or delete
 them, their attachments or nested mails; only derived texts are still written. Mails delivered into
 `Trash` or `Drafts` stay open. Freeze the mails stored before with `freezeStock`, after
-`prepareStock` is through: count first with `dryRun`, then call it until `next` is `null`.
+`prepareStock` is through: count first, then call it until `next` is `null`. `count: true`
+counts a whole stock fast (200 mails per call by default, at most 500; per set of rooms, which
+names the mailbox's room; without deposits; mails waiting for TNEF parts count as `frozen`); `dryRun: true` does each mail as a run would, without writing.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -X POST $SERVER/v1/modules/mail/ops/freezeStock -d '{"limit": 100, "dryRun": true}'
 # {"frozen": 87, "waiting": 2, "open": 11, "skipped": 0, "skippedFor": {"notWritable": 0, "cannotFreeze": 0}, "deposits": {"deleted": 1, "failed": 0}, "next": "<id>", "dryRun": true}
+curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -X POST $SERVER/v1/modules/mail/ops/freezeStock -d '{"count": true}'
+# {"frozen": 190, "open": 10, "skipped": 0, "skippedFor": {...}, "byRoom": {"<room>": {"frozen": 190, "open": 10, "skipped": 0}}, "next": "<id>", "dryRun": true, "count": true}
 ```
 
 It deletes deposit previews of those mails and marks queued deposits `failed`. When a call runs

@@ -297,7 +297,11 @@ const MAILBOX_CHECKS: usize = MAILBOX_PAGE * MAILBOX_PAGES;
 /// code may do only through a named filter alone)
 pub const STOCK_WHERE: &str = "@stockToFreeze";
 /// The parameters `freezeStock` knows.
-const STOCK_PARAMS: [&str; 3] = ["limit", "after", "dryRun"];
+const STOCK_PARAMS: [&str; 4] = ["limit", "after", "dryRun", "count"];
+/// Mails `freezeStock` counts per call with `count: true`, and pages of mailboxes it reads for
+/// their rooms: a count reads nothing per mail, so a call takes one query page.
+pub const COUNT_MAX: usize = 500;
+pub const COUNT_DEFAULT: usize = 200;
 
 fn bad(param: &str, description: &str, hint: &str) -> String {
     error(
@@ -360,23 +364,9 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Err(bad(
             k,
             "unknown parameter",
-            "freezeStock takes limit, after and dryRun",
+            "freezeStock takes limit, after, dryRun and count",
         ));
     }
-    let limit = match params.get("limit") {
-        None | Some(Value::Null) => STOCK_DEFAULT,
-        Some(v) => v
-            .as_u64()
-            .filter(|n| *n >= 1)
-            .ok_or_else(|| {
-                bad(
-                    "limit",
-                    "limit must be a whole number from 1",
-                    "leave it out for 50; more than 100 counts as 100",
-                )
-            })?
-            .min(STOCK_MAX as u64) as usize,
-    };
     let after = match params.get("after") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
@@ -400,12 +390,52 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             ));
         }
     };
+    let count = match params.get("count") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(bad(
+                "count",
+                "count must be true or false",
+                "give count: true to count fast without writing",
+            ));
+        }
+    };
+    if count && params.get("dryRun") == Some(&Value::Bool(false)) {
+        return Err(bad(
+            "count",
+            "count writes nothing; it cannot go with dryRun: false",
+            "leave dryRun out or give dryRun: true",
+        ));
+    }
+    let (default, max) = if count {
+        (COUNT_DEFAULT, COUNT_MAX)
+    } else {
+        (STOCK_DEFAULT, STOCK_MAX)
+    };
+    let limit = match params.get("limit") {
+        None | Some(Value::Null) => default,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n >= 1)
+            .ok_or_else(|| {
+                bad(
+                    "limit",
+                    "limit must be a whole number from 1",
+                    "leave it out for 50 (200 with count); more than 100 (500 with count) counts as that",
+                )
+            })?
+            .min(max as u64) as usize,
+    };
     if !manages_mailboxes(host)? {
         return Err(error(
             "rights.denied",
             "you may not freeze the mails of a mailbox",
             json!({ "hint": "ask for the profile mailboxAdmin" }),
         ));
+    }
+    if count {
+        return count_stock(host, limit, after);
     }
     let mut q = json!({ "where": STOCK_WHERE, "limit": limit });
     if let Some(a) = &after {
@@ -536,5 +566,117 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "deposits": { "deleted": deleted, "failed": failed },
         "next": next,
         "dryRun": dry,
+    }))
+}
+
+fn bump(e: &mut Value, k: &str) {
+    e[k] = json!(e[k].as_u64().unwrap_or(0) + 1);
+}
+
+/// `freezeStock {count: true, limit?, after?}`: counts what a run would do from the query page
+/// alone, without reading a mail's references: mails are grouped by the set of rooms they lie in
+/// (work rooms and `mail-private` aside), and for each set the caller's reading and writing and the
+/// carrier's freezing are asked once, at its first mail (writing at the mail, as the room of its
+/// mailbox gives it). Mails waiting for TNEF parts count as `frozen` (a run would let them wait);
+/// deposits are not counted. Answers `{frozen, open, skipped, skippedFor, byRoom: {<rooms>: {frozen,
+/// open, skipped}}, next, dryRun: true, count: true}`.
+fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<Value, String> {
+    let mut q = json!({ "where": STOCK_WHERE, "limit": limit.min(COUNT_MAX) });
+    if let Some(a) = &after {
+        q["after"] = json!(a);
+    }
+    let budget = work::Budget::start(host);
+    let (page, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
+    let mut aside = work::work_ids(host);
+    if let Ok(p) = work::room_id(host, work::PRIVATE_ROOM) {
+        aside.push(p);
+    }
+    let mut rights: Map<String, Value> = Map::new();
+    let (mut frozen, mut open, mut skipped, mut not_writable, mut cannot) = (0, 0, 0, 0, 0);
+    let mut by_room: Map<String, Value> = Map::new();
+    let mut last: Option<String> = None;
+    let mut stopped = false;
+    for item in &page {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        // the kernel's query answers whole objects; an item without them is read
+        let read;
+        let item = if item.get("parts").is_some() && item.get("rooms").is_some() {
+            item
+        } else {
+            read = host.get_as_system(id)?;
+            &read
+        };
+        let mut rooms: Vec<String> = work::rooms_of(item)
+            .into_iter()
+            .filter(|r| !aside.contains(r))
+            .collect();
+        rooms.sort();
+        let set = rooms.join(",");
+        // a set of rooms not met before costs three checks: only while the budget lasts
+        if last.is_some() && !rights.contains_key(&set) && budget.spent(host) {
+            stopped = true;
+            break;
+        }
+        last = Some(id.to_string());
+        let entry = by_room
+            .entry(if set.is_empty() {
+                "none".into()
+            } else {
+                set.clone()
+            })
+            .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
+        // a mail lying in work rooms only has no room of its own: skipped, as a run does
+        if rooms.is_empty() {
+            skipped += 1;
+            not_writable += 1;
+            bump(entry, "skipped");
+            continue;
+        }
+        if !rights.contains_key(&set) {
+            let may = host.may(id, &format!("write@{MAIL}"))? && host.get(id).is_ok();
+            let freezes = host.may_as_system(id, "freeze")?;
+            rights.insert(set.clone(), json!([may, freezes]));
+        }
+        let (may, freezes) = (
+            rights[&set][0].as_bool() == Some(true),
+            rights[&set][1].as_bool() == Some(true),
+        );
+        if !may {
+            skipped += 1;
+            not_writable += 1;
+            bump(entry, "skipped");
+            continue;
+        }
+        if folder_stays_open(mail_attr(item, "folder"))
+            || mail_attr(item, "folder").and_then(known_folder).is_some()
+        {
+            open += 1;
+            bump(entry, "open");
+            continue;
+        }
+        if !matches!(mail_attr(item, "sendStatus"), None | Some("sent")) {
+            continue;
+        }
+        if !freezes {
+            skipped += 1;
+            cannot += 1;
+            bump(entry, "skipped");
+            continue;
+        }
+        frozen += 1;
+        bump(entry, "frozen");
+    }
+    let next = if stopped { last } else { next };
+    Ok(json!({
+        "frozen": frozen,
+        "open": open,
+        "skipped": skipped,
+        "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot },
+        "byRoom": by_room,
+        "next": next,
+        "dryRun": true,
+        "count": true,
     }))
 }
