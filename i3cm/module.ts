@@ -71,7 +71,7 @@ export const profiles: ProfileDef[] = [
   /**
    * For modules that only build messages from a mailbox (`compose`): reads mailboxes and letterheads.
    * A person holding it may also make a mailbox of their own (`createOwnMailbox`, by the marker
-   * `mail:OwnMailbox`), and then reads and imports into that mailbox only.
+   * `mail:OwnMailbox`), below `mail-private`, and then reads and imports into that mailbox.
    */
   { name: "mailboxUser", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
@@ -190,15 +190,16 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Mail"], room: "root" } ] },
   /**
    * Only for the carrier `owner`: hands on `mail:reader` and `mail:importer` at the room of a
-   * person's own mailbox to that person (`createOwnMailbox`, an operation only a person starts). It
-   * holds the rights of the two profiles, since nobody hands on more than they hold, and nothing
-   * else; `system` holds no `grant`.
+   * person's own mailbox to that person (`createOwnMailbox`, an operation only a person starts).
+   * Own mailboxes lie in rooms below `mail-private`, so it holds there the rights of the two
+   * profiles, since nobody hands on more than they hold, and nothing else; `system` holds no
+   * `grant`.
    */
   { name: "ownerGrant",
     selfService: "only the carrier owner holds this profile; createOwnMailbox hands on reader and importer at the room of the caller's own mailbox, to the caller", rights: [
-    { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "dms:Image"], room: "mail" },
-    { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
+    { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }, { name: "owner", profiles: ["ownerGrant"] } ];
@@ -437,7 +438,8 @@ export const filters: Record<string, FilterDef> = {
  * - `createOwnMailbox {account, name?, description?}` makes a mailbox of the calling person (only a
  *   person starts it) without a connection or credentials (`server` and `access` `client`): the
  *   caller needs `create@mail:OwnMailbox` at `mail` (profile `mailboxUser`, `rights.denied`
- *   otherwise); as carrier `system` the mailbox (the caller its reader) and its room below `mail`;
+ *   otherwise); as carrier `system` the mailbox (the caller its reader) and its room below
+ *   `mail-private` (private: no profile of a person names it), the mailbox in that room only;
  *   as carrier `owner` the assignments of `mail:reader` and `mail:importer` at that room to the
  *   caller; an own mailbox of the caller with the same `account` is returned with `created: false`
  *   and gets the assignments the caller lacks there (`assigned`);

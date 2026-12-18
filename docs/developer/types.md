@@ -24,7 +24,7 @@ reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 | `smtpCredentialRef?` | `string` | names the SMTP credentials; default `credentialRef` |
 | `sendFrom?` | `string` | sender address when the SMTP login is not one; checked as an address |
 | `appendSent?` | `boolean` | the sending drone also stores each sent message in the IMAP sent folder |
-| `access?` | `Enum<"imap-password" \| "imap-oauth" \| "graph" \| "davmail" \| "client">` | how a drone reaches the mailbox; `imap-password` when missing; `client` for a person's own mailbox (`createOwnMailbox`, `server` `client` too), whose mails a client on the person's computer brings in, with no drone |
+| `access?` | `Enum<"imap-password" \| "imap-oauth" \| "graph" \| "davmail" \| "client">` | how a drone reaches the mailbox; `imap-password` when missing; `client` for a person's own mailbox (`createOwnMailbox`, `server` `client` too, in a room below `mail-private`), whose mails a client on the person's computer brings in, with no drone |
 | `draftsFolder?` | `string` | drafts folder to use instead of the server's `\Drafts` folder |
 | `draftsFolderName?`, `draftsUidValidity?: Int`, `draftsResolvedAt?: DateTime` | | the drafts folder as the depositing drone found it; clear `draftsFolderName` to let it look again |
 | `connection?` | `string`, unique, indexed | id of a mailbox connection; set only by `createConnectionMailbox` |

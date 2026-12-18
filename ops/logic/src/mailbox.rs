@@ -267,9 +267,13 @@ const OWN_PROFILES: [(&str, &str); 2] = [
 /// connection or stored credentials (`server` and `access` `client`), whose mails a client on the
 /// person's computer brings in with `import`. The caller must hold `create@mail:OwnMailbox` at the
 /// module room `mail` (profile `mailboxUser`), else `rights.denied`. As carrier `system`: the mailbox
-/// (`name` defaults to `account`, the caller its reader) and its room below `mail`; then as carrier
-/// `owner`, each in an order of its own, the assignments of `mail:reader` and `mail:importer` at
-/// that room to the caller. A person's own mailbox of the same `account` is returned with
+/// (`name` defaults to `account`, the caller its reader) and its room below `mail-private`, the
+/// mailbox in that room only; then as carrier `owner`, each in an order of its own, the assignments
+/// of `mail:reader` and `mail:importer` at that room to the caller. The room lies below
+/// `mail-private`, which no profile of a person names, so a clerk of `mail` does not read it; the
+/// mailbox lies in no other room, so the caller's `importer` at its room is enough to import into
+/// it (a right to create beside an object is asked in every room the object lies in), while drones
+/// and workers, which hold their rights at `mail-private`, reach it. A person's own mailbox of the same `account` is returned with
 /// `created: false`, and gets the assignments the caller does not hold there yet (a call that
 /// failed after the mailbox was made). Returns `{mailbox, room, created, assigned}` (`assigned`:
 /// the profiles assigned by this call).
@@ -288,6 +292,7 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
         ));
     }
     let module_room = crate::work::room_id(host, crate::work::MODULE_ROOM)?;
+    let private_room = crate::work::room_id(host, crate::work::PRIVATE_ROOM)?;
     if !host.may(&module_room, &format!("create@{OWN_MAILBOX}"))? {
         return Err(error(
             "rights.denied",
@@ -320,7 +325,7 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
             let name = part(&host.get_as_system(&mb)?, MAILBOX)
                 .and_then(|a| a.get("name").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| account.clone());
-            let room = room_for(host, &mb, &name, &module_room)?;
+            let room = room_for(host, &mb, &name, &private_room)?;
             (mb, room)
         }
         None => {
@@ -339,11 +344,12 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
                 attrs.insert("description".into(), json!(d));
             }
             let ops = json!([
-                { "op": "create", "ref": "mb", "room": module_room, "types": { MAILBOX: attrs } },
+                { "op": "create", "ref": "mb", "room": private_room, "types": { MAILBOX: attrs } },
                 { "op": "link", "reference": LINK_READERS, "from": "mb", "to": me },
             ]);
             let mb = created_mailbox(&host.order_as_system(&ops)?)?;
-            let room = room_for(host, &mb, &name, &module_room)?;
+            // `room_for` moves it: afterwards it lies in its room only
+            let room = room_for(host, &mb, &name, &private_room)?;
             (mb, room)
         }
     };

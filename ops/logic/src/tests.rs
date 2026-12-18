@@ -11972,7 +11972,7 @@ fn create_own_mailbox_makes_mailbox_room_and_two_assignments() {
     );
     let sys = h.system_orders.borrow();
     assert_eq!(sys.len(), 2, "the mailbox, then its room");
-    assert_eq!(sys[0][0]["room"], "room-mail");
+    assert_eq!(sys[0][0]["room"], ROOM_PRIVATE);
     assert_eq!(
         sys[0][0]["types"][MAILBOX],
         json!({ "name": "jane@example.org", "server": "client", "account": "jane@example.org", "access": "client", "description": "From the laptop" })
@@ -11981,7 +11981,19 @@ fn create_own_mailbox_makes_mailbox_room_and_two_assignments() {
         sys[0][1],
         json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": "acct-person" })
     );
-    assert_eq!(sys[1][0]["room"], "room-mail", "the room below mail");
+    // the room below mail-private, and the mailbox moved into it: it lies there only
+    assert_eq!(
+        sys[1][0]["room"], ROOM_PRIVATE,
+        "the room below mail-private"
+    );
+    assert_eq!(
+        sys[1][1],
+        json!({ "op": "link", "reference": LINK_PARENT, "from": "r", "to": ROOM_PRIVATE })
+    );
+    assert_eq!(
+        sys[1][2],
+        json!({ "op": "move", "id": "id-mb", "room": "r" })
+    );
     let own = h.owner_orders.borrow();
     assert_eq!(own.len(), 2, "each assignment in an order of its own");
     for (o, profile) in own.iter().zip(["mail:reader", "mail:importer"]) {
@@ -12051,7 +12063,7 @@ fn create_own_mailbox_gives_a_room_to_the_callers_mailbox_without_one() {
     h.mailboxes = vec![json!({ "id": "own1", "server": "client", "account": "jane@example.org" })];
     h.views.borrow_mut().push((
         "own1".into(),
-        json!({ "id": "own1", "room": "room-mail", "references": { "readers": ["acct-person"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
+        json!({ "id": "own1", "room": ROOM_PRIVATE, "references": { "readers": ["acct-person"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
     ));
     let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
     assert_eq!(out["room"], "id-r");
@@ -12059,9 +12071,196 @@ fn create_own_mailbox_gives_a_room_to_the_callers_mailbox_without_one() {
     let sys = h.system_orders.borrow();
     assert_eq!(sys.len(), 1, "only the room");
     assert_eq!(sys[0][0]["types"][ROOM]["name"], "Jane");
+    assert_eq!(sys[0][0]["room"], ROOM_PRIVATE);
     assert_eq!(
         out["assigned"],
         json!(["mail:reader", "mail:importer"]),
         "the caller held nothing there"
     );
+}
+
+#[test]
+fn send_rendered_checks_what_the_caller_expects_of_an_attachment() {
+    let one = json!([rendered_item("bob@example.com")]);
+    let mut h = rendering_host();
+    h.may_read = Some(true);
+    h.grants.push(("doc1".into(), "read".into(), true));
+    add_view(
+        &h,
+        "doc1",
+        json!({ "id": "doc1", "parts": [], "content": { "filename": "a.pdf", "mediaType": "application/pdf" } }),
+    );
+    h.contents.push(("doc1".into(), b"%PDF-1.4 hello".to_vec()));
+    let sha = crate::hash::sha256_hex(b"%PDF-1.4 hello");
+    // a different content or media type: nothing is written
+    for (entry, what) in [
+        (
+            json!({ "document": "doc1", "sha256": "0".repeat(64) }),
+            "sha256",
+        ),
+        (
+            json!({ "document": "doc1", "mediaType": "text/plain" }),
+            "mediaType",
+        ),
+    ] {
+        let e = send_rendered(
+            &h,
+            &json!({ "mailbox": "mb1", "attachments": [entry], "items": one }),
+        )
+        .unwrap_err();
+        assert_eq!(err_id(&e), "mail.attachment_changed", "{what}");
+        let v: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(v["params"]["attachment"], "doc1");
+        assert_eq!(v["params"]["found"]["sha256"], sha.as_str());
+        assert_eq!(v["params"]["found"]["mediaType"], "application/pdf");
+        assert_eq!(crate::status("mail.attachment_changed"), 409);
+    }
+    assert!(h.system_orders.borrow().is_empty());
+    // malformed entries
+    for entry in [
+        json!({ "sha256": sha }),
+        json!({ "document": "doc1", "sha256": "abc" }),
+        json!({ "document": "doc1", "mediaType": 7 }),
+        json!(7),
+    ] {
+        let e = send_rendered(
+            &h,
+            &json!({ "mailbox": "mb1", "attachments": [entry], "items": one }),
+        )
+        .unwrap_err();
+        assert_eq!(err_id(&e), "mail.bad_params", "{entry}");
+    }
+    // as expected (case of the digest and the media type does not matter), and a plain id
+    let out = send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "attachments": [{ "document": "doc1", "sha256": sha.to_uppercase(), "mediaType": "Application/PDF" }], "items": one }),
+    )
+    .unwrap();
+    assert!(out["results"][0]["id"].is_string(), "{out}");
+}
+
+#[test]
+fn send_rendered_refuses_a_from_name_with_control_characters() {
+    let one = json!([rendered_item("bob@example.com")]);
+    let h = rendering_host();
+    for name in [
+        json!("Club\r\nBcc: x@example.org"),
+        json!("Club\tA"),
+        json!(5),
+    ] {
+        let e = send_rendered(
+            &h,
+            &json!({ "mailbox": "mb1", "fromName": name, "items": one }),
+        )
+        .unwrap_err();
+        assert_eq!(err_id(&e), "mail.bad_params", "{name}");
+        assert!(e.contains("fromName"), "{e}");
+    }
+    assert!(h.system_orders.borrow().is_empty());
+    let out = send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "fromName": "Club e.V.", "items": one }),
+    )
+    .unwrap();
+    assert!(out["results"][0]["id"].is_string(), "{out}");
+}
+
+/// The rights of one profile of the catalog, as `(arts, types, room)` per right.
+fn catalog_rights(profile: &str) -> Vec<(String, String, String)> {
+    let src = include_str!("../../../i3cm/module.ts");
+    let start = src.find("export const profiles").unwrap();
+    let end = src[start..].find("export const carriers").unwrap() + start;
+    let block = src[start..end]
+        .split("{ name: \"")
+        .skip(1)
+        .find(|b| b.starts_with(&format!("{profile}\"")))
+        .unwrap_or_else(|| panic!("no profile {profile}"));
+    // a list ends at `]`, a room name at its closing quote
+    let field = |line: &str, key: &str| {
+        let s = line.find(key).unwrap() + key.len();
+        let close = if key.ends_with('[') { ']' } else { '"' };
+        let e = line[s..].find(close).unwrap() + s;
+        line[s..e].to_string()
+    };
+    block
+        .lines()
+        .filter(|l| l.contains("sign: \"+\""))
+        .map(|l| {
+            (
+                field(l, "art: ["),
+                field(l, "types: ["),
+                field(l, "room: \""),
+            )
+        })
+        .collect()
+}
+
+/// Whether the profile holds `art` on `type_` at `room` in one of its rights.
+fn holds(rights: &[(String, String, String)], art: &str, type_: &str, room: &str) -> bool {
+    rights.iter().any(|(a, t, r)| {
+        r == room && a.contains(&format!("\"{art}\"")) && t.contains(&format!("\"{type_}\""))
+    })
+}
+
+#[test]
+fn own_mailboxes_below_the_private_room_are_reached_by_whom_they_should() {
+    // (1) no clerk, reader or importer assigned at `mail` reaches a room below `mail-private`
+    // (no_profile_of_a_person_names_the_private_room); the person gets reader and importer at the
+    // own room from the carrier `owner`, which holds both profiles' rights there and grants nothing
+    // elsewhere
+    let owner = catalog_rights("ownerGrant");
+    assert!(
+        owner.iter().all(|(_, _, r)| r == "mail-private"),
+        "{owner:?}"
+    );
+    assert!(holds(&owner, "grant", "base:Assignment", "mail-private"));
+    for p in ["reader", "importer"] {
+        for (arts, types, _) in catalog_rights(p) {
+            for art in arts.split(", ").map(|a| a.trim_matches('"')) {
+                for t in types.split(", ").map(|t| t.trim_matches('"')) {
+                    assert!(
+                        holds(&owner, art, t, "mail-private"),
+                        "owner lacks {art} on {t} of {p}"
+                    );
+                }
+            }
+        }
+    }
+    // (2) the person imports with importer at the own room: the mailbox lies in that room only
+    // (create_own_mailbox_makes_mailbox_room_and_two_assignments), and the module writes as keeper
+    let keeper = catalog_rights("keeper");
+    for t in ["mail:Mail", "mail:MailAttachment", "dms:Document"] {
+        assert!(holds(&keeper, "create", t, "mail-private"), "{t}");
+    }
+    assert!(holds(&keeper, "place", "mail:Mailbox", "mail-private"));
+    assert!(holds(&keeper, "remove", "mail:Mailbox", "mail-private"));
+    // (3) drones and workers hold their rights at `mail-private` and reach the rooms below it
+    let cutter = catalog_rights("cutter");
+    assert!(holds(&cutter, "read", "mail:Mail", "mail-private"));
+    assert!(holds(&cutter, "write", "mail:CutRecord", "mail-private"));
+    assert!(holds(
+        &catalog_rights("tnefReader"),
+        "read",
+        "mail:Mail",
+        "mail-private"
+    ));
+    assert!(holds(
+        &catalog_rights("archiver"),
+        "read",
+        "mail:Mail",
+        "mail-private"
+    ));
+    assert!(holds(
+        &catalog_rights("fetcher"),
+        "create",
+        "mail:Mail",
+        "mail-private"
+    ));
+    // the right to call createOwnMailbox is the marker at `mail`, held by mailboxUser
+    assert!(holds(
+        &catalog_rights("mailboxUser"),
+        "create",
+        "mail:OwnMailbox",
+        "mail"
+    ));
 }

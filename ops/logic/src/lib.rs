@@ -301,6 +301,7 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_queued"
         | "mail.not_waiting"
         | "mail.content_changed"
+        | "mail.attachment_changed"
         | "mail.room_shared"
         | "mail.deposit_busy"
         | "mail.preview_stale"

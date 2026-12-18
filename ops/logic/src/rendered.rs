@@ -506,12 +506,70 @@ fn existing(
         }))
 }
 
+/// What the caller expects of an attachment of `sendRendered`.
+struct Expected {
+    sha256: Option<String>,
+    media_type: Option<String>,
+}
+
+/// One entry of `attachments`: a document id, or `{document, sha256?, mediaType?}` with what the
+/// caller expects of its content.
+fn attachment_entry(entry: &Value) -> Result<(String, Expected), String> {
+    let wrong = || {
+        bad(
+            "attachments",
+            "attachments must be a list of document ids or of {document, sha256?, mediaType?}",
+            "for example [\"<id>\"] or [{\"document\": \"<id>\", \"sha256\": \"<hex>\"}]",
+        )
+    };
+    let text = |v: Option<&Value>| -> Result<Option<String>, String> {
+        match v {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(t)) if !t.trim().is_empty() => Ok(Some(t.trim().to_string())),
+            Some(_) => Err(wrong()),
+        }
+    };
+    match entry {
+        Value::String(d) if !d.is_empty() => Ok((
+            d.clone(),
+            Expected {
+                sha256: None,
+                media_type: None,
+            },
+        )),
+        Value::Object(o) => {
+            let d = text(o.get("document"))?.ok_or_else(wrong)?;
+            let sha256 = text(o.get("sha256"))?;
+            if sha256
+                .as_deref()
+                .is_some_and(|h| h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(bad(
+                    "attachments",
+                    "sha256 of an attachment must be 64 hexadecimal digits",
+                    "give the SHA-256 of the document's content as dms reports it",
+                ));
+            }
+            Ok((
+                d,
+                Expected {
+                    sha256,
+                    media_type: text(o.get("mediaType"))?,
+                },
+            ))
+        }
+        _ => Err(wrong()),
+    }
+}
+
 /// `sendRendered {mailbox, replyTo?, fromName?, headers?, campaign?, attachments?, items}`: queues one
 /// mail per item (at most 50) from the mailbox. The caller must read the mailbox and may create
 /// mails in its room (asked explicitly); the mails are then written by the module's carrier. An
 /// item is `{key?, to, cc?, bcc?, subject, parts: {text, html?, images?: [{cid, filename,
 /// mediaType, data}]}}`; `headers` (`[[name, value]]`, at most 20) and `attachments` (ids of
-/// documents the caller reads) go with every item. With `campaign` (the id of a mailing) the
+/// documents the caller reads, or `{document, sha256?, mediaType?}`: a content that differs from
+/// what is given is `mail.attachment_changed`, and the call writes nothing) go with every item.
+/// `fromName` with control characters is refused (`mail.bad_params`), not cleaned. With `campaign` (the id of a mailing) the
 /// mailing must be approved with the caller as its dispatcher (`mail.campaign_not_released`), each
 /// item needs a `key`, and each mail records both. Returns `{results}`, one per item in order:
 /// `{id}` of the queued mail, `{id, existing: true}` for a key already queued, or `{error}`.
@@ -584,11 +642,25 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         check_campaign(host, c)?;
     }
     let reply_to = addresses(params, "replyTo")?;
-    let from_name = params
-        .get("fromName")
-        .and_then(Value::as_str)
-        .map(clean::line)
-        .filter(|s| !s.trim().is_empty());
+    // a machine interface: a name with control characters is refused, not cleaned as in `compose`
+    let from_name = match params.get("fromName") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(n)) if n.chars().any(char::is_control) => {
+            return Err(bad(
+                "fromName",
+                "fromName must not hold control characters",
+                "give the display name on one line, without tabs or line breaks",
+            ));
+        }
+        Some(Value::String(n)) => Some(clean::line(n)).filter(|s| !s.trim().is_empty()),
+        Some(_) => {
+            return Err(bad(
+                "fromName",
+                "fromName must be a string",
+                "give the display name of the sender, or leave it out",
+            ));
+        }
+    };
     let headers = header_list(params.get("headers"), MAX_HEADERS, "headers")?;
     let list = match params.get("attachments") {
         None | Some(Value::Null) => Vec::new(),
@@ -609,14 +681,9 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let mut files = Vec::new();
     let mut size = 0;
-    for (i, d) in list.iter().enumerate() {
-        let d = d.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
-            bad(
-                "attachments",
-                "attachments must be a list of document ids",
-                "for example [\"<id>\"]",
-            )
-        })?;
+    for (i, entry) in list.iter().enumerate() {
+        let (d, expected) = attachment_entry(entry)?;
+        let d = d.as_str();
         if !host.may(d, "read")? {
             return Err(error(
                 "mail.not_readable",
@@ -646,6 +713,29 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
             .unwrap_or("application/octet-stream")
             .to_string();
         let data = host.content(d).map_err(too_large)?;
+        // what the caller saw when it chose the attachment: the content read now must be the same
+        let stored_type = c.get("mediaType").and_then(Value::as_str);
+        let found_sha = crate::hash::sha256_hex(&data);
+        let sha_differs = expected
+            .sha256
+            .as_deref()
+            .is_some_and(|e| !e.eq_ignore_ascii_case(&found_sha));
+        let type_differs = expected
+            .media_type
+            .as_deref()
+            .is_some_and(|e| stored_type.is_none_or(|f| !e.trim().eq_ignore_ascii_case(f.trim())));
+        if sha_differs || type_differs {
+            return Err(error(
+                "mail.attachment_changed",
+                "an attachment is not the one expected",
+                json!({
+                    "attachment": d,
+                    "expected": { "sha256": expected.sha256, "mediaType": expected.media_type },
+                    "found": { "sha256": found_sha, "mediaType": stored_type },
+                    "hint": "read the document again and render the mailing anew",
+                }),
+            ));
+        }
         size += data.len() / 3 * 4 + 200;
         if size > MAX_ORIGINAL {
             return Err(error(

@@ -35,7 +35,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail:importer` | importers that also read | `reader`, and creates mails and attachments; changes nothing |
 | `mail:clerk` | people and agents who work with mail | `importer`, and writes, moves and deletes mails and attachments; deletes and moves archive PDFs; deletes deposits (cancels them); reads archive tasks and letterheads; may `send`. Frozen mails, attachments and archive PDFs it can no longer change or delete |
 | `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes and names their readers; reads archive tasks; `createMailbox`, `linkMailboxRoom`, `retryArchive`, `freezeStock`, `prepareStock` |
-| `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes and letterheads (`compose`); may make one own mailbox per address with `createOwnMailbox`, and then gets `mail:reader` and `mail:importer` at its room from the module |
+| `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes and letterheads (`compose`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no clerk reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
 | `mail:letterheadEditor` | whoever designs letterheads | writes letterheads and their files |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
 | `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
@@ -48,7 +48,7 @@ acts at the room it names (reading in `mail` and `mail-private`, writing in the 
 room). A drone or worker reports only on objects in its work room, through the marker type
 `mail:Report` that only its profile may create there; a clerk cannot report in its place.
 
-`keeper` belongs to the module's carrier `system`, `ownerGrant` to its carrier `owner`; do not assign them. `owner` hands on only `mail:reader` and `mail:importer`, only at the room of a person's own mailbox and only to that person, in `createOwnMailbox`, which only a person starts (not an agent or drone). Those assignments carry `origin` `module:mail`; ending one takes the person's access to that mailbox, and calling `createOwnMailbox` again gives it back.
+`keeper` belongs to the module's carrier `system`, `ownerGrant` to its carrier `owner`; do not assign them. `owner` hands on only `mail:reader` and `mail:importer`, only below `mail-private` at the room of a person's own mailbox and only to that person, in `createOwnMailbox`, which only a person starts (not an agent or drone). Those assignments carry `origin` `module:mail`; ending one takes the person's access to that mailbox, and calling `createOwnMailbox` again gives it back.
 
 **Readers of a mailbox.** A mailbox's `readers` are recorded only; they give no rights. To let an
 account or group read a mailbox, assign it `mail:reader` at the mailbox's room. `createMailbox`
