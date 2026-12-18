@@ -146,7 +146,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 
 | Operation | Parameters | Result |
 |---|---|---|
-| `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle; any size the kernel takes, see below) or `base64` (at most 16 MiB, only for code in a module and for tests); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`? | `{"mail", "attachments", "embedded", "duplicateOf", "frozen", "waiting", "warnings"}` (`waiting` `folder`, `tnef`, `cut` or `null`; see Freezing); an uncut mail adds `"cut": "pending"` |
+| `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle; any size the kernel takes, see below) or `base64` (at most 16 MiB, only for code in a module and for tests); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`?, `messageId`? (a search aid for an uncut mail until it is cut) | `{"mail", "attachments", "embedded", "duplicateOf", "frozen", "waiting", "warnings"}` (`waiting` `folder`, `tnef`, `cut` or `null`; see Freezing); an uncut mail adds `"cut": "pending"` |
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, `mail` or a room below it, default `mail`; else `mail.bad_parent`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `sendFrom`?, `appendSent`?, `sendRate`? (1–600), `sendWindow`? (1–1000) (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room", "readers"}`: a room below `parent` and the mailbox in it, pointing to it; `readers` `{"profile": "mail:reader", "room", "hint"}` says that readers read once the tenant administrator assigns them `mail:reader` at that room |
 | `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
 | `checkAttachment` | `id` (an attachment) | `{}`; runs as a hook before every update, delete, new content or new `txt` or `html` text of a `mail:MailAttachment` and before every link or unlink at its `mail`, `fromTnef`, `concerns` and `duplicateOf`: an attachment of a queued mail or of a mail waiting for TNEF is written only by the module (`mail.module_only`; `contentHash` and derived texts pass); before every update also `mail.tnef_fields` and at the end of every order that links or unlinks TNEF parts (`mail.tnef_fields`) or unlinks an attachment from its mail (`mail.attachment_fixed`) |
@@ -710,8 +710,9 @@ writable: the workers of `dms` write them at frozen attachments with their own p
   `skipped`; the archive task is made when needed; a link to a letterhead is ended (so the
   letterhead stays deletable); the mail freezes. Mails in `Trash` or `Drafts`, or under a localized or prefixed name of them (`Entwürfe`,
   `INBOX.Papierkorb`, in any casing), count in `open`; mails of mailboxes the caller may not write (or cannot read), and mails in rooms
-  where the module's carrier may not freeze, and uncut mails waiting for the cutting drone, in
-  `skipped` (by reason in `skippedFor`: `notWritable`, `cannotFreeze`, `waiting`). The
+  where the module's carrier may not freeze, in `skipped` (by reason in `skippedFor`:
+  `notWritable`, `cannotFreeze`; `waiting` stays 0, because uncut mails, which freeze with the
+  cutting drone's last report, are not taken at all). The
   caller must be allowed to write a mailbox (`mailboxAdmin`; `rights.denied` otherwise). One call
   writes one order. It answers `{"frozen", "waiting", "open", "skipped", "skippedFor", "deposits":
   {"deleted", "failed"}, "next", "dryRun"}`; with `dryRun: true` it counts and writes nothing. When a call runs

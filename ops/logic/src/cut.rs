@@ -187,10 +187,12 @@ pub fn cut_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     )
 }
 
-/// The rooms an object of the cut is created in and taken out of again (so it lies only where its
-/// mail lies): the room of the mail's mailbox, else its first room apart from the work rooms.
+/// The room an object of the cut is created in and taken out of again (so it lies only where its
+/// mail lies), as `import` does: `mail-private` for a mail there (a mailbox of a connection, whose
+/// room lies outside the module's rooms), else the room of the mail's mailbox, else its first room
+/// apart from the work rooms.
 fn create_room(host: &dyn Host, id: &str, view: &Value) -> Result<String, String> {
-    home_room(host, view)
+    crate::freeze::room_of_mail(host, view)
         .or_else(|| {
             let work = work_ids(host);
             rooms_of(view).into_iter().find(|r| !work.contains(r))
@@ -317,6 +319,24 @@ fn day(t: DateTime<Utc>) -> String {
 
 /// The attributes of a mail from its reported header data (no key; the top mail gets it at the
 /// end), as the module's own reading writes them.
+/// The attributes of a mail that come from its header only (as `import` writes them).
+const HEADER_ATTRS: [&str; 14] = [
+    "sender",
+    "subject",
+    "from",
+    "to",
+    "cc",
+    "bcc",
+    "replyTo",
+    "recipients",
+    "sentAt",
+    "dateAsWritten",
+    "messageId",
+    "inReplyTo",
+    "references",
+    "contentType",
+];
+
 fn mail_attrs(h: Header, received_at: DateTime<Utc>, keep_received: bool) -> Map<String, Value> {
     let m = Mail {
         header: h,
@@ -494,6 +514,8 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     };
     let room = create_room(host, &id, &view)?;
+    // duplicates are looked for in the room of the mailbox, as `import` does
+    let home = home_room(host, &view).unwrap_or_else(|| room.clone());
     let received_at = attr(&view, "receivedAt")
         .and_then(Value::as_str)
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
@@ -515,6 +537,12 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             .or(time(h, "sentAt")?)
             .unwrap_or_else(|| host.now());
         mail_update = mail_attrs(header(h)?, at, received_at.is_some());
+        // what the header does not give is cleared: a value of an earlier round, or the
+        // `messageId` the importer gave as a search aid, would else enter the key, which must be
+        // the one the module's own reading gives
+        for k in HEADER_ATTRS {
+            mail_update.entry(k).or_insert(Value::Null);
+        }
         let (txt, html) = texts(host, params.get("texts"), &mut budget)?;
         text_ops(&mut ops, &id, &txt, &html);
     }
@@ -714,6 +742,7 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         host,
         &id,
         &room,
+        &home,
         group,
         &known_tnef,
         parts.len(),
@@ -728,6 +757,7 @@ fn finish(
     host: &dyn Host,
     id: &str,
     room: &str,
+    home: &str,
     group: u64,
     tnef: &[String],
     n_parts: usize,
@@ -861,7 +891,7 @@ fn finish(
     if let Some(m) = &md {
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": m }));
     }
-    let duplicate = match duplicates(host, &key, room, true)? {
+    let duplicate = match duplicates(host, &key, home, true)? {
         Duplicates::SameRoom(o) => Some(o),
         Duplicates::Elsewhere(o) => {
             upd.insert("contentHash".into(), json!(key));
@@ -872,7 +902,9 @@ fn finish(
             None
         }
     };
-    if let Some(o) = &duplicate {
+    // a mail linked at its import (the same original in another room, stage 1) keeps that link
+    let linked = !crate::freeze::refs(&view, "duplicateOf").is_empty();
+    if let Some(o) = duplicate.as_ref().filter(|_| !linked) {
         ops.push(json!({ "op": "link", "reference": LINK_DUPLICATE, "from": id, "to": o }));
     }
     let cut_room = room_id(host, WORK_CUT)?;
@@ -968,9 +1000,12 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let tries = attr_u64(&view, "cutTries");
     let mut ops = vec![];
+    // a restart and a given-up cut start again from group 1, also when no part was stored yet
+    let mut reset = false;
     let (n, waiting) = match status.as_str() {
         "restart" => {
             ops = reset_ops(host, &id, &view);
+            reset = true;
             a.insert(
                 "cutRound".into(),
                 json!(attr_u64(&view, "cutRound").max(1) + 1),
@@ -989,6 +1024,7 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 a.insert("cutStatus".into(), json!("failed"));
                 a.insert("cutRetryAfter".into(), Value::Null);
                 ops = reset_ops(host, &id, &view);
+                reset = true;
                 (n, false)
             } else {
                 a.insert(
@@ -999,7 +1035,7 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
             }
         }
     };
-    if !ops.is_empty() {
+    if reset {
         a.insert("cutGroups".into(), Value::Null);
         a.insert("cutKey".into(), Value::Null);
         a.insert("cutTotals".into(), Value::Null);
@@ -1041,7 +1077,8 @@ pub fn retry_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
         &id,
         vec![json!({ "op": "update", "id": id, "types": { MAIL: {
             "cutStatus": null, "cutTries": null, "cutRetryAfter": null, "cutError": null,
-            "cutRestarts": null, "cutRound": round } } })],
+            "cutRestarts": null, "cutGroups": null, "cutKey": null, "cutTotals": null,
+            "cutRound": round } } })],
     )?;
     Ok(json!({ "id": id, "round": round, "waiting": true }))
 }

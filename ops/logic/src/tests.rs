@@ -10932,6 +10932,10 @@ fn fail_cut_retries_gives_up_and_restarts() {
     assert_eq!(a["cutRound"], 2);
     assert_eq!(a["cutRestarts"], 1);
     assert!(a.get("cutTries").is_none());
+    // no part was stored yet: the groups start again from 1 all the same
+    assert_eq!(a["cutGroups"], Value::Null);
+    assert_eq!(a["cutKey"], Value::Null);
+    assert!(a.as_object().unwrap().contains_key("cutTotals"));
     // the fourth restart counts as a try
     let h = cut_host(json!({ "cutRestarts": 3 }));
     let out = crate::cut::fail_cut(&h, &json!({ "id": "u1", "status": "restart" })).unwrap();
@@ -10945,6 +10949,8 @@ fn retry_cut_opens_a_failed_mail() {
     assert_eq!(out["round"], 2);
     let a = &sys_ops(&h)[0]["types"][MAIL];
     assert_eq!(a["cutStatus"], Value::Null);
+    assert_eq!(a["cutGroups"], Value::Null);
+    assert!(a.as_object().unwrap().contains_key("cutKey"));
     let h = cut_host(json!({}));
     assert_eq!(
         err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()),
@@ -11314,4 +11320,99 @@ fn create_mailbox_takes_send_rate_and_window() {
             code
         );
     }
+}
+
+#[test]
+fn an_uncut_mail_into_a_room_waits_by_the_module() {
+    // into a room the caller stores the mail; the wait and the work room are the carrier's
+    // (checkMail refuses waitsFor from a caller)
+    let host = Fake::with_uploads(&[]);
+    let out = import(&host, &json!({ "room": "r1", "upload": "huge" })).unwrap();
+    assert_eq!(out["cut"], "pending");
+    let caller: Vec<Value> = host
+        .orders
+        .borrow()
+        .iter()
+        .flat_map(|o| {
+            o.get("ops")
+                .unwrap_or(o)
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    let create = caller.iter().find(|o| o["op"] == "create").unwrap();
+    assert!(create["types"][MAIL].get("waitsFor").is_none(), "{create}");
+    assert!(!caller.iter().any(|o| o["room"] == ROOM_CUT));
+    let ops = sys_ops(&host);
+    assert!(ops.iter().any(|o| o["op"] == "update"
+        && o["id"] == "id-m"
+        && o["types"][MAIL]["waitsFor"] == "cut"
+        && o["types"][MAIL]["cutRound"] == 1));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "place" && o["id"] == "id-m" && o["room"] == ROOM_CUT)
+    );
+}
+
+#[test]
+fn the_cut_of_a_connection_mailbox_mail_creates_in_the_private_room() {
+    // a mail of a connection's mailbox lies in mail-private: its parts are made there, as the
+    // import makes them, not in the mailbox's room outside the module's rooms
+    let h = cut_host(json!({}));
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "u1")
+        .unwrap()
+        .1["rooms"] = json!(["r1", ROOM_PRIVATE, ROOM_CUT]);
+    let mut r = cut_report(1, false);
+    r["totals"] = json!({ "parts": 1, "nested": 0, "groups": 1 });
+    r["headers"] = json!({ "subject": "Big one", "from": "alice@example.org", "sentAt": "2026-12-08T09:00:00Z" });
+    r["parts"] = json!([{ "path": "2", "ticket": "tk-p", "filename": "plan.pdf", "mediaType": "application/pdf", "size": 30000000, "sha256": PART_SHA }]);
+    crate::cut::cut_mail(&h, &r).unwrap();
+    let ops = sys_ops(&h);
+    let create = ops
+        .iter()
+        .find(|o| o["op"] == "create" && o["types"].get(ATTACHMENT).is_some())
+        .unwrap();
+    assert_eq!(create["room"], ROOM_PRIVATE, "{create}");
+}
+
+#[test]
+fn group_one_clears_what_the_header_does_not_give() {
+    // the importer's messageId (a search aid) and values of an earlier round do not enter the key
+    let h = cut_host(json!({ "messageId": "<given@importer>", "cc": ["old@example.org"] }));
+    let mut r = cut_report(1, true);
+    r["totals"] = json!({ "parts": 0, "nested": 0, "groups": 2 });
+    r["headers"] = json!({ "subject": "Big one", "from": "alice@example.org", "sentAt": "2026-12-08T09:00:00Z" });
+    crate::cut::cut_mail(&h, &r).unwrap();
+    let a = &sys_ops(&h)[0]["types"][MAIL];
+    assert_eq!(a["subject"], "Big one");
+    assert_eq!(a["messageId"], Value::Null, "{a}");
+    assert_eq!(a["cc"], Value::Null);
+}
+
+#[test]
+fn the_tnef_phase_leaves_a_mail_being_cut_alone() {
+    // a winmail.dat stored by an earlier group: the mail keeps waiting for the drone
+    let h = cut_host(json!({}));
+    add_view(
+        &h,
+        "pa",
+        json!({ "id": "pa", "rooms": ["r1"], "parts": [ { "type": ATTACHMENT, "attributes": { "title": "winmail.dat" } } ],
+            "references": { "mail": ["u1"] } }),
+    );
+    h.found.borrow_mut().push((
+        "@needsTnef".into(),
+        json!({ "items": [{ "id": "pa" }], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "tnef:" })).unwrap();
+    assert_eq!(out["phase"], "tnef", "{out}");
+    let ops = sys_ops(&h);
+    assert!(
+        !ops.iter().any(|o| o["id"] == "u1" && o["op"] == "update"),
+        "{ops:?}"
+    );
+    assert!(!ops.iter().any(|o| o["room"] == ROOM_TNEF));
 }

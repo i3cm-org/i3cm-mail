@@ -815,8 +815,10 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     continue;
                 };
                 let (top, tv) = crate::freeze::top_mail(host, &mail)?;
+                // a mail still being cut settles its TNEF parts with the drone's last report
                 if crate::freeze::mail_attr(&tv, "sendStatus").is_some()
                     || crate::freeze::is_frozen(&tv)
+                    || crate::uncut::is_uncut(&tv)
                     || crate::freeze::folder_stays_open(crate::freeze::mail_attr(&tv, "folder"))
                 {
                     continue;

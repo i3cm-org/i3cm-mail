@@ -52,7 +52,18 @@ fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// The operations that store an uncut mail (local name `m`).
+/// What only the module writes at a new uncut mail: the wait for the drone and the first round.
+fn wait_attrs() -> Map<String, Value> {
+    let mut a = Map::new();
+    a.insert("waitsFor".into(), json!(WAITS_CUT));
+    a.insert("cutRound".into(), json!(1));
+    a
+}
+
+/// The operations that store an uncut mail (local name `m`). Written as the carrier (into a
+/// mailbox) they hold everything; written as the caller (into a room) they store the mail only:
+/// the wait and the work room are the module's (`checkMail` refuses `waitsFor` from a caller, and
+/// only the carrier places mails in `mail-work/cut`), see [`wait_ops`].
 pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
     let cut_room = room_id(host, WORK_CUT)?;
     let date = u.received_at.unwrap_or_else(|| host.now());
@@ -62,8 +73,9 @@ pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
         "documentDate".into(),
         json!(date.format("%Y-%m-%d").to_string()),
     );
-    a.insert("waitsFor".into(), json!(WAITS_CUT));
-    a.insert("cutRound".into(), json!(1));
+    if u.system {
+        a.extend(wait_attrs());
+    }
     if let Some(f) = u.folder {
         a.insert("folder".into(), json!(f));
     }
@@ -86,8 +98,19 @@ pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
     if let Some(r) = u.also {
         ops.push(json!({ "op": "place", "id": "m", "room": r }));
     }
-    ops.push(json!({ "op": "place", "id": "m", "room": cut_room }));
+    if u.system {
+        ops.push(json!({ "op": "place", "id": "m", "room": cut_room }));
+    }
     Ok(ops)
+}
+
+/// After a mail stored as the caller: the carrier lets it wait for the drone, in `mail-work/cut`.
+fn wait_ops(host: &dyn Host, mail: &str) -> Result<Value, String> {
+    let cut_room = room_id(host, WORK_CUT)?;
+    Ok(json!([
+        { "op": "update", "id": mail, "types": { MAIL: wait_attrs() } },
+        { "op": "place", "id": mail, "room": cut_room },
+    ]))
 }
 
 /// Stage 1 of the duplicate check: another mail with the same original. In the same room the
@@ -152,6 +175,9 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
                 json!({ "ref": "m", "hint": "report this to the operator of the instance" }),
             )
         })?;
+    if !u.system {
+        host.order_as_system(&wait_ops(host, &mail)?)?;
+    }
     // the kernel shows the attached content in the same operation; a host that does not (a test)
     // skips the check
     let view = host.get_as_system(&mail).unwrap_or(Value::Null);

@@ -964,12 +964,13 @@ fn read_upload(host: &dyn Host, handle: &str) -> Result<Vec<u8>, String> {
     })
 }
 
-/// An original given inline as `base64` larger than the module reads: only an upload can be
-/// stored uncut for the cutting drone, so the hint names `upload` (which takes any size).
+/// An original to parse larger than the module reads, given inline as `base64` (or a `stripped`
+/// copy of the transition): only a complete upload can be stored uncut for the cutting drone, so
+/// the hint names `upload` (which takes any size).
 fn too_large(size: Option<usize>) -> String {
     error(
         "mail.too_large",
-        "an original given as base64 is larger than module code can read",
+        "the original to parse is larger than module code can read",
         json!({ "limit": MAX_ORIGINAL, "size": size, "hint": "upload the original and give its handle as upload: an upload takes any size" }),
     )
 }

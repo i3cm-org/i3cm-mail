@@ -171,6 +171,10 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["place", "remove"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
     { sign: "+", art: ["place", "remove"], types: ["mail:ArchiveTask"], room: "mail-work/archive" },
     { sign: "+", art: ["place", "remove"], types: ["mail:Mail"], room: "mail-work/cut" },
+    // a cut given up or restarted (failCut) deletes the attachments and nested mails the drone's
+    // earlier groups stored; they are never frozen yet, and the module deletes nothing else
+    { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
+    { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" },
     // the rooms of connections' mailboxes lie below the connections' rooms, outside the module's
     // rooms: a mailbox is placed there (and leaves an earlier one when taken over), and its mails
     // follow it

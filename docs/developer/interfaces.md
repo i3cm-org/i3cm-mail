@@ -199,7 +199,9 @@ its reports as the carrier. It follows `@mail:needsCut` and takes mails by lock 
   as a try). A given-up or restarted cut deletes the parts stored so far.
 - `retryCut {id}`, for whoever may write the mailbox: opens a failed cut again in a new round.
 - `lock.held`, `version.changed` and `order.retry` are not tries: send the same group again (with
-  the same key); a group that was stored meanwhile answers `{repeated: true}`.
+  the same key); a group that was stored meanwhile answers `{id, group, repeated: true, done:
+  false}`. The last group ends the waiting: sent again, it answers `mail.not_waiting` (409), which
+  then means the cut is done (`cutJob` answers the same).
 
 ## Modules that send their own letters
 
