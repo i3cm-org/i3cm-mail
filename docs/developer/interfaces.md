@@ -79,6 +79,49 @@ A fetcher assigned without a room reaches the mailboxes of mailbox connections t
 in `mail-private`. An `importer` acts at `mail` when assigned without a room; to import into a
 connection mailbox it must be assigned at that mailbox's room.
 
+### What an importer does with each answer of `import`
+
+Every answer of `import` falls into one class, which tells an importer what to do next. A
+**final** answer is the same however often the importer tries again; a **pending** one may change
+(after a wait, or once the cause is gone).
+
+| Answer | Status | Class | Final | The importer |
+|---|---|---|---|---|
+| success (`{mail, ...}`) | 200 | `done` | yes | goes on; with the kernel's `Idempotent-Replay: true` it is a replay of an earlier success (`replayed`) |
+| `mail.duplicate` | 409 | `duplicate` | yes | records where it found the mail (`addSource`) and goes on |
+| `integrity.not_unique` (kernel) | 409 | `duplicate` | yes | as `mail.duplicate`: a parallel import stored it first |
+| `mail.bad_params` | 400 | `skip` | yes | leaves this message and reports it; the call is wrong for it (see `params.param`) |
+| `mail.too_large` | 400 | `skip` | yes | only for `base64` over 16 MiB: give the original as `upload` instead, which takes any size |
+| `module.content_too_large` (kernel) | | `skip` | yes | as `mail.too_large` |
+| `mail.not_a_mailbox` | 404 | `stop` | yes | stops for this mailbox: the id is not a mailbox, or the mailbox has no room |
+| `mail.not_importer` | 404 | `stop` | yes | stops for this mailbox: no right to store mails there |
+| `mail.cannot_freeze` | 422 | `stop` | yes | stops: the target room lies where the module cannot settle mails (outside its rooms) |
+| `rights.denied`, `object.not_found` (kernel) | 404 | `skip` | yes | leaves this message; many in a row mean a configuration error: stop |
+| `auth.invalid_token` (kernel) | 401 | `stop` | no | renews the token once, then stops |
+| `module.timeout` (kernel) | | `retry` | no | tries again two or three times with a growing pause, then `skip` (the server never repeats it) |
+| `mail.order_result` | 400 | `retry` | no | tries again later: the kernel answered the module unexpectedly |
+| `dms.channel_paused` (from 0.15) | | `wait` | no | waits and tries again later; nothing is lost |
+| `dms.channel_retired` (from 0.15) | | `stop` | yes | stops for this mailbox for good |
+| any other `error_id` | | by status | | 5xx `retry`, anything else `skip`; an unknown id is never a reason to stop |
+
+The class decides, not the status: where the status is left open, it is the kernel's or `dms`'s.
+
+Since version 0.14 `import` refuses no message for its content: one the module cannot read or cut
+(`mail.unparsable`, `mail.too_many_parts`, too deep a nesting, a MIME limit) is stored uncut and cut
+by the cutting drone (`cut: "pending"`), and a message without a date gets the time of the import
+(warning `mail.no_date`). These ids appear only as warnings, never as the answer of `import`.
+
+**A stable name.** An importer that has a stable key of its own for a message (for example the id
+a mail program keeps) gives it as `filename` (`<key>.eml`); the stored original carries that
+name, so a later look finds the message by it.
+
+**Reporting to the channel.** An importer reports what it could not take to its channel
+(`dms:reportChannel`, a contract of `dms`). For a mail, `ref` is the Message-ID without angle
+brackets, or `mail-id:` followed by a substitute id when the message has none; `code` is the
+`error_id` of the answer or a code of the importer's own, under a prefix of its own (for example
+`thunderbird.account_missing`, `thunderbird.folder_missing`, `thunderbird.read_failed`,
+`thunderbird.locked`). After a `stop` nothing is reported as rejected.
+
 ## The sending drone
 
 A drone account with the profile `mail-smtp:dispatcher` of the way module `mail-smtp`, assigned
