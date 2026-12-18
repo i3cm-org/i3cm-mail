@@ -898,10 +898,11 @@ pub struct Entry {
     pub inline: bool,
     /// Normalised Content-ID (see [`clean::content_id`]); `None` for a nested mail.
     pub content_id: Option<String>,
-    /// `Content-Transfer-Encoding` of the part as written, cleaned and lower case; `None` when
-    /// the part has none.
+    /// `Content-Transfer-Encoding` of the part as written in the original, cleaned and lower case;
+    /// `None` when the part has none. It describes the original only: the bytes given to the
+    /// callback are always decoded (for a nested mail: the message itself, not its encoding).
     pub transfer_encoding: Option<String>,
-    /// Length of the bytes given to the callback (decoded body, or raw bytes of a nested mail).
+    /// Length of the bytes given to the callback (decoded body, or the bytes of a nested mail).
     pub size: u64,
     /// SHA-256 (lower-case hex) of the bytes given to the callback.
     pub sha256: String,
@@ -953,7 +954,11 @@ pub struct Streamed {
 /// - The result holds header data, texts, the descriptors and the key of the imported mail. For a
 ///   message within [`Limits::MODULE`] the key, paths, names, media types, `inline`, Content-IDs,
 ///   the nested-mail structure, sizes and SHA-256 of all bytes are the same as [`parse_with`]
-///   gives (with empty `externals`), since both share one reader. Errors are the same too.
+///   gives (with empty `externals`), since both share one reader. Errors about the message (limits,
+///   unreadable, no date) are the same; the errors about uploaded parts do not arise.
+/// - Only parts of the imported mail itself ([`EntryKind::Part`] at the top level) may be given to
+///   the module as uploaded parts of a stripped copy (`parts`): a nested mail named there would be
+///   read as an attachment, not as a mail, and the key would differ.
 ///
 /// The parser still holds the message and the decoded bytes of transfer-encoded nested mails; what
 /// is saved is the copy of every part at once. Each part is decoded when its turn comes and dropped
@@ -987,9 +992,24 @@ where
         entry.sha256 = hash::sha256_hex(&bytes);
         each(entry, &bytes)?;
     }
+    let handed = jobs.len();
     let mut done = jobs.into_iter().map(|(e, _)| e);
     let mail = streamed(node, 0, received_at, &mut done);
+    // the descriptors must be exactly the entries handed out; a mismatch would give a wrong
+    // structure and key, so it is an error, never a silent result
+    if done.next().is_some() || count(&mail) != handed {
+        return Err(error(
+            "mail.read_inconsistent",
+            "the entries read do not match the structure of the message",
+            json!({ "hint": "report this message to the maintainers of mail-read" }),
+        ));
+    }
     Ok(Streamed { mail, warnings })
+}
+
+/// Entries of a mail as read: its parts, its nested mails and theirs.
+fn count(m: &StreamedMail) -> usize {
+    m.attachments.len() + m.embedded.iter().map(|e| 1 + count(&e.mail)).sum::<usize>()
 }
 
 /// A MIME path as numbers for sorting (`2` before `2.1` before `10`).
