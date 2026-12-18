@@ -2,6 +2,8 @@
 //! bytes (refused by the database), line breaks (header injection in a reply draft), path
 //! separators (path traversal in file names) or be arbitrarily long.
 
+use std::collections::{HashMap, HashSet};
+
 use unicode_normalization::UnicodeNormalization;
 
 /// Longest single-line attribute kept, in characters.
@@ -103,29 +105,42 @@ pub fn split_ext(name: &str) -> (&str, Option<&str>) {
 
 /// Makes the names of one mail unique: the second `a.pdf` becomes `a_2.pdf`, the third `a_3.pdf`,
 /// in order, cut so that the name stays within `MAX_FILENAME`. Comparison ignores case (Unicode),
-/// as file systems often do.
+/// as file systems often do. Taken names are kept in a set, and each name remembers the last
+/// number it reached, so many equal names do not make the work quadratic.
 pub fn unique(names: &[String]) -> Vec<String> {
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::with_capacity(names.len());
+    // per name as given: the last number tried; every candidate up to it is taken
+    let mut last: HashMap<&str, usize> = HashMap::new();
     let mut out = Vec::with_capacity(names.len());
     for name in names {
-        let mut candidate = name.clone();
-        let mut n = 1;
+        let mut n = last.get(name.as_str()).copied().unwrap_or(1);
+        let mut candidate = numbered(name, n);
         while seen.contains(&candidate.to_lowercase()) {
             n += 1;
-            let (stem, ext) = split_ext(name);
-            let suffix = format!("_{n}");
-            let ext_len = ext.map_or(0, |e| e.len() + 1);
-            // keep the result within MAX_FILENAME
-            let stem = cut_bytes(stem, MAX_FILENAME.saturating_sub(ext_len + suffix.len()));
-            candidate = match ext {
-                Some(e) => format!("{stem}{suffix}.{e}"),
-                None => format!("{stem}{suffix}"),
-            };
+            candidate = numbered(name, n);
         }
-        seen.push(candidate.to_lowercase());
+        last.insert(name.as_str(), n);
+        seen.insert(candidate.to_lowercase());
         out.push(candidate);
     }
     out
+}
+
+/// `name` itself for `n` = 1, else `name` with `_n` before its extension, the stem cut so that the
+/// result stays within `MAX_FILENAME`.
+fn numbered(name: &str, n: usize) -> String {
+    if n <= 1 {
+        return name.to_string();
+    }
+    let (stem, ext) = split_ext(name);
+    let suffix = format!("_{n}");
+    let ext_len = ext.map_or(0, |e| e.len() + 1);
+    // keep the result within MAX_FILENAME
+    let stem = cut_bytes(stem, MAX_FILENAME.saturating_sub(ext_len + suffix.len()));
+    match ext {
+        Some(e) => format!("{stem}{suffix}.{e}"),
+        None => format!("{stem}{suffix}"),
+    }
 }
 
 /// A file name extension for a media type, for parts without a name.

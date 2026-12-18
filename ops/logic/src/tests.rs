@@ -1512,6 +1512,387 @@ fn reading_with_limits_of_its_own_reads_what_the_module_refuses() {
     );
 }
 
+// ---------------------------------------------------------------- reading in a stream
+
+/// A multipart/mixed message with a plain body and the given parts (each starting with `--M`).
+fn mixed(parts: &str) -> String {
+    format!(
+        "From: a@example.org\r\nTo: b@example.com\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nMessage-ID: <outer@example.org>\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nouter body\r\n{parts}--M--\r\n"
+    )
+}
+
+/// A `message/rfc822` part holding `inner`, base64 encoded.
+fn nested_base64(inner: &str, name: &str) -> String {
+    let encoded = B64.encode(inner.as_bytes());
+    let lines: Vec<&str> = encoded
+        .as_bytes()
+        .chunks(76)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    format!(
+        "--M\r\nContent-Type: message/rfc822; name=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+        lines.join("\r\n")
+    )
+}
+
+const QP_PART: &str = "--M\r\nContent-Type: text/csv; name=\"t.csv\"\r\nContent-Disposition: attachment; filename=\"t.csv\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\na=3Db;c=\r\nd=C3=A4\r\n";
+
+const PDF_PART: &str = "--M\r\nContent-Type: application/pdf; name=\"inner.pdf\"\r\nContent-Disposition: attachment; filename=\"inner.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQ=\r\n";
+
+fn path_numbers(p: &str) -> Vec<u64> {
+    p.split('.').map(|s| s.parse().unwrap()).collect()
+}
+
+type Seen = Vec<(parse::Entry, Vec<u8>)>;
+
+/// Reads `eml` in a stream with the module's limits, keeping what the callback got.
+fn stream(eml: &str, options: parse::StreamOptions) -> (parse::Streamed, Seen) {
+    let mut seen: Seen = Vec::new();
+    let read = parse::read_streaming(
+        eml.as_bytes(),
+        None,
+        parse::Limits::MODULE,
+        options,
+        |e, b| {
+            seen.push((e.clone(), b.to_vec()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    (read, seen)
+}
+
+/// The streamed mail `s` describes the parsed mail `m`, and the callback got each entry's bytes.
+fn same_mail(s: &parse::StreamedMail, m: &parse::Mail, seen: &Seen) -> usize {
+    assert_eq!(s.header, m.header);
+    assert_eq!(s.received_at, m.received_at);
+    assert_eq!(s.txt, m.txt);
+    assert_eq!(s.html, m.html);
+    assert_eq!(s.md, m.md);
+    assert_eq!(s.key, m.key);
+    assert_eq!(s.attachments.len(), m.attachments.len());
+    assert_eq!(s.embedded.len(), m.embedded.len());
+    let bytes_of = |e: &parse::Entry| -> Vec<u8> {
+        let got: Vec<&Vec<u8>> = seen
+            .iter()
+            .filter(|(x, _)| x == e)
+            .map(|(_, b)| b)
+            .collect();
+        assert_eq!(got.len(), 1, "{e:?}");
+        got[0].clone()
+    };
+    for (e, a) in s.attachments.iter().zip(&m.attachments) {
+        assert_eq!(e.kind, parse::EntryKind::Part);
+        assert_eq!(e.path, a.path);
+        assert_eq!(e.name, a.name);
+        assert_eq!(e.media_type, a.media_type);
+        assert_eq!(e.inline, a.inline);
+        assert_eq!(e.content_id, a.content_id);
+        assert_eq!(e.size, hash::len(&a.data));
+        assert_eq!(e.sha256, hash::sha256_hex(&a.data));
+        assert_eq!(bytes_of(e), a.data);
+    }
+    let mut count = s.attachments.len();
+    for (e, n) in s.embedded.iter().zip(&m.embedded) {
+        assert_eq!(e.entry.kind, parse::EntryKind::Mail);
+        assert_eq!(e.entry.name, n.name);
+        assert_eq!(e.entry.media_type, "message/rfc822");
+        assert!(!e.entry.inline);
+        assert_eq!(e.entry.content_id, None);
+        assert_eq!(e.entry.size, hash::len(&n.mail.raw));
+        assert_eq!(e.entry.sha256, hash::sha256_hex(&n.mail.raw));
+        assert_eq!(bytes_of(&e.entry), n.mail.raw);
+        count += 1 + same_mail(&e.mail, &n.mail, seen);
+    }
+    count
+}
+
+/// Streaming gives what `parse_with` gives; the callback got every entry once, in path order.
+fn same_as_parse_with(eml: &str) -> (parse::Streamed, Seen) {
+    let none = std::collections::HashMap::new();
+    let parsed = parse::parse_with(eml.as_bytes(), None, &none).unwrap();
+    let (read, seen) = stream(eml, parse::StreamOptions::default());
+    assert!(read.mail.key.is_some());
+    assert_eq!(read.warnings, parsed.warnings);
+    let count = same_mail(&read.mail, &parsed.mail, &seen);
+    assert_eq!(seen.len(), count);
+    for w in seen.windows(2) {
+        assert!(
+            path_numbers(&w[0].0.path) < path_numbers(&w[1].0.path),
+            "{} before {}",
+            w[0].0.path,
+            w[1].0.path
+        );
+    }
+    (read, seen)
+}
+
+#[test]
+fn streaming_reads_as_parse_with() {
+    // duplicate names, base64
+    let (read, _) = same_as_parse_with(&with_files(&[
+        "a.pdf", "a.pdf", "A.PDF", "a_2.pdf", "b", "b", "",
+    ]));
+    let names: Vec<&str> = read
+        .mail
+        .attachments
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "a.pdf",
+            "a_2.pdf",
+            "A_3.PDF",
+            "a_2_2.pdf",
+            "b",
+            "b_2",
+            "attachment-7.pdf"
+        ]
+    );
+    // inline image referenced by cid
+    let (read, _) = same_as_parse_with(&alt("<p><img src=\"cid:logo-1@example.org\"></p>", LOGO));
+    let logo = &read.mail.attachments[0];
+    assert!(logo.inline);
+    assert_eq!(logo.content_id.as_deref(), Some("logo-1@example.org"));
+    assert_eq!(logo.transfer_encoding.as_deref(), Some("base64"));
+    assert!(read.mail.md.is_some());
+    // nested mail as written, and quoted-printable
+    let (read, seen) = same_as_parse_with(&mixed(&format!(
+        "--M\r\nContent-Type: message/rfc822; name=\"fwd.eml\"\r\n\r\n{NESTED}\r\n{QP_PART}{PDF_PART}"
+    )));
+    let paths: Vec<&str> = seen.iter().map(|(e, _)| e.path.as_str()).collect();
+    assert_eq!(paths, ["2", "2.2", "3", "4"]);
+    assert_eq!(read.mail.embedded[0].entry.name, "fwd.eml");
+    assert_eq!(
+        read.mail.embedded[0].mail.header.subject.as_deref(),
+        Some("inner")
+    );
+    assert_eq!(read.mail.embedded[0].mail.attachments[0].name, "inner.pdf");
+    assert_eq!(read.mail.attachments[0].name, "t.csv");
+    assert_eq!(
+        read.mail.attachments[0].transfer_encoding.as_deref(),
+        Some("quoted-printable")
+    );
+    assert_eq!(seen[2].1, "a=b;cd\u{e4}".as_bytes());
+    // nested mail in base64, beside a part of the same name, and a second nested mail
+    let (read, seen) = same_as_parse_with(&mixed(&format!(
+        "{}{PDF_PART}{}",
+        nested_base64(NESTED, "inner.pdf"),
+        nested_base64(PLAIN, "")
+    )));
+    assert_eq!(
+        read.mail.embedded[0].entry.transfer_encoding.as_deref(),
+        Some("base64")
+    );
+    assert_eq!(read.mail.embedded[0].entry.name, "inner_2.pdf");
+    assert_eq!(read.mail.embedded[1].entry.name, "attachment-3.eml");
+    assert_eq!(seen[0].0.path, "2");
+    assert!(String::from_utf8_lossy(&seen[0].1).starts_with("From: x@example.org"));
+    // deeper than the levels allow: the deepest nested mail stays a part
+    let mut m = NESTED.to_string();
+    for i in 0..4 {
+        m = format!(
+            "From: l{i}@example.org\r\nDate: Wed, 25 Nov 2026 08:00:00 +0000\r\nSubject: level {i}\r\nContent-Type: multipart/mixed; boundary=\"B{i}\"\r\n\r\n--B{i}\r\nContent-Type: text/plain\r\n\r\nt\r\n--B{i}\r\nContent-Type: message/rfc822\r\n\r\n{m}\r\n--B{i}--\r\n"
+        );
+    }
+    let (read, seen) = same_as_parse_with(&m);
+    let last = seen.last().unwrap();
+    assert_eq!(last.0.kind, parse::EntryKind::Part);
+    assert_eq!(last.0.media_type, "message/rfc822");
+    assert!(read.warnings.iter().any(|w| w.id == "mail.depth_exceeded"));
+}
+
+#[test]
+fn streaming_reads_beyond_the_module_limits() {
+    let names: Vec<String> = (0..500).map(|i| format!("g{i}.pdf")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let eml = with_files(&refs);
+    let refused = parse::read_streaming(
+        eml.as_bytes(),
+        None,
+        parse::Limits::MODULE,
+        parse::StreamOptions::default(),
+        |_, _| Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&refused), "mail.too_many_parts");
+    let high = parse::Limits {
+        objects: 10_000,
+        embedded: 1_000,
+        ..parse::Limits::MODULE
+    };
+    let mut calls = 0;
+    let read = parse::read_streaming(
+        eml.as_bytes(),
+        None,
+        high,
+        parse::StreamOptions::default(),
+        |e, b| {
+            calls += 1;
+            assert_eq!(e.path, (calls + 1).to_string());
+            assert_eq!(b, b"%PDF");
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 500);
+    assert_eq!(read.mail.attachments.len(), 500);
+    assert_eq!(read.mail.attachments[499].name, "g499.pdf");
+    let none = std::collections::HashMap::new();
+    let parsed = parse::parse_limited(eml.as_bytes(), None, &none, high).unwrap();
+    assert_eq!(read.mail.key, parsed.mail.key);
+}
+
+#[test]
+fn streaming_hands_each_entry_once_in_order_and_stops_on_an_error() {
+    // in the tree the nested mail comes after the attachments; in the stream it comes by path
+    let eml = mixed(&format!(
+        "--M\r\nContent-Type: message/rfc822\r\n\r\n{NESTED}\r\n{PDF_PART}"
+    ));
+    let (_, seen) = stream(&eml, parse::StreamOptions::default());
+    let order: Vec<(&str, parse::EntryKind)> = seen
+        .iter()
+        .map(|(e, _)| (e.path.as_str(), e.kind))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("2", parse::EntryKind::Mail),
+            ("2.2", parse::EntryKind::Part),
+            ("3", parse::EntryKind::Part)
+        ]
+    );
+    assert!(String::from_utf8_lossy(&seen[0].1).contains("Subject: inner"));
+    assert_eq!(seen[1].1, b"%PDF");
+    assert_eq!(seen[2].1, b"%PDF-1.4");
+    let mut calls = 0;
+    let err = parse::read_streaming(
+        eml.as_bytes(),
+        None,
+        parse::Limits::MODULE,
+        parse::StreamOptions::default(),
+        |_, _| {
+            calls += 1;
+            if calls == 2 {
+                Err("disk full".to_string())
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err, "disk full");
+    assert_eq!(calls, 2);
+}
+
+#[test]
+fn streaming_without_markdown_leaves_out_only_md() {
+    let eml = mixed(&format!(
+        "--M\r\nContent-Type: message/rfc822\r\n\r\n{}\r\n",
+        alt("<p>hi <img src=\"cid:logo-1@example.org\"></p>", LOGO)
+    ));
+    let with = stream(&eml, parse::StreamOptions::default());
+    let without = stream(&eml, parse::StreamOptions { markdown: false });
+    assert!(with.0.mail.md.is_some());
+    assert!(with.0.mail.embedded[0].mail.md.is_some());
+    assert_eq!(without.0.mail.md, None);
+    assert_eq!(without.0.mail.embedded[0].mail.md, None);
+    let mut expected = with.0.clone();
+    expected.mail.md = None;
+    expected.mail.embedded[0].mail.md = None;
+    assert_eq!(without.0, expected);
+    assert_eq!(without.1, with.1);
+    // plain text stays
+    assert_eq!(without.0.mail.txt.as_deref(), Some("outer body"));
+}
+
+/// `clean::unique` as it was before it kept a set: the reference for the set-based one.
+fn unique_quadratic(names: &[String]) -> Vec<String> {
+    use crate::clean::{MAX_FILENAME, cut_bytes, split_ext};
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let mut candidate = name.clone();
+        let mut n = 1;
+        while seen.contains(&candidate.to_lowercase()) {
+            n += 1;
+            let (stem, ext) = split_ext(name);
+            let suffix = format!("_{n}");
+            let ext_len = ext.map_or(0, |e| e.len() + 1);
+            let stem = cut_bytes(stem, MAX_FILENAME.saturating_sub(ext_len + suffix.len()));
+            candidate = match ext {
+                Some(e) => format!("{stem}{suffix}.{e}"),
+                None => format!("{stem}{suffix}"),
+            };
+        }
+        seen.push(candidate.to_lowercase());
+        out.push(candidate);
+    }
+    out
+}
+
+#[test]
+fn unique_names_set_based_as_before() {
+    let long = "x".repeat(196);
+    let long_ext = format!("{}.pdf", "y".repeat(194));
+    let pool: Vec<String> = [
+        "a.pdf",
+        "A.pdf",
+        "a.PDF",
+        "a_2.pdf",
+        "a_3.pdf",
+        "a_2_2.pdf",
+        "A_2.PDF",
+        "a",
+        "a_2",
+        "A_3",
+        "a.",
+        ".pdf",
+        "a.b.c",
+        "a.b_2.c",
+        "Straße.txt",
+        "STRASSE.txt",
+        "straße_2.txt",
+        "\u{130}.txt",
+        "i\u{307}.txt",
+        "i\u{307}_2.txt",
+        "attachment-1.eml",
+        "attachment-1_2.eml",
+        long.as_str(),
+        long_ext.as_str(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain([format!("{long}_2"), format!("{long}_10")])
+    .collect();
+    // fixed pseudo-random sequences over the pool (many collisions)
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    for round in 0..300 {
+        let len = 1 + round % 60;
+        let names: Vec<String> = (0..len)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let i = usize::try_from(seed >> 33).unwrap() % pool.len();
+                pool[i].clone()
+            })
+            .collect();
+        assert_eq!(clean::unique(&names), unique_quadratic(&names), "{names:?}");
+    }
+    // many equal names, then names that are already numbered
+    let mut names: Vec<String> = vec!["r.pdf".to_string(); 300];
+    names.extend((2..40).map(|i| format!("r_{i}.pdf")));
+    names.extend(vec!["R.PDF".to_string(); 50]);
+    names.extend(vec![long.clone(); 30]);
+    assert_eq!(clean::unique(&names), unique_quadratic(&names));
+    let out = clean::unique(&names);
+    let set: std::collections::HashSet<String> = out.iter().map(|s| s.to_lowercase()).collect();
+    assert_eq!(set.len(), out.len());
+}
+
 // ---------------------------------------------------------------- reply
 
 #[test]
