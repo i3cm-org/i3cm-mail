@@ -1,4 +1,4 @@
-import { ns, hasContent, partOf, inheritsRights, indexed, unique, autoFreeze, Ref, DateTime, Enum, Int } from "@i3cm/lib";
+import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, autoFreeze, Ref, DateTime, Enum, Int } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Document } from "@i3cm/dms";
 
