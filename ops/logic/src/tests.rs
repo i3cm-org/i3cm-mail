@@ -9983,7 +9983,11 @@ fn freeze_stock_freezes_waits_and_counts() {
         .lines()
         .find(|l| l.trim_start().starts_with("stockToFreeze:"))
         .unwrap();
-    assert!(decl.contains("waitsFor.empty()") && decl.contains("carrier.empty()"));
+    assert!(
+        decl.contains("waitsFor.empty()")
+            && decl.contains("carrier.empty()")
+            && decl.contains("cutRound.empty()")
+    );
 }
 
 #[test]
