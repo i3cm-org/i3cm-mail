@@ -32,10 +32,8 @@ pub const PRIVATE_ROOM: &str = "mail-private";
 pub const WORK_SMTP: &str = "mail-work/smtp";
 pub const WORK_DEPOSIT: &str = "mail-work/imap-proposal";
 pub const WORK_TNEF: &str = "mail-work/tnef";
-/// The work room of uncut mails waiting for the cutting drone.
-pub const WORK_CUT: &str = "mail-work/cut";
 pub const WORK_ARCHIVE: &str = "mail-work/archive";
-pub const WORK_ROOMS: [&str; 5] = [WORK_SMTP, WORK_DEPOSIT, WORK_TNEF, WORK_ARCHIVE, WORK_CUT];
+pub const WORK_ROOMS: [&str; 4] = [WORK_SMTP, WORK_DEPOSIT, WORK_TNEF, WORK_ARCHIVE];
 
 /// The marker type of the work rooms: a drone or worker holds `create` on it in its work room.
 pub const REPORT: &str = "mail:Report";
@@ -521,7 +519,7 @@ const ROOMS_MAX: usize = 50;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 10] = [
+const PHASES: [(&str, &str, &str); 9] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("mailboxes", MAILBOX, "@reachedOverImap"),
@@ -529,7 +527,6 @@ const PHASES: [(&str, &str, &str); 10] = [
     ("smtp", MAIL, "@reportable"),
     ("archive", ARCHIVE_TASK, "@needsArchivePdf"),
     ("tnef", ATTACHMENT, "@needsTnef"),
-    ("cut", MAIL, "@waitingForCut"),
     ("ways", DEPOSIT, "way.empty()"),
     ("deposits", DEPOSIT, "@needsDeposit"),
 ];
@@ -806,8 +803,6 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             },
             "smtp" => place(WORK_SMTP)?,
             "archive" => place(WORK_ARCHIVE)?,
-            // an uncut mail waits in the cutting drone's work room until its cut ends
-            "cut" => place(WORK_CUT)?,
             // a TNEF attachment of a received mail that is not frozen and not in `Trash` or
             // `Drafts` waits: into `mail-work/tnef`, and its top mail gets `waitsFor`
             "tnef" => {

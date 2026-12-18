@@ -1,8 +1,9 @@
-//! The cutting drone's operations on an uncut mail (`waitsFor: "cut"`, in `mail-work/cut`):
-//! `cutJob` hands out the job, `cutMail` takes its report in groups, `failCut` a failure, and
-//! `retryCut` opens a failed mail again. Every write is the module's own, as carrier `system`,
-//! after checking that the mail waits in the work room and the caller holds the room's marker
-//! (profile `cutter`); each report expects the mail unchanged since it was read.
+//! The cutting drone's operations on an uncut mail (one carrying `mail:CutRecord`): `cutJob`
+//! hands out the job, `cutMail` takes its report in groups, `failCut` a failure, and `retryCut`
+//! opens a failed mail again. Every write is the module's own, as carrier `system`, after checking
+//! that the mail carries the record and the caller may write it (profile `cutter`, which holds
+//! that right only to lock the mail); each report expects the mail unchanged since it was read.
+//! The state of the cut lies in the record; the last report detaches it.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -12,10 +13,10 @@ use serde_json::{Map, Value, json};
 use crate::import::{Duplicates, duplicates, mail_attributes, part};
 use crate::parse::{Header, Mail};
 use crate::uncut::{WAITS_CUT, is_uncut};
-use crate::work::{Report, WORK_CUT, home_room, report, room_id, rooms_of, work_ids};
+use crate::work::{home_room, room_id, rooms_of, work_ids};
 use crate::{
-    ATTACHMENT, Host, LINK_ATTACHMENT, LINK_CARRIER, LINK_DUPLICATE, MAIL, TEXT_HTML, TEXT_MD,
-    TEXT_TXT, clean, error, hash,
+    ATTACHMENT, CUT_RECORD, Host, LINK_ATTACHMENT, LINK_CARRIER, LINK_DUPLICATE, MAIL, TEXT_HTML,
+    TEXT_MD, TEXT_TXT, clean, error, hash,
 };
 
 /// Most failed tries before a mail is given up (`cutStatus: "failed"`).
@@ -46,8 +47,14 @@ fn bad(param: &str, description: &str, hint: &str) -> String {
     )
 }
 
+/// An attribute of the mail, or of its `mail:CutRecord` for the names starting with `cut`.
 fn attr<'a>(view: &'a Value, k: &str) -> Option<&'a Value> {
-    part(view, MAIL).and_then(|a| a.get(k))
+    let t = if k.starts_with("cut") {
+        CUT_RECORD
+    } else {
+        MAIL
+    };
+    part(view, t).and_then(|a| a.get(k))
 }
 
 fn attr_u64(view: &Value, k: &str) -> u64 {
@@ -126,9 +133,9 @@ fn not_waiting(id: &str) -> String {
     )
 }
 
-/// The uncut mail, read as the carrier, after checking that it waits for the caller: it is uncut
-/// (`mail.not_waiting`), not given up (`mail.cut_failed`), lies in `mail-work/cut` and the caller
-/// holds the marker there (`mail.not_cutter`).
+/// The uncut mail, read as the carrier, after checking that it waits for the caller: it carries
+/// `mail:CutRecord` (`mail.not_waiting`), not given up (`mail.cut_failed`), and the caller may
+/// write the record (`mail.not_cutter`; the cutting drone, which locks the mail by it).
 fn waiting_mail(host: &dyn Host, id: &str) -> Result<Value, String> {
     let view = host.get_as_system(id).map_err(|_| not_waiting(id))?;
     if !is_uncut(&view) {
@@ -141,14 +148,14 @@ fn waiting_mail(host: &dyn Host, id: &str) -> Result<Value, String> {
             json!({ "id": id, "hint": "an administrator of the mailbox may open it again with retryCut" }),
         ));
     }
-    match report(host, id, WORK_CUT)? {
-        Report::Ok => Ok(view),
-        Report::NotWaiting => Err(not_waiting(id)),
-        Report::Denied => Err(error(
+    if host.may(id, &format!("write@{CUT_RECORD}"))? {
+        Ok(view)
+    } else {
+        Err(error(
             "mail.not_cutter",
             "the mail does not wait for a report from you",
             json!({ "id": id, "hint": "report only mails taken from the filter readyToCut, as the cutting drone" }),
-        )),
+        ))
     }
 }
 
@@ -684,10 +691,16 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 "groups": [group, totals.groups], "hint": "report the missing groups, or fail the cut with restart" }),
         ));
     }
-    mail_update.insert("cutGroups".into(), json!(group));
-    mail_update.insert("cutKey".into(), json!(key));
     // the structure of this group, expecting the mail unchanged since it was read
-    let mut all = vec![json!({ "op": "update", "id": id, "types": { MAIL: mail_update } })];
+    let mut types = Map::new();
+    if !mail_update.is_empty() {
+        types.insert(MAIL.into(), Value::Object(mail_update));
+    }
+    types.insert(
+        CUT_RECORD.into(),
+        json!({ "cutGroups": group, "cutKey": key }),
+    );
+    let mut all = vec![json!({ "op": "update", "id": id, "types": types })];
     all.extend(ops);
     let created = crate::archive::order_checked(host, &view, &id, all)?;
     // the stored contents must be the ones declared (else the whole operation is refused)
@@ -734,7 +747,7 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut totals_json: Value = serde_json::from_str(&totals.text()).unwrap_or(json!({}));
     totals_json["tnef"] = json!(known_tnef);
     if !last {
-        host.order_as_system(&json!([{ "op": "update", "id": id, "types": { MAIL: { "cutTotals": totals_json.to_string() } } }]))?;
+        host.order_as_system(&json!([{ "op": "update", "id": id, "types": { CUT_RECORD: { "cutTotals": totals_json.to_string() } } }]))?;
         return Ok(json!({ "id": id, "group": group, "done": false,
             "attachments": parts.len(), "nested": nested.len(), "frozen": false, "waiting": WAITS_CUT, "warnings": [] }));
     }
@@ -882,11 +895,8 @@ fn finish(
     };
     let key = format!("{}{}", hash::PREFIX, hash::mail_key(&input));
     let mut upd = Map::new();
-    upd.insert("waitsFor".into(), Value::Null);
-    upd.insert("cutTotals".into(), Value::Null);
-    upd.insert("cutRetryAfter".into(), Value::Null);
-    upd.insert("cutRestarts".into(), Value::Null);
-    let mut ops: Vec<Value> = vec![];
+    // the work is done: the record goes (before a freeze, in the same order)
+    let mut ops: Vec<Value> = vec![json!({ "op": "detach", "id": id, "type": CUT_RECORD })];
     if let Some(m) = &md {
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": m }));
     }
@@ -908,8 +918,6 @@ fn finish(
     }
     // the answer names the link the mail has
     let duplicate = earlier.or(duplicate);
-    let cut_room = room_id(host, WORK_CUT)?;
-    ops.push(json!({ "op": "remove", "id": id, "room": cut_room }));
     let folder = get("folder");
     let (frozen, waiting) = if crate::freeze::folder_stays_open(folder.as_deref()) {
         (false, Some("folder"))
@@ -929,7 +937,10 @@ fn finish(
         ops.push(crate::freeze::freeze_op(id));
         (true, None)
     };
-    let mut all = vec![json!({ "op": "update", "id": id, "types": { MAIL: upd } })];
+    let mut all = vec![];
+    if !upd.is_empty() {
+        all.push(json!({ "op": "update", "id": id, "types": { MAIL: upd } }));
+    }
     all.extend(ops);
     crate::archive::order_checked(host, &view, id, all)?;
     Ok(
@@ -1041,7 +1052,7 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
         a.insert("cutKey".into(), Value::Null);
         a.insert("cutTotals".into(), Value::Null);
     }
-    let mut all = vec![json!({ "op": "update", "id": id, "types": { MAIL: a } })];
+    let mut all = vec![json!({ "op": "update", "id": id, "types": { CUT_RECORD: a } })];
     all.extend(ops);
     crate::archive::order_checked(host, &view, &id, all)?;
     Ok(json!({ "id": id, "status": status, "cutTries": n, "waiting": waiting }))
@@ -1076,7 +1087,7 @@ pub fn retry_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
         host,
         &sys,
         &id,
-        vec![json!({ "op": "update", "id": id, "types": { MAIL: {
+        vec![json!({ "op": "update", "id": id, "types": { CUT_RECORD: {
             "cutStatus": null, "cutTries": null, "cutRetryAfter": null, "cutError": null,
             "cutRestarts": null, "cutGroups": null, "cutKey": null, "cutTotals": null,
             "cutRound": round } } })],

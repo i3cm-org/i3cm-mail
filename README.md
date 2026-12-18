@@ -523,7 +523,7 @@ room as well:
   `mail-private` as well; at most 50 mails per call; the loose `dms` objects of their attachments follow
   them), `smtp`, `archive` (open archive tasks), `tnef` (a received mail that is neither frozen
   nor in `Trash` or `Drafts` with an unfinished TNEF attachment: the mail waits, the attachment
-  goes into `mail-work/tnef`), `cut` (uncut mails into `mail-work/cut`), `ways` (sets `way` at deposits) and `deposits`: at most
+  goes into `mail-work/tnef`), `ways` (sets `way` at deposits) and `deposits`: at most
   `limit` objects (default 50, at most 200) per call; it answers `{"phase", "done", "skipped",
   "next"}`; call it again with `after` set to `next` until `next` is `null`. It touches only objects
   of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all;
@@ -646,8 +646,9 @@ original of `import`, the PDF of `storeArchivePdf`, the parts of `addTnefParts`,
 **Large mails:** an importer hands in the original as an upload and the mailbox, nothing else,
 whatever the size: the upload takes any size the kernel takes. An original the module cannot read
 or cut itself (larger than 16 MiB, or more parts or deeper nesting than the limits below) is stored
-**uncut**: the upload becomes its content as it is, its header data stay empty, it waits
-(`waitsFor: "cut"`, in the work room `mail-work/cut`), and the answer has `"cut": "pending"` and
+**uncut**: the upload becomes its content as it is, its header data stay empty, it carries the
+part `mail:CutRecord` (the work for the drone, on the mail itself: no work room, no queue), and
+the answer has `"cut": "pending"` and
 `"waiting": "cut"`. The cutting drone (profile `mail:cutter`) reads it outside the module and
 reports header data, texts, attachments and nested mails (`cutJob`, `cutMail`, `failCut`,
 `retryCut`; [interfaces.md](docs/developer/interfaces.md)); with its last report the mail gets its
@@ -1049,7 +1050,7 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 `mail.campaign_not_released` (the mailing is not approved, does not name the caller as its
 dispatcher, or cannot be read), `mail.not_sender` (the caller of `sendRendered` or `cancelCampaign` may not create
 mails in the mailbox's room), `mail.not_campaign_dispatcher` (the caller of `cancelCampaign` is not the mailing's dispatcher, and the mailing is not `cancelled` as far as the module's carrier can read it), `mail.module_only` (an attribute only the module writes, a change of a queued mail, or relinking its `mailbox`),
-`mail.not_cut` (`reply` or `forward` on a mail waiting for the cutting drone), `mail.not_cutter` (the caller of `cutMail` or `failCut` may not create `mail:Report` in `mail-work/cut`), `mail.cut_failed` (a report for a mail whose cut failed for good), `mail.cut_out_of_order`, `mail.cut_stale_round`, `mail.cut_incomplete`, `mail.cut_too_large`, `mail.part_mismatch` (reports of the cutting drone; see [interfaces.md](docs/developer/interfaces.md)),
+`mail.not_cut` (`reply` or `forward` on a mail waiting for the cutting drone), `mail.not_cutter` (the caller of `cutMail` or `failCut` may not write the mail's `mail:CutRecord`), `mail.cut_failed` (a report for a mail whose cut failed for good), `mail.cut_out_of_order`, `mail.cut_stale_round`, `mail.cut_incomplete`, `mail.cut_too_large`, `mail.part_mismatch` (reports of the cutting drone; see [interfaces.md](docs/developer/interfaces.md)),
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,

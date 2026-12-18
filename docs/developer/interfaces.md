@@ -168,11 +168,16 @@ room is `mail.not_waiting`.
 ## The cutting drone
 
 A mail the module cannot read or cut itself is stored uncut ([decision 0012](../decisions/0012-large-mails-are-cut-by-a-drone.md)):
-its original as content, header data empty, `waitsFor: "cut"`, in the work room `mail-work/cut`.
+its original as content, header data empty, and the part `mail:CutRecord` attached: the work is
+partly done work on the mail itself, not a job in a queue and not a work room. The record holds
+the state of the cut (`cutRound`, `cutGroups`, `cutKey`, `cutTotals`, `cutTries`,
+`cutRetryAfter`, `cutError`, `cutStatus`, `cutRestarts`); only the module writes it
+(`checkModuleOnly`), and the drone's last report detaches it.
 The cutting drone gets the profile `mail:cutter`, assigned without a room: it reads in `mail` and
-`mail-private` and holds `write` on mails in `mail-work/cut` for its write lock; the module writes
-its reports as the carrier. It follows `@mail:needsCut` and takes mails by lock from
-`@mail:readyToCut` (whose wait after a `retry` is over; poll it, it uses `now()`).
+`mail-private` and holds `write` on `mail:CutRecord` only, so that it can lock the mail; it has no
+write on the mail. The module writes its reports as the carrier. It follows `@mail:needsCut` and
+takes mails by lock from `@mail:readyToCut` (both on `mail:CutRecord`; `readyToCut` leaves out
+those waiting after a `retry`; poll it, it uses `now()`).
 
 - `cutJob {id}` → `{worker: "mail-cut", task: {id, groups, round, lastKey?, receivedAt?}, inputs:
   [{name: "eml", object, sha256}]}`. `groups` counts the groups already stored in this round and

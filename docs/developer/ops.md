@@ -44,8 +44,8 @@ assigned without a room cannot read. A clerk who may write the object does not h
   (`frozen: true`, `waiting: null`).
 - An importer hands in the original and the mailbox, nothing else. An original the module cannot
   read or cut itself (over 16 MiB, or more parts or deeper nesting than the limits below) is stored
-  **uncut**: the upload becomes its content as it is, header data stay empty, `waitsFor: "cut"`,
-  in `mail-work/cut`; the answer has `cut: "pending"` and `waiting: "cut"`. The cutting drone cuts it later
+  **uncut**: the upload becomes its content as it is, header data stay empty, and it carries the
+  part `mail:CutRecord` (the work for the drone; no work room); the answer has `cut: "pending"` and `waiting: "cut"`. The cutting drone cuts it later
   ([interfaces.md](interfaces.md)); until then views show it as being cut and `freezeStock` leaves
   it out. A mail with the same original in the same room is `mail.duplicate`; one in another room
   is linked as `duplicateOf`.
@@ -212,7 +212,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
   loose `dms` objects of their attachments follow them, see interfaces), `smtp` and `archive` (mails in
   `reportable` and open archive tasks into their work rooms), `tnef` (a received mail that is
   neither frozen nor in `Trash` or `Drafts` with an unfinished TNEF attachment gets `waitsFor`, the
-  attachment goes into `mail-work/tnef`), `cut` (uncut mails into `mail-work/cut`), `ways` (`way` on deposits from their `access`) and `deposits`
+  attachment goes into `mail-work/tnef`), `ways` (`way` on deposits from their `access`) and `deposits`
   (queued deposits into the work room of their way). It handles at most `limit` objects of one
   phase per call. It never touches readers. Running it again changes nothing.
 - Known limitation: attachments stored by earlier versions keep their own placement in the room
@@ -282,7 +282,7 @@ the status groups them.
 | `mail.forward_unreadable` | 404 | an object to forward cannot be read or holds no file |
 | `mail.not_sender` | 404 | the caller may not create mails in the mailbox's room |
 | `mail.not_campaign_dispatcher` | 404 | the caller of `cancelCampaign` is not the dispatcher and the mailing is not cancelled |
-| `mail.not_cutter` | 404 | the caller of `cutMail` or `failCut` may not create the marker `mail:Report` in `mail-work/cut` (not the cutting drone, profile `mail:cutter`) |
+| `mail.not_cutter` | 404 | the caller of `cutMail` or `failCut` may not write the mail's `mail:CutRecord` (not the cutting drone, profile `mail:cutter`) |
 | `mail.too_large` | 422 | over 16 MiB where no upload of any size is taken (`base64` in `import`, a PDF in `storeArchivePdf`, a draft or attachment to send) |
 | `mail.no_content` | 422 | an object without content where one is needed |
 | `mail.cut_incomplete` | 422 | the last group of `cutMail`: the stored parts do not match `totals` |

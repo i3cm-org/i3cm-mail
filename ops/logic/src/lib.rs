@@ -84,6 +84,8 @@ pub const ROOM: &str = "base:Room";
 pub const ARCHIVE: &str = "mail:ArchivePdf";
 pub const ARCHIVE_TASK: &str = "mail:ArchiveTask";
 pub const SOURCE: &str = "mail:Source";
+/// The work on an uncut mail for the cutting drone, a part attached to the mail.
+pub const CUT_RECORD: &str = "mail:CutRecord";
 pub const DEPOSIT: &str = "mail:Deposit";
 pub const LETTERHEAD: &str = "mail:Letterhead";
 pub const LETTERHEAD_FILE: &str = "mail:LetterheadFile";

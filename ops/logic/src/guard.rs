@@ -66,7 +66,8 @@ fn protected_attrs(a: &Map<String, Value>) -> bool {
 }
 
 fn protected(view: &Value) -> bool {
-    part(view, MAIL).is_some_and(protected_attrs)
+    // an uncut mail (its `mail:CutRecord`) changes only through the cutting drone's reports
+    crate::uncut::is_uncut(view) || part(view, MAIL).is_some_and(protected_attrs)
 }
 
 /// Whether a mail is protected: itself, or (a nested mail) its top mail, following `carrier`, read

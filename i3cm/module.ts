@@ -18,7 +18,7 @@ export const color = { start: 12 };
  * with rights to read in `mail` and `mail-private` and to write in its work room, assigned without
  * a room, so that each right acts at the room it names.
  */
-export const rooms: string[] = ["mail", "mail-private", "mail-work", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive", "mail-work/cut"];
+export const rooms: string[] = ["mail", "mail-private", "mail-work", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive"];
 
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
 // inherited document part of a mail. Rights carry no conditions: who may report on what a drone or
@@ -28,7 +28,7 @@ export const profiles: ProfileDef[] = [
   /** Reads mailboxes, mails, attachments, deposits and archive PDFs below the room it is assigned
    * at. Assigned at the room of a mailbox, it reads that mailbox and what lies in its room. */
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord"], room: "mail" },
     // loose parts of attachments (page images, unpacked parts) are documents and images of `dms`
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail" } ] },
   /** For importers: reads and creates mails; changes and deletes nothing. */
@@ -102,18 +102,19 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
     { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/tnef" } ] },
   /**
-   * For the cutting drone (mails larger than module code reads): reads mailboxes, mails and
-   * attachments, and reports on the uncut mails that lie in the work room `mail-work/cut`
-   * (`cutMail`, `failCut` ask for `create@mail:Report` at the mail, then write as carrier
-   * `system`; `checkMail` keeps it from changing them directly). Assign it without a room.
+   * For the cutting drone (mails the module could not read or cut itself): reads mailboxes, mails
+   * and attachments, and reports on uncut mails, those carrying `mail:CutRecord` (`cutMail`,
+   * `failCut` ask for `write@mail:CutRecord` at the mail, then write as carrier `system`). It
+   * holds no write on the mail; `write` on the record only lets it lock the mail
+   * (`@mail:readyToCut`), and `checkCutRecord` keeps it from changing the record. Assign it
+   * without a room.
    */
   { name: "cutter",
-    selfService: "the cutting drone ends the waiting of a mail it cut; that it then may no longer write it is intended", rights: [
+    selfService: "the cutting drone ends the work on a mail it cut; that it then may no longer lock it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail-private" },
-    // write only for the write lock it takes the mail by (`@mail:readyToCut`)
-    { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail-work/cut" },
-    { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/cut" } ] },
+    { sign: "+", art: ["read", "write"], types: ["mail:CutRecord"], room: "mail" },
+    { sign: "+", art: ["read", "write"], types: ["mail:CutRecord"], room: "mail-private" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
    * points the mailbox to it (also for `linkMailboxRoom`); creates the mailbox of a mailbox
@@ -170,7 +171,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Deposit"], room: "mail-work/imap-proposal" },
     { sign: "+", art: ["place", "remove"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
     { sign: "+", art: ["place", "remove"], types: ["mail:ArchiveTask"], room: "mail-work/archive" },
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mail"], room: "mail-work/cut" },
+    // the work on an uncut mail: attached at its import, detached with the drone's last report
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:CutRecord"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:CutRecord"], room: "mail-private" },
     // a cut given up or restarted (failCut) deletes the attachments and nested mails the drone's
     // earlier groups stored; they are never frozen yet, and the module deletes nothing else
     { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
@@ -207,13 +210,13 @@ export const filters: Record<string, FilterDef> = {
   /** Received mails waiting for the TNEF worker before they freeze: the operator's list. */
   waitingForTnef: { type: "mail:Mail", where: "waitsFor = 'tnef'" },
   /**
-   * Uncut mails (larger than module code reads) waiting for the cutting drone: `needsCut` those it
-   * still tries, `readyToCut` (polled) those not waiting for a retry, `waitingForCut` all of them,
-   * failed ones too (the operator's list). They lie in the work room `mail-work/cut`.
+   * Uncut mails waiting for the cutting drone, by their `mail:CutRecord` (no work room, no queue):
+   * `needsCut` those it still tries, `readyToCut` (polled) those not waiting for a retry,
+   * `waitingForCut` all of them, failed ones too (the operator's list).
    */
-  needsCut: { type: "mail:Mail", where: "waitsFor = 'cut' and cutStatus.empty() and (cutTries.empty() or cutTries < 3)" },
-  readyToCut: { type: "mail:Mail", where: "@needsCut and (cutRetryAfter.empty() or cutRetryAfter <= now())" },
-  waitingForCut: { type: "mail:Mail", where: "waitsFor = 'cut'" },
+  needsCut: { type: "mail:CutRecord", where: "cutStatus.empty() and (cutTries.empty() or cutTries < 3)" },
+  readyToCut: { type: "mail:CutRecord", where: "@needsCut and (cutRetryAfter.empty() or cutRetryAfter <= now())" },
+  waitingForCut: { type: "mail:CutRecord", where: "cutRound.exists()" },
   /**
    * TNEF attachments (`winmail.dat`) waiting for the unpacking worker: by media type, or sent as
    * `application/octet-stream` under the name `winmail.dat`; not yet unpacked, or only in part,
@@ -385,17 +388,18 @@ export const filters: Record<string, FilterDef> = {
  * - `failTnef {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
  *   failed try of the unpacking worker like `failArchivePdf`; the report that ends the waiting of
  *   the mail's last TNEF attachment freezes the mail (`frozen`).
- * - `import` stores an original the module cannot read or cut itself (larger than 16 MiB, or too
- *   many parts or too deep for its own reading), given as a complete `upload`, uncut: content from
- *   the ticket, header data empty, `waitsFor: "cut"`, in `mail-work/cut`; a mail with the same
- *   original in the room is refused (`mail.duplicate`), elsewhere it points to it (`duplicateOf`);
+ * - `import` stores an original the module cannot read or cut itself (larger than 16 MiB, too
+ *   many parts, too deep or unreadable for its own reading) uncut: content from the ticket (an
+ *   original given as `base64` gets an upload of its own), header data empty, with the part
+ *   `mail:CutRecord` (no work room); a mail with the same original in the room is refused
+ *   (`mail.duplicate`), elsewhere it points to it (`duplicateOf`);
  * - `cutJob {id}` gives the cutting drone its job: `{worker: "mail-cut", task: {id, groups,
  *   lastKey?, receivedAt?, round}, inputs: [{name: "eml", object, sha256}]}`; it reads only;
  * - `cutMail {id, sha256, idempotencyKey, group, more?, totals?, headers?, texts?, parts?,
  *   nested?, warnings?}` takes one group of the drone's report (header data, texts and totals in
  *   group 1; at most 100 parts and 20 nested mails per group); the last group checks the totals,
- *   sets the key and the duplicate of stage 2, ends the waiting and settles the mail as the import
- *   does (open folder, TNEF, else archive task and freeze);
+ *   sets the key and the duplicate of stage 2, detaches `mail:CutRecord` and settles the mail as
+ *   the import does (open folder, TNEF, else archive task and freeze);
  * - `failCut {id, status: "failed" | "retry" | "restart", errorId?, description?, error?}` counts a
  *   failed try (three, then `cutStatus: "failed"`), or starts the cut again in a new round
  *   (`restart`, at most three without a finished cut); a given-up or restarted cut deletes the
@@ -490,7 +494,7 @@ export const operations: OperationDef[] = [
   { name: "freezeStock", impersonates: ["system"] },
   // opens a failed archive task again, for a caller who may write the mailbox
   { name: "retryArchive", impersonates: ["system"] },
-  // archive tasks and sources are written only by the module
+  // archive tasks, sources and cut records are written only by the module
   { name: "checkModuleOnly", impersonates: ["system"], hookOnly: true },
   // an archive PDF points to one mail
   { name: "checkArchivePdf", impersonates: ["system"], hookOnly: true },
@@ -577,6 +581,11 @@ export const hooks: HookDef[] = [
   { type: "mail:Source", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:Source", on: "update", phase: "before", op: "checkModuleOnly" },
   { type: "mail:Source", on: "delete", phase: "before", op: "checkModuleOnly" },
+  // the work on an uncut mail: attached, written and detached only by the module (also against
+  // the cutting drone, which holds write on it only to lock the mail)
+  { type: "mail:CutRecord", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:CutRecord", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:CutRecord", on: "delete", phase: "before", op: "checkModuleOnly" },
   // the links of tasks and sources are the module's too (the archiver writes tasks in its work room)
   { type: "mail:ArchiveTask", on: "link", end: "source", phase: "before", op: "checkModuleOnly" },
   { type: "mail:ArchiveTask", on: "unlink", end: "source", phase: "before", op: "checkModuleOnly" },

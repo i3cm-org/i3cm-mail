@@ -88,7 +88,6 @@ const ROOM_PRIVATE: &str = "room-private";
 const ROOM_SMTP: &str = "room-smtp";
 const ROOM_DEPOSIT: &str = "room-deposit";
 const ROOM_TNEF: &str = "room-tnef";
-const ROOM_CUT: &str = "room-cut";
 const ROOM_ARCHIVE: &str = "room-archive";
 
 impl Fake {
@@ -444,7 +443,7 @@ impl Host for Fake {
         let mut r = json!({
             "mail-private": ROOM_PRIVATE, "mail-work/smtp": ROOM_SMTP,
             "mail-work/imap-proposal": ROOM_DEPOSIT, "mail-work/tnef": ROOM_TNEF,
-            "mail-work/archive": ROOM_ARCHIVE, "mail-work/cut": ROOM_CUT,
+            "mail-work/archive": ROOM_ARCHIVE,
         });
         if self.uploads.is_some() {
             r["mail"] = json!("room-mail");
@@ -10565,8 +10564,8 @@ fn an_original_larger_than_module_code_reads_is_stored_uncut() {
     let ops = sys_ops(&host);
     let create = ops.iter().find(|o| o["op"] == "create").unwrap();
     let a = &create["types"][MAIL];
-    assert_eq!(a["waitsFor"], "cut");
-    assert_eq!(a["cutRound"], 1);
+    assert!(a.get("waitsFor").is_none());
+    assert_eq!(create["types"][CUT_RECORD]["cutRound"], 1);
     assert_eq!(a["title"], "big.eml");
     assert_eq!(a["documentDate"], "2026-12-09");
     assert_eq!(a["folder"], "INBOX");
@@ -10580,10 +10579,8 @@ fn an_original_larger_than_module_code_reads_is_stored_uncut() {
         ops.iter()
             .any(|o| o["op"] == "link" && o["reference"] == LINK_MAILBOX && o["to"] == "mb1")
     );
-    assert!(
-        ops.iter()
-            .any(|o| o["op"] == "place" && o["room"] == ROOM_CUT)
-    );
+    // no work room: the record is the work
+    assert!(!ops.iter().any(|o| o["op"] == "place"));
     assert!(
         host.orders.borrow().is_empty(),
         "into a mailbox as the carrier"
@@ -10664,7 +10661,8 @@ fn reply_and_forward_wait_for_the_cut() {
     add_view(
         &h,
         "u1",
-        json!({ "id": "u1", "parts": [ { "type": MAIL, "attributes": { "waitsFor": "cut", "title": "big.eml" } } ], "references": { "mailbox": ["mb1"] } }),
+        json!({ "id": "u1", "parts": [ { "type": MAIL, "attributes": { "title": "big.eml" } },
+            { "type": CUT_RECORD, "attributes": { "cutRound": 1 } } ], "references": { "mailbox": ["mb1"] } }),
     );
     assert_eq!(
         err_id(&reply(&h, &json!({ "id": "u1" })).unwrap_err()),
@@ -10703,16 +10701,22 @@ const PART_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 fn cut_host(extra: Value) -> Fake {
     let mut h = Fake::with_uploads(&[("t-txt", b"long text" as &[u8])]);
     h.may = true;
-    let mut a = json!({ "waitsFor": "cut", "cutRound": 1, "receivedAt": "2026-12-09T10:00:00Z", "folder": "INBOX" });
+    let mut a = json!({ "receivedAt": "2026-12-09T10:00:00Z", "folder": "INBOX" });
+    let mut c = json!({ "cutRound": 1 });
     for (k, v) in extra.as_object().unwrap() {
-        a[k] = v.clone();
+        if k.starts_with("cut") {
+            c[k] = v.clone();
+        } else {
+            a[k] = v.clone();
+        }
     }
     add_view(
         &h,
         "u1",
-        json!({ "id": "u1", "_version": 7, "rooms": ["r1", ROOM_CUT],
+        json!({ "id": "u1", "_version": 7, "rooms": ["r1"],
             "content": { "sha256": CUT_SHA, "size": 20000000, "mediaType": "message/rfc822", "filename": "big.eml" },
-            "parts": [ { "type": MAIL, "attributes": a }, { "type": DOCUMENT, "attributes": { "title": "big.eml" } } ],
+            "parts": [ { "type": MAIL, "attributes": a }, { "type": DOCUMENT, "attributes": { "title": "big.eml" } },
+                { "type": CUT_RECORD, "attributes": c } ],
             "references": { "mailbox": ["mb1"] } }),
     );
     h
@@ -10752,8 +10756,17 @@ fn cut_job_hands_out_the_original() {
         err_id(&crate::cut::cut_job(&h, &json!({ "id": "u1" })).unwrap_err()),
         "mail.cut_failed"
     );
-    // a cut mail
-    let h = cut_host(json!({ "waitsFor": null }));
+    // a cut mail: the record is detached
+    let h = cut_host(json!({}));
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "u1")
+        .unwrap()
+        .1["parts"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["type"] != CUT_RECORD);
     assert_eq!(
         err_id(&crate::cut::cut_job(&h, &json!({ "id": "u1" })).unwrap_err()),
         "mail.not_waiting"
@@ -10779,8 +10792,8 @@ fn cut_mail_in_one_group_stores_header_texts_parts_and_freezes() {
     let ops = sys_ops(&h);
     let first = &ops[0];
     assert_eq!(first["types"][MAIL]["subject"], "Big one");
-    assert_eq!(first["types"][MAIL]["cutGroups"], 1);
-    assert_eq!(first["types"][MAIL]["cutKey"], cut_key(1, 1));
+    assert_eq!(first["types"][CUT_RECORD]["cutGroups"], 1);
+    assert_eq!(first["types"][CUT_RECORD]["cutKey"], cut_key(1, 1));
     assert!(
         first["types"][MAIL].get("receivedAt").is_none(),
         "the import's receivedAt stays"
@@ -10815,11 +10828,12 @@ fn cut_mail_in_one_group_stores_header_texts_parts_and_freezes() {
             .unwrap()
             .starts_with("mailv2:")
     );
-    assert_eq!(end["types"][MAIL]["waitsFor"], Value::Null);
-    assert!(
-        ops.iter()
-            .any(|o| o["op"] == "remove" && o["id"] == "u1" && o["room"] == ROOM_CUT)
-    );
+    // the work is done: the record is detached, before the freeze
+    let detach = ops
+        .iter()
+        .position(|o| o["op"] == "detach" && o["id"] == "u1" && o["type"] == CUT_RECORD)
+        .unwrap();
+    assert!(detach < ops.iter().position(|o| o["op"] == "freeze").unwrap());
     assert!(
         ops.iter()
             .any(|o| o["op"] == "create" && o["types"][ARCHIVE_TASK]["status"] == "open")
@@ -10886,7 +10900,7 @@ fn cut_mail_in_groups_keeps_totals_and_paths() {
     let totals = ops
         .iter()
         .rev()
-        .find_map(|o| o["types"][MAIL]["cutTotals"].as_str())
+        .find_map(|o| o["types"][CUT_RECORD]["cutTotals"].as_str())
         .unwrap();
     let t: Value = serde_json::from_str(totals).unwrap();
     assert_eq!(t["paths"]["2"], "id-n0");
@@ -10903,7 +10917,7 @@ fn fail_cut_retries_gives_up_and_restarts() {
     )
     .unwrap();
     assert_eq!(out["waiting"], true);
-    let a = &sys_ops(&h)[0]["types"][MAIL];
+    let a = &sys_ops(&h)[0]["types"][CUT_RECORD];
     assert_eq!(a["cutTries"], 1);
     assert!(a["cutRetryAfter"].is_string());
     // the last try: failed, the parts made so far deleted
@@ -10917,7 +10931,7 @@ fn fail_cut_retries_gives_up_and_restarts() {
     let out = crate::cut::fail_cut(&h, &json!({ "id": "u1", "status": "retry" })).unwrap();
     assert_eq!(out["waiting"], false);
     let ops = sys_ops(&h);
-    assert_eq!(ops[0]["types"][MAIL]["cutStatus"], "failed");
+    assert_eq!(ops[0]["types"][CUT_RECORD]["cutStatus"], "failed");
     assert!(ops.iter().any(|o| o["op"] == "delete" && o["id"] == "pa"));
     // restart: a new round, no try counted
     let h = cut_host(json!({ "cutGroups": 2, "cutKey": "k" }));
@@ -10926,7 +10940,7 @@ fn fail_cut_retries_gives_up_and_restarts() {
         &json!({ "id": "u1", "status": "restart", "errorId": "cut.parser_changed" }),
     )
     .unwrap();
-    let a = &sys_ops(&h)[0]["types"][MAIL];
+    let a = &sys_ops(&h)[0]["types"][CUT_RECORD];
     assert_eq!(a["cutRound"], 2);
     assert_eq!(a["cutRestarts"], 1);
     assert!(a.get("cutTries").is_none());
@@ -10945,7 +10959,7 @@ fn retry_cut_opens_a_failed_mail() {
     let h = cut_host(json!({ "cutStatus": "failed", "cutTries": 3 }));
     let out = crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap();
     assert_eq!(out["round"], 2);
-    let a = &sys_ops(&h)[0]["types"][MAIL];
+    let a = &sys_ops(&h)[0]["types"][CUT_RECORD];
     assert_eq!(a["cutStatus"], Value::Null);
     assert_eq!(a["cutGroups"], Value::Null);
     assert!(a.as_object().unwrap().contains_key("cutKey"));
@@ -10986,26 +11000,6 @@ fn freeze_stock_leaves_an_uncut_mail_to_the_drone() {
     assert_eq!(out["skippedFor"]["waiting"], 1, "{out}");
     assert_eq!(out["frozen"], 0);
     assert!(h.system_orders.borrow().is_empty());
-}
-
-#[test]
-fn prepare_stock_puts_uncut_mails_into_the_cut_room() {
-    let h = cut_host(json!({}));
-    // the mail lies only in the room of its mailbox
-    h.views
-        .borrow_mut()
-        .iter_mut()
-        .find(|(i, _)| i == "u1")
-        .unwrap()
-        .1["rooms"] = json!(["r1"]);
-    h.found.borrow_mut().push((
-        "@waitingForCut".into(),
-        json!({ "items": [{ "id": "u1" }], "next": null }),
-    ));
-    let out = prepare_stock(&h, &json!({ "after": "cut:" })).unwrap();
-    assert_eq!(out["phase"], "cut", "{out}");
-    assert_eq!(out["next"], "ways:");
-    assert!(sys_ops(&h).contains(&json!({ "op": "place", "id": "u1", "room": ROOM_CUT })));
 }
 
 #[test]
@@ -11340,17 +11334,12 @@ fn an_uncut_mail_into_a_room_waits_by_the_module() {
         })
         .collect();
     let create = caller.iter().find(|o| o["op"] == "create").unwrap();
-    assert!(create["types"][MAIL].get("waitsFor").is_none(), "{create}");
-    assert!(!caller.iter().any(|o| o["room"] == ROOM_CUT));
+    assert!(create["types"].get(CUT_RECORD).is_none(), "{create}");
     let ops = sys_ops(&host);
-    assert!(ops.iter().any(|o| o["op"] == "update"
+    assert!(ops.iter().any(|o| o["op"] == "attach"
         && o["id"] == "id-m"
-        && o["types"][MAIL]["waitsFor"] == "cut"
-        && o["types"][MAIL]["cutRound"] == 1));
-    assert!(
-        ops.iter()
-            .any(|o| o["op"] == "place" && o["id"] == "id-m" && o["room"] == ROOM_CUT)
-    );
+        && o["type"] == CUT_RECORD
+        && o["values"]["cutRound"] == 1));
     // a room where the carrier may not write or freeze: aborted, as a small import is
     let mut host = Fake::with_uploads(&[]);
     host.system_may = false;
@@ -11370,7 +11359,7 @@ fn the_cut_of_a_connection_mailbox_mail_creates_in_the_private_room() {
         .iter_mut()
         .find(|(i, _)| i == "u1")
         .unwrap()
-        .1["rooms"] = json!(["r1", ROOM_PRIVATE, ROOM_CUT]);
+        .1["rooms"] = json!(["r1", ROOM_PRIVATE]);
     let mut r = cut_report(1, false);
     r["totals"] = json!({ "parts": 1, "nested": 0, "groups": 1 });
     r["headers"] = json!({ "subject": "Big one", "from": "alice@example.org", "sentAt": "2026-12-08T09:00:00Z" });
@@ -11452,5 +11441,33 @@ fn what_the_importer_cannot_fix_is_taken_not_refused() {
         sys_ops(&host)
             .iter()
             .any(|o| o["op"] == "content" && o["upload"] == "sys-1")
+    );
+}
+
+#[test]
+fn a_mail_being_cut_is_written_only_by_the_module() {
+    // its record makes it protected: a caller changes, deletes or overwrites nothing of it
+    let h = cut_host(json!({}));
+    for p in [
+        json!({ "phase": "before", "on": "update", "id": "u1", "op": { "op": "update", "types": { MAIL: { "subject": "x" } } } }),
+        json!({ "phase": "before", "on": "delete", "id": "u1" }),
+        json!({ "phase": "before", "on": "content", "id": "u1" }),
+    ] {
+        assert_eq!(
+            err_id(&check_mail(&h, &p).unwrap_err()),
+            "mail.module_only",
+            "{p}"
+        );
+    }
+    // the record itself only through the module
+    assert_eq!(
+        err_id(
+            &crate::archive::check_module_only(
+                &h,
+                &json!({ "phase": "before", "on": "update", "type": CUT_RECORD, "id": "u1" })
+            )
+            .unwrap_err()
+        ),
+        "mail.module_only"
     );
 }

@@ -1,17 +1,18 @@
 //! Uncut mails: an original larger than module code reads (or one the module's own reading gives
-//! up on) is stored as it came, with its header data empty and `waitsFor: "cut"`, in the work room
-//! `mail-work/cut`, until the cutting drone reports what it read (`cutMail`). The duplicate check
-//! of this first stage compares the stored original (`_content.sha256`); the key follows when the
-//! mail is cut.
+//! up on) is stored as it came, with its header data empty and the part `mail:CutRecord` attached,
+//! until the cutting drone reports what it read (`cutMail`); no work room, no queue. The
+//! duplicate check of this first stage compares the stored original
+//! (`_content.sha256`); the key follows when the mail is cut.
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
 use crate::import::items;
-use crate::work::{WORK_CUT, lies_in, room_id};
-use crate::{Host, LINK_DUPLICATE, LINK_MAILBOX, MAIL, error};
+use crate::import::part;
+use crate::work::lies_in;
+use crate::{CUT_RECORD, Host, LINK_DUPLICATE, LINK_MAILBOX, MAIL, error};
 
-/// The value of `waitsFor` while a mail waits for the cutting drone.
+/// The `waiting` an answer names for a mail waiting for the cutting drone.
 pub const WAITS_CUT: &str = "cut";
 
 /// Errors of the module's own reading after which the mail is stored uncut for the drone, whose
@@ -53,18 +54,15 @@ fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// What only the module writes at a new uncut mail: the wait for the drone and the first round.
-fn wait_attrs() -> Map<String, Value> {
-    let mut a = Map::new();
-    a.insert("waitsFor".into(), json!(WAITS_CUT));
-    a.insert("cutRound".into(), json!(1));
-    a
+/// The part a new uncut mail carries: the work for the drone, first round.
+fn record() -> Value {
+    json!({ "cutRound": 1 })
 }
 
 /// The operations that store an uncut mail (local name `m`). Written as the carrier (into a
-/// mailbox) they hold everything; written as the caller (into a room) they store the mail only:
-/// the wait and the work room are the module's (`checkMail` refuses `waitsFor` from a caller, and
-/// only the carrier places mails in `mail-work/cut`), see [`wait_ops`].
+/// mailbox) they attach `mail:CutRecord` with the mail; written as the caller (into a room) they
+/// store the mail only, and the carrier attaches the record after (only the module writes it,
+/// `checkModuleOnly`), see [`record_ops`].
 pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
     let date = u.received_at.unwrap_or_else(|| host.now());
     let mut a = Map::new();
@@ -73,9 +71,6 @@ pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
         "documentDate".into(),
         json!(date.format("%Y-%m-%d").to_string()),
     );
-    if u.system {
-        a.extend(wait_attrs());
-    }
     if let Some(f) = u.folder {
         a.insert("folder".into(), json!(f));
     }
@@ -88,8 +83,13 @@ pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
     if let Some(m) = u.message_id {
         a.insert("messageId".into(), json!(m));
     }
+    let mut types = Map::new();
+    types.insert(MAIL.into(), Value::Object(a));
+    if u.system {
+        types.insert(CUT_RECORD.into(), record());
+    }
     let mut ops = vec![
-        json!({ "op": "create", "ref": "m", "room": u.create_room, "types": { MAIL: a } }),
+        json!({ "op": "create", "ref": "m", "room": u.create_room, "types": types }),
         json!({ "op": "content", "id": "m", "mediaType": "message/rfc822", "filename": u.filename, "upload": u.ticket }),
     ];
     if let Some(mb) = u.mailbox {
@@ -98,19 +98,12 @@ pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
     if let Some(r) = u.also {
         ops.push(json!({ "op": "place", "id": "m", "room": r }));
     }
-    if u.system {
-        ops.push(json!({ "op": "place", "id": "m", "room": room_id(host, WORK_CUT)? }));
-    }
     Ok(ops)
 }
 
-/// After a mail stored as the caller: the carrier lets it wait for the drone, in `mail-work/cut`.
-fn wait_ops(host: &dyn Host, mail: &str) -> Result<Value, String> {
-    let cut_room = room_id(host, WORK_CUT)?;
-    Ok(json!([
-        { "op": "update", "id": mail, "types": { MAIL: wait_attrs() } },
-        { "op": "place", "id": mail, "room": cut_room },
-    ]))
+/// After a mail stored as the caller: the carrier attaches the work for the drone.
+fn record_ops(mail: &str) -> Value {
+    json!([{ "op": "attach", "id": mail, "type": CUT_RECORD, "values": record() }])
 }
 
 /// Stage 1 of the duplicate check: another mail with the same original. In the same room the
@@ -176,12 +169,14 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
             )
         })?;
     if !u.system {
-        // the carrier writes the wait: in a room where it may not (outside the module's rooms) the
-        // mail could never be settled either, so the import aborts as a small one does
-        if !host.may_as_system(&mail, "write")? || !host.may_as_system(&mail, "freeze")? {
+        // the carrier attaches the record: in a room where it may not (outside the module's
+        // rooms) the mail could never be settled either, so the import aborts as a small one does
+        if !host.may_as_system(&mail, &format!("create@{CUT_RECORD}"))?
+            || !host.may_as_system(&mail, "freeze")?
+        {
             return Err(crate::freeze::cannot_freeze(&mail));
         }
-        host.order_as_system(&wait_ops(host, &mail)?)?;
+        host.order_as_system(&record_ops(&mail))?;
     }
     // the kernel shows the attached content in the same operation; a host that does not (a test)
     // skips the check
@@ -212,7 +207,7 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
 
 /// Whether a mail view is uncut (waits for the cutting drone).
 pub fn is_uncut(view: &Value) -> bool {
-    crate::freeze::mail_attr(view, "waitsFor") == Some(WAITS_CUT)
+    part(view, CUT_RECORD).is_some()
 }
 
 /// `reply` and `forward` need the header data and texts of a mail: refused for an uncut one

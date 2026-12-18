@@ -804,7 +804,7 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Err(too_large(Some(original.len())));
     }
     // a message without Received and Date is taken with the time of its import (a warning), not
-    // refused: the importer could not have done better (base-erp DEC-229 Nr. 4)
+    // refused: the importer could not have done better
     let read = match parse::parse_with(&original, received_at, &parts) {
         Err(e)
             if received_at.is_none()

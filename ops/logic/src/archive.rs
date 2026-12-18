@@ -489,7 +489,7 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
     Err(error(
         "mail.module_only",
         "this object is written only by the module",
-        json!({ "id": params.get("id"), "type": params.get("type"), "hint": "archive tasks change through the archiving worker's reports and retryArchive; sources through addSource" }),
+        json!({ "id": params.get("id"), "type": params.get("type"), "hint": "archive tasks change through the archiving worker's reports and retryArchive; sources through addSource; cut records through the cutting drone's reports and retryCut" }),
     ))
 }
 
