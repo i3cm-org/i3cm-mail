@@ -15,13 +15,13 @@ const attachmentNode = {
  * to `attachments/<file>/<file>`, so the attachments are a folder of sub nodes next to it. The tab
  * `attachments` lists them with file name and date added. An archive PDF stored by an earlier version
  * is the direct sub node `archive`; archive PDFs stored beside the frozen mail are the folder
- * `archiveCopies`. `waitsFor` shows `tnef` while the mail waits for the TNEF worker before it freezes; `cutRound`
- * (of its `mail:CutRecord`) shows that a mail is being cut by the cutting drone, `cutStatus`
- * `failed` when its cutting failed.
+ * `archiveCopies`. `waitsFor` shows `tnef` while the mail waits for the TNEF worker before it freezes.
+ * The state of a cut lies in the mail's `mail:CutRecord`; a path at `mail:Mail` cannot name a part
+ * type's attributes, so the filter `waitingForCut` shows it, not the mail node.
  * A file dropped into `attachments` becomes an attachment only at a mail that is not frozen.
  */
 const mailNode = {
-  attributes: { sender: "sender", from: "from", subject: "title", received: "receivedAt", folder: "folder", attachmentCount: "attachments.count()", waitsFor: "waitsFor", cutStatus: "cutStatus", cutRound: "cutRound" },
+  attributes: { sender: "sender", from: "from", subject: "title", received: "receivedAt", folder: "folder", attachmentCount: "attachments.count()", waitsFor: "waitsFor" },
   subNodes: {
     attachments: { path: "attachments", folder: true, dropType: "mail:MailAttachment" }, // files copied in become attachments
     embedded: { path: "embedded", folder: true },

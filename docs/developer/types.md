@@ -255,8 +255,9 @@ All four views list mails that are not nested in another mail.
 | `folders` | folder, then day of receipt |
 
 A mail node shows `sender`, `from`, `subject`, `received`, `folder`, `attachmentCount` and
-`waitsFor` (`tnef` while the mail waits for the TNEF worker), `cutStatus` and `cutRound` (of its
-`mail:CutRecord`, while it is being cut); the files
+`waitsFor` (`tnef` while the mail waits for the TNEF worker); the state of a cut is not shown
+there (a path at `mail:Mail` cannot name attributes of the part type `mail:CutRecord`), the
+filter `waitingForCut` over `mail:CutRecord` shows it; the files
 `mail.eml` (the original), `mail.md` (shows `md`, else the plain text; writing it writes `md`),
 `body.html`, `body.txt`; the folders `attachments` (a file copied in becomes an attachment) and
 `embedded`; the folder `archiveCopies` with the archive PDFs stored beside the mail; and the sub

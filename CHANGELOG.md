@@ -24,6 +24,10 @@
   mail stored before (`mail.bad_params`); ends a text an earlier round stored that group 1 of
   this round leaves out; and the last group reads the texts as the module's carrier, so the key
   does not depend on what the drone reads.
+- Views: the mail node no longer shows `cutStatus` and `cutRound`. They are attributes of the part
+  type `mail:CutRecord`, which a path at `mail:Mail` cannot name; the kernel's model refuses such
+  an aspect when the catalog is loaded (`aspect.unknown_name`), so 0.14.0 does not load. The
+  filters over `mail:CutRecord` show the state of a cut.
 - `addSource` takes the origin `client`.
 - New crate `mail-read` (`ops/read`): the reading of originals, shared with drones, with limits of
   its own (`parse_limited`) and a streaming reader (`read_streaming`).
