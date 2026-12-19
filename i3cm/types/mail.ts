@@ -218,7 +218,8 @@ export class Mail extends Document {
  * - `cutTries`, `cutRetryAfter`, `cutError`: failed tries (`failCut`), when the drone may try
  *   again, and the last error; `cutStatus` is `failed` after the last try or a final failure;
  *   `cutRestarts`: restarts without a finished cut.
- * The names carry `cut` because views and filters of a mail name them alone.
+ * The names carry `cut` because filters of a mail name them alone (a filter at `mail:Mail` reaches
+ * the attributes of an attachable type; a view path does not).
  */
 @ns("mail") @requires(Mail)
 export class CutRecord {

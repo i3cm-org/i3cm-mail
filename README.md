@@ -670,7 +670,7 @@ still takes them, but they are not part of the contract for importers and will b
 mails) and 20 nested mails per import, nesting depth 3 (deeper mails stay `.eml` attachments, with
 the warning `mail.depth_exceeded`), fewer than 400 MIME parts. A message beyond these limits, or one
 the module cannot read at all, is not refused: it is stored uncut for the cutting drone, whose
-limits are higher (a cut that fails for good stays visible with `cutStatus: "failed"`); an
+limits are higher (a cut that fails for good stays visible with `cutStatus: "failed"` in the filter `waitingForCut`); an
 original given as `base64` first gets an upload of its own. File names are reduced to
 their last path part, cleaned and at most 200 bytes; a part without a usable name is called
 `attachment-<n>.<extension>`, and a name that occurs twice in one mail gets `_2`, `_3`, … before
