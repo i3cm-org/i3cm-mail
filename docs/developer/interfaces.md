@@ -44,6 +44,17 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
 - Binders: `dms` 0.5 holds a binder's documents in `items` at the binder, so frozen mails can be
   filed into binders; the module takes no part in it.
 
+- Inbound channels: a mailbox is a channel of `dms` (`mail:Mailbox` requires `dms:Channel`, kind
+  `mailbox`). The module calls, only where the kernel offers them (a failed call aborts the order):
+  `dms:adoptChannel` as its carrier, after creating a mailbox (in the same operation, once the
+  mailbox lies in its room), whenever a mailbox's room changes, and for mailboxes of earlier
+  versions (`setup`, `prepareStock`); and `dms:mayIngest` in the caller's identity in `import`, so
+  that the channel lists of `dms` (`myChannels`) and the import answer alike. `import` answers a
+  paused or retired channel with the ids of `dms` (`dms.channel_paused`, `dms.channel_retired`).
+  The list of a mail channel's documents is the list of its mails (`mailbox = <id>`); the module
+  does not set `channel` on mails. The channel's readers stay empty; readers of a mailbox hold
+  `mail:reader` at its room.
+
 Other modules import the types from `@i3cm/mail` (`i3cm/index.ts`).
 
 ## Importers

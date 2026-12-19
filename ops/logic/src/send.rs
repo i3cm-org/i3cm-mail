@@ -1003,7 +1003,8 @@ fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
 /// as the mail's content and queues it. The caller needs `write` at the mail and its document part
 /// (asked with `may`, else `mail.not_a_mail`, as the deposit operations refuse a draft the caller
 /// may not write) and the right to create mails beside its mailbox (else `mail.not_sender`, as for
-/// `sendRendered`); the module then writes as its carrier, since only the module queues.
+/// `sendRendered`); the module then writes as its carrier, since only the module queues. A mailbox
+/// whose channel is retired sends nothing (`mail.mailbox_retired`); a paused one still sends.
 /// Any other `sendStatus` gives `mail.not_a_draft`. The body is the `md` text (empty without one),
 /// the files are the attachments of the mail. Returns `{mail, messageId, contentHash, sendStatus,
 /// inWindow, warnings}`.
@@ -1044,6 +1045,8 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     // the sending drone sends over the mailbox's SMTP server; without one nothing would go out
     if let Some(mb) = refs(&view, "mailbox").into_iter().next() {
+        // a retired mailbox sends nothing (a paused one still does)
+        crate::channel::refuse_retired(host, &mb)?;
         let smtp = host
             .get_as_system(&mb)
             .ok()
@@ -1484,7 +1487,8 @@ pub const DEFAULT_SEND_RATE: i64 = 30;
 /// (`eml`, base64; built by `send`, or by `sendRendered` when it was queued), `sendRate` (mails
 /// per minute of the mailbox, default 30, for the drone to keep), the envelope recipients (`rcpt`: `recipients` as fixed by `send`, each once;
 /// `to`, `cc` and `bcc` for mails queued without it), the mailbox to send from, `messageId`, and `copy` when the mailbox wants sent mails
-/// stored in its IMAP sent folder. It reads only, in the caller's identity.
+/// stored in its IMAP sent folder. It reads only, in the caller's identity; the state of the
+/// mailbox's channel as the carrier: a retired mailbox hands out nothing (`mail.mailbox_retired`).
 pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of the queued mail")?;
     let view = host.get(&id)?;
@@ -1511,6 +1515,8 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         )
     })?;
     let (mb_attrs, _) = mailbox(host, &mb)?;
+    // a mail queued before its mailbox was retired is not handed out any more
+    crate::channel::refuse_retired(host, &mb)?;
     // `send` fixes the envelope with the message; later edits of to/cc/bcc do not change who gets it
     let fixed = attr_list(attrs, "recipients");
     let rcpt = if fixed.is_empty() {

@@ -131,9 +131,15 @@ taken out by the worker's reports.
 
 ## `setup`
 
-On activation and upgrade, as the carrier. It does no work over the stock: the kernel runs it as one
+On activation and upgrade, as the carrier. It does no work over mails: the kernel runs it as one
 order with a fixed time limit (10 s) and holds the module back in the tenant until it succeeds, so a
-large stock would never fit. It answers `{linked: 0, created: 0, skipped: [], more: false, pendingMailboxRooms}`, never `more` (the kernel would call it again at once); `pendingMailboxRooms` true
+large stock would never fit. It makes mailboxes of earlier versions that have a room but no
+`dms:Channel` (filter `channelToAdopt`) channels of `dms` (`dms:adoptChannel`, which attaches
+`dms:Channel`), at most 50 per call and within about 4 s. It answers `{linked: 0, created: 0,
+skipped: [], channels, more, pendingMailboxRooms}`: `more` only while such mailboxes are left and
+this call made at least one of them a channel (the kernel calls it again at once while it answers
+`more`, so a call without progress never asks for another; what is left goes to the phase `channel`
+of `prepareStock`); `pendingMailboxRooms` true
 when a mailbox without a `room` and without a connection is left; the phase `mailboxRooms` of `prepareStock` gives those
 their rooms, in pieces (a mailbox that still lies in the room `createMailbox` made with it is
 linked to it, as `linkMailboxRoom` does; any other gets a new room below `mail` and moves there;

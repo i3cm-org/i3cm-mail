@@ -1,13 +1,16 @@
-//! `createMailbox`: a room for one mailbox and the mailbox in it, in one order. The mailbox is
-//! created in the caller's identity, so only callers with `create` on `mail:Mailbox` succeed; the
-//! room by the module's carrier `system` (callers usually may not create rooms), which then moves
-//! the mailbox into it. A mailbox with the same server and account that the caller can read is
+//! `createMailbox`: a room for one mailbox and the mailbox in it, in one order. Only callers who
+//! may create a `mail:Mailbox` in the parent room succeed (asked with `may`); the mailbox, with its
+//! `dms:Channel` part (a mailbox is an inbound channel of `dms`, see `channel`), and the room are
+//! created by the module's carrier `system` (callers usually may not create rooms, and only a
+//! module carrier may create a channel of the kind `mailbox`), which then moves the mailbox into
+//! the room and lets `dms` adopt the channel (`dms:adoptChannel`). A mailbox with the same server and account that the caller can read is
 //! refused with `mail.mailbox_exists`. The mailbox points to its room (`room`), and readers of the
 //! mailbox read what lies in that room. `linkMailboxRoom` sets that link for a mailbox created
 //! before it existed.
 
 use serde_json::{Map, Value, json};
 
+use crate::channel::CHANNEL;
 use crate::import::{MAX_PAGES, PAGE, items, part};
 use crate::{
     ASSIGNMENT, Host, LINK_HOLDER, LINK_MAILBOX_ROOM, LINK_PARENT, LINK_READERS, MAILBOX, ROOM,
@@ -55,7 +58,10 @@ fn first_id(found: &Value) -> Option<String> {
 /// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
 /// smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}`; without
 /// `parent` the room goes below the module room `mail`. The room gets the name of the mailbox;
-/// readers named twice count once. Returns `{mailbox, room}`.
+/// readers named twice count once. The caller must be allowed to create a mailbox in `parent`
+/// (`rights.denied` otherwise); the mailbox is created by the carrier with its channel part
+/// (`dms:Channel` with the same name, kind `mailbox`, `active`) and adopted by `dms` once it lies
+/// in its room (`ingestRooms`: that room). Returns `{mailbox, room}`.
 pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let name = required(params, "name", "give a display name for the mailbox")?;
     let server = required(
@@ -112,6 +118,14 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
         ));
     }
 
+    // the carrier creates the mailbox below: the caller must be allowed to create one there
+    if !host.may(&parent, &format!("create@{MAILBOX}"))? {
+        return Err(error(
+            "rights.denied",
+            "you may not create a mailbox in this room",
+            json!({ "parent": parent, "hint": "ask for the profile mail:mailboxAdmin, or give a parent room where you hold it" }),
+        ));
+    }
     if let Some(existing) =
         first_id(&host.query(MAILBOX, &json!({ "server": server, "account": account }))?)
     {
@@ -122,8 +136,8 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
         ));
     }
 
-    // In the caller's identity first: the mailbox in the parent room (needs `create` on
-    // `mail:Mailbox`) with its readers. Then as carrier `system` its room (`room_for`).
+    // As carrier `system`: the mailbox with its channel part in the parent room, with its readers;
+    // then its room (`room_for`); then `dms` adopts the channel.
     let mut attrs = Map::new();
     attrs.insert("name".into(), json!(name));
     attrs.insert("server".into(), json!(server));
@@ -191,13 +205,15 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     {
         attrs.insert("description".into(), json!(d));
     }
-    let mut ops =
-        vec![json!({ "op": "create", "ref": "mb", "room": parent, "types": { MAILBOX: attrs } })];
+    let mut ops = vec![
+        json!({ "op": "create", "ref": "mb", "room": parent, "types": { MAILBOX: attrs, CHANNEL: crate::channel::new_part(&name) } }),
+    ];
     for r in &readers {
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": r }));
     }
-    let mailbox = created_mailbox(&host.order(&Value::Array(ops))?)?;
+    let mailbox = created_mailbox(&host.order_as_system(&Value::Array(ops))?)?;
     let room = room_for(host, &mailbox, &name, &parent)?;
+    crate::channel::adopt(host, &mailbox, &name, &room, false)?;
     Ok(json!({ "mailbox": mailbox, "room": room, "readers": readers_hint(&room) }))
 }
 
@@ -276,7 +292,9 @@ const OWN_PROFILES: [(&str, &str); 2] = [
 /// and workers, which hold their rights at `mail-private`, reach it. A person's own mailbox of the same `account` is returned with
 /// `created: false`, and gets the assignments the caller does not hold there yet (a call that
 /// failed after the mailbox was made). Returns `{mailbox, room, created, assigned}` (`assigned`:
-/// the profiles assigned by this call).
+/// the profiles assigned by this call). The mailbox is created with its channel part and adopted by
+/// `dms` (`ingestRooms`: its room); an existing one is adopted only if it is not a channel with
+/// those lists yet.
 pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let account = required(
         params,
@@ -320,12 +338,16 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
     }
     let created = existing.is_none();
     let (mailbox, room) = match existing {
-        Some((mb, Some(room))) => (mb, room),
+        Some((mb, Some(room))) => {
+            crate::channel::ensure(host, &mb, &room)?;
+            (mb, room)
+        }
         Some((mb, None)) => {
             let name = part(&host.get_as_system(&mb)?, MAILBOX)
                 .and_then(|a| a.get("name").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| account.clone());
             let room = room_for(host, &mb, &name, &private_room)?;
+            crate::channel::ensure(host, &mb, &room)?;
             (mb, room)
         }
         None => {
@@ -344,12 +366,13 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
                 attrs.insert("description".into(), json!(d));
             }
             let ops = json!([
-                { "op": "create", "ref": "mb", "room": private_room, "types": { MAILBOX: attrs } },
+                { "op": "create", "ref": "mb", "room": private_room, "types": { MAILBOX: attrs, CHANNEL: crate::channel::new_part(&name) } },
                 { "op": "link", "reference": LINK_READERS, "from": "mb", "to": me },
             ]);
             let mb = created_mailbox(&host.order_as_system(&ops)?)?;
             // `room_for` moves it: afterwards it lies in its room only
             let room = room_for(host, &mb, &name, &private_room)?;
+            crate::channel::adopt(host, &mb, &name, &room, false)?;
             (mb, room)
         }
     };
@@ -381,8 +404,10 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
 /// one is returned with `created: false` (and gets its room if it has none). A mailbox of the same
 /// address whose connection the caller no longer reads (removed) is taken over (`connection` set,
 /// a new room below the new connection's room, `adopted`); its mails stay in the earlier room
-/// until `prepareStock` moves them (`stockPending`, with a `hint`). Returns `{mailbox, room,
-/// created, adopted?, stockPending?, hint?}`.
+/// until `prepareStock` moves them (`stockPending`, with a `hint`). The mailbox is created with its
+/// channel part and adopted by `dms` (`ingestRooms`: its room and `mail-private`, where its mails
+/// are created); an existing one is adopted again only if its lists differ, a taken-over one always
+/// (its room changed). Returns `{mailbox, room, created, adopted?, stockPending?, hint?}`.
 pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let conn = required(
         params,
@@ -480,6 +505,7 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
                 )?)?
             }
         };
+        crate::channel::ensure(host, &existing, &room)?;
         return Ok(json!({ "mailbox": existing, "room": room, "created": false }));
     }
     // the mailbox of an earlier connection to the same address, removed since (the caller no longer
@@ -520,6 +546,13 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
         let room = room_of(
             &host.order_as_system(&json!({ "ops": ops, "expectVersions": { id: version } }))?,
         )?;
+        // the rooms its import creates in changed with the room
+        let name = ma
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(address.as_str())
+            .to_string();
+        crate::channel::adopt(host, id, &name, &room, true)?;
         // the mails stay in the old room until `prepareStock` moves them: bounded orders only
         return Ok(json!({
             "mailbox": id, "room": room, "created": false, "adopted": true, "stockPending": true,
@@ -530,12 +563,13 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
     let mut ops = vec![
         json!({ "op": "create", "ref": "mb", "room": private_room, "types": { MAILBOX: {
         "name": address, "server": SERVER_CONNECTION, "account": address, "access": "davmail", "connection": conn,
-    } } }),
+    }, CHANNEL: crate::channel::new_part(&address) } }),
     ];
     ops.extend(connection_room_ops("mb", &address, &conn_room, None));
     let created = host.order_as_system(&Value::Array(ops))?;
     let mailbox = created_mailbox(&created)?;
     let room = room_of(&created)?;
+    crate::channel::adopt(host, &mailbox, &address, &room, true)?;
     Ok(json!({ "mailbox": mailbox, "room": room, "created": true }))
 }
 
@@ -745,7 +779,8 @@ pub(crate) fn check_own_room(
 /// earlier link is ended in the same order. The checks of the room read as `system`, so they do
 /// not depend on what the caller can read: the room must have been made with the mailbox (at most
 /// `ROOM_WINDOW_SECS` after it) and point to no other mailbox (`mail.no_room_of_its_own`), and no
-/// other mailbox may lie in it (`mail.room_shared`). Returns `{mailbox, room}`.
+/// other mailbox may lie in it (`mail.room_shared`). Then `dms` adopts the mailbox's channel for
+/// that room, unless it is a channel with the right lists already. Returns `{mailbox, room}`.
 pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let given = str_param(params, "id").ok_or_else(|| {
         error(
@@ -801,14 +836,15 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         &room,
         "create a new mailbox with createMailbox and move its mails there",
     )?;
-    if linked == [id.clone()] {
-        return Ok(json!({ "mailbox": id, "room": room }));
+    if linked != [id.clone()] {
+        let ops = json!([
+            { "op": "unlink", "id": id, "end": "room", "reference": LINK_MAILBOX_ROOM },
+            { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": id, "to": room },
+        ]);
+        host.order_as_system(&ops)?;
     }
-    let ops = json!([
-        { "op": "unlink", "id": id, "end": "room", "reference": LINK_MAILBOX_ROOM },
-        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": id, "to": room },
-    ]);
-    host.order_as_system(&ops)?;
+    // the rooms its import creates in follow the room
+    crate::channel::ensure(host, &id, &room)?;
     Ok(json!({ "mailbox": id, "room": room }))
 }
 

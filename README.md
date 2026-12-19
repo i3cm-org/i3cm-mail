@@ -35,7 +35,7 @@ deleted. An archiving worker (also a separate program) makes a PDF/A copy of eac
 which the module stores beside the mail. The module does not fetch or send mail itself.
 
 From 0.13 it needs kernel 0.12 (built against the kernel's current main branch, not yet tagged)
-and `dms` 0.5.0 or later, and it is mandatory: active in every tenant. Rights act at rooms and
+and `dms` 0.6.0 or later (inbound channels: `dms:Channel`, `dms:adoptChannel`, `dms:mayIngest`), and it is mandatory: active in every tenant. Rights act at rooms and
 profiles carry no conditions (see Rooms and Profiles). The module checks every link of a mailbox to
 a room itself (see Mailboxes); this is a rule of the module and stays in force on kernels that
 check room links as well.
@@ -136,6 +136,29 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 | `mail:OwnMailbox` | An empty marker type: nobody creates objects of it. `mailboxUser` may create it at `mail`, and `createOwnMailbox` asks for that right there. |
 | `mail:Report` | An empty marker type of the work rooms: nobody creates objects of it. A drone or worker may create it in its work room only, and its reports ask for that right at the object reported on (`create@mail:Report`). |
 | `mail:LetterheadFile` | A file of a letterhead (image, stylesheet or font; no SVG image: `checkLetterhead` refuses a name ending in `.svg` and SVG content): `letterhead` (other end: `files`), `name` (the name the frame uses for it). Part of its letterhead, read and written with the rights on it. |
+
+### Inbound channels
+
+A mailbox is an inbound channel of `dms`: `mail:Mailbox` requires `dms:Channel`, and one object
+carries both. `createMailbox`, `createOwnMailbox` and `createConnectionMailbox` create the mailbox
+as the module's carrier with its channel part (`name` the mailbox's name, `kind` `mailbox`,
+`state` `active`, nothing else: no room link, no ingest lists, no channel readers), and in the same
+operation, once the mailbox lies in its own room, call `dms:adoptChannel` as the carrier with
+`{id, kind: "mailbox", name, room, ingestTypes: ["mail:Mail", "mail:MailAttachment"],
+ingestRooms}`; `dms` links the channel's room and sets the lists. `ingestRooms` are the rooms
+`import` creates mails in: the mailbox's room, and for a mailbox of a mailbox connection also
+`mail-private`. Wherever the room of a mailbox changes (`linkMailboxRoom`, the phase
+`mailboxRooms` of `prepareStock`, a taken-over connection mailbox) the module calls it again,
+unless the lists fit already. The channel's readers (`channelReaders`) stay empty: who reads a
+mailbox comes from `mail:reader` at its room, and its `readers` stay the module's own. The mailbox's
+`name` and `description` hide the channel's attributes of the same name in paths at a mailbox
+(they read the mailbox's own; `typecat` warns `name.shadows_host`).
+
+Mailboxes of earlier versions become channels without a new object: the lifecycle hook `setup`
+adopts those with a room, at most 50 per call, and the phase `channel` of `prepareStock` takes the
+rest (`dms` attaches `dms:Channel` itself; the module may not attach it). The channel's `state`
+decides: `import` refuses `paused` and `retired`; `send`, `sendRendered` and `sendJob` refuse only
+`retired` (`mail.mailbox_retired`, 409); `paused` stops only the inbound direction.
 
 ## Operations
 
@@ -474,9 +497,16 @@ failures.
 
 **Import:** give either `mailbox` or `room`, and either `upload` or `base64`, not both. With
 `mailbox` the mail goes to the room of the mailbox and points to it; with `room` it has no mailbox.
-Into a mailbox the caller must read the mailbox and be allowed to create mails and attachments at it
-(`may(mailbox, "create@mail:Mail")` and `create@mail:MailAttachment`; profile `importer` or
-`fetcher`), else `mail.not_importer`; the module then searches duplicates and writes the mail as
+Into a mailbox that is a channel of `dms` (see Inbound channels) the caller must be allowed to
+deliver into it: the module asks `dms:mayIngest` in the caller's identity, which checks that the
+caller may create mails and attachments in every room of the channel's `ingestRooms`; no read right
+is needed, so an importer may be blind. Into a mailbox not yet adopted the caller must read the
+mailbox and be allowed to create mails and attachments at it (`may(mailbox, "create@mail:Mail")`
+and `create@mail:MailAttachment`; profile `importer` or `fetcher`). A refused caller who reads the
+mailbox gets `mail.not_importer`, any other `mail.not_a_mailbox`, as for an unknown id. Rights come
+before the state: a `paused` channel answers `dms.channel_paused`, a `retired` one
+`dms.channel_retired` (both 409, the error ids of the `import` of `dms`, so a client reads the same
+classes: `wait` and `stop`). The module then searches duplicates and writes the mail as
 its carrier `system`, so a fetching drone stores mails without reading any. The attachments and
 nested mails are then taken out of the room they were created in: they are parts of their mail,
 lie only where it lies and follow it when it moves. The mails of a mailbox of a mailbox connection

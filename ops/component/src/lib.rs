@@ -142,12 +142,16 @@ impl mail_logic::Host for Kernel<'_> {
         )
     }
 
-    /// Calls of other modules' operations: only the room alignment of `dms`, which the `dms` the
-    /// module requires (0.5.0-rc.4 or later, accepting mail attachments) brings. The interface
-    /// offers no way to ask for an operation first while a refused call aborts the order, so
-    /// nothing else is offered.
+    fn call(&self, op: &str, params: &Value) -> Result<Value, String> {
+        parse(self.0.call(op, &params.to_string())?)
+    }
+
+    /// Calls of other modules' operations: only those of the `dms` the module requires (0.6.0 or
+    /// later, with `dms:Channel`): the room alignment, and the channel operations `adoptChannel`
+    /// and `mayIngest`. The interface offers no way to ask for an operation first while a refused
+    /// call aborts the order, so nothing else is offered.
     fn offers(&self, op: &str) -> bool {
-        op == "dms:alignRooms"
+        matches!(op, "dms:alignRooms" | "dms:adoptChannel" | "dms:mayIngest")
     }
 
     fn me(&self) -> Result<String, String> {

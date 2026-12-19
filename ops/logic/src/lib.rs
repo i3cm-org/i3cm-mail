@@ -4,7 +4,8 @@
 //! * `import` reads an RFC 822 message and stores, in one order, the mail (header data, original,
 //!   texts), its attachments and nested mails; a mail already stored in the same room is refused,
 //!   one stored in another room becomes the original the new mail points to.
-//! * `createMailbox` creates a room for a mailbox and the mailbox in it.
+//! * `createMailbox` creates a room for a mailbox and the mailbox in it. Every mailbox is an
+//!   inbound channel of `dms` (`channel`): created with its `dms:Channel` part and adopted by `dms`.
 //! * `reply` returns a reply draft for a mail; it reads only. `forward` stores a draft forwarding a
 //!   mail, with its attachments (or the mail itself) referenced, not copied.
 //! * `compose` builds a finished message without storing it. Every message the module writes is
@@ -29,6 +30,7 @@
 //! on unchanged.
 
 pub mod archive;
+pub mod channel;
 // the reading code lives in the crate mail-read; its modules keep their paths here
 pub use mail_read::{clean, hash, html, parse};
 pub mod cut;
@@ -208,9 +210,17 @@ pub trait Host {
     fn text_as_system(&self, id: &str, text_type: &str) -> Result<String, String> {
         self.text(id, text_type)
     }
-    /// Whether the caller may now do `art` (for example `write@mail:Mail`) at the object.
     /// Calls an operation of another module (`ns:op`) as the module's carrier, in the same order.
     fn call_as_system(&self, op: &str, _params: &Value) -> Result<Value, String> {
+        Err(error(
+            "mail.no_call",
+            "this kernel does not let module code call operations",
+            json!({ "op": op, "hint": "run the module on a kernel that offers calls" }),
+        ))
+    }
+    /// Calls an operation of another module (`ns:op`) in the caller's identity, in the same order
+    /// (for example `dms:mayIngest`, which answers for the caller).
+    fn call(&self, op: &str, _params: &Value) -> Result<Value, String> {
         Err(error(
             "mail.no_call",
             "this kernel does not let module code call operations",
@@ -221,6 +231,7 @@ pub trait Host {
     fn offers(&self, _op: &str) -> bool {
         false
     }
+    /// Whether the caller may now do `art` (for example `write@mail:Mail`) at the object.
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
@@ -319,7 +330,10 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_cut"
         | "mail.cut_failed"
         | "mail.cut_out_of_order"
-        | "mail.cut_stale_round" => 409,
+        | "mail.cut_stale_round"
+        | "mail.mailbox_retired"
+        | "dms.channel_paused"
+        | "dms.channel_retired" => 409,
         "mail.not_a_mailbox"
         | "mail.not_a_mail"
         | "mail.not_dispatcher"

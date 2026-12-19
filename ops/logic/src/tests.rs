@@ -81,6 +81,10 @@ struct Fake {
     offers: bool,
     calls: RefCell<Vec<(String, Value)>>,
     answers: RefCell<Vec<Result<Value, String>>>,
+    /// calls of other modules' operations in the caller's identity, and their answers in turn
+    /// (then `{}`)
+    caller_calls: RefCell<Vec<(String, Value)>>,
+    caller_answers: RefCell<Vec<Result<Value, String>>>,
     /// the work rooms (by id) an object lies in when its view names no `rooms`
     work: Vec<String>,
     /// what `may_as_system` answers (whether the carrier may freeze)
@@ -145,6 +149,8 @@ impl Fake {
             offers: false,
             calls: RefCell::new(vec![]),
             answers: RefCell::new(vec![]),
+            caller_calls: RefCell::new(vec![]),
+            caller_answers: RefCell::new(vec![]),
             work: [ROOM_SMTP, ROOM_DEPOSIT, ROOM_TNEF, ROOM_ARCHIVE]
                 .iter()
                 .map(|r| r.to_string())
@@ -595,7 +601,46 @@ impl Host for Fake {
         self.calls
             .borrow_mut()
             .push((op.to_string(), params.clone()));
-        let mut a = self.answers.borrow_mut();
+        let answer = {
+            let mut a = self.answers.borrow_mut();
+            if a.is_empty() {
+                Ok(json!({}))
+            } else {
+                a.remove(0)
+            }
+        };
+        // as `dms`: the object becomes a channel (its part attached if missing, its room linked if
+        // missing), and its lists are set
+        if op == crate::channel::ADOPT_CHANNEL && answer.is_ok() {
+            let id = params["id"].as_str().unwrap_or_default();
+            let mut views = self.views.borrow_mut();
+            if let Some((_, v)) = views.iter_mut().find(|(i, _)| i == id) {
+                let parts = v["parts"].as_array_mut().unwrap();
+                if !parts.iter().any(|p| p["type"] == crate::channel::CHANNEL) {
+                    parts.push(json!({ "type": crate::channel::CHANNEL, "attributes": { "name": params["name"], "kind": params["kind"], "state": "active" } }));
+                }
+                let c = parts
+                    .iter_mut()
+                    .find(|p| p["type"] == crate::channel::CHANNEL)
+                    .unwrap();
+                c["attributes"]["ingestTypes"] = params["ingestTypes"].clone();
+                c["attributes"]["ingestRooms"] = params["ingestRooms"].clone();
+                if v.get("references").is_none() {
+                    v["references"] = json!({});
+                }
+                if v["references"].get("channelRoom").is_none() {
+                    v["references"]["channelRoom"] = json!([params["room"]]);
+                }
+            }
+        }
+        answer
+    }
+
+    fn call(&self, op: &str, params: &Value) -> Result<Value, String> {
+        self.caller_calls
+            .borrow_mut()
+            .push((op.to_string(), params.clone()));
+        let mut a = self.caller_answers.borrow_mut();
         if a.is_empty() {
             Ok(json!({}))
         } else {
@@ -2000,20 +2045,38 @@ fn reply_subject_with_multibyte_text() {
 
 // ---------------------------------------------------------------- createMailbox
 
+/// The caller may create mailboxes in the rooms `p`, `pY` and the module room `mail` (profile
+/// `mailboxAdmin`).
+fn admin(mut h: Fake) -> Fake {
+    for p in ["p", "pY"] {
+        h.grants
+            .push((p.into(), "create@mail:Mailbox".into(), true));
+    }
+    h.room_grants
+        .push(("room-mail".into(), "create@mail:Mailbox".into()));
+    h
+}
+
 #[test]
 fn create_mailbox_makes_room_and_mailbox_in_one_call() {
-    let host = Fake::new();
+    let host = admin(Fake::new());
     let out = create_mailbox(&host, &json!({ "name": "Accounting inbox", "server": "imap.example.org:993", "account": "acc", "credentialRef": "secret-1", "readers": ["g1", "u2", "g1"], "parent": "room-mail" })).unwrap();
     assert_eq!(out["mailbox"], "id-mb");
     assert_eq!(out["room"], "id-r");
     // readers are recorded; who reads is up to the tenant administrator, at the mailbox's room
     assert_eq!(out["readers"]["profile"], "mail:reader");
     assert_eq!(out["readers"]["room"], "id-r");
-    // first the mailbox in the caller's identity, in the parent room, with its readers
+    // first the mailbox as the carrier, in the parent room, with its channel part and its readers
+    assert!(host.orders.borrow().is_empty());
     let ops = host.ops();
     let mb = create(&ops, "mb");
     assert_eq!(mb["room"], "room-mail");
     assert_eq!(mb["types"][MAILBOX]["credentialRef"], "secret-1");
+    assert_eq!(
+        mb["types"][crate::channel::CHANNEL],
+        json!({ "name": "Accounting inbox", "kind": "mailbox", "state": "active" }),
+        "only name, kind and state: no lists, no room, no readers"
+    );
     assert_eq!(
         ops.iter()
             .filter(|o| o["reference"] == LINK_READERS)
@@ -2021,10 +2084,15 @@ fn create_mailbox_makes_room_and_mailbox_in_one_call() {
         2,
         "readers without duplicates"
     );
+    assert!(
+        !ops.iter()
+            .any(|o| o["reference"] == "dms:Channel.channelRoom"
+                || o["reference"] == "dms:Channel.channelReaders")
+    );
     // then, as carrier, room, parent and the move, in one order
     let sys = host.system_orders.borrow();
-    assert_eq!(sys.len(), 1);
-    let room_ops = sys[0].as_array().unwrap();
+    assert_eq!(sys.len(), 2);
+    let room_ops = sys[1].as_array().unwrap();
     assert_eq!(room_ops[0]["types"][ROOM]["name"], "Accounting inbox");
     assert_eq!(room_ops[1]["reference"], LINK_PARENT);
     assert_eq!(room_ops[1]["to"], "room-mail");
@@ -2056,7 +2124,7 @@ fn create_mailbox_limits_readers() {
 
 #[test]
 fn create_mailbox_refuses_an_existing_one_and_needs_parent() {
-    let mut host = Fake::new();
+    let mut host = admin(Fake::new());
     host.mailboxes.push(json!({ "id": "mbX", "room": "rX" }));
     let e: Value = serde_json::from_str(
         &create_mailbox(
@@ -2084,14 +2152,14 @@ fn create_mailbox_refuses_an_existing_one_and_needs_parent() {
 
 #[test]
 fn create_mailbox_defaults_to_the_module_room() {
-    let host = Fake::with_uploads(&[]);
+    let host = admin(Fake::with_uploads(&[]));
     create_mailbox(
         &host,
         &json!({ "name": "n", "server": "s", "account": "a" }),
     )
     .unwrap();
     assert_eq!(create(&host.ops(), "mb")["room"], "room-mail");
-    assert_eq!(host.system_orders.borrow()[0][1]["to"], "room-mail");
+    assert_eq!(host.system_orders.borrow()[1][1]["to"], "room-mail");
 }
 
 // ---------------------------------------------------------------- linkMailboxRoom
@@ -2603,16 +2671,16 @@ fn check_mailbox_room_refuses_a_shared_room_and_too_many_mailboxes() {
 
 #[test]
 fn create_mailbox_links_the_room_also_below_a_given_parent() {
-    let host = Fake::new();
+    let host = admin(Fake::new());
     create_mailbox(
         &host,
         &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" }),
     )
     .unwrap();
     let sys = host.system_orders.borrow();
-    assert_eq!(sys[0][1]["to"], "p");
+    assert_eq!(sys[1][1]["to"], "p");
     assert_eq!(
-        sys[0][3],
+        sys[1][3],
         json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "r" })
     );
 }
@@ -3145,7 +3213,7 @@ fn errors_carry_their_http_status() {
         assert_eq!(crate::status(limit), 400, "{limit}");
     }
     assert_eq!(crate::status("mail.unknown_operation"), 400);
-    let mut m = Fake::new();
+    let mut m = admin(Fake::new());
     m.mailboxes.push(json!({ "id": "mbX" }));
     assert_eq!(
         status(
@@ -3699,7 +3767,7 @@ fn addresses_once_per_list_and_smtp_at_create_mailbox() {
         create(&h.ops(), "m")["types"][MAIL]["to"],
         json!(["Bob@example.com"])
     );
-    let f = Fake::new();
+    let f = admin(Fake::new());
     create_mailbox(&f, &json!({ "name": "Office", "server": "imap.example.org:993", "account": "office@example.org", "parent": "p",
         "smtpServer": "smtp.example.org:465", "smtpSecurity": "tls", "appendSent": true })).unwrap();
     let fops = f.ops();
@@ -3707,7 +3775,7 @@ fn addresses_once_per_list_and_smtp_at_create_mailbox() {
     assert_eq!(mb["smtpServer"], "smtp.example.org:465");
     assert_eq!(mb["smtpSecurity"], "tls");
     assert_eq!(mb["appendSent"], true);
-    let g = Fake::new();
+    let g = admin(Fake::new());
     assert_eq!(err_id(&create_mailbox(&g, &json!({ "name": "O", "server": "s", "account": "a", "parent": "p", "smtpSecurity": "ssl" })).unwrap_err()), "mail.bad_params");
 }
 
@@ -9451,7 +9519,7 @@ fn a_queued_mail_keeps_its_mailbox() {
 
 #[test]
 fn create_mailbox_keeps_below_the_module_room() {
-    let h = Fake::with_uploads(&[]);
+    let h = admin(Fake::with_uploads(&[]));
     add_view(
         &h,
         "pX",
@@ -9531,11 +9599,17 @@ fn prepare_stock_works_in_phases_and_batches() {
     h.found
         .borrow_mut()
         .push(("@localFolder".into(), json!([])));
+    h.found
+        .borrow_mut()
+        .push(("@withoutChannel".into(), json!([])));
     let out = prepare_stock(&h, &json!({})).unwrap();
     assert_eq!(out["phase"], "folders");
     assert_eq!(out["next"], "mailboxRooms:");
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(out["phase"], "mailboxRooms");
+    assert_eq!(out["next"], "channel:");
+    let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
+    assert_eq!(out["phase"], "channel");
     assert_eq!(out["next"], "mailboxes:");
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(
@@ -10094,7 +10168,7 @@ fn setup_does_no_work_over_the_stock() {
     let out = setup(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms": true })
+        json!({ "linked": 0, "created": 0, "skipped": [], "channels": 0, "more": false, "pendingMailboxRooms": true })
     );
     assert!(h.system_orders.borrow().is_empty());
     h.mailboxes = vec![];
@@ -11793,7 +11867,7 @@ fn the_room_of_a_mailbox_is_read_as_the_carrier() {
 
 #[test]
 fn create_mailbox_takes_send_rate_and_window() {
-    let host = Fake::new();
+    let host = admin(Fake::new());
     create_mailbox(&host, &json!({ "name": "Out", "server": "imap.example.org:993", "account": "acc", "parent": "room-mail", "sendRate": 120, "sendWindow": 50 })).unwrap();
     let ops = host.ops();
     let mb = create(&ops, "mb");
@@ -11811,7 +11885,7 @@ fn create_mailbox_takes_send_rate_and_window() {
             .unwrap()
             .extend(p.as_object().unwrap().clone());
         assert_eq!(
-            err_id(&create_mailbox(&Fake::new(), &params).unwrap_err()),
+            err_id(&create_mailbox(&admin(Fake::new()), &params).unwrap_err()),
             code
         );
     }
@@ -12365,4 +12439,394 @@ fn an_uncut_mail_is_refused_when_the_kernel_reports_no_sha256() {
     );
     let e = import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.kernel_too_old");
+}
+
+// ---------------------------------------------------------------- mailboxes as channels of dms
+
+fn err_status(e: &str) -> u64 {
+    serde_json::from_str::<Value>(e).unwrap()["status"]
+        .as_u64()
+        .unwrap()
+}
+
+/// Mailbox `mb1` of the fake carries `dms:Channel` in state `state` (none: no state given).
+fn as_channel(h: &Fake, state: Option<&str>) {
+    let mut views = h.views.borrow_mut();
+    let v = &mut views.iter_mut().find(|(i, _)| i == "mb1").unwrap().1;
+    let mut attrs = json!({ "name": "Accounting inbox", "kind": "mailbox", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["r1"] });
+    if let Some(s) = state {
+        attrs["state"] = json!(s);
+    }
+    v["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": crate::channel::CHANNEL, "attributes": attrs }));
+    v["references"] = json!({ "channelRoom": ["r1"] });
+}
+
+fn adopt_calls(h: &Fake) -> Vec<Value> {
+    h.calls
+        .borrow()
+        .iter()
+        .filter(|(op, _)| op == crate::channel::ADOPT_CHANNEL)
+        .map(|(_, p)| p.clone())
+        .collect()
+}
+
+#[test]
+fn create_mailbox_creates_the_channel_part_and_adopts_it_in_its_room() {
+    let mut h = admin(Fake::new());
+    h.offers = true;
+    create_mailbox(
+        &h,
+        &json!({ "name": "Office", "server": "s", "account": "a", "parent": "p", "readers": ["g1"] }),
+    )
+    .unwrap();
+    let ops = h.ops();
+    assert_eq!(
+        create(&ops, "mb")["types"][crate::channel::CHANNEL],
+        json!({ "name": "Office", "kind": "mailbox", "state": "active" })
+    );
+    // the readers stay the mailbox's own: the channel part names none
+    assert!(
+        ops.iter()
+            .filter(|o| o["op"] == "link")
+            .all(|o| o["reference"] != "dms:Channel.channelReaders")
+    );
+    // after the room exists, in the same operation, as the carrier
+    assert_eq!(
+        adopt_calls(&h),
+        vec![
+            json!({ "id": "id-mb", "kind": "mailbox", "name": "Office", "room": "id-r", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["id-r"] })
+        ]
+    );
+    assert!(h.caller_calls.borrow().is_empty());
+    // a caller who may not create a mailbox in the parent room gets nothing made
+    let d = Fake::new();
+    let e = create_mailbox(
+        &d,
+        &json!({ "name": "n", "server": "s", "account": "a", "parent": "p" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "rights.denied");
+    assert!(d.system_orders.borrow().is_empty() && d.orders.borrow().is_empty());
+}
+
+#[test]
+fn an_own_mailbox_is_adopted_with_its_room() {
+    let mut h = own_mailbox_host();
+    h.offers = true;
+    create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
+    assert_eq!(
+        create(&sys_ops(&h), "mb")["types"][crate::channel::CHANNEL],
+        json!({ "name": "jane@example.org", "kind": "mailbox", "state": "active" })
+    );
+    let calls = adopt_calls(&h);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["room"], "id-r");
+    assert_eq!(calls[0]["ingestRooms"], json!(["id-r"]));
+}
+
+#[test]
+fn a_connection_mailbox_is_adopted_with_its_room_and_mail_private() {
+    let mut h = connection_mailbox_host();
+    h.offers = true;
+    create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
+    assert_eq!(
+        create(&sys_ops(&h), "mb")["types"][crate::channel::CHANNEL],
+        json!({ "name": "pia@example.org", "kind": "mailbox", "state": "active" })
+    );
+    assert_eq!(
+        adopt_calls(&h),
+        vec![
+            json!({ "id": "id-mb", "kind": "mailbox", "name": "pia@example.org", "room": "id-r", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["id-r", ROOM_PRIVATE] })
+        ]
+    );
+}
+
+#[test]
+fn link_mailbox_room_adopts_again_only_while_the_lists_do_not_fit() {
+    let mut h = admin_host();
+    h.offers = true;
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(
+        adopt_calls(&h),
+        vec![
+            json!({ "id": "mb1", "kind": "mailbox", "name": "n", "room": "r1", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["r1"] })
+        ]
+    );
+    // a repeat finds the channel with its lists: no second call
+    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(adopt_calls(&h).len(), 1);
+    // lists that no longer fit the room are set again
+    h.views.borrow_mut()[0].1["parts"][1]["attributes"]["ingestRooms"] = json!(["r-old"]);
+    assert!(crate::channel::ensure(&h, "mb1", "r1").unwrap());
+    assert_eq!(adopt_calls(&h).len(), 2);
+}
+
+/// A mailbox that is a channel, the caller blind to it, `dms:mayIngest` answering `ok`.
+fn channel_host(ok: bool, readable: bool, state: Option<&str>) -> Fake {
+    let mut h = Fake::new();
+    h.offers = true;
+    as_channel(&h, state);
+    if !readable {
+        h.hidden.push("mb1".into());
+    }
+    // the rights beside the mailbox do not count for a channel: mayIngest decides
+    h.grants = vec![
+        ("mb1".into(), "create@mail:Mail".into(), !ok),
+        ("mb1".into(), "create@mail:MailAttachment".into(), !ok),
+    ];
+    h.caller_answers.borrow_mut().push(Ok(json!({ "ok": ok })));
+    h
+}
+
+#[test]
+fn a_blind_importer_delivers_into_a_channel_it_may_ingest() {
+    let h = channel_host(true, false, Some("active"));
+    let out = import_eml(&h, PLAIN).unwrap();
+    assert!(out["mail"].is_string());
+    // asked in the caller's identity, never as the carrier
+    assert_eq!(
+        *h.caller_calls.borrow(),
+        vec![(
+            crate::channel::MAY_INGEST.to_string(),
+            json!({ "channel": "mb1" })
+        )]
+    );
+    assert!(
+        h.calls
+            .borrow()
+            .iter()
+            .all(|(op, _)| op != crate::channel::MAY_INGEST)
+    );
+}
+
+#[test]
+fn a_refused_importer_learns_only_what_it_reads() {
+    // blind: as for an unknown id
+    let h = channel_host(false, false, Some("active"));
+    let e = import_eml(&h, PLAIN).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_a_mailbox");
+    assert_eq!(err_status(&e), 404);
+    assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty());
+    // a reader of the mailbox learns that it may not import
+    let h = channel_host(false, true, Some("active"));
+    let e = import_eml(&h, PLAIN).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_importer");
+    assert_eq!(err_status(&e), 404);
+}
+
+#[test]
+fn import_refuses_a_paused_or_retired_channel_after_the_rights() {
+    for (state, id, readable) in [
+        ("paused", "dms.channel_paused", true),
+        ("retired", "dms.channel_retired", true),
+        ("paused", "dms.channel_paused", false),
+        ("retired", "dms.channel_retired", false),
+    ] {
+        let h = channel_host(true, readable, Some(state));
+        let e = import_eml(&h, PLAIN).unwrap_err();
+        assert_eq!(err_id(&e), id);
+        assert_eq!(err_status(&e), 409);
+        assert!(h.system_orders.borrow().is_empty());
+        // rights first: a refused caller never learns the state
+        let h = channel_host(false, readable, Some(state));
+        let e = import_eml(&h, PLAIN).unwrap_err();
+        assert_eq!(
+            err_id(&e),
+            if readable {
+                "mail.not_importer"
+            } else {
+                "mail.not_a_mailbox"
+            }
+        );
+    }
+    for state in [Some("active"), Some("failing"), None] {
+        assert!(import_eml(&channel_host(true, true, state), PLAIN).is_ok());
+    }
+}
+
+#[test]
+fn a_mailbox_not_adopted_yet_keeps_the_rights_beside_it() {
+    let mut h = Fake::new();
+    h.offers = true;
+    assert!(import_eml(&h, PLAIN).is_ok());
+    assert!(
+        h.caller_calls.borrow().is_empty(),
+        "no mayIngest without a channel"
+    );
+    h.grants
+        .push(("mb1".into(), "create@mail:Mail".into(), false));
+    assert_eq!(
+        err_id(&import_eml(&h, PLAIN).unwrap_err()),
+        "mail.not_importer"
+    );
+    // blind to a mailbox not adopted: as before, nothing is stored
+    let mut b = Fake::new();
+    b.hidden.push("mb1".into());
+    assert_eq!(
+        err_id(&import_eml(&b, PLAIN).unwrap_err()),
+        "mail.not_a_mailbox"
+    );
+}
+
+/// Conformance: the channel's list (`mayIngest`) and the import answer alike.
+#[test]
+fn import_and_may_ingest_agree() {
+    for ok in [true, false] {
+        for readable in [true, false] {
+            let h = channel_host(ok, readable, Some("active"));
+            assert_eq!(
+                import_eml(&h, PLAIN).is_ok(),
+                ok,
+                "ok {ok}, readable {readable}"
+            );
+            assert_eq!(h.caller_calls.borrow().len(), 1);
+            assert_eq!(h.caller_calls.borrow()[0].0, crate::channel::MAY_INGEST);
+        }
+    }
+}
+
+#[test]
+fn a_retired_mailbox_sends_nothing_a_paused_one_does() {
+    for (state, refused) in [("retired", true), ("paused", false), ("active", false)] {
+        let h = sending_host();
+        add_view(&h, "d1", draft_view("draft"));
+        add_view(
+            &h,
+            "att1",
+            json!({ "id": "att1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "content": { "filename": "offer.pdf", "mediaType": "application/pdf" } }),
+        );
+        as_channel(&h, Some(state));
+        let r = send(&h, &json!({ "id": "d1" }));
+        if refused {
+            let e = r.unwrap_err();
+            assert_eq!(err_id(&e), "mail.mailbox_retired");
+            assert_eq!(err_status(&e), 409);
+            assert!(h.system_orders.borrow().is_empty());
+        } else {
+            r.unwrap();
+        }
+        let h = rendering_host();
+        as_channel(&h, Some(state));
+        let r = send_rendered(
+            &h,
+            &json!({ "mailbox": "mb1", "items": [rendered_item("bob@example.com")] }),
+        );
+        assert_eq!(
+            r.err().map(|e| err_id(&e)),
+            refused.then(|| "mail.mailbox_retired".to_string())
+        );
+        let mut h = queued_host(true);
+        h.contents
+            .push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
+        as_channel(&h, Some(state));
+        let r = send_job(&h, &json!({ "id": "d1" }));
+        assert_eq!(
+            r.err().map(|e| err_id(&e)),
+            refused.then(|| "mail.mailbox_retired".to_string())
+        );
+    }
+}
+
+#[test]
+fn prepare_stock_makes_mailboxes_channels_and_skips_those_without_a_room() {
+    let mut h = Fake::with_uploads(&[]);
+    h.offers = true;
+    h.may = true;
+    add_view(
+        &h,
+        "mbA",
+        json!({ "id": "mbA", "rooms": ["rA"], "parts": [ { "type": MAILBOX, "attributes": { "name": "A", "server": "s", "account": "a" } } ], "references": { "room": ["rA"] } }),
+    );
+    add_view(
+        &h,
+        "mbB",
+        json!({ "id": "mbB", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "B", "server": "s", "account": "b" } } ] }),
+    );
+    h.found.borrow_mut().push((
+        "@withoutChannel".into(),
+        json!({ "items": [ { "id": "mbA" }, { "id": "mbB" } ], "next": "mbB" }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "channel:", "limit": 2 })).unwrap();
+    assert_eq!(out["phase"], "channel");
+    assert_eq!(out["done"], 1);
+    assert_eq!(out["skipped"], 1);
+    // more mailboxes on the next page
+    assert_eq!(out["next"], "channel:mbB");
+    assert_eq!(
+        adopt_calls(&h),
+        vec![
+            json!({ "id": "mbA", "kind": "mailbox", "name": "A", "room": "rA", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["rA"] })
+        ]
+    );
+    let q = h
+        .queries
+        .borrow()
+        .iter()
+        .find(|(t, f)| t == "system:mail:Mailbox" && f["where"] == "@withoutChannel")
+        .cloned()
+        .unwrap();
+    assert_eq!(q.1["limit"], 2);
+    // only mailboxes the caller may write
+    let mut d = Fake::with_uploads(&[]);
+    d.offers = true;
+    add_view(&d, "mbA", h.views.borrow()[1].1.clone());
+    d.found.borrow_mut().push((
+        "@withoutChannel".into(),
+        json!({ "items": [ { "id": "mbA" } ], "next": null }),
+    ));
+    let out = prepare_stock(&d, &json!({ "after": "channel:" })).unwrap();
+    assert_eq!(out["skipped"], 1);
+    assert_eq!(out["next"], "mailboxes:");
+    assert!(adopt_calls(&d).is_empty());
+}
+
+#[test]
+fn setup_adopts_mailboxes_in_pages_and_asks_for_more_only_after_progress() {
+    let mut h = Fake::with_uploads(&[]);
+    h.offers = true;
+    h.system = true;
+    add_view(
+        &h,
+        "mbA",
+        json!({ "id": "mbA", "parts": [ { "type": MAILBOX, "attributes": { "name": "A", "server": "s", "account": "a", "connection": "c1" } } ], "references": { "room": ["rA"] } }),
+    );
+    h.found.borrow_mut().push((
+        "@channelToAdopt".into(),
+        json!({ "items": [ { "id": "mbA" } ], "next": "mbA" }),
+    ));
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["channels"], 1);
+    assert_eq!(out["more"], true);
+    assert_eq!(
+        adopt_calls(&h)[0]["ingestRooms"],
+        json!(["rA", ROOM_PRIVATE])
+    );
+    // the kernel calls again; the same mailbox (a stale list) is a channel now: no progress, no more
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["channels"], 0);
+    assert_eq!(out["more"], false);
+    assert_eq!(adopt_calls(&h).len(), 1);
+    // a dms that did not make it a channel counts as no progress either
+    let mut n = Fake::with_uploads(&[]);
+    n.offers = true;
+    add_view(
+        &n,
+        "mbA",
+        json!({ "id": "mbA", "parts": [ { "type": MAILBOX, "attributes": { "name": "A", "server": "s", "account": "a" } } ], "references": { "room": ["rA"] } }),
+    );
+    n.answers
+        .borrow_mut()
+        .push(Err(error("dms.bad_params", "x", json!({}))));
+    n.found.borrow_mut().push((
+        "@channelToAdopt".into(),
+        json!({ "items": [ { "id": "mbA" } ], "next": "mbA" }),
+    ));
+    assert!(
+        setup(&n, &json!({})).is_err(),
+        "a failed call fails the hook"
+    );
 }

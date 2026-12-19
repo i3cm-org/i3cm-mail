@@ -572,7 +572,8 @@ fn attachment_entry(entry: &Value) -> Result<(String, Expected), String> {
 /// `fromName` with control characters is refused (`mail.bad_params`), not cleaned. With `campaign` (the id of a mailing) the
 /// mailing must be approved with the caller as its dispatcher (`mail.campaign_not_released`), each
 /// item needs a `key`, and each mail records both. Returns `{results}`, one per item in order:
-/// `{id}` of the queued mail, `{id, existing: true}` for a key already queued, or `{error}`.
+/// `{id}` of the queued mail, `{id, existing: true}` for a key already queued, or `{error}`. A
+/// mailbox whose channel is retired queues nothing (`mail.mailbox_retired`); a paused one does.
 pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = str_param(params, "mailbox").ok_or_else(|| {
         bad(
@@ -626,6 +627,8 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile clerk)" }),
         ));
     }
+    // a retired mailbox sends nothing (a paused one still does)
+    crate::channel::refuse_retired(host, &mb)?;
     let from = sender_of(&mb_attrs).ok_or_else(|| no_sender(&mb))?;
     let campaign = match params.get("campaign") {
         None | Some(Value::Null) => None,

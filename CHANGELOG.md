@@ -2,6 +2,31 @@
 
 ## 0.15.0 (unreleased)
 
+- Mailboxes are inbound channels of `dms` (requires `dms` 0.6.0): `mail:Mailbox` requires
+  `dms:Channel`. `createMailbox`, `createOwnMailbox` and `createConnectionMailbox` create the
+  mailbox as the module's carrier with its channel part (`name`, `kind` `mailbox`, `state`
+  `active`; no room link, ingest lists or channel readers) and then call `dms:adoptChannel` as the
+  carrier with the mailbox's room, `ingestTypes` mails and attachments, and `ingestRooms` the
+  rooms the import creates in (its room; for a connection's mailbox also `mail-private`).
+  `linkMailboxRoom`, `prepareStock` (phase `mailboxRooms`) and a taken-over connection mailbox
+  adopt again when the room changes. `createMailbox` now asks the caller's right to create a
+  mailbox in `parent` with `may` (`rights.denied`) and creates as the carrier: only a module
+  carrier may create a channel of the kind `mailbox`. The profile `keeper` may read, create and
+  write `dms:Channel` in `mail` and `mail-private`.
+- Mailboxes of earlier versions become channels: the lifecycle hook `setup` adopts those with a
+  room, at most 50 per call (`more` only after progress), and `prepareStock` has a new phase
+  `channel` (after `mailboxRooms`; mailboxes without a room are skipped and counted). New filters
+  `withoutChannel` and `channelToAdopt`.
+- `import` into a channel asks `dms:mayIngest` in the caller's identity: an importer allowed to
+  create mails and attachments in the channel's ingest rooms delivers without reading the
+  mailbox. A refused caller who cannot read the mailbox gets `mail.not_a_mailbox`, as for an
+  unknown id. After the rights, a paused channel answers `dms.channel_paused` and a retired one
+  `dms.channel_retired` (409). Mailboxes not adopted yet keep the earlier check.
+- `send`, `sendRendered` and `sendJob` refuse a mailbox whose channel is retired
+  (`mail.mailbox_retired`, 409); a paused channel still sends. `sendJob` reads the state as the
+  carrier.
+- Module code calls other modules' operations also in the caller's identity (`Host::call`).
+
 - `createOwnMailbox`: a person holding `mailboxUser` makes a mailbox of their own, without a
   connection or stored credentials (`server` and `access` `client`), and gets `mail:reader` and
   `mail:importer` at its room. A client on the person's computer brings in its mails with `import`.

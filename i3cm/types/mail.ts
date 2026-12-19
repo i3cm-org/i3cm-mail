@@ -1,6 +1,6 @@
-import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, autoFreeze, Ref, DateTime, Enum, Int } from "@i3cm/lib";
+import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, autoFreeze, iconWeight, Ref, DateTime, Enum, Int } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
-import { Document } from "@i3cm/dms";
+import { Channel, Document } from "@i3cm/dms";
 
 /**
  * A mailbox (one IMAP account). It lives in a room of its own and points to it through `room`; the
@@ -29,8 +29,20 @@ import { Document } from "@i3cm/dms";
  * from 1 to 600, else `mail.bad_send_rate`; 30 when missing); `sendJob` passes it on. `sendWindow`
  * is how many of its queued mails the drone sees at once (from 1 to 1000, else
  * `mail.bad_send_window`; 10 when missing): the others wait queued, oldest first.
+ *
+ * A mailbox is an inbound channel of `dms` (a facet of `dms:Channel`, kind `mailbox`, on the same
+ * object): the module creates it with its channel part (`name`, `kind`, `state` only) and then lets
+ * `dms` adopt it (`dms:adoptChannel`), which links the channel's room (`channelRoom`, the mailbox's
+ * own room) and sets what an importer must be allowed to create (`ingestTypes`: mails and
+ * attachments) and where (`ingestRooms`: the mailbox's room, and `mail-private` for a mailbox of a
+ * mailbox connection). The channel's `state` decides whether `import` takes mails (`paused`,
+ * `retired` refused) and whether mails are sent (`retired` refused). The mailbox keeps its own ends
+ * `room` and `readers`; the channel's are `channelRoom` and `channelReaders`, which the module
+ * leaves empty (`channelReaders` names no one: who reads the mailbox comes from `mail:reader`). The
+ * mailbox's `name` and `description` hide the channel's of the same name in paths at a mailbox
+ * (they read the mailbox's own); `createMailbox` writes the same name to both.
  */
-@ns("mail")
+@ns("mail") @requires(Channel) @iconWeight(500)
 export class Mailbox {
   @indexed name!: string;
   @indexed server!: string;

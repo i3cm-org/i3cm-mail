@@ -18,7 +18,8 @@
 //!   attachment lies in the rooms of its mail as well, so a TNEF report is refused to a caller who
 //!   holds the marker at the mail itself (the archiving worker, while the mail waits for its
 //!   archive PDF).
-//! * `setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock.
+//! * `setup` (lifecycle hooks `activate` and `upgrade`) makes mailboxes of earlier versions
+//!   channels of `dms`, in pages; it does no other work over the stock.
 //! * `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
 //!   batches: call it again with `after` = `next` until `next` is null.
 
@@ -489,28 +490,36 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
         host.order_as_system(&json!([
             { "op": "link", "reference": crate::LINK_MAILBOX_ROOM, "from": id, "to": at }
         ]))?;
+        // with its room it becomes a channel of `dms`
+        crate::channel::ensure(host, id, &at)?;
         return Ok(Some(Setup::Linked));
     }
     let name = attr(&view, MAILBOX, "name").unwrap_or(id).to_string();
-    crate::mailbox::room_for(host, id, &name, module_room)?;
+    let room = crate::mailbox::room_for(host, id, &name, module_room)?;
+    crate::channel::ensure(host, id, &room)?;
     Ok(Some(Setup::Created))
 }
 
-/// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): does no work over the stock,
-/// since the kernel runs it as one order with a fixed time limit and holds the module back in the
-/// tenant until it succeeds; a large stock (many mailboxes, one with very many mails) would never
-/// fit. Mailboxes without a `room` get one in the phase `mailboxRooms` of `prepareStock`, in pieces.
-/// Answers `{linked: 0, created: 0, skipped: [], more: false, pendingMailboxRooms}`, never `more`
-/// (the kernel calls `setup` again at once while it answers `more`); `pendingMailboxRooms` is true
-/// when a mailbox without a `room` and without a connection is left for `prepareStock` (filter `roomToGive`; one outside
-/// the module room, which `prepareStock` leaves, counts too).
+/// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): the kernel runs it as one
+/// order with a fixed time limit and holds the module back in the tenant until it succeeds, so it
+/// does no work over mails. Mailboxes of earlier versions that have a room but are no channel of
+/// `dms` yet (filter `channelToAdopt`) are adopted (`dms:adoptChannel`, which attaches
+/// `dms:Channel`), at most 50 per call within the time budget; while some are left it answers
+/// `more`, but only after a call that made at least one of them a channel (the kernel calls
+/// `setup` again at once while it answers `more`, so a call without progress never asks for
+/// another; what is left then, like mailboxes without a room, goes to the phase `channel` of
+/// `prepareStock`). Mailboxes without a `room` get one in the phase `mailboxRooms` of
+/// `prepareStock`, in pieces. Answers `{linked: 0, created: 0, skipped: [], channels, more,
+/// pendingMailboxRooms}`: `channels` the mailboxes adopted by this call; `pendingMailboxRooms` is
+/// true when a mailbox without a `room` and without a connection is left for `prepareStock`
+/// (filter `roomToGive`; one outside the module room, which `prepareStock` leaves, counts too).
 pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     // a reference in a query of module code only through a named filter alone
     let (page, _) =
         items(&host.query_as_system(MAILBOX, &json!({ "where": "@roomToGive", "limit": 1 }))?);
-    // never `more`: the kernel would call it again at once, for nothing
+    let (channels, more) = crate::channel::adopt_stock(host)?;
     Ok(
-        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms": !page.is_empty() }),
+        json!({ "linked": 0, "created": 0, "skipped": [], "channels": channels, "more": more, "pendingMailboxRooms": !page.is_empty() }),
     )
 }
 
@@ -519,9 +528,10 @@ const ROOMS_MAX: usize = 50;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 9] = [
+const PHASES: [(&str, &str, &str); 10] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
+    ("channel", MAILBOX, "@withoutChannel"),
     ("mailboxes", MAILBOX, "@reachedOverImap"),
     ("rooms", MAIL, "@inMailbox"),
     ("smtp", MAIL, "@reportable"),
@@ -588,7 +598,9 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
 /// earlier versions into their rooms, as `placeWork` and `followMailbox` would have:
 /// first open received mails under a localized or prefixed drafts or trash folder (`Entwürfe`,
 /// `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash`, so `freezeStock` leaves them open;
-/// mailboxes without a room get one; mailboxes the depositing drone reaches
+/// mailboxes without a room get one; mailboxes without `dms:Channel` become channels of `dms`
+/// (phase `channel`: `dms:adoptChannel` with their room and the rooms their import creates in;
+/// those without a room are skipped and counted); mailboxes the depositing drone reaches
 /// into `mail-work/imap-proposal`; mails into the room of their mailbox (out of `mail`; those of
 /// mailbox connections into `mail-private` as well), at most 50 per call (the loose `dms`
 /// objects of their attachments are aligned with `dms:alignRooms`); mails in `reportable`, `needsArchivePdf` and TNEF attachments in `needsTnef` (of received
@@ -764,6 +776,18 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     continue;
                 }
             },
+            // a mailbox of an earlier version becomes a channel of `dms` (which attaches
+            // `dms:Channel`); one without a room cannot be a channel yet
+            "channel" => {
+                let Some(room) = refs(&view, "room").into_iter().next() else {
+                    skipped += 1;
+                    continue;
+                };
+                if !crate::channel::ensure(host, id, &room)? {
+                    skipped += 1;
+                    continue;
+                }
+            }
             "mailboxes" => place(WORK_DEPOSIT)?,
             "rooms" => match mailbox_room(host, &mb) {
                 Some((room, private)) => {

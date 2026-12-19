@@ -594,6 +594,14 @@ fn externals(params: &Value) -> Result<HashMap<String, External>, String> {
 /// original the module cannot read or cut itself is stored uncut (`cut: "pending"`). `stripped`
 /// and `parts` (only together and with `upload`) are a transition for earlier importers that cut
 /// large mails themselves; they are not part of the contract for importers.
+///
+/// Into a mailbox that is a channel of `dms`, the caller must be allowed to deliver into it
+/// (`dms:mayIngest`, in the caller's identity: create mails and attachments in every room of the
+/// channel's `ingestRooms`; no read right needed, an importer may be blind); into one not adopted
+/// yet, the caller must read it and may create mails and attachments beside it. A refused caller
+/// who cannot read the mailbox gets `mail.not_a_mailbox`, as for an unknown id; one who can gets
+/// `mail.not_importer`. Rights are checked before the state: a `paused` channel answers
+/// `dms.channel_paused`, a `retired` one `dms.channel_retired` (both 409), as the `import` of `dms`.
 pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (room, target) = match (str_param(params, "mailbox"), str_param(params, "room")) {
         (Some(_), Some(_)) => {
@@ -604,20 +612,65 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
             ));
         }
         (Some(mb), None) => {
-            let view = host.get(mb).map_err(|_| {
+            // read as the carrier: an importer may be blind (deliver without reading the mailbox).
+            // A caller who cannot read the mailbox learns nothing from a refusal: unknown, not a
+            // mailbox and not allowed answer alike
+            let mine = host.get(mb).ok();
+            let readable = mine.as_ref().is_some_and(|v| part(v, MAILBOX).is_some());
+            let unknown = || {
                 error(
                     "mail.not_a_mailbox",
                     "the mailbox cannot be read",
                     json!({ "id": mb, "hint": "give the id of a mailbox you can read" }),
                 )
-            })?;
+            };
+            let view = host
+                .get_as_system(mb)
+                .or_else(|_| host.get(mb))
+                .map_err(|_| unknown())?;
             if part(&view, MAILBOX).is_none() {
+                if mine.is_none() {
+                    return Err(unknown());
+                }
                 return Err(error(
                     "mail.not_a_mailbox",
                     "the object is not a mailbox",
                     json!({ "id": mb, "hint": "give the id of a mail:Mailbox" }),
                 ));
             }
+            let refused = || {
+                if readable {
+                    error(
+                        "mail.not_importer",
+                        "you may not store mails in this mailbox",
+                        json!({ "id": mb, "hint": "ask for the profile importer (or fetcher) in the room of the mailbox" }),
+                    )
+                } else {
+                    unknown()
+                }
+            };
+            // written as the carrier below. The rights come first, then the state. A mailbox that
+            // is a channel of `dms`: the caller must be allowed to deliver into it (`dms:mayIngest`
+            // in the caller's identity, the same check as the channel lists of `dms`: create mails
+            // and attachments in every room the import creates in; no read right needed). A
+            // mailbox not adopted yet: the caller must read it and be allowed to create mails and
+            // attachments beside it (profile importer or fetcher in its room)
+            let channel = part(&view, crate::channel::CHANNEL).is_some();
+            let allowed = if channel && host.offers(crate::channel::MAY_INGEST) {
+                let id = view.get("id").and_then(Value::as_str).unwrap_or(mb);
+                host.call(crate::channel::MAY_INGEST, &json!({ "channel": id }))?
+                    .get("ok")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            } else {
+                readable
+                    && host.may(mb, "create@mail:Mail")?
+                    && host.may(mb, "create@mail:MailAttachment")?
+            };
+            if !allowed {
+                return Err(refused());
+            }
+            crate::channel::refuse_import(mb, crate::channel::state(&view).as_deref())?;
             // the room as the carrier reads it: the kernel hides it from a caller without an
             // assignment in it
             let room = crate::work::mailbox_home(host, mb, &view).ok_or_else(|| {
@@ -627,27 +680,12 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     json!({ "id": mb, "hint": "ask a mailbox administrator to link the mailbox to its room (linkMailboxRoom)" }),
                 )
             })?;
-            // written as the carrier below: the caller must be allowed to create mails and
-            // attachments beside the mailbox (profile importer or fetcher in its room)
-            if !host.may(mb, "create@mail:Mail")? || !host.may(mb, "create@mail:MailAttachment")? {
-                return Err(error(
-                    "mail.not_importer",
-                    "you may not store mails in this mailbox",
-                    json!({ "id": mb, "hint": "ask for the profile importer (or fetcher) in the room of the mailbox" }),
-                ));
-            }
             // the mailbox of a mailbox connection lies in its room below the connection's room
             // and in `mail-private`; its mails are created in `mail-private` and placed in its room
-            let private = host
-                .get_as_system(mb)
-                .ok()
-                .and_then(|v| {
-                    part(&v, MAILBOX)
-                        .and_then(|a| a.get("connection"))
-                        .and_then(Value::as_str)
-                        .map(|c| !c.is_empty())
-                })
-                .unwrap_or(false);
+            let private = part(&view, MAILBOX)
+                .and_then(|a| a.get("connection"))
+                .and_then(Value::as_str)
+                .is_some_and(|c| !c.is_empty());
             (room, Some((mb.to_string(), private)))
         }
         (None, Some(r)) => (r.to_string(), None),

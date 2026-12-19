@@ -164,6 +164,12 @@ export const profiles: ProfileDef[] = [
     // create: the mailbox of a mailbox connection (createConnectionMailbox)
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mailbox"], room: "mail-private" },
+    // a mailbox is an inbound channel of `dms`: every new mailbox (createMailbox, createOwnMailbox,
+    // createConnectionMailbox) is created by the carrier with its `dms:Channel` part in the same
+    // create; `dms:adoptChannel` then asks for write on the object's own types (`mail:Mailbox`,
+    // above) and links the channel's room and lists as the carrier of `dms`
+    { sign: "+", art: ["read", "create", "write"], types: ["dms:Channel"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write"], types: ["dms:Channel"], room: "mail-private" },
     // the room checks see every mailbox in the room tree, also outside the module room
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail" },
@@ -266,6 +272,13 @@ export const filters: Record<string, FilterDef> = {
    * lower case, capitalized and upper case (prefix `INBOX`, `Inbox` or `inbox`, with `.` or `/`).
    */
   withoutRoom: { type: "mail:Mailbox", where: "room.empty()" },
+  /**
+   * Mailboxes not yet channels of `dms` (no `dms:Channel`, so no `kind`, an attribute of the
+   * required host type): `withoutChannel` for the phase `channel` of `prepareStock`,
+   * `channelToAdopt` (those with a room) for the lifecycle hook `setup`.
+   */
+  withoutChannel: { type: "mail:Mailbox", where: "kind.empty()" },
+  channelToAdopt: { type: "mail:Mailbox", where: "kind.empty() and room.exists()" },
   roomToGive: { type: "mail:Mailbox", where: "room.empty() and connection.empty()" },
   inMailbox: { type: "mail:Mail", where: "mailbox.exists()" },
   localFolder: { type: "mail:Mail", where: "_frozen = false and sendStatus.empty() and folder in ('entwürfe', 'Entwürfe', 'ENTWÜRFE', 'papierkorb', 'Papierkorb', 'PAPIERKORB', 'INBOX.entwürfe', 'INBOX.Entwürfe', 'INBOX.ENTWÜRFE', 'INBOX.papierkorb', 'INBOX.Papierkorb', 'INBOX.PAPIERKORB', 'INBOX.drafts', 'INBOX.Drafts', 'INBOX.DRAFTS', 'INBOX.trash', 'INBOX.Trash', 'INBOX.TRASH', 'INBOX/entwürfe', 'INBOX/Entwürfe', 'INBOX/ENTWÜRFE', 'INBOX/papierkorb', 'INBOX/Papierkorb', 'INBOX/PAPIERKORB', 'INBOX/drafts', 'INBOX/Drafts', 'INBOX/DRAFTS', 'INBOX/trash', 'INBOX/Trash', 'INBOX/TRASH', 'Inbox.entwürfe', 'Inbox.Entwürfe', 'Inbox.ENTWÜRFE', 'Inbox.papierkorb', 'Inbox.Papierkorb', 'Inbox.PAPIERKORB', 'Inbox.drafts', 'Inbox.Drafts', 'Inbox.DRAFTS', 'Inbox.trash', 'Inbox.Trash', 'Inbox.TRASH', 'Inbox/entwürfe', 'Inbox/Entwürfe', 'Inbox/ENTWÜRFE', 'Inbox/papierkorb', 'Inbox/Papierkorb', 'Inbox/PAPIERKORB', 'Inbox/drafts', 'Inbox/Drafts', 'Inbox/DRAFTS', 'Inbox/trash', 'Inbox/Trash', 'Inbox/TRASH', 'inbox.entwürfe', 'inbox.Entwürfe', 'inbox.ENTWÜRFE', 'inbox.papierkorb', 'inbox.Papierkorb', 'inbox.PAPIERKORB', 'inbox.drafts', 'inbox.Drafts', 'inbox.DRAFTS', 'inbox.trash', 'inbox.Trash', 'inbox.TRASH', 'inbox/entwürfe', 'inbox/Entwürfe', 'inbox/ENTWÜRFE', 'inbox/papierkorb', 'inbox/Papierkorb', 'inbox/PAPIERKORB', 'inbox/drafts', 'inbox/Drafts', 'inbox/DRAFTS', 'inbox/trash', 'inbox/Trash', 'inbox/TRASH')" },
@@ -282,22 +295,32 @@ export const filters: Record<string, FilterDef> = {
  *   stores an RFC 822 original (an `upload` of any size the kernel takes; `base64`, at most
  *   16 MiB, only for code in a module and for tests) as a mail with header data, texts,
  *   attachments and nested mails in one order; a mail already in the same room is refused (`mail.duplicate`, naming only the id), one in another
- *   room is linked as `duplicateOf`; into a mailbox the caller must be allowed to create mails and
- *   attachments at the mailbox (`importer` or `fetcher`, else `mail.not_importer`), then the mail
+ *   room is linked as `duplicateOf`; into a mailbox that is a channel of `dms` the caller must be
+ *   allowed to deliver into it (`dms:mayIngest` in the caller's identity: create mails and
+ *   attachments in every room of its `ingestRooms`; no read right needed), into one not adopted yet
+ *   it must read it and be allowed to create mails and attachments at it (`importer` or `fetcher`);
+ *   refused, a caller who reads the mailbox gets `mail.not_importer`, any other `mail.not_a_mailbox`
+ *   as for an unknown id; rights come before the state: a `paused` channel answers
+ *   `dms.channel_paused`, a `retired` one `dms.channel_retired` (409, the ids of the `import` of
+ *   `dms`); then the mail
  *   is written, and duplicates are searched, as carrier `system` in the room of the mailbox; two
  *   imports of the same mail at the same time are not caught; `stripped?` and `parts?` (a mail
  *   over 16 MiB cut by the importer) are still taken from earlier importers, as a transition only;
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
- *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}` creates
- *   the mailbox and (as carrier `system`) its room below `parent` or the module room `mail`, and
- *   points the mailbox to that room; a `parent` outside `mail` is refused (`mail.bad_parent`); the
+ *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}` creates,
+ *   for a caller who may create a mailbox in `parent` (`rights.denied` otherwise), as carrier
+ *   `system`, the mailbox with its channel part (`dms:Channel`: the same `name`, `kind`
+ *   `mailbox`, `active`) and its room below `parent` or the module room `mail`, and
+ *   points the mailbox to that room; then `dms:adoptChannel` (as the carrier) links the channel's
+ *   room and its ingest lists (mails and attachments, in the mailbox's room); a `parent` outside `mail` is refused (`mail.bad_parent`); the
  *   answer's `readers` says that readers read once the tenant administrator assigns them
  *   `mail:reader` at the mailbox's room;
  * - `linkMailboxRoom {id}` points a mailbox created before 0.7 to the room `createMailbox` made
  *   with it (as carrier `system` after checking that the caller may write the mailbox, ending an
  *   earlier link; the room is checked as `system`: made with the mailbox (or by the carrier after
  *   it), no other mailbox in it or
- *   linked to it); `prepareStock` does the same for every mailbox without a room;
+ *   linked to it); `prepareStock` does the same for every mailbox without a room; the mailbox's
+ *   channel is adopted again for the room unless its lists fit already;
  * - `checkMailboxRoom` (hook, on the end state of every order that creates a mailbox, or links
  *   one at `room` or unlinks it there): as carrier `system`, the mailbox must lie in the room it
  *   points to and that room must pass the checks of `linkMailboxRoom`, otherwise the order is refused
@@ -329,7 +352,8 @@ export const filters: Record<string, FilterDef> = {
  *   `letterheadName` (the reference goes when the drone reports the mail sent); a failed mail of
  *   `sendRendered` is queued again unchanged; it returns the builder's `warnings`; the caller must
  *   be allowed to write the mail (`mail.not_a_mail` otherwise; rights of `clerk`), the module then
- *   writes as carrier `system`;
+ *   writes as carrier `system`; `send`, `sendRendered` and `sendJob` refuse a mailbox whose
+ *   channel is `retired` (`mail.mailbox_retired`, 409); a `paused` one still sends;
  * - every message is built in one place: the `md` text as Markdown becomes a text and an HTML part
  *   (`multipart/alternative`); without a letterhead images stay links, with one they are embedded
  *   from its files and a remote image is `mail.remote_image`; any other refusal of the builder is
@@ -433,7 +457,9 @@ export const filters: Record<string, FilterDef> = {
  *   at most one per connection (`{mailbox, room, created: false}` for an existing one, which gets
  *   its room if it has none); a mailbox of the same address whose connection the caller no longer
  *   reads is taken over with a new room below the new connection's room (`adopted: true`,
- *   `stockPending: true`: its mails stay in the old room until `prepareStock` moves them); `connection` at a
+ *   `stockPending: true`: its mails stay in the old room until `prepareStock` moves them); the
+ *   mailbox is created with its channel part and adopted with the ingest rooms its room and
+ *   `mail-private` (where its mails are created); `connection` at a
  *   mailbox is written only by the carrier (`checkMailboxRoom`, `mail.connection_fixed`);
  * - `createOwnMailbox {account, name?, description?}` makes a mailbox of the calling person (only a
  *   person starts it) without a connection or credentials (`server` and `access` `client`): the
@@ -442,7 +468,8 @@ export const filters: Record<string, FilterDef> = {
  *   `mail-private` (private: no profile of a person names it), the mailbox in that room only;
  *   as carrier `owner` the assignments of `mail:reader` and `mail:importer` at that room to the
  *   caller; an own mailbox of the caller with the same `account` is returned with `created: false`
- *   and gets the assignments the caller lacks there (`assigned`);
+ *   and gets the assignments the caller lacks there (`assigned`); the mailbox is created with its
+ *   channel part and adopted with its room as the ingest room (an existing one only if needed);
  * - `send` refuses a draft whose mailbox has no `smtpServer` (`mail.no_smtp`) and one queued for
  *   the drafts folder (`mail.deposit_queued`); `cancelSend {id}` takes a queued mail out of the
  *   queue (`failed`, `sendError` `cancelSend`) for a caller who may write it (`mail.not_queued`
@@ -454,9 +481,12 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail-imap-proposal:depositor`);
  * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
  *   `followMailbox` (hook) keeps a mail in the room of its mailbox; `setup` (lifecycle hooks)
- *   does no work over the stock;
+ *   makes mailboxes of earlier versions with a room channels of `dms` (`dms:adoptChannel`, which
+ *   attaches `dms:Channel`), at most 50 per call, answering `more` only after progress; it does no
+ *   other work over the stock;
  *   `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
- *   batches and phases (`mailboxRooms` for mailboxes without a room, except those of connections, then mailboxes, mails (at
+ *   batches and phases (`mailboxRooms` for mailboxes without a room, except those of connections,
+ *   `channel` for mailboxes not yet channels of `dms` (those without a room skipped and counted), then mailboxes, mails (at
  *   most 50 per call), work rooms, ways and deposits; `{phase, done, skipped, next}`), for
  *   mailboxes the caller may write.
  *
@@ -477,7 +507,8 @@ export const operations: OperationDef[] = [
   { name: "checkForwarded" },
   // reads a draft's letterhead reference as the carrier
   { name: "send", impersonates: ["system"] },
-  { name: "sendJob" },
+  // reads the state of the mailbox's channel as the carrier (a retired mailbox hands out nothing)
+  { name: "sendJob", impersonates: ["system"] },
   // writes the mails as the carrier, after its own checks
   { name: "sendRendered", impersonates: ["system"] },
   { name: "sent", impersonates: ["system"] },
@@ -511,11 +542,12 @@ export const operations: OperationDef[] = [
   { name: "placeWork", impersonates: ["system"], hookOnly: true },
   // a mail lies in the room of its mailbox; relinked, it moves along
   { name: "followMailbox", impersonates: ["system"], hookOnly: true },
-  // lifecycle: rooms for mailboxes without one
+  // lifecycle: mailboxes of earlier versions become channels of `dms`, in pages
   { name: "setup", impersonates: ["system"], hookOnly: true },
   // takes a queued mail out of the queue, for a caller who may write it
   { name: "cancelSend", impersonates: ["system"] },
-  // brings mails, deposits and mailboxes of earlier versions into their rooms, in batches
+  // brings mails, deposits and mailboxes of earlier versions into their rooms, and mailboxes into
+  // `dms` as channels, in batches
   { name: "prepareStock", impersonates: ["system"] },
   // freezes the mails of earlier versions, in batches, for a caller who manages mailboxes
   { name: "freezeStock", impersonates: ["system"] },

@@ -37,6 +37,17 @@ reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 The sender address of a mailbox is `sendFrom`, else `smtpAccount`, else `account`; it must be an
 address.
 
+A mailbox is an inbound channel of `dms`: `@requires(dms:Channel)`, one object carrying both. The
+module creates the channel part with the mailbox (`name` the same, `kind` `mailbox`, `state`
+`active`) and lets `dms` adopt it (`dms:adoptChannel`: `channelRoom` the mailbox's room,
+`ingestTypes` `mail:Mail` and `mail:MailAttachment`, `ingestRooms` the mailbox's room and, for a
+mailbox of a mailbox connection, `mail-private`). `channelReaders` stays empty (a `Ref[]`, 0..n):
+the mailbox's own `readers` and `room` are kept apart from the channel's ends. At a mailbox, the
+names `name` and `description` read the mailbox's own (they hide the channel's; `typecat` warns
+`name.shadows_host`); the other channel attributes (`kind`, `state`, ...) can be named at the
+mailbox directly. Mailboxes of earlier versions carry no channel until `setup` or `prepareStock`
+adopts them.
+
 ## `mail:Mail` extends `dms:Document`
 
 An e-mail. Content: the original message (`message/rfc822`). It lies in the room of its mailbox
@@ -233,6 +244,8 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |
 | `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `prepareStock` |
 | `roomToGive` | `mail:Mailbox` | mailboxes without a room and without a connection; `setup` asks whether one is left |
+| `withoutChannel` | `mail:Mailbox` | mailboxes not yet channels of `dms` (`kind.empty()`, an attribute of the host type); phase `channel` of `prepareStock` |
+| `channelToAdopt` | `mail:Mailbox` | `withoutChannel` with a room; `setup` adopts them |
 | `inMailbox` | `mail:Mail` | mails linked to a mailbox; the module's own paging in `prepareStock` |
 | `localFolder` | `mail:Mail` | open received mails under a localized or prefixed drafts or trash folder, in the spellings it names (lower case, capitalized, upper case; prefix `INBOX`, `Inbox` or `inbox`); the module's own paging in `prepareStock` (phase `folders`). `freezeStock` leaves such mails open in any spelling |
 | `needsCut` | `mail:CutRecord` | uncut mails the drone still tries: not failed, fewer than 3 tries |
