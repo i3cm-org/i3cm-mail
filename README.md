@@ -1125,7 +1125,7 @@ All four list the mails that are not nested in another mail. A group also shows 
 | `folders` | folder, then day of receipt | folder: list of its mails; day: table as in `mailbox` |
 
 A mail shows the attributes `sender`, `from`, `subject`, `received`, `folder`,
-`attachmentCount`, `waitsFor` (`tnef` while the mail waits for the TNEF worker), `cutStatus` and `cutRound` (while it is being cut), the files `mail.eml` (the original), `mail.md`, `body.html` and `body.txt`, and
+`attachmentCount`, `waitsFor` (`tnef` while the mail waits for the TNEF worker), the files `mail.eml` (the original), `mail.md`, `body.html` and `body.txt`, and
 the folders `attachments` and `embedded` (nested mails); its tab `attachments` lists file name and
 date added. Once the archive PDF is stored, the mail also has the sub node `archive`, which shows
 the PDF under its file name and the attributes `tool`, `toolVersion`, `pages` and `pdfA`. A file copied into `attachments` becomes an attachment of the mail, as long as the mail is not
