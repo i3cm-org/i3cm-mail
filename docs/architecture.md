@@ -103,7 +103,10 @@ drones and workers, rooms of mailboxes, imports into a mailbox, placements in ro
 [developer/ops.md](developer/ops.md). The carrier's rights are kept small: per room it places and
 removes only the types placed there, and at the root room it reads and creates rooms (never writes
 them) and places mailboxes and mails, because the rooms of connection mailboxes lie below the
-connections' rooms, outside the module's rooms.
+connections' rooms, outside the module's rooms. It also reads rooms in `mail` and `mail-private`
+(named there as well: a carrier's view lists only the rooms it may read, which the room checks of
+`dms:adoptChannel` rely on) and accounts and groups (`base:Carrier`) at the root room, to link a
+mailbox to its readers.
 
 ## How a mail is stored
 

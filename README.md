@@ -1156,12 +1156,15 @@ The carrier `system` (profile `keeper`) creates mailbox rooms and points mailbox
 the mailboxes of connections and their rooms below the connections' rooms, imports into
 mailboxes, records the drones' and workers' reports, freezes received and sent mails, makes archive tasks
 and records sources, stores archive PDFs and the parts of TNEF attachments, and writes deposits. Its rights are kept small: it reads and creates rooms
-(`base:Room`) at the root room but writes none, since the rooms of connection mailboxes lie below
+(`base:Room`) at the root room (and reads them in `mail` and `mail-private`, named there as well,
+since a carrier's view lists only the rooms it may read and the room checks of `dms:adoptChannel`
+rely on it) but writes none, since the rooms of connection mailboxes lie below
 the connections' rooms, outside the module's rooms; and it places and removes, per room, only the
 types placed there: mailboxes, mails and attachments in `mail` and `mail-private`, mails in
 `mail-work/smtp`, archive tasks in `mail-work/archive`, mailboxes and deposits in `mail-work/imap-proposal`,
 attachments in `mail-work/tnef`, and mailboxes and mails at the root room (for the rooms of
-connection mailboxes).
+connection mailboxes). It reads accounts and groups (`base:Carrier`) at the root room: linking a
+mailbox to its readers (`createMailbox`, `createOwnMailbox`) needs read on the accounts linked.
 
 ## Views
 

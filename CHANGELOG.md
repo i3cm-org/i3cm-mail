@@ -2,6 +2,11 @@
 
 ## 0.15.0 (unreleased)
 
+- The profile `keeper` (carrier `system`) reads `base:Carrier` at the root room: linking a mailbox
+  to its readers (`createOwnMailbox`, `createMailbox` with `readers`) is a lookup on the accounts
+  linked and was refused (`rights.denied`, read on `base:Carrier`). It also reads `base:Room` in
+  `mail` and `mail-private`, named there besides its right at the root room: a carrier's view lists
+  only the rooms it may read, and the room checks of `dms:adoptChannel` rely on it.
 - The component is built against WIT `i3cm:module@0.12.0` (was 0.8.0); `module.ts` names
   `minKernel` 0.12.7, as `dms` 0.6 does. Since WIT 0.10 `may` takes a fallback room (the module
   passes none) and answers `create@…` at a room as an order creating there would, also when the

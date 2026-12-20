@@ -12412,6 +12412,22 @@ fn holds(rights: &[(String, String, String)], art: &str, type_: &str, room: &str
 }
 
 #[test]
+fn the_carrier_reads_what_its_orders_link_and_check() {
+    let keeper = catalog_rights("keeper");
+    // the readers of a mailbox are accounts and groups: linking them is a lookup on them
+    assert!(holds(&keeper, "read", "base:Carrier", "root"));
+    // its view lists the module rooms, on which the room checks of `dms:adoptChannel` rely
+    for room in ["mail", "mail-private"] {
+        assert!(holds(&keeper, "read", "base:Room", room), "{room}");
+    }
+    // whoever calls createMailbox may create a mailbox with its channel part
+    let admin = catalog_rights("mailboxAdmin");
+    for t in ["mail:Mailbox", "dms:Channel"] {
+        assert!(holds(&admin, "create", t, "mail"), "{t}");
+    }
+}
+
+#[test]
 fn own_mailboxes_below_the_private_room_are_reached_by_whom_they_should() {
     // (1) no clerk, reader or importer assigned at `mail` reaches a room below `mail-private`
     // (no_profile_of_a_person_names_the_private_room); the person gets reader and importer at the

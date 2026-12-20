@@ -171,6 +171,13 @@ export const profiles: ProfileDef[] = [
     // rooms of mailboxes: below `mail`, and below the room of a mailbox connection, wherever that
     // lies (createConnectionMailbox, after its own checks at the connection)
     { sign: "+", art: ["read", "create"], types: ["base:Room"], room: "root" },
+    // named for the module rooms as well: a carrier's view lists only the rooms it may read as
+    // `base:Room`, and the room checks of `dms:adoptChannel` rely on that view
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "mail-private" },
+    // linking a mailbox to its readers (createMailbox, createOwnMailbox) is a lookup on the
+    // accounts and groups linked: read on `base:Carrier`, as `mailboxAdmin` holds it
+    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" },
     // create: the mailbox of a mailbox connection (createConnectionMailbox)
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mailbox"], room: "mail-private" },
