@@ -21,8 +21,9 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners (see i3cm-org/.github)
       rust-toolchain: stable
       typecat: true
-      module-deps: |                     # required module dms 0.6 (dms:Channel, adoptChannel, mayIngest), its published package
-        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.6.0-alpha.2/dms-0.6.0-alpha.2.tar.gz 40bdabcd92a79eea13a55d42e3ee44767712369528d584ffbe7af7da14aac6c7
+      module-deps: |                     # required module dms 0.6 (dms:Channel, adoptChannel, mayIngest) and tasks, which dms requires; their published packages
+        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.9/tasks-0.7.0-alpha.9.tar.gz abac4340b840c433674b2c78b4d6106d7ebe63832c4f1928062557192e67f6af
+        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.6.0-alpha.3/dms-0.6.0-alpha.3.tar.gz ce8c5a6f9dbf9133da0992e7e24e723a1e1a3eba79a50d19dd40eb7de6deb4a8
       kernel-ref: 4e234f9bddc0d2b6b7975790cfbe872b178411ca  # kernel tag v0.12.7, the module is built against it
       test-command: cargo test --locked -p mail-read -p mail-logic
       clippy-args: -p mail-read -p mail-logic --all-targets -- -D warnings
