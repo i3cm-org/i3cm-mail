@@ -2,6 +2,14 @@
 
 ## 0.15.0 (unreleased)
 
+- The component is built against WIT `i3cm:module@0.12.0` (was 0.8.0); `module.ts` names
+  `minKernel` 0.12.7, as `dms` 0.6 does. Since WIT 0.10 `may` takes a fallback room (the module
+  passes none) and answers `create@…` at a room as an order creating there would, also when the
+  caller cannot read the room: `createOwnMailbox` (`create@mail:OwnMailbox` at `mail`) and
+  `createMailbox` no longer need read on the room. Reports of drones and workers ask for
+  `create@mail:Report` at the work room the object lies in, no longer at the object: since WIT
+  0.10 a create asked at an object means a create beside it, as a part of its whole too, which a
+  deposit or an attachment never passes.
 - `createMailbox` and `createConnectionMailbox` ask `may(…, "create@mail:Mailbox+dms:Channel")`:
   a mailbox requires a channel, and the kernel answers `false` for `create@mail:Mailbox` alone on
   a room or on an object that is no channel, so both refused every caller. `mailboxAdmin` may

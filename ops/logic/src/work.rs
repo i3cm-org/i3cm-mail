@@ -12,12 +12,9 @@
 //! * Reports of drones and workers (`sent`, `deposited`, `draftsFolderFound`, `addTnefParts`,
 //!   `failTnef`, `storeArchivePdf`, `failArchivePdf`) are taken only for an object that lies in the
 //!   work room (`mail.not_waiting` otherwise) and from a caller who may create the marker type
-//!   `mail:Report` at the object, which it holds in its work room only. A clerk who may write the
-//!   object does not hold the marker. `may` is asked at the object, not at the work room: the room
-//!   object lies in the root room, which a drone assigned without a room does not read. An
-//!   attachment lies in the rooms of its mail as well, so a TNEF report is refused to a caller who
-//!   holds the marker at the mail itself (the archiving worker, while the mail waits for its
-//!   archive PDF).
+//!   `mail:Report` in that work room, which it holds there only. A clerk who may write the object
+//!   does not hold the marker. `may` is asked at the work room (see `report`). A TNEF report is
+//!   also refused to a caller who holds the marker at the mail itself.
 //! * `setup` (lifecycle hooks `activate` and `upgrade`) makes mailboxes of earlier versions
 //!   channels of `dms`, in pages; it does no other work over the stock.
 //! * `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
@@ -38,7 +35,7 @@ pub const WORK_ROOMS: [&str; 4] = [WORK_SMTP, WORK_DEPOSIT, WORK_TNEF, WORK_ARCH
 
 /// The marker type of the work rooms: a drone or worker holds `create` on it in its work room.
 pub const REPORT: &str = "mail:Report";
-/// What `may` is asked at the object reported on.
+/// What `may` is asked at the work room of the object reported on.
 const MAY_REPORT: &str = "create@mail:Report";
 
 /// The way module that deposits drafts over IMAP or DavMail.
@@ -163,14 +160,18 @@ pub enum Report {
 }
 
 /// Whether the caller may report on `id` as the drone or worker of the work room `room`. The
-/// placement is read as the carrier, so it does not depend on what the caller reads.
+/// placement is read as the carrier, so it does not depend on what the caller reads. The marker
+/// is asked at the work room itself: the kernel answers a `create` at a room as an order creating
+/// there would, also when the caller cannot read the room (a drone or worker assigned without a
+/// room). Asked at the object it would mean a create like that object, in each of its rooms and as
+/// a part of its whole, which a part (a deposit, an attachment) never passes.
 pub fn report(host: &dyn Host, id: &str, room: &str) -> Result<Report, String> {
     let rid = room_id(host, room)?;
     let view = host.get_as_system(id)?;
     if !lies_in(&view, &rid) {
         return Ok(Report::NotWaiting);
     }
-    Ok(if host.may(id, MAY_REPORT)? {
+    Ok(if host.may(&rid, MAY_REPORT)? {
         Report::Ok
     } else {
         Report::Denied

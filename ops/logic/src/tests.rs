@@ -577,15 +577,18 @@ impl Host for Fake {
         if art == "create@mail:Mailbox" {
             return Ok(false);
         }
-        // a kernel that asks `create` at a room as an order creating there would (also when the
-        // room is not readable)
-        if self.room_grants.iter().any(|(i, a)| i == id && a == art) {
-            return Ok(true);
-        }
-        // as the kernel: asked at a room, `create` needs read on the room object, which lies in the
-        // root room; an account assigned without a room (a drone, a worker) never reads it
+        // as the kernel (WIT 0.10 and later): asked at a room, `create` answers as an order
+        // creating there would, also when the room is not readable (a drone or worker assigned
+        // without a room never reads the room objects): `room_grants`, else the grants for the
+        // room; the blanket `may` reaches a room only for the marker of the work rooms
         if art.starts_with("create@") && MODULE_ROOM_IDS.contains(&id) {
-            return Ok(false);
+            if self.room_grants.iter().any(|(i, a)| i == id && a == art) {
+                return Ok(true);
+            }
+            if let Some((_, _, g)) = self.grants.iter().rfind(|(i, a, _)| i == id && a == art) {
+                return Ok(*g);
+            }
+            return Ok(art == "create@mail:Report" && id != "room-mail" && self.may);
         }
         // the last grant given for an object and right counts
         if let Some((_, _, g)) = self.grants.iter().rfind(|(i, a, _)| i == id && a == art) {
@@ -5182,10 +5185,10 @@ fn fail_tnef_third_try_ends_and_rights_per_object() {
         ops.iter()
             .any(|o| o["op"] == "remove" && o["id"] == "t1" && o["room"] == ROOM_TNEF)
     );
-    // the report right is asked at the attachment itself
+    // the report right is asked at the work room the attachment lies in
     let mut g = tnef_host(true);
     g.grants
-        .push(("t1".into(), "create@mail:Report".into(), false));
+        .push((ROOM_TNEF.into(), "create@mail:Report".into(), false));
     assert_eq!(
         err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "retry" })).unwrap_err()),
         "mail.not_tnef_worker"
@@ -5696,7 +5699,7 @@ fn deposited_retry_waits_and_gives_up() {
 fn deposited_only_for_the_depositor_and_queued() {
     let mut h = queued_deposit_host();
     h.grants
-        .push(("dep1".into(), "create@mail:Report".into(), false));
+        .push((ROOM_DEPOSIT.into(), "create@mail:Report".into(), false));
     assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 })).unwrap_err()), "mail.not_depositor");
     h.grants.clear();
     assert_eq!(
@@ -5758,7 +5761,7 @@ fn the_drone_records_the_drafts_folder() {
     assert!(h.system_orders.borrow().is_empty());
     let mut h = deposit_host();
     h.grants
-        .push(("mb1".into(), "create@mail:Report".into(), false));
+        .push((ROOM_DEPOSIT.into(), "create@mail:Report".into(), false));
     assert_eq!(
         err_id(
             &drafts_folder_found(
@@ -9487,7 +9490,7 @@ fn reports_need_the_work_room_and_the_marker() {
     // it lies there, but the caller (a clerk who writes the mail) holds no marker
     let mut h = queued_host(true);
     h.grants
-        .push(("d1".into(), "create@mail:Report".into(), false));
+        .push((ROOM_SMTP.into(), "create@mail:Report".into(), false));
     assert_eq!(
         err_id(&sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err()),
         "mail.not_dispatcher"
@@ -9849,47 +9852,47 @@ fn fixed_room(mut h: Fake, grants: &[(&str, &str)]) -> Fake {
 }
 
 #[test]
-fn the_report_checks_are_asked_at_the_objects_for_fixed_room_profiles() {
-    // the depositing drone: `create@mail:Report` at the deposit, never at the work room
+fn the_report_checks_are_asked_at_the_work_rooms_for_fixed_room_profiles() {
+    // the depositing drone: `create@mail:Report` at its work room, where the deposit lies; asked
+    // at the deposit (a part of its mail) the kernel would answer a create beside it, never true
     let h = fixed_room(
         queued_deposit_host(),
-        &[
-            ("dep1", "create@mail:Report"),
-            (ROOM_DEPOSIT, "create@mail:Report"),
-        ],
+        &[(ROOM_DEPOSIT, "create@mail:Report")],
     );
-    assert!(!h.may(ROOM_DEPOSIT, "create@mail:Report").unwrap());
     deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Entwürfe" })).unwrap();
-    let h = fixed_room(queued_deposit_host(), &[]);
-    assert_eq!(
-        err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Entwürfe" })).unwrap_err()),
-        "mail.not_depositor"
-    );
-    // its drafts folder report: at the mailbox, which lies in the work room as well
-    let h = fixed_room(deposit_host(), &[("mb1", "create@mail:Report")]);
+    for g in [vec![], vec![("dep1", "create@mail:Report")]] {
+        let h = fixed_room(queued_deposit_host(), &g);
+        assert_eq!(
+            err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Entwürfe" })).unwrap_err()),
+            "mail.not_depositor",
+            "{g:?}"
+        );
+    }
+    // its drafts folder report: the mailbox lies in the work room as well
+    let h = fixed_room(deposit_host(), &[(ROOM_DEPOSIT, "create@mail:Report")]);
     drafts_folder_found(
         &h,
         &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 }),
     )
     .unwrap();
-    // the sending drone: at the queued mail
-    let h = fixed_room(queued_host(true), &[("d1", "create@mail:Report")]);
-    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    // the sending drone: at its work room
     let h = fixed_room(queued_host(true), &[(ROOM_SMTP, "create@mail:Report")]);
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    let h = fixed_room(queued_host(true), &[(ROOM_DEPOSIT, "create@mail:Report")]);
     assert_eq!(
         err_id(&sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err()),
         "mail.not_dispatcher"
     );
-    // the archiving worker: at the archive task
-    let h = fixed_room(archive_host(false), &[("k1", "create@mail:Report")]);
+    // the archiving worker: at its work room
+    let h = fixed_room(archive_host(false), &[(ROOM_ARCHIVE, "create@mail:Report")]);
     fail_archive_pdf(&h, &json!({ "id": "m1", "status": "retry" })).unwrap();
-    let h = fixed_room(archive_host(false), &[("m1", "create@mail:Report")]);
+    let h = fixed_room(archive_host(false), &[("k1", "create@mail:Report")]);
     assert_eq!(
         err_id(&fail_archive_pdf(&h, &json!({ "id": "m1", "status": "retry" })).unwrap_err()),
         "mail.not_archiver"
     );
-    // the unpacking worker: at the attachment (not at its mail)
-    let h = fixed_room(tnef_host(true), &[("t1", "create@mail:Report")]);
+    // the unpacking worker: at its work room (not at the attachment, a part of its mail)
+    let h = fixed_room(tnef_host(true), &[(ROOM_TNEF, "create@mail:Report")]);
     fail_tnef(&h, &json!({ "id": "t1", "status": "retry" })).unwrap();
 }
 

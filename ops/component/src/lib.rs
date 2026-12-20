@@ -129,12 +129,13 @@ impl mail_logic::Host for Kernel<'_> {
         self.0.impersonate("mail:system")?.text(id, text_type)
     }
 
+    // no fallback room: every object the module asks `create@…` at lies in a room of its own
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
-        self.0.may(id, art)
+        self.0.may(id, art, None)
     }
 
     fn may_as_system(&self, id: &str, art: &str) -> Result<bool, String> {
-        self.0.impersonate("mail:system")?.may(id, art)
+        self.0.impersonate("mail:system")?.may(id, art, None)
     }
 
     fn call_as_system(&self, op: &str, params: &Value) -> Result<Value, String> {

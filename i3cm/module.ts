@@ -3,9 +3,10 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
 /**
  * The mail module. Mails and attachments are documents of `dms`, so it requires that module. It is
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
- * when it rises).
+ * when it rises). Requires kernel 0.12.7 (`minKernel`), as `dms` 0.6 does; the component is built
+ * against WIT `i3cm:module@0.12.0`.
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.15.0" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.15.0", minKernel: "0.12.7" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -85,7 +86,7 @@ export const profiles: ProfileDef[] = [
   /**
    * For the archiving worker: reads mailboxes, mails, attachments, archive PDFs and archive tasks,
    * and reports on the tasks that lie in the work room `mail-work/archive` (`storeArchivePdf`,
-   * `failArchivePdf` ask for `create@mail:Report` at the task, then write as carrier `system`).
+   * `failArchivePdf` ask for `create@mail:Report` at that work room, then write as carrier `system`).
    * Assign it without a room. An importer of archive PDFs made elsewhere stores them with this
    * profile too.
    */
@@ -100,7 +101,7 @@ export const profiles: ProfileDef[] = [
   /**
    * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes, mails and attachments, and
    * reports on the TNEF attachments that lie in the work room `mail-work/tnef` (`addTnefParts`,
-   * `failTnef` ask for `create@mail:Report` at the attachment, then write as carrier `system`;
+   * `failTnef` ask for `create@mail:Report` at that work room, then write as carrier `system`;
    * `checkAttachment` keeps it from changing them directly). Assign it without a room.
    */
   { name: "tnefReader",

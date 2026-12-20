@@ -92,7 +92,7 @@ one profile that reads in `mail` and `mail-private` and writes in its work room,
 room so that each right acts at the room it names; the write right serves only the write lock the
 program takes objects by. A
 report is taken only for an object that lies in the work room and only from a caller who may
-create the marker `mail:Report` at that object; a clerk who may write the object does not hold it.
+create the marker `mail:Report` in that work room; a clerk who may write the object does not hold it.
 The sending drone's profile comes from the way module `mail-smtp`, the depositing drone's from the
 way module `mail-imap-proposal` (not part of this repository). The way module `mail-imap` of the
 fetching drone is empty for now: that drone uses `mail:fetcher`.

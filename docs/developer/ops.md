@@ -16,9 +16,11 @@ most 16 MiB.
 Reports of drones and workers (`sent`, `deposited`, `draftsFolderFound`, `storeArchivePdf`,
 `failArchivePdf`, `addTnefParts`, `failTnef`) are taken only for an object that lies in the
 program's work room (`mail.not_waiting` otherwise) and from a caller who may create the marker type
-`mail:Report` at that object, which only the program's profile allows, in its work room. The right
-is asked at the object, never at the room: a room object lies in the root room, which a drone
-assigned without a room cannot read. A clerk who may write the object does not hold the marker.
+`mail:Report` in that work room, which only the program's profile allows. The right is asked at
+the work room (`may(<work room>, "create@mail:Report")`): the kernel answers a create at a room
+as an order creating there would, also for a drone assigned without a room, which cannot read the
+room object. Asked at the object it would mean a create beside that object, as a part of its
+whole too, which a deposit or an attachment never passes. A clerk who may write the object does not hold the marker.
 
 ## Mailboxes
 
@@ -101,7 +103,7 @@ assigned without a room cannot read. A clerk who may write the object does not h
 | `sendRendered` (as system, serialised per mailbox) | `mailbox`, `replyTo?`, `fromName?` (refused with control characters, `mail.bad_params`, not cleaned as in `compose`), `headers?` (`[[name, value]]`, at most 20; at most 5 more per item), `campaign?` (id of a mailing), `attachments?` (at most 50, each a document id or `{document, sha256?, mediaType?}`: a content or media type other than given is `mail.attachment_changed` and the call writes nothing), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?}}`) | reads the mailbox; may create `mail:Mail` beside it; its channel is not `retired` (`mail.mailbox_retired`); with `campaign`, the mailing is `approved` and names the caller as `dispatcher` | `{results}`: per item `{id, messageId}`, `{id, messageId, existing: true, sendStatus}` or `{error}` |
 | `cancelCampaign` (as system) | `mailbox`, `campaign` | may create `mail:Mail` beside the mailbox; and is the mailing's `dispatcher`, or the mailing is `cancelled` | `{cancelled, more}`; at most 50 mails per call, repeat while `more` |
 | `sendJob` (reads the channel state as system) | `id` (a queued mail) | reads the mail; the mailbox's channel is not `retired` (`mail.mailbox_retired`) | `{eml, rcpt, mailbox, messageId, sendRate, copy?}`; reads only |
-| `sent` (as system) | `id`, `status` (`sent` or `done`, `failed`, `retry`), `error?`, `smtpResponse?`, `at?` (RFC 3339) | reads the mail; it lies in `mail-work/smtp` (`mail.not_waiting`) and the caller may create `mail:Report` at it (profile `mail-smtp:dispatcher`, `mail.not_dispatcher` otherwise); writes expecting the version checked; `sent` also freezes the mail with its archive task and marks its unfinished TNEF attachments `skipped` | `{mail, sendStatus, sendAttempts}` |
+| `sent` (as system) | `id`, `status` (`sent` or `done`, `failed`, `retry`), `error?`, `smtpResponse?`, `at?` (RFC 3339) | reads the mail; it lies in `mail-work/smtp` (`mail.not_waiting`) and the caller may create `mail:Report` in its work room (profile `mail-smtp:dispatcher`, `mail.not_dispatcher` otherwise); writes expecting the version checked; `sent` also freezes the mail with its archive task and marks its unfinished TNEF attachments `skipped` | `{mail, sendStatus, sendAttempts}` |
 
 - `send` builds the message as described in [architecture.md](../architecture.md#send), checks the
   recipients again (at most 100), fixes `recipients` as the envelope and queues the mail. A failed
@@ -131,8 +133,8 @@ assigned without a room cannot read. A clerk who may write the object does not h
 | `confirmDeposit` (as system) | `id` (the draft), `fingerprint` | write on the draft (a person's or an agent's account); over a connection, reads it and it is still on the previewed sign-in | `{mail, deposit, depositStatus: "confirmed", confirmedBy, confirmedAt}` |
 | `deposit` (as system) | `id` (the draft), `fingerprint` | write on the draft; confirmed within 7 days; mailbox target unchanged; a known way (`mail.no_deposit_way` otherwise, for example for `access` `graph`) | `{mail, deposit, depositStatus: "queued"}`; the deposit then lies in the work room of its way |
 | `depositJob` | `id` (a queued deposit) | reads the deposit (`mail.not_depositor` otherwise) | `{eml, target, mailbox, depositId, messageId, flags, fingerprint}` (plus `confirmedBy`, `confirmedAt`); the message comes from the deposit's own content, so the drone reads no mail; reads only |
-| `deposited` (as system) | `id` (the deposit), `status` (`deposited`, `retry`, `failed`), `folder` (required for `deposited`), `uid?`, `uidValidity?`, `error?` (`{class, code}`), `retryAfter?` (seconds), `at?` | the deposit lies in `mail-work/imap-proposal` (`mail.not_waiting`) and the caller may create `mail:Report` at it (profile `mail-imap-proposal:depositor`, `mail.not_depositor` otherwise) | `{deposit, depositStatus, depositAttempts, folderMismatch}` |
-| `draftsFolderFound` (as system) | `mailbox`, `name`, `uidValidity` | reads the mailbox; it lies in `mail-work/imap-proposal` (filter `reachedOverImap`, `mail.not_waiting` otherwise) and the caller may create `mail:Report` at it (`mail.not_depositor` otherwise) | `{mailbox, draftsFolderName, draftsUidValidity, draftsResolvedAt}` |
+| `deposited` (as system) | `id` (the deposit), `status` (`deposited`, `retry`, `failed`), `folder` (required for `deposited`), `uid?`, `uidValidity?`, `error?` (`{class, code}`), `retryAfter?` (seconds), `at?` | the deposit lies in `mail-work/imap-proposal` (`mail.not_waiting`) and the caller may create `mail:Report` in its work room (profile `mail-imap-proposal:depositor`, `mail.not_depositor` otherwise) | `{deposit, depositStatus, depositAttempts, folderMismatch}` |
+| `draftsFolderFound` (as system) | `mailbox`, `name`, `uidValidity` | reads the mailbox; it lies in `mail-work/imap-proposal` (filter `reachedOverImap`, `mail.not_waiting` otherwise) and the caller may create `mail:Report` in its work room (`mail.not_depositor` otherwise) | `{mailbox, draftsFolderName, draftsUidValidity, draftsResolvedAt}` |
 
 - The preview needs the drafts folder recorded at the mailbox. A mailbox with `connection` needs
   `access` `davmail` and no `credentialRef`.
@@ -146,11 +148,11 @@ assigned without a room cannot read. A clerk who may write the object does not h
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
 | `archiveJob` (as system) | `id` (an archive task or its mail) | reads the mail; an open task (read as the carrier) (`mail.not_waiting`) | `{worker: "archive-pdf", task: {}, archiveTask, inputs: [{name: "eml", object, sha256}]}`; reads only |
-| `storeArchivePdf` (as system) | `id` (an archive task or its mail), `status: "done"`, `upload` (the PDF), `mediaType?`, `filename?` (default `archive.pdf`), `sha256?` (from the job), `tool?`, `toolVersion?`, `pdfA?`, `pages?`, `warnings?`, `metrics?`, `note?` (ignored) | the task is open, lies in `mail-work/archive` and the caller may create `mail:Report` at it (profile `archiver`; `mail.not_archiver` otherwise, `mail.not_waiting` without an open task); the mail is frozen (`mail.not_frozen`) | `{mail, archivePdf, archiveTask}` |
+| `storeArchivePdf` (as system) | `id` (an archive task or its mail), `status: "done"`, `upload` (the PDF), `mediaType?`, `filename?` (default `archive.pdf`), `sha256?` (from the job), `tool?`, `toolVersion?`, `pdfA?`, `pages?`, `warnings?`, `metrics?`, `note?` (ignored) | the task is open, lies in `mail-work/archive` and the caller may create `mail:Report` in its work room (profile `archiver`; `mail.not_archiver` otherwise, `mail.not_waiting` without an open task); the mail is frozen (`mail.not_frozen`) | `{mail, archivePdf, archiveTask}` |
 | `failArchivePdf` (as system) | `id` (an archive task or its mail), `status` (`failed`, `retry`), `errorId?`, `description?`, `error?`, `hint?` (ignored) | as `storeArchivePdf`, without the frozen check | `{mail, archiveTask, archiveTries, waiting}` |
 | `retryArchive` (as system) | `id` (a failed archive task or its mail) | the caller may write the mail's mailbox (`mailboxAdmin`; for a mail without mailbox, the mail), else `rights.denied`; the task is `failed` (`mail.not_failed`) | `{mail, archiveTask, status: "open"}` |
 | `tnefJob` (as system) | `id` (a TNEF attachment) | reads the attachment | `{worker: "tnef", task: {}, inputs: [{name: "tnef", object, sha256}]}`; reads only |
-| `addTnefParts` (as system) | `id`, `status: "done"`, `sha256`, `outcome` (`ok`, `partial`, `skipped`), `parts` (at most 100 of `{upload, filename, mediaType?, size?, sha256}`), `body?` (`{md}`), `note?`, `toolVersion?` (ignored) | the attachment lies in `mail-work/tnef` (`mail.not_waiting`; also for a mail that is sent or frozen) and the caller may create `mail:Report` at it but not at its mail (profile `tnefReader`; `mail.not_tnef_worker` otherwise) | `{id, mail, parts, skipped, outcome, bodyToMail, frozen, dropped}` |
+| `addTnefParts` (as system) | `id`, `status: "done"`, `sha256`, `outcome` (`ok`, `partial`, `skipped`), `parts` (at most 100 of `{upload, filename, mediaType?, size?, sha256}`), `body?` (`{md}`), `note?`, `toolVersion?` (ignored) | the attachment lies in `mail-work/tnef` (`mail.not_waiting`; also for a mail that is sent or frozen) and the caller may create `mail:Report` in its work room but not at its mail (profile `tnefReader`; `mail.not_tnef_worker` otherwise) | `{id, mail, parts, skipped, outcome, bodyToMail, frozen, dropped}` |
 | `failTnef` (as system) | `id`, `status` (`failed`, `retry`), `errorId?`, `description?`, `error?`, `hint?` (ignored) | as `addTnefParts` | `{id, tnefTries, waiting, frozen}` |
 
 - `storeArchivePdf` checks that the upload starts with `%PDF-`, creates a new `mail:ArchivePdf`
@@ -280,12 +282,12 @@ the status groups them.
 | `mail.campaign_not_released` | 409 | the mailing is not approved, does not name the caller, or cannot be read |
 | `mail.not_a_mailbox` | 404 | no mailbox the caller can read |
 | `mail.not_a_mail` | 404 | no mail the caller can read (or, for `send` and deposits, may write) |
-| `mail.not_dispatcher` | 404 | the caller of `sent` cannot read the mail or may not report on it (no `mail:Report` at it) |
+| `mail.not_dispatcher` | 404 | the caller of `sent` cannot read the mail or may not report on it (no `mail:Report` in the work room) |
 | `mail.not_readable` | 404 | a document given to `compose` or `sendRendered` cannot be read |
-| `mail.not_archiver` | 404 | the caller may not report on the archive task (no `mail:Report` at it) |
+| `mail.not_archiver` | 404 | the caller may not report on the archive task (no `mail:Report` in the work room) |
 | `mail.not_mailbox_admin` | 404 | the caller of `linkMailboxRoom` may not write the mailbox |
 | `mail.not_tnef_worker` | 404 | the caller may not report on the TNEF attachment |
-| `mail.not_depositor` | 404 | the caller is not the depositing drone (no `mail:Report` at the deposit or mailbox; `depositJob`: cannot read the deposit) |
+| `mail.not_depositor` | 404 | the caller is not the depositing drone (no `mail:Report` in the work room; `depositJob`: cannot read the deposit) |
 | `mail.not_importer` | 404 | the caller of `import` reads the mailbox but may not deliver into it (`dms:mayIngest`, or for a mailbox not adopted yet create mails and attachments at it) |
 | `dms.channel_paused` | 409 | `import` into a mailbox whose channel is `paused` (class `wait`) |
 | `dms.channel_retired` | 409 | `import` into a mailbox whose channel is `retired` (class `stop`) |

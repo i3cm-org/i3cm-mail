@@ -135,7 +135,7 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 | `mail:Deposit` | A draft frozen for the drafts folder of its mailbox (content `message/rfc822`, the message as it will lie there): `mail` (other end: `deposit`), `depositStatus` (`preview`, `confirmed`, `queued`, `deposited`, `failed`), `fingerprint`, `target` (JSON), `access`, `depositId`, `messageId`, `previewAt`?, `confirmedBy`? (account id), `confirmedAt`?, `queuedAt`?, `depositAttempts`?, `retryAfter`?, `depositError`? (`{class, code}` as JSON), `folder`?, `uid`?, `uidValidity`?, `depositedAt`?, `letterheadName`?, `way`? (the way module that deposits it, `mail-imap-proposal` for a mailbox reached over IMAP or DavMail). Part of its mail and in its room (a queued deposit also in the work room of its way), at most one per mail; only the module writes it (see Deposit). |
 | `mail:Letterhead` | The frame a mail's text is put into: `name`, `html` (with `{{ content }}` where the text goes), `txt`? (the frame of the text part, also with `{{ content }}`), `description`? (see Letterheads). |
 | `mail:OwnMailbox` | An empty marker type: nobody creates objects of it. `mailboxUser` may create it at `mail`, and `createOwnMailbox` asks for that right there. |
-| `mail:Report` | An empty marker type of the work rooms: nobody creates objects of it. A drone or worker may create it in its work room only, and its reports ask for that right at the object reported on (`create@mail:Report`). |
+| `mail:Report` | An empty marker type of the work rooms: nobody creates objects of it. A drone or worker may create it in its work room only, and its reports ask for that right at the work room the object reported on lies in (`create@mail:Report`). |
 | `mail:LetterheadFile` | A file of a letterhead (image, stylesheet or font; no SVG image: `checkLetterhead` refuses a name ending in `.svg` and SVG content): `letterhead` (other end: `files`), `name` (the name the frame uses for it). Part of its letterhead, read and written with the rights on it. |
 
 ### Inbound channels
@@ -340,7 +340,7 @@ back, the module itself never connects to a server.
   of earlier reports stay until a report gives new ones, except that `sent` and `failed` clear `retryAfter` and `sent`
   clears a `sendError` and `smtpResponse` it does not give. The report is written by the carrier
   `system` after checking, in this order, that the mail is readable (else `mail.not_dispatcher`), is a mail, is `queued` (else `mail.not_queued`), lies in the work room
-  `mail-work/smtp` (else `mail.not_waiting`) and that the caller may create the marker `mail:Report` at it (else `mail.not_dispatcher`),
+  `mail-work/smtp` (else `mail.not_waiting`) and that the caller may create the marker `mail:Report` in its work room (else `mail.not_dispatcher`),
   which only the sending drone's profile `mail-smtp:dispatcher` gives, in its work room; a clerk does not hold it. The write expects the version of the
   mail that was checked: when two drones report the same mail (for example after a lock expired),
   the later report fails with `version.changed` and counts nothing. A drone that gets
@@ -849,7 +849,7 @@ the job and stores the result, it renders nothing itself.
   mailbox (`mailboxAdmin`; `rights.denied` otherwise); a task that is not `failed` gives
   `mail.not_failed` (409).
 - Both reports check, after their parameters, that the task is open, lies in `mail-work/archive`
-  and that the caller may create the marker `mail:Report` at it (else `mail.not_archiver`, or
+  and that the caller may create the marker `mail:Report` in its work room (else `mail.not_archiver`, or
   `mail.not_waiting` when there is no open task, as for a repeated report). Only the profile
   `archiver` holds the marker there, so a clerk cannot report in the worker's place. They write
   expecting the version of the task they checked: of two workers reporting the same task, the
@@ -900,7 +900,7 @@ of the same mail, it parses no TNEF itself.
   content.
 - `addTnefParts` checks that the attachment is TNEF (else `mail.not_tnef`), still waits and lies in
   the work room `mail-work/tnef` (else `mail.not_waiting`, also for an attachment of a draft, queued
-  or failed mail) and that the caller may create the marker `mail:Report` at it but not at its
+  or failed mail) and that the caller may create the marker `mail:Report` in its work room but not at its
   mail (else `mail.not_tnef_worker`; only the profile `tnefReader` holds the marker there; an
   attachment lies in the rooms of its mail as well, so the archiving worker, which holds the marker
   at a mail waiting for its archive PDF, is refused, and so is a clerk), and that `sha256` is still its
@@ -1020,7 +1020,7 @@ nothing.
   server texts are never stored. A report of `deposited` needs `uidValidity` (`uid` when the server
   gave one). A report is taken only for a deposit that lies in the work room
   `mail-work/imap-proposal` (`mail.not_waiting` otherwise) from a caller who may create the marker
-  `mail:Report` at it (the profile `mail-imap-proposal:depositor` of the way module;
+  `mail:Report` in its work room (the profile `mail-imap-proposal:depositor` of the way module;
   `mail.not_depositor` otherwise). `depositJob` and `deposit` check that the stored message and
   target still give the fingerprint (`mail.preview_stale` otherwise), since the drone's write right
   reaches a queued deposit.
@@ -1029,7 +1029,7 @@ nothing.
   and records it with `draftsFolderFound`: the caller must read the mailbox, the mailbox must lie in
   the work room `mail-work/imap-proposal` (every mailbox reached over IMAP or DavMail does, filter
   `reachedOverImap`; `mail.not_waiting` otherwise), and the caller must be allowed to create the
-  marker `mail:Report` at it (`mail.not_depositor` otherwise); reporting the same folder again
+  marker `mail:Report` in its work room (`mail.not_depositor` otherwise); reporting the same folder again
   changes nothing. To let it look again (the folder was renamed or recreated), clear
   `draftsFolderName`; open previews then need a new one.
 - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection, after its first
@@ -1078,12 +1078,12 @@ nothing.
 `mail.not_a_mail`, `mail.no_recipient` (no usable address in `to`, `cc` and `bcc`),
 `mail.no_sender` (the mail has no mailbox, or the mailbox has no address in `sendFrom`,
 `smtpAccount` or `account`), `mail.not_a_draft`, `mail.not_queued` (also for `cancelSend` of a mail that is not queued), `mail.not_dispatcher` (the caller of `sent`
-cannot read the mail or may not create `mail:Report` at it), `mail.not_readable` and `mail.no_content` (an
+cannot read the mail or may not create `mail:Report` in its work room), `mail.not_readable` and `mail.no_content` (an
 attachment of `compose`, or a mail without original for `archiveJob`), `mail.not_archiver` (the
-caller of `storeArchivePdf` or `failArchivePdf` may not create `mail:Report` at the archive task), `mail.not_waiting`
+caller of `storeArchivePdf` or `failArchivePdf` may not create `mail:Report` in the archive work room), `mail.not_waiting`
 (a report at an object that no longer waits or does not lie in the work room), `mail.content_changed` (the original changed after
 the job), `mail.not_a_pdf`, `mail.not_tnef` (not a TNEF attachment of a mail), `mail.not_tnef_worker` (the
-caller of `addTnefParts` or `failTnef` may not create `mail:Report` at the TNEF attachment, or holds it at its mail), `mail.tnef_fields` (an
+caller of `addTnefParts` or `failTnef` may not create `mail:Report` in the TNEF work room, or holds it at its mail), `mail.tnef_fields` (an
 update of the unpacking state by a caller who may not write the mail), `mail.attachment_fixed`
 (an attachment unlinked from its mail), `mail.no_drafts_folder`, `mail.deposit_busy`,
 `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`,
@@ -1203,7 +1203,7 @@ i3cm/
 ops/
   logic/               reading messages and building orders (plain Rust, tested on the host);
                        uses the kernel's crate i3cm-text (pinned git revision) to build messages
-  component/           WebAssembly component (world i3cm:module@0.8.0)
+  component/           WebAssembly component (world i3cm:module@0.12.0)
   wit/module.wit       the kernel's WIT world (a copy; its first line names the kernel tag)
 ways/
   mail-smtp/i3cm/      way module "mail-smtp" of the sending drone: profile dispatcher

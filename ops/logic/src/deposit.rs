@@ -675,7 +675,8 @@ fn word(v: Option<&Value>) -> Option<String> {
 /// `failed`. A `folder` (or `uidValidity`) other than the target's makes it `failed`
 /// (`mail.folder_mismatch`). `error` is `{class, code}`, nothing else is kept. Written as the
 /// carrier after the deposit is found in the work room `mail-work/imap-proposal` and the caller may
-/// create the marker `mail:Report` at it (the depositing drone's profile of the way module).
+/// create the marker `mail:Report` in that work room (the depositing drone's profile of the way
+/// module).
 pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
@@ -850,7 +851,7 @@ fn forget_drafts_folder(host: &dyn Host, target: &Value) -> Result<(), String> {
 /// `draftsFolderFound {mailbox, name, uidValidity}`: the drone records the drafts folder it found in
 /// the mailbox (`\Drafts`, or the one set as `draftsFolder`, which `name` must then equal). The
 /// mailbox must lie in the work room `mail-work/imap-proposal` (filter `reachedOverImap`) and the
-/// caller may create the marker `mail:Report` at it; it gets no write right on mailboxes, which
+/// caller may create the marker `mail:Report` there; it gets no write right on mailboxes, which
 /// would let it name itself a reader.
 pub fn drafts_folder_found(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = str_param(params, "mailbox").ok_or_else(|| {

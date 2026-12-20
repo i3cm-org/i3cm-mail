@@ -194,8 +194,8 @@ A queued deposit lies in the work room of its way (`mail-work/imap-proposal`) as
 
 An empty marker type of the work rooms (one optional attribute `note`); nobody creates objects of
 it. A drone or worker holds `create` on it in its work room, and the operations that record its
-reports ask for that right at the object reported on (`create@mail:Report`), which lies in the
-work room while it waits. Other accounts that may write the object (a clerk) do not hold it.
+reports ask for that right at the work room the object reported on lies in while it waits
+(`may(<work room>, "create@mail:Report")`). Other accounts that may write the object (a clerk) do not hold it.
 
 ## `mail:OwnMailbox`
 
