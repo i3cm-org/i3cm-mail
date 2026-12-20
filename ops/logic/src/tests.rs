@@ -2590,17 +2590,28 @@ fn check_mailbox_room_refuses_attaching_a_mailbox() {
 }
 
 #[test]
-fn check_mailbox_room_tells_nothing_about_a_mailbox_the_caller_cannot_read() {
+fn check_mailbox_room_checks_for_a_caller_who_cannot_read_yet_but_names_no_room() {
+    // a person whose own mailbox the carrier makes reads it only after the operation hands on
+    // the rights: the checks hold all the same, a failed one names no room
     let mut h = hook_host(&["rX"]);
     h.may_read = Some(false);
+    match check_mailbox_room(&h, &json!({ "id": "mb1" })) {
+        Ok(_) => {}
+        Err(e) => {
+            let e: Value = serde_json::from_str(&e).unwrap();
+            assert!(e["error_id"].as_str().unwrap().starts_with("mail."), "{e}");
+            assert!(e["params"].get("room").is_none(), "{e}");
+        }
+    }
+    // a mailbox pointing to a room it does not lie in is refused for that caller too
+    let mut h = hook_host(&["r1"]);
+    h.may_read = Some(false);
+    h.views.borrow_mut()[0].1["room"] = json!("room-mail");
     let e: Value =
         serde_json::from_str(&check_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err())
             .unwrap();
-    assert_eq!(e["error_id"], "mail.not_a_mailbox");
-    assert!(
-        e["params"].get("room").is_none() && e["params"].get("id").is_none(),
-        "{e}"
-    );
+    assert_eq!(e["error_id"], "mail.no_room_of_its_own");
+    assert!(e["params"].get("room").is_none(), "{e}");
 }
 
 #[test]
@@ -9841,7 +9852,14 @@ fn mailbox_rooms_are_given_and_connection_mailboxes_and_readers_left_alone() {
     ];
     let out = prepare_stock(&h, &json!({ "after": "mailboxRooms:" })).unwrap();
     assert_eq!(out["done"], 1, "{out}");
-    assert_eq!(out["skipped"], 2);
+    // the connection's mailbox is passed over; one outside the module room is reported, so what
+    // is not taken over stays visible
+    assert_eq!(out["skipped"], 1);
+    assert_eq!(out["failed"], 1);
+    assert_eq!(
+        out["firstFailure"],
+        json!({ "mailbox": "mbO", "error": "mail.mailbox_outside_module", "reason": "outside_module_room" })
+    );
     let ops = sys_ops(&h);
     assert!(ops.iter().all(|o| o["id"] != "mbC" && o["from"] != "mbC"));
     assert!(!ops.iter().any(|o| o["reference"] == LINK_READERS));

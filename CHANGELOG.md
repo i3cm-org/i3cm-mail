@@ -2,6 +2,17 @@
 
 ## 0.15.0 (unreleased)
 
+- The commit hook `checkMailboxRoom` no longer refuses a caller who cannot read the mailbox: the
+  carrier makes a person's own mailbox (`createOwnMailbox`) and a connection's mailbox
+  (`createConnectionMailbox`) before the operation hands on the rights, so the caller cannot read
+  it yet at the commit of that order. The checks hold for everyone; such a caller gets the error
+  ids without the rooms or mailboxes involved.
+- `linkMailboxRoom`: `mailboxAdmin` reads `base:Room` in `mail`, since the kernel leaves rooms the
+  caller cannot read out of its view; a room it cannot see is `mail.room_unreadable` (was the
+  misleading `mail.order_result`).
+- `prepareStock`, phase `mailboxRooms`: a mailbox without a room that lies outside the module room
+  (for example directly in the root room) is reported as failed (`mail.mailbox_outside_module`,
+  reason `outside_module_room`), no longer passed over silently.
 - The profile `keeper` (carrier `system`) may place and remove `dms:Channel` wherever it places and
   removes mailboxes (`mail`, `mail-private`, `mail-work/imap-proposal`, and the root room for the
   rooms of connection mailboxes): a

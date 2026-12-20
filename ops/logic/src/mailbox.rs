@@ -869,11 +869,12 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
             json!({ "id": id, "hint": "give the id of a mailbox you administer (profile mailboxAdmin)" }),
         ));
     }
+    // the kernel leaves out rooms the caller may not read, in references and placements alike
     let room = crate::work::home_room(host, &view).ok_or_else(|| {
         error(
-            "mail.order_result",
-            "the kernel did not report the room of the mailbox",
-            json!({ "id": id, "hint": "report this to the operator of the instance" }),
+            "mail.room_unreadable",
+            "you cannot read the room the mailbox lies in",
+            json!({ "id": id, "hint": "the profile mailboxAdmin reads the rooms below mail; ask the tenant administrator to assign it where the mailbox lies" }),
         )
     })?;
     let linked = check_own_room(
@@ -1088,14 +1089,31 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
         .and_then(Value::as_str)
         .map(String::from)
         .unwrap_or(id);
-    // whoever made or linked the mailbox in this order reads it; anyone else learns nothing
-    if !host.may(&id, "read@mail:Mailbox")? {
-        return Err(error(
-            "mail.not_a_mailbox",
-            "the mailbox cannot be read",
-            json!({ "hint": "give the id of a mailbox you can read; an order that creates or links a mailbox must be started by someone who can read it" }),
-        ));
-    }
+    // the checks hold for everyone who starts the order; one who cannot read the mailbox (yet) -
+    // a person whose own mailbox, or the owner of a connection whose mailbox, the module's carrier
+    // makes in the operation before handing on the rights - learns only which check failed, not
+    // the rooms involved
+    let readable = host.may(&id, "read@mail:Mailbox")?;
+    check_rooms_of(host, params, &id, &view).map_err(|e| {
+        if readable {
+            return e;
+        }
+        let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+        match kernel.get("error_id").and_then(Value::as_str) {
+            Some(eid) if eid.starts_with("mail.") => error(
+                eid,
+                "the mailbox's room does not fit",
+                json!({ "id": id, "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" }),
+            ),
+            _ => e,
+        }
+    })?;
+    Ok(json!({}))
+}
+
+/// The room checks of `checkMailboxRoom` for a mailbox `id` with its view as the carrier.
+fn check_rooms_of(host: &dyn Host, params: &Value, id: &str, view: &Value) -> Result<(), String> {
+    let id = id.to_string();
     let mut linked: Vec<String> = view
         .get("references")
         .and_then(|r| r.get("room"))
@@ -1138,10 +1156,10 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
         }
     }
     if linked.is_empty() {
-        return Ok(json!({}));
+        return Ok(());
     }
     // the mailbox lies in the room it points to (besides, perhaps, a work room), and points to one
-    let rooms = crate::work::rooms_of(&view);
+    let rooms = crate::work::rooms_of(view);
     if rooms.is_empty() {
         return Err(error(
             "mail.order_result",
@@ -1169,9 +1187,9 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
     check_own_room(
         host,
         &id,
-        &view,
+        view,
         &location,
         "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms",
-    )?;
-    Ok(json!({}))
+    )
+    .map(|_| ())
 }

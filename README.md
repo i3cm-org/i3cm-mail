@@ -623,9 +623,10 @@ without `parent`, or below a room without `parent`) cannot be checked, so an ord
 `room` is refused, and so is `createMailbox` below such a room. Hanging a room into the tree runs no
 check: before doing so, unlink any mailbox in it that points to another room. The check looks
 through all mailboxes of the room tree; in a tenant with more than 5000 mailboxes it cannot finish,
-and such orders, `createMailbox` included, fail with `mail.too_many_mailboxes`. Whoever starts such
-an order, also one that only unlinks, must be able to read the mailbox if it lies in the room tree
-(`mail.not_a_mailbox` otherwise), also when a profile could create or link it without reading it.
+and such orders, `createMailbox` included, fail with `mail.too_many_mailboxes`. The checks hold
+for whoever starts such an order; one who cannot read the mailbox (a person whose own mailbox, or
+the owner of a connection whose mailbox, the carrier makes before the operation hands on the
+rights) gets the same error ids, without the rooms or mailboxes involved.
 Attaching `mail:Mailbox` to an existing object is refused with `mail.no_attach`, since that object's
 age says nothing about its room. The check is also the operation `checkMailboxRoom {id}`; it answers
 only about a mailbox the caller can read, though its errors may name the room or another mailbox

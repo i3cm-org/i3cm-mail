@@ -69,6 +69,9 @@ export const profiles: ProfileDef[] = [
     // a mailbox is created with its `dms:Channel` part: `createMailbox` asks whether the caller may
     // create both at once (`create@mail:Mailbox+dms:Channel`)
     { sign: "+", art: ["create"], types: ["dms:Channel"], room: "mail" },
+    // `linkMailboxRoom` finds the room a mailbox lies in through the caller's view, which shows
+    // only rooms the caller may read
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "mail" },
     // failed archive tasks are opened again with retryArchive
     { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },

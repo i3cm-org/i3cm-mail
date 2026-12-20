@@ -496,6 +496,9 @@ enum Setup {
 enum Plan {
     Nothing,
     Skip,
+    /// It lies outside the module room (e.g. directly in the root room): the module does not move
+    /// it; it is reported as failed, so what is not taken over stays visible.
+    Outside,
     Link {
         at: String,
         refusal: Option<&'static str>,
@@ -524,7 +527,7 @@ fn plan_room(host: &dyn Host, id: &str, module_room: &str) -> Result<Plan, Strin
         return Ok(Plan::Nothing);
     };
     if !within(host, &at, module_room)? {
-        return Ok(Plan::Skip);
+        return Ok(Plan::Outside);
     }
     if at != module_room && crate::mailbox::check_own_room(host, id, &view, &at, "").is_ok() {
         let refusal = crate::channel::adopt_refusal(host, id, &view, &at)?;
@@ -547,7 +550,7 @@ fn give_room(
 ) -> Result<Option<Setup>, String> {
     match plan {
         Plan::Nothing => Ok(None),
-        Plan::Skip => Ok(Some(Setup::Skipped)),
+        Plan::Skip | Plan::Outside => Ok(Some(Setup::Skipped)),
         Plan::Link { at, refusal } => {
             host.order_as_system(&json!([
                 { "op": "link", "reference": crate::LINK_MAILBOX_ROOM, "from": id, "to": at }
@@ -891,6 +894,13 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                         continue;
                     }
                 };
+                if let Plan::Outside = plan {
+                    failed += 1;
+                    first_failure.get_or_insert_with(|| {
+                        json!({ "mailbox": id, "error": "mail.mailbox_outside_module", "reason": "outside_module_room" })
+                    });
+                    continue;
+                }
                 if let Plan::Link {
                     refusal: Some(r), ..
                 }
