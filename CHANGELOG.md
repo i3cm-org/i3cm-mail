@@ -2,6 +2,13 @@
 
 ## 0.15.0 (unreleased)
 
+- Re-check contract: `recheckMail` takes `idempotencyKey` (required, kept as `lastKey`) as
+  `cutMail` does, and `key` as the mail key the drone read (information only, `keyMatches` in the
+  answer). In `stored` of `recheckJob`, `null` means not compared: `texts` always names `txt` and
+  `html` (null without a text), an empty `to` is null, and `attachments` leaves out the parts
+  unpacked from a TNEF attachment. `mail-read` has `stored::Stored` (with `of_mail`, `of_streamed`
+  and `to_json`), which gives these values from a reading of the original; `recheckJob` builds
+  `stored` with it.
 - `setup` no longer fails over one mailbox: before `dms:adoptChannel` it checks what that
   operation would refuse (the carrier may not write the mailbox, the mailbox does not lie in its
   room, the room is unreadable, the root room or another channel's) and passes such a mailbox over
@@ -40,7 +47,8 @@
   mails with an original over 16 MiB that are cut, not sent and no replacement; mails with a
   re-check are passed over). New operations for the cutting drone `recheckJob` (the original and
   what was stored: key, Message-ID, subject, sender, `to`, `sentAt` in UTC, number of attachments,
-  sha256 of the stored texts), `recheckMail` (idempotent on `key`; a difference stores the same
+  sha256 of the stored texts), `recheckMail` (idempotent on `idempotencyKey`, kept as `lastKey`; `key`, the mail key the drone
+  read, is information only and compared in the answer, `keyMatches`; a difference stores the same
   original again as a new uncut mail with `mail:CutRecord` that `replaces` the old one) and
   `failRecheck`; new filters `needsRecheck`, `readyToRecheck`, `recheckDiffers`; new error
   `mail.recheck_failed` (409). `mail:Mail` gets `replaces` (other end `replacedBy`), linked only by

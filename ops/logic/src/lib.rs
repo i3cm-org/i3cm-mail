@@ -32,7 +32,7 @@
 pub mod archive;
 pub mod channel;
 // the reading code lives in the crate mail-read; its modules keep their paths here
-pub use mail_read::{clean, hash, html, parse};
+pub use mail_read::{clean, hash, html, parse, stored};
 pub mod cut;
 pub mod deposit;
 pub mod forward;

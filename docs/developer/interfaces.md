@@ -179,8 +179,9 @@ or DavMail (filter `reachedOverImap`).
    `mail:deposited`: `deposited` with `uid` and `uidValidity` from `APPENDUID`, `retry` (error
    class `pending` while not ready) or `failed`. Only `class` and `code` of an error are kept.
 5. For a mailbox connection: `mail:createConnectionMailbox {connection}` makes its mailbox after
-   the first sign-in; the caller must read the connection and may create a `mail:Mailbox` in the
-   connection's room (`rights.denied` otherwise). Answer `{mailbox, room, created, adopted?,
+   the first sign-in; the caller must read the connection and may create a `mail:Mailbox` with
+   its `dms:Channel` part in the connection's room (`create@mail:Mailbox+dms:Channel`, create on
+   both types; `rights.denied` otherwise). Answer `{mailbox, room, created, adopted?,
    stockPending?, hint?}`. With `stockPending: true` (a mailbox of the same address was taken
    over) its mails still lie in the old room: report it to the tenant administrator, who calls
    `prepareStock` with `after` `"rooms:"` until `next` no longer starts with `rooms:`. On
@@ -278,31 +279,51 @@ and takes re-checks by lock from `@mail:readyToRecheck` (it uses `now()`: poll i
 
 - `recheckJob {id}` (the re-check) → `{worker: "mail-recheck", task: {id, mail, tries, lastKey?,
   stored}, inputs: [{name: "eml", object, sha256}]}`; `object` is the mail, `sha256` the hash of
-  its original. `stored` is what was stored of the mail, always with every field (null when
-  missing): `contentHash` (the duplicate key, `mailv2:<hex>`), `messageId` (without brackets),
-  `subject`, `from` (the bare address), `to` (bare addresses as stored: compare them as a set,
-  order and repeats do not count), `sentAt` (RFC 3339 in UTC, `Z`: compare in UTC), `attachments`
-  (the number of the mail's own attachments and inline parts; nested mails and their parts not
-  counted), `texts` (`{txt?, html?}`: the sha256 hex of the stored plain and HTML body, each only
-  when there is one, read as the module's carrier). It reads only.
-- `recheckMail {id, sha256, key, matches}`: one report. `sha256` is the hash of the original the
-  drone read (another one is `mail.content_changed`, 409: take the job again). `key` is the
-  report's idempotency key: what it is made of is the drone's business (for example the re-check
-  id, the sha256 and the revision of its reading); a report with the key of the last one answers
-  the same again with `repeated: true` and writes nothing. `matches: true` closes the re-check
+  its original. It reads only. `stored` is what was stored of the mail, always with every field:
+  `{contentHash, messageId, subject, from, to, sentAt, attachments, texts: {txt, html}}`.
+  **`null` means "not stored, not compared"**: compare only the fields that are not null in
+  `stored` (in `texts` each of `txt` and `html` on its own); a value the module did not store
+  cannot be told from one the original lacks. An empty `to` is null as well.
+- Build the values from your own reading of the original with the shared crate `mail-read`:
+  `mail_read::stored::Stored::of_mail(&parsed.mail)` after `parse::parse_limited` (or
+  `Stored::of_streamed(&streamed.mail)` after `parse::read_streaming`, with or without Markdown:
+  the same values), then compare field by field with `stored`. The module stores a mail with
+  exactly these readings (`import` writes the header data, the key and the texts of
+  `parse::parse_with` as they are), so the rules are:
+  - `contentHash`: `Mail::key`, the mail key `mailv2:<hex>` of `hash::mail_key`;
+  - `messageId` (without brackets), `subject`, `from` (the bare address): the `Header` fields;
+  - `to`: `Header::to`, bare addresses; compare as a set (order and repeats do not count);
+  - `sentAt`: `Header::sent_at` as RFC 3339 in UTC, whole seconds, `Z`; compare in UTC;
+  - `attachments`: `Mail::attachments.len()`, the mail's own attachments and inline parts; nested
+    mails stored as mails (`Mail::embedded`) and their parts do not count, a nested mail too deep
+    to be read as a mail does (it is an attachment); parts the TNEF worker unpacked later are not
+    counted in `stored`;
+  - `texts.txt` and `texts.html`: lower-case hex SHA-256 over the UTF-8 bytes of `Mail::txt` and
+    `Mail::html` as read (decoded bodies; the HTML with its tags; no Markdown, no cleaning beyond
+    the reading), `null` for none or an empty one (`stored::text_sha256`).
+- `recheckMail {id, sha256, idempotencyKey, key?, matches}`: one report, idempotent as `cutMail`.
+  `sha256` is the hash of the original the drone read (another one is `mail.content_changed`, 409:
+  take the job again). `idempotencyKey` is the report's key, kept as the re-check's `lastKey`:
+  what it is made of is the drone's business (for example the re-check id, the sha256 and the
+  revision of its reading); a report with the `idempotencyKey` of the last one answers the same
+  again with `repeated: true` and writes nothing. `key` is the mail key the drone read
+  (`Stored::content_hash`, the same kind of value as `contentHash`); it is information only: the
+  answer compares it with the stored key (`keyMatches`, null without `key` or a stored key), and
+  `matches` stays the drone's verdict. `matches: true` closes the re-check
   (`matches`, `checkedAt`). `matches: false` makes it `differs` and stores the same original
   again as a new uncut mail in the mail's rooms and mailbox, with `mail:CutRecord`, as `import`
   stores one for the drone; it `replaces` the old mail, which stays as it is, and the re-check
   names it as `replacement`. The drone then cuts the new mail like any other
   (`@mail:readyToCut`); when its cut ends, the duplicate check of stage 2 passes over replaced
   mails, so the new mail does not point to the old one as a duplicate. Answers `{id, status,
-  replacement}`.
+  replacement, keyMatches}`.
 - `failRecheck {id, status, errorId?, description?, error?}`: `retry` counts a try (it waits 1
   minute after the first, 5 after the second; the third makes it `failed`); `failed` gives up at
   once. Answers `{id, status, tries, waiting}`.
 - A caller who may not write the re-check gets `mail.not_cutter` (404); a re-check that is done
   `mail.not_waiting` (409), one that failed `mail.recheck_failed` (409). `lock.held`,
-  `version.changed` and `order.retry` are not tries: send the same report again with the same key.
+  `version.changed` and `order.retry` are not tries: send the same report again with the same
+  `idempotencyKey`.
 
 ## Modules that send their own letters
 

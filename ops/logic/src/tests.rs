@@ -13242,11 +13242,14 @@ fn recheck_job_hands_out_the_original_and_what_was_stored() {
             "inputs": [ { "name": "eml", "object": "o1", "sha256": CUT_SHA } ] })
     );
     assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty());
-    // without texts, the stored ones are left out; the last key is named
+    // without texts, they are null (not compared); the last key is named
     let mut h = recheck_host(json!({ "lastKey": "k0", "tries": 1 }));
     h.texts.clear();
     let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
-    assert_eq!(job["task"]["stored"]["texts"], json!({}));
+    assert_eq!(
+        job["task"]["stored"]["texts"],
+        json!({ "txt": null, "html": null })
+    );
     assert_eq!(job["task"]["lastKey"], "k0");
     assert_eq!(job["task"]["tries"], 1);
     // not the drone
@@ -13278,7 +13281,7 @@ fn recheck_job_hands_out_the_original_and_what_was_stored() {
 }
 
 fn recheck_report(matches: bool) -> Value {
-    json!({ "id": "rc1", "sha256": CUT_SHA, "key": "k1", "matches": matches })
+    json!({ "id": "rc1", "sha256": CUT_SHA, "idempotencyKey": "k1", "key": "mailv2:abc", "matches": matches })
 }
 
 /// No operation writes the frozen old mail (only links held by other objects point to it).
@@ -13295,7 +13298,7 @@ fn recheck_mail_that_matches_closes_the_recheck() {
     let out = crate::recheck::recheck_mail(&h, &recheck_report(true)).unwrap();
     assert_eq!(
         out,
-        json!({ "id": "rc1", "status": "matches", "replacement": null })
+        json!({ "id": "rc1", "status": "matches", "replacement": null, "keyMatches": true })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 1);
@@ -13319,18 +13322,25 @@ fn recheck_mail_is_idempotent_and_checks_original_rights_and_params() {
     let out = crate::recheck::recheck_mail(&h, &recheck_report(true)).unwrap();
     assert_eq!(
         out,
-        json!({ "id": "rc1", "status": "matches", "replacement": null, "repeated": true })
+        json!({ "id": "rc1", "status": "matches", "replacement": null, "repeated": true, "keyMatches": true })
     );
     let h = recheck_host(json!({ "status": "differs", "lastKey": "k1", "replacementRef": "n1" }));
     let out = crate::recheck::recheck_mail(&h, &recheck_report(false)).unwrap();
     assert_eq!(
         out,
-        json!({ "id": "rc1", "status": "differs", "replacement": "n1", "repeated": true })
+        json!({ "id": "rc1", "status": "differs", "replacement": "n1", "repeated": true, "keyMatches": true })
     );
     assert!(h.system_orders.borrow().is_empty());
-    // another key on a done re-check
+    // the same idempotencyKey with another mail key: still the repeated answer, nothing written
+    let mut r = recheck_report(false);
+    r["key"] = json!("mailv2:other");
+    let out = crate::recheck::recheck_mail(&h, &r).unwrap();
+    assert_eq!(out["repeated"], true);
+    assert_eq!(out["keyMatches"], false);
+    assert!(h.system_orders.borrow().is_empty());
+    // another idempotencyKey on a done re-check
     let mut r = recheck_report(true);
-    r["key"] = json!("k2");
+    r["idempotencyKey"] = json!("k2");
     assert_eq!(
         err_id(&crate::recheck::recheck_mail(&h, &r).unwrap_err()),
         "mail.not_waiting"
@@ -13352,7 +13362,7 @@ fn recheck_mail_is_idempotent_and_checks_original_rights_and_params() {
     );
     // parameters
     let h = recheck_host(json!({}));
-    for k in ["key", "matches", "sha256"] {
+    for k in ["idempotencyKey", "matches", "sha256"] {
         let mut r = recheck_report(true);
         r.as_object_mut().unwrap().remove(k);
         assert_eq!(
@@ -13365,12 +13375,82 @@ fn recheck_mail_is_idempotent_and_checks_original_rights_and_params() {
 }
 
 #[test]
+fn recheck_mail_takes_the_mail_key_as_information_only() {
+    // without `key`: the report counts, nothing is compared
+    let h = recheck_host(json!({}));
+    let mut r = recheck_report(true);
+    r.as_object_mut().unwrap().remove("key");
+    let out = crate::recheck::recheck_mail(&h, &r).unwrap();
+    assert_eq!(out["status"], "matches");
+    assert_eq!(out["keyMatches"], Value::Null);
+    // another key than the stored one: `matches` is still the drone's verdict
+    let h = recheck_host(json!({}));
+    let mut r = recheck_report(true);
+    r["key"] = json!("mailv2:other");
+    let out = crate::recheck::recheck_mail(&h, &r).unwrap();
+    assert_eq!(out["status"], "matches");
+    assert_eq!(out["keyMatches"], false);
+    // the key is not kept: the idempotency key is
+    assert_eq!(sys_ops(&h)[0]["types"][RECHECK]["lastKey"], "k1");
+    assert!(!json!(sys_ops(&h)).to_string().contains("mailv2:other"));
+}
+
+#[test]
+fn recheck_stored_leaves_out_what_no_reading_gives() {
+    // no recipients: null, not compared; the parts unpacked from a TNEF attachment do not count
+    let h = recheck_host(json!({}));
+    {
+        let mut v = h.views.borrow_mut();
+        let o1 = &mut v.iter_mut().find(|(i, _)| i == "o1").unwrap().1;
+        o1["parts"][0]["attributes"]
+            .as_object_mut()
+            .unwrap()
+            .remove("to");
+    }
+    add_view(
+        &h,
+        "a2",
+        json!({ "id": "a2", "parts": [ { "type": ATTACHMENT, "attributes": { "title": "x.pdf" } } ], "references": { "mail": ["o1"], "fromTnef": ["a1"] } }),
+    );
+    let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
+    assert_eq!(job["task"]["stored"]["to"], Value::Null);
+    assert_eq!(job["task"]["stored"]["attachments"], 1);
+}
+
+#[test]
+fn recheck_stored_is_what_mail_read_gives_for_the_original() {
+    // what the module stores of a mail (attributes, texts, attachments), read back as `recheckJob`
+    // hands it out, equals `mail_read::stored::Stored` of the same original
+    let raw = "From: Anna <anna@example.org>\r\nTo: bob@example.com, carol@example.com\r\nSubject: Big\r\nDate: Tue, 8 Dec 2026 10:00:00 +0100\r\nMessage-ID: <big@example.org>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: multipart/alternative; boundary=\"c\"\r\n\r\n--c\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello\r\n--c\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p>\r\n--c--\r\n--b\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\nContent-Disposition: attachment; filename=\"a.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--b--\r\n";
+    let m = parse(raw.as_bytes(), None).unwrap().mail;
+    let h = recheck_host(json!({}));
+    {
+        let mut v = h.views.borrow_mut();
+        let o1 = &mut v.iter_mut().find(|(i, _)| i == "o1").unwrap().1;
+        o1["parts"] = json!([ { "type": MAIL, "attributes": crate::import::mail_attributes(&m, &Map::new()) } ]);
+        let atts: Vec<String> = (1..=m.attachments.len()).map(|i| format!("a{i}")).collect();
+        o1["references"]["attachments"] = json!(atts);
+    }
+    let mut h = h;
+    h.texts = vec![
+        ("o1".into(), TEXT_TXT.into(), m.txt.clone().unwrap()),
+        ("o1".into(), TEXT_HTML.into(), m.html.clone().unwrap()),
+    ];
+    let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
+    assert_eq!(
+        job["task"]["stored"],
+        crate::stored::Stored::of_mail(&m).to_json()
+    );
+    assert!(job["task"]["stored"]["contentHash"].is_string());
+}
+
+#[test]
 fn recheck_mail_that_differs_stores_the_original_again_as_an_uncut_replacement() {
     let h = recheck_host(json!({}));
     let out = crate::recheck::recheck_mail(&h, &recheck_report(false)).unwrap();
     assert_eq!(
         out,
-        json!({ "id": "rc1", "status": "differs", "replacement": "id-m" })
+        json!({ "id": "rc1", "status": "differs", "replacement": "id-m", "keyMatches": true })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 1, "one order, as the carrier");

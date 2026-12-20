@@ -10,7 +10,8 @@
 //! `recheck`) for the mails earlier versions stored that way.
 //!
 //! * `recheckJob {id}` hands out the job: the mail's original and what was stored of it.
-//! * `recheckMail {id, sha256, key, matches}` takes the drone's report: `matches` closes the
+//! * `recheckMail {id, sha256, idempotencyKey, key?, matches}` takes the drone's report (idempotent
+//!   on `idempotencyKey`; `key`, the mail key the drone read, is information only): `matches` closes the
 //!   re-check; a difference stores the same original again as a new uncut mail (as `import` stores
 //!   one for the cutting drone) that `replaces` the old one, and names it as `replacement`.
 //! * `failRecheck {id, status, errorId?, description?}` counts a failed try.
@@ -24,10 +25,11 @@ use serde_json::{Map, Value, json};
 
 use crate::freeze::refs;
 use crate::import::part;
+use crate::stored::{self, Stored};
 use crate::uncut::{Uncut, uncut_ops};
 use crate::{
     DOCUMENT, Host, LINK_RECHECK_MAIL, LINK_RECHECK_REPLACEMENT, LINK_REPLACES, MAIL, RECHECK,
-    TEXT_HTML, TEXT_TXT, clean, error, hash,
+    TEXT_HTML, TEXT_TXT, clean, error,
 };
 
 /// Failed tries before a re-check is given up (`status: "failed"`).
@@ -199,51 +201,66 @@ fn open(c: &Check) -> Result<(), String> {
     }
 }
 
-/// What was stored of the mail, for the drone to compare with its own reading: `contentHash`,
-/// `messageId`, `subject`, `from`, `to` (as stored), `sentAt` (UTC), `attachments` (how many the
-/// mail has, nested mails' not counted) and `texts` (`txt` and `html` as sha256 of the stored
-/// texts, each only when there is one). Missing values are null (`to` an empty list).
+/// A non-empty text attribute of a mail, from its own part or its document part.
+fn mail_value(view: &Value, k: &str) -> Option<String> {
+    part(view, MAIL)
+        .and_then(|a| a.get(k))
+        .or_else(|| part(view, DOCUMENT).and_then(|a| a.get(k)))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// What was stored of the mail, for the drone to compare with its own reading, in the form of
+/// `mail_read::stored::Stored`, which the drone builds from the original with the same crate:
+/// `contentHash`, `messageId`, `subject`, `from`, `to`, `sentAt` (UTC) as stored, `attachments`
+/// (the mail's own attachments as the import made them: nested mails and the parts unpacked from
+/// a TNEF attachment later are not counted) and `texts` (`txt` and `html` as sha256 of the stored
+/// texts). `null` for anything not stored, also an empty `to`: the drone does not compare it.
 fn stored(host: &dyn Host, mail: &str, view: &Value) -> Value {
-    let get = |k: &str| {
-        part(view, MAIL)
-            .and_then(|a| a.get(k))
-            .or_else(|| part(view, DOCUMENT).and_then(|a| a.get(k)))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-    };
+    let get = |k: &str| mail_value(view, k);
     let to: Vec<String> = part(view, MAIL)
         .and_then(|a| a.get("to"))
         .and_then(Value::as_array)
         .map(|l| {
             l.iter()
                 .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(String::from)
                 .collect()
         })
         .unwrap_or_default();
     let sent_at = get("sentAt").map(|s| match DateTime::parse_from_rfc3339(&s) {
-        Ok(t) => stamp(t.with_timezone(&Utc)),
+        Ok(t) => stored::utc(t.with_timezone(&Utc)),
         Err(_) => s,
     });
-    let mut texts = Map::new();
-    for (k, t) in [("txt", TEXT_TXT), ("html", TEXT_HTML)] {
-        if let Ok(s) = host.text_as_system(mail, t)
-            && !s.is_empty()
-        {
-            texts.insert(k.into(), json!(hash::sha256_hex(s.as_bytes())));
-        }
+    let text = |t: &str| {
+        host.text_as_system(mail, t)
+            .ok()
+            .and_then(|s| stored::text_sha256(Some(&s)))
+    };
+    // the parts of a TNEF attachment are attachments of the mail too, but no reading of the
+    // original gives them
+    let attachments = refs(view, "attachments")
+        .iter()
+        .filter(|a| {
+            host.get_as_system(a)
+                .map(|v| refs(&v, "fromTnef").is_empty())
+                .unwrap_or(true)
+        })
+        .count();
+    Stored {
+        content_hash: get("contentHash"),
+        message_id: get("messageId"),
+        subject: get("subject"),
+        from: get("from"),
+        to: (!to.is_empty()).then_some(to),
+        sent_at,
+        attachments,
+        txt: text(TEXT_TXT),
+        html: text(TEXT_HTML),
     }
-    json!({
-        "contentHash": get("contentHash"),
-        "messageId": get("messageId"),
-        "subject": get("subject"),
-        "from": get("from"),
-        "to": to,
-        "sentAt": sent_at,
-        "attachments": refs(view, "attachments").len(),
-        "texts": texts,
-    })
+    .to_json()
 }
 
 /// `recheckJob {id}` (`id` the re-check) → `{worker: "mail-recheck", task: {id, mail, tries,
@@ -330,21 +347,34 @@ fn replacement_ops(host: &dyn Host, mail: &str, view: &Value) -> Result<Vec<Valu
     )
 }
 
-/// `recheckMail {id, sha256, key, matches}`: the drone's report on a re-check. `sha256` must be the
-/// hash of the mail's original (`mail.content_changed` otherwise); a report with the `key` of the
-/// last one is answered again without a second effect. `matches: true` closes it (`matches`,
-/// `checkedAt`); `matches: false` makes it `differs` and stores the original again as a new uncut
-/// mail that `replaces` the old one (`replacement`). Answers `{id, status, replacement}`.
+/// `recheckMail {id, sha256, idempotencyKey, key?, matches}`: the drone's report on a re-check,
+/// idempotent as `cutMail` is. `sha256` must be the hash of the mail's original
+/// (`mail.content_changed` otherwise); `idempotencyKey` names the report and is kept as the
+/// re-check's `lastKey`: a report with the `idempotencyKey` of the last one is answered again
+/// (`repeated: true`) without a second effect. `key` is the mail key the drone read from the
+/// original (`contentHash` of `mail_read::stored::Stored`); it is information only, compared with
+/// the stored key in the answer (`keyMatches`), while `matches` stays the drone's verdict.
+/// `matches: true` closes it (`matches`, `checkedAt`); `matches: false` makes it `differs` and
+/// stores the original again as a new uncut mail that `replaces` the old one (`replacement`).
+/// Answers `{id, status, replacement, keyMatches}` (`keyMatches` null without `key` or a stored
+/// key).
 pub fn recheck_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params)?;
     let c = check_of(host, &id)?;
-    let key = str_param(params, "key").ok_or_else(|| {
+    let ikey = str_param(params, "idempotencyKey").ok_or_else(|| {
         bad(
-            "key",
-            "key (the idempotency key of the report) is required",
-            "give a key that names the re-check, the original and the reading",
+            "idempotencyKey",
+            "idempotencyKey (the key of the report) is required",
+            "give a key that names the re-check, the original and the reading, the same when the report is sent again",
         )
     })?;
+    let key_matches = match (
+        str_param(params, "key"),
+        mail_value(&c.mail_view, "contentHash"),
+    ) {
+        (Some(k), Some(s)) => json!(k == s),
+        _ => Value::Null,
+    };
     let matches = params
         .get("matches")
         .and_then(Value::as_bool)
@@ -365,9 +395,10 @@ pub fn recheck_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             )
         })?;
     // the same report again: the answer it got, nothing more
-    if attr_str(&c.view, "lastKey") == Some(key.as_str()) {
+    if attr_str(&c.view, "lastKey") == Some(ikey.as_str()) {
         let mut a = answer(&id, &c.view);
         a["repeated"] = json!(true);
+        a["keyMatches"] = key_matches;
         return Ok(a);
     }
     open(&c)?;
@@ -381,11 +412,13 @@ pub fn recheck_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let now = stamp(host.now());
     let done = |status: &str| {
         json!({ "op": "update", "id": id, "types": { RECHECK: {
-            "status": status, "checkedAt": now, "lastKey": key, "retryAfter": null } } })
+            "status": status, "checkedAt": now, "lastKey": ikey, "retryAfter": null } } })
     };
     if matches {
         crate::archive::order_checked(host, &c.view, &id, vec![done("matches")])?;
-        return Ok(json!({ "id": id, "status": "matches", "replacement": null }));
+        return Ok(
+            json!({ "id": id, "status": "matches", "replacement": null, "keyMatches": key_matches }),
+        );
     }
     // the old mail is frozen and stays as it is: the new mail holds the link to it
     let mut ops = replacement_ops(host, &c.mail, &c.mail_view)?;
@@ -400,7 +433,7 @@ pub fn recheck_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "ref": "m", "hint": "report this to the operator of the instance" }),
         )
     })?;
-    Ok(json!({ "id": id, "status": "differs", "replacement": new }))
+    Ok(json!({ "id": id, "status": "differs", "replacement": new, "keyMatches": key_matches }))
 }
 
 /// `failRecheck {id, status: "failed" | "retry", errorId?, description?, error?}`: counts a failed

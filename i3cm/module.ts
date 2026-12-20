@@ -493,15 +493,18 @@ export const filters: Record<string, FilterDef> = {
  *   one;
  * - `recheckJob {id}` (a re-check) gives the cutting drone its job: `{worker: "mail-recheck",
  *   task: {id, mail, tries, lastKey?, stored: {contentHash, messageId, subject, from, to, sentAt,
- *   attachments, texts: {txt?, html?}}}, inputs: [{name: "eml", object, sha256}]}` (`stored`: what
- *   was stored of the mail; `sentAt` in UTC, `attachments` the number of the mail's attachments,
- *   `texts` the sha256 of the stored texts); it reads only;
- * - `recheckMail {id, sha256, key, matches}` takes the drone's report, for a caller who may write
- *   the re-check (`mail.not_cutter`), on the original handed out (`mail.content_changed`), once per
- *   `key` (the same key again gets the same answer, `repeated`); `matches` true closes it
+ *   attachments, texts: {txt, html}}}, inputs: [{name: "eml", object, sha256}]}` (`stored`: what
+ *   was stored of the mail, in the form of `mail_read::stored::Stored`; `null` means not stored
+ *   and not compared, also for an empty `to`; `sentAt` in UTC, `attachments` the number of the
+ *   mail's own attachments, `texts` the sha256 of the stored texts); it reads only;
+ * - `recheckMail {id, sha256, idempotencyKey, key?, matches}` takes the drone's report, for a
+ *   caller who may write the re-check (`mail.not_cutter`), on the original handed out
+ *   (`mail.content_changed`), once per `idempotencyKey` (kept as `lastKey`; the same key again
+ *   gets the same answer, `repeated`); `key` is the mail key the drone read, information only
+ *   (`keyMatches` in the answer); `matches` true closes it
  *   (`matches`), false makes it `differs` and stores the same original as a new uncut mail with
  *   `mail:CutRecord` in the mail's rooms that `replaces` the old one (`replacement`); answers
- *   `{id, status, replacement}`; a failed re-check is `mail.recheck_failed`, a done one
+ *   `{id, status, replacement, keyMatches}`; a failed re-check is `mail.recheck_failed`, a done one
  *   `mail.not_waiting`;
  * - `failRecheck {id, status: "failed" | "retry", errorId?, description?, error?}` counts a failed
  *   try like `failCut` (three, then `failed`);
