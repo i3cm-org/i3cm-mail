@@ -619,8 +619,10 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .and_then(|a| a.get("queueSeq"))
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    // asked beside the mailbox: a clerk who cannot read the room object still creates mails in it
-    if !host.may(&mb, "create@mail:Mail")? {
+    // asked at the room of the mailbox, where the mails are created (asked beside the mailbox it
+    // would mean every room the mailbox lies in, its work room too); a clerk who cannot read the
+    // room object is still answered as an order creating there would be
+    if !host.may(&room, "create@mail:Mail")? {
         return Err(error(
             "mail.not_sender",
             "you may not queue mails in this mailbox",
@@ -926,7 +928,7 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
                 "give the id of the mailing",
             )
         })?;
-    let (mb_attrs, _room) = mailbox(host, &mb)?;
+    let (mb_attrs, room) = mailbox(host, &mb)?;
     if !literal_ok(&mb) {
         return Err(bad(
             "mailbox",
@@ -934,7 +936,8 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
             "give the id of a mailbox",
         ));
     }
-    if !host.may(&mb, "create@mail:Mail")? {
+    // asked at the room of the mailbox, as `sendRendered` asks
+    if !host.may(&room, "create@mail:Mail")? {
         return Err(error(
             "mail.not_sender",
             "you may not queue mails in this mailbox",

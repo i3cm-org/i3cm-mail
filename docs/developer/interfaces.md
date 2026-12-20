@@ -63,7 +63,7 @@ An importer (a fetching drone, a tool, an agent) fetches messages itself and cal
 with the original as an upload handle (`upload`, or `ticket`), the mailbox, and `receivedAt`,
 `folder` and `flags` as the server gave them. A fetching drone gets the profile `mail:fetcher`,
 assigned without a room: it reads mailboxes (in `mail` and `mail-private`) and may create mails
-there, but reads no mail; `import` checks its right at the mailbox and then searches duplicates
+there, but reads no mail; `import` checks its right at the mailbox's room and then searches duplicates
 and writes as the module's carrier. An importer that should also read the mails gets `importer`
 instead. The drone's way module `mail-imap` brings no profile yet. Every mail goes as the original
 alone, whatever its size: a mail the module cannot read or cut itself (over 16 MiB, too many

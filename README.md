@@ -431,9 +431,10 @@ profile `letterheadEditor` writes letterheads; `clerk` and `mailboxUser` read th
 
 **Mailings:** `sendRendered` queues mails whose parts were rendered elsewhere (for example by a
 mailing module), one per item, from the mailbox's sender address with `fromName` and `replyTo`. The
-caller must read the mailbox and may create mails in its room (asked beside the mailbox,
-`may(mailbox, "create@mail:Mail")`, so the room object itself need not be readable; else
-`mail.not_sender`); the mails are then written by the carrier `system`.
+caller must read the mailbox and may create mails in its room (asked at the room,
+`may(room, "create@mail:Mail")`, which answers as an order creating there would, so the room object
+itself need not be readable; asked beside the mailbox it would mean every room the mailbox lies in,
+its work room too; else `mail.not_sender`); the mails are then written by the carrier `system`.
 Each item has recipients (as for `draft`, at least one, at most 100; Bcc goes into the envelope,
 not into the message), a `subject` and `parts`: `text` (required), `html`? and `images`? (at most
 100; `cid` as the HTML names it, `filename`, `mediaType`, `data` as base64; images need `html`).
@@ -483,7 +484,7 @@ failures.
   `mail.campaign_not_released`, also when the caller cannot read it or no mailing module is
   installed. Each mail then records the id in `campaign` and the item's key in `campaignKey`.
 - `cancelCampaign {mailbox, campaign}` stops a campaign: its mails from the mailbox that are still
-  `queued` become `cancelled`. The caller may create mails beside the mailbox (as for
+  `queued` become `cancelled`. The caller may create mails in the room of the mailbox (as for
   `sendRendered`, else `mail.not_sender`) and must be the mailing's `dispatcher` (read in the
   caller's identity; the mailing's status does not matter), or the mailing (read as the module's
   carrier; a mailing it cannot read does not count) must be `cancelled`, so an author who cancels a mailing after handing it over can stop its
@@ -507,8 +508,11 @@ Into a mailbox that is a channel of `dms` (see Inbound channels) the caller must
 deliver into it: the module asks `dms:mayIngest` in the caller's identity, which checks that the
 caller may create mails and attachments in every room of the channel's `ingestRooms`; no read right
 is needed, so an importer may be blind. Into a mailbox not yet adopted the caller must read the
-mailbox and be allowed to create mails and attachments at it (`may(mailbox, "create@mail:Mail")`
-and `create@mail:MailAttachment`; profile `importer` or `fetcher`). A refused caller who reads the
+mailbox and be allowed to create mails and attachments in its room (`may(room, "create@mail:Mail")`
+and `create@mail:MailAttachment`, at the room the mailbox points to, else the room it lies in apart
+from the work rooms; profile `importer` or `fetcher`). Asked beside the mailbox, the kernel would
+answer for every room the mailbox lies in, also the work room of the depositing drone, where an
+importer holds no right. A refused caller who reads the
 mailbox gets `mail.not_importer`, any other `mail.not_a_mailbox`, as for an unknown id. Rights come
 before the state: a `paused` channel answers `dms.channel_paused`, a `retired` one
 `dms.channel_retired` (both 409, the error ids of the `import` of `dms`, so a client reads the same
@@ -877,7 +881,8 @@ origin with `addSource {mail, origin, account, path?}` (`origin` one of `imap`, 
 `deposit`; `account` the mailbox account or import profile; `path` the folder or file): a
 `mail:Source` (`origin`, `account`, `path`, `at`) pointing to the mail (`mail`, listed at the mail's
 `sources`), in the room of the mail, also for a frozen mail. The caller must be allowed to store
-mails in the mail's mailbox (`mail.not_importer` otherwise). The same origin, account and path a
+mails in the room of the mail's mailbox (or, for a mail without one, in the room the source goes
+to; `mail.not_importer` otherwise). The same origin, account and path a
 second time writes nothing (`created: false`). It answers `{"mail", "source", "created"}`. Only
 the module writes sources (hook `checkModuleOnly`). `import` itself records no source yet.
 

@@ -171,7 +171,7 @@ impl Fake {
         self.grants.retain(|(i, a, g)| {
             !(*g && matches!(
                 (i.as_str(), a.as_str()),
-                ("d1", "write@mail:Mail" | "write@dms:Document") | ("mb1", "create@mail:Mail")
+                ("d1", "write@mail:Mail" | "write@dms:Document") | ("r1", "create@mail:Mail")
             ))
         });
     }
@@ -197,8 +197,8 @@ impl Fake {
             may_read: None,
             // the caller may store mails in the mailbox (profile importer)
             grants: vec![
-                ("mb1".into(), "create@mail:Mail".into(), true),
-                ("mb1".into(), "create@mail:MailAttachment".into(), true),
+                ("r1".into(), "create@mail:Mail".into(), true),
+                ("r1".into(), "create@mail:MailAttachment".into(), true),
             ],
             room_grants: vec![],
             fail_system_order: None,
@@ -3501,7 +3501,7 @@ fn sending_host() -> Fake {
     for (i, a) in [
         ("d1", "write@mail:Mail"),
         ("d1", "write@dms:Document"),
-        ("mb1", "create@mail:Mail"),
+        ("r1", "create@mail:Mail"),
     ] {
         h.grants.push((i.into(), a.into(), true));
     }
@@ -7422,7 +7422,7 @@ fn rendered_item(to: &str) -> Value {
 fn rendering_host() -> Fake {
     let mut h = sending_host();
     h.grants
-        .push(("mb1".into(), "create@mail:Mail".into(), true));
+        .push(("r1".into(), "create@mail:Mail".into(), true));
     h
 }
 
@@ -8212,11 +8212,13 @@ fn a_cancel_call_writes_at_most_fifty_objects() {
 }
 
 #[test]
-fn send_rendered_asks_beside_the_mailbox_and_keeps_only_upload_handles() {
-    // the room cannot be read, the mailbox grants creating mails
+fn send_rendered_asks_at_the_room_and_keeps_only_upload_handles() {
+    // the room cannot be read, but creating mails there is granted (asked at a room, `may` answers
+    // as an order creating there would); beside the mailbox it is not (since WIT 0.10 that would
+    // mean every room the mailbox lies in, its work room too)
     let mut h = rendering_host();
     h.grants
-        .push(("r1".into(), "create@mail:Mail".into(), false));
+        .push(("mb1".into(), "create@mail:Mail".into(), false));
     h.hidden.push("r1".into());
     let out = send_rendered(&h, &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com"), rendered_item("b@example.com")] })).unwrap();
     assert_eq!(out["results"][1]["id"], "id-m1");
@@ -9314,7 +9316,7 @@ fn a_retried_mail_of_a_paused_campaign_waits_outside() {
 fn send_needs_the_mail_its_document_and_the_mailbox() {
     for (i, a, e) in [
         ("d1", "write@dms:Document", "mail.not_a_mail"),
-        ("mb1", "create@mail:Mail", "mail.not_sender"),
+        ("r1", "create@mail:Mail", "mail.not_sender"),
     ] {
         let mut h = sending_host();
         add_view(&h, "d1", plain_draft());
@@ -9948,11 +9950,29 @@ fn prepare_stock_works_in_phases_and_batches() {
 fn import_into_a_mailbox_needs_the_create_right_there() {
     let mut h = Fake::new();
     h.grants
-        .push(("mb1".into(), "create@mail:Mail".into(), false));
+        .push(("r1".into(), "create@mail:Mail".into(), false));
     assert_eq!(
         err_id(&import_eml(&h, PLAIN).unwrap_err()),
         "mail.not_importer"
     );
+    // asked at the mailbox's room, not beside the mailbox: since WIT 0.10 that means every room
+    // the mailbox lies in, also the work room of the depositing drone, where an importer holds no
+    // right (the kernel answers `false` there)
+    let mut h = Fake::new();
+    h.grants
+        .push(("mb1".into(), "create@mail:Mail".into(), false));
+    h.grants
+        .push(("mb1".into(), "create@mail:MailAttachment".into(), false));
+    import_eml(&h, PLAIN).unwrap();
+    // a mailbox without a `room` link: asked at the room it lies in apart from the work rooms
+    let mut h = Fake::new();
+    h.views.borrow_mut()[0].1["rooms"] = json!([ROOM_DEPOSIT, "r1"]);
+    h.grants = vec![
+        ("r1".into(), "create@mail:Mail".into(), true),
+        ("r1".into(), "create@mail:MailAttachment".into(), true),
+        (ROOM_DEPOSIT.into(), "create@mail:Mail".into(), false),
+    ];
+    import_eml(&h, PLAIN).unwrap();
     // the fetcher: written and searched as the carrier
     let h = Fake::new();
     import_eml(&h, PLAIN).unwrap();
@@ -10147,8 +10167,8 @@ fn import_and_connection_mailbox_are_checked_at_objects_for_fixed_room_profiles(
     let h = fixed_room(
         Fake::new(),
         &[
-            ("mb1", "create@mail:Mail"),
-            ("mb1", "create@mail:MailAttachment"),
+            ("r1", "create@mail:Mail"),
+            ("r1", "create@mail:MailAttachment"),
         ],
     );
     import_eml(&h, PLAIN).unwrap();
@@ -10296,7 +10316,11 @@ fn moved_mails_let_dms_align_their_loose_objects() {
 
 #[test]
 fn mails_of_a_connection_mailbox_lie_in_its_room_and_in_mail_private() {
-    let h = Fake::with_uploads(&[]);
+    let mut h = Fake::with_uploads(&[]);
+    h.grants
+        .push(("rP".into(), "create@mail:Mail".into(), true));
+    h.grants
+        .push(("rP".into(), "create@mail:MailAttachment".into(), true));
     h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "rP", "rooms": ["rP", ROOM_PRIVATE], "parts": [ { "type": MAILBOX, "attributes": { "name": "p", "server": "postzugang", "account": "p@example.org", "access": "davmail", "connection": "conn1" } } ], "references": { "room": ["rP"] } });
     import_eml(&h, &with_files(&["a.pdf"])).unwrap();
     let ops = sys_ops(&h);
@@ -10372,7 +10396,7 @@ fn send_rendered_calls_into_one_mailbox_are_serialised() {
     h.views.borrow_mut()[0].1["_version"] = json!(7);
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["queueSeq"] = json!(4);
     h.grants
-        .push(("mb1".into(), "create@mail:Mail".into(), true));
+        .push(("r1".into(), "create@mail:Mail".into(), true));
     send_rendered(&h, &json!({ "mailbox": "mb1", "items": [ { "to": ["a@example.com"], "subject": "Hi", "parts": { "text": "Hello" } } ] })).unwrap();
     let o = h.system_orders.borrow().last().unwrap().clone();
     assert_eq!(o["expectVersions"]["mb1"], 7);
@@ -11037,7 +11061,7 @@ fn add_source_records_a_further_source_once() {
         "mail.not_importer"
     );
     h.grants
-        .push(("mbA".into(), "create@mail:Mail".into(), true));
+        .push(("rA".into(), "create@mail:Mail".into(), true));
     let out = add_source(&h, &p).unwrap();
     assert_eq!(out["created"], true);
     let ops = sys_ops(&h);
@@ -11229,10 +11253,19 @@ fn add_source_names_no_unknown_id_to_a_stranger() {
     )
     .unwrap_err();
     assert_eq!(err_id(&e), "mail.not_importer");
+    // an unknown id has no room to ask at: also a caller who may create mails elsewhere learns
+    // nothing about it
     h.may = true;
     let e = add_source(
         &h,
         &json!({ "mail": "nope", "origin": "imap", "account": "a" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_importer");
+    // an object that is no mail, in a room where the caller may create mails
+    let e = add_source(
+        &h,
+        &json!({ "mail": "mbA", "origin": "imap", "account": "a" }),
     )
     .unwrap_err();
     assert_eq!(err_id(&e), "mail.not_a_mail");
@@ -12266,7 +12299,13 @@ impl Host for RoomHidden {
 
 #[test]
 fn the_room_of_a_mailbox_is_read_as_the_carrier() {
-    let h = RoomHidden(Fake::new());
+    let mut f = Fake::new();
+    // the import asks at the room the carrier reads
+    f.grants
+        .push(("rM".into(), "create@mail:Mail".into(), true));
+    f.grants
+        .push(("rM".into(), "create@mail:MailAttachment".into(), true));
+    let h = RoomHidden(f);
     let (_, room) = crate::send::mailbox(&h, "mb1").unwrap();
     assert_eq!(room, "rM");
     import(&h, &json!({ "mailbox": "mb1", "base64": b64(PLAIN) })).unwrap();
@@ -13013,8 +13052,8 @@ fn channel_host(ok: bool, readable: bool, state: Option<&str>) -> Fake {
     }
     // the rights beside the mailbox do not count for a channel: mayIngest decides
     h.grants = vec![
-        ("mb1".into(), "create@mail:Mail".into(), !ok),
-        ("mb1".into(), "create@mail:MailAttachment".into(), !ok),
+        ("r1".into(), "create@mail:Mail".into(), !ok),
+        ("r1".into(), "create@mail:MailAttachment".into(), !ok),
     ];
     h.caller_answers.borrow_mut().push(Ok(json!({ "ok": ok })));
     h
@@ -13087,7 +13126,7 @@ fn import_refuses_a_paused_or_retired_channel_after_the_rights() {
 }
 
 #[test]
-fn a_mailbox_not_adopted_yet_keeps_the_rights_beside_it() {
+fn a_mailbox_not_adopted_yet_asks_the_rights_at_its_room() {
     let mut h = Fake::new();
     h.offers = true;
     assert!(import_eml(&h, PLAIN).is_ok());
@@ -13096,7 +13135,7 @@ fn a_mailbox_not_adopted_yet_keeps_the_rights_beside_it() {
         "no mayIngest without a channel"
     );
     h.grants
-        .push(("mb1".into(), "create@mail:Mail".into(), false));
+        .push(("r1".into(), "create@mail:Mail".into(), false));
     assert_eq!(
         err_id(&import_eml(&h, PLAIN).unwrap_err()),
         "mail.not_importer"

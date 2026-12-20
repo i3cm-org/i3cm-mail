@@ -687,7 +687,7 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
             // in the caller's identity, the same check as the channel lists of `dms`: create mails
             // and attachments in every room the import creates in; no read right needed). A
             // mailbox not adopted yet: the caller must read it and be allowed to create mails and
-            // attachments beside it (profile importer or fetcher in its room)
+            // attachments in its room (profile importer or fetcher there)
             let channel = part(&view, crate::channel::CHANNEL).is_some();
             let allowed = if channel && host.offers(crate::channel::MAY_INGEST) {
                 let id = view.get("id").and_then(Value::as_str).unwrap_or(mb);
@@ -696,9 +696,11 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     .and_then(Value::as_bool)
                     == Some(true)
             } else {
+                // asked at the mailbox's room, not beside the mailbox (which since WIT 0.10 means
+                // every room it lies in, its work room included)
                 readable
-                    && host.may(mb, "create@mail:Mail")?
-                    && host.may(mb, "create@mail:MailAttachment")?
+                    && crate::work::may_create_at_mailbox(host, mb, "create@mail:Mail")?
+                    && crate::work::may_create_at_mailbox(host, mb, "create@mail:MailAttachment")?
             };
             if !allowed {
                 return Err(refused());

@@ -143,7 +143,7 @@ module cannot read or cut itself (over 16 MiB, or beyond its limits) is stored u
 by the cutting drone ([decision 0012](decisions/0012-large-mails-are-cut-by-a-drone.md)). A mail already in the same room is refused (`mail.duplicate`);
 two imports of the same mail at the same moment are not caught (imports are not serialised).
 Into a mailbox the caller must be
-allowed to create mails and attachments at the mailbox (`mail.not_importer` otherwise); the module
+allowed to create mails and attachments in the mailbox's room (`mail.not_importer` otherwise); the module
 then searches duplicates and writes as its carrier, so a fetching drone (profile `fetcher`) stores
 mails without reading any. The module does not fetch mail; an importer (a drone, a tool, an agent)
 calls `import`.

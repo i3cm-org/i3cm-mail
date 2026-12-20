@@ -1034,8 +1034,9 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": id, "hint": "give the id of a draft you may write" }),
         ));
     }
+    // asked at the room of the mailbox, not beside it (every room it lies in, its work room too)
     if let Some(mb) = refs(&view, "mailbox").into_iter().next()
-        && !host.may(&mb, "create@mail:Mail")?
+        && !crate::work::may_create_at_mailbox(host, &mb, "create@mail:Mail")?
     {
         return Err(error(
             "mail.not_sender",

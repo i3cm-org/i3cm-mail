@@ -91,7 +91,7 @@ Points to watch:
 | Take a queued mail back (`cancelSend`) | write the mail (`clerk`) |
 | Put a draft into the drafts folder | write the draft: `depositPreview`, `confirmDeposit`, `deposit`; a person's or an agent's account may confirm, since a deposited draft sends nothing |
 | Queue a mailing (`sendRendered`) | read the mailbox and create mails in its room; with a campaign, be the approved mailing's dispatcher |
-| Stop a campaign (`cancelCampaign`) | create mails beside the mailbox, and be the mailing's dispatcher or the mailing is cancelled |
+| Stop a campaign (`cancelCampaign`) | create mails in the room of the mailbox, and be the mailing's dispatcher or the mailing is cancelled |
 | Build a message only (`compose`) | read the mailbox (`mailboxUser`) |
 
 The module itself sends nothing: a mail goes out only when the sending drone takes it.

@@ -300,8 +300,8 @@ const OWN_PROFILES: [(&str, &str); 2] = [
 /// mailbox in that room only; then as carrier `owner`, each in an order of its own, the assignments
 /// of `mail:reader` and `mail:importer` at that room to the caller. The room lies below
 /// `mail-private`, which no profile of a person names, so a clerk of `mail` does not read it; the
-/// mailbox lies in no other room, so the caller's `importer` at its room is enough to import into
-/// it (a right to create beside an object is asked in every room the object lies in), while drones
+/// caller's `importer` at its room is enough to import into it (`import` asks at the mailbox's
+/// room, not beside the mailbox), while drones
 /// and workers, which hold their rights at `mail-private`, reach it. A person's own mailbox of the same `account` is returned with
 /// `created: false`, and gets the assignments the caller does not hold there yet (a call that
 /// failed after the mailbox was made). Returns `{mailbox, room, created, assigned}` (`assigned`:

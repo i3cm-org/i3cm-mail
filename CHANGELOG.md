@@ -23,6 +23,14 @@
   across the orders of an operation, and answered `order.duplicate_ref` to `createOwnMailbox`
   (both assignments were named `a`, now `assignment0` and `assignment1`) and to a `prepareStock`
   call giving several mailboxes a room (each room is now named `room-<mailbox>`).
+- Rights to create are asked at the room meant, not beside an object: since WIT 0.10
+  `may(<object>, "create@…")` asks in every room the object lies in of its own, the work rooms
+  included, where no person holds rights. `import` into a mailbox not adopted yet, `sendRendered`,
+  `cancelCampaign` and `send` ask at the mailbox's room (the room it points to, else the room it
+  lies in apart from the work rooms), `addSource` at the room of the mail's mailbox (or of the
+  source, for a mail without a mailbox), and `createOwnMailbox` asks whether the caller already
+  imports into the room of the own mailbox. Before, an importer of a mailbox reached over IMAP got
+  `mail.not_importer`.
 - Re-check contract: `recheckMail` takes `idempotencyKey` (required, kept as `lastKey`) as
   `cutMail` does, and `key` as the mail key the drone read (information only, `keyMatches` in the
   answer). In `stored` of `recheckJob`, `null` means not compared: `texts` always names `txt` and

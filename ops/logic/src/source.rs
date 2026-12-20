@@ -75,8 +75,17 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .as_ref()
         .and_then(|v| refs(v, "mailbox").into_iter().next())
     {
-        Some(mb) => host.may(&mb, "create@mail:Mail")?,
-        None => host.may(&mail, "create@mail:Mail")?,
+        // asked at the room of the mailbox, or of a mail without one at the room its source would
+        // be created in: asked beside the object it would mean every room the object lies in, its
+        // work rooms too
+        Some(mb) => crate::work::may_create_at_mailbox(host, &mb, "create@mail:Mail")?,
+        None => match read
+            .as_ref()
+            .and_then(|v| crate::freeze::room_of_mail(host, v))
+        {
+            Some(room) => host.may(&room, "create@mail:Mail")?,
+            None => false,
+        },
     };
     if !allowed {
         return Err(error(
