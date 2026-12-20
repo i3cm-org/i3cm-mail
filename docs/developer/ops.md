@@ -202,7 +202,7 @@ whole too, which a deposit or an attachment never passes. A clerk who may write 
 
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
-| `prepareStock` (as system) | `limit?` (1 to 200, default 50), `after?` (the `next` of the previous answer) | objects of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all); others count in `skipped` | `{phase, done, skipped, passed, next}` (`passed`: objects already in place, passed over without work); call again with `after: next` until `next` is `null`; a call stops after about 4 s of work and goes on from there with its `next`; phase `rooms` passes over mails already in the room of their mailbox without reading them again; phase `channel` also answers `failed` and `firstFailure?`: mailboxes `dms:adoptChannel` would refuse are passed over without a call (as in `setup`) and the run goes on; they stay in `withoutChannel` for a later run |
+| `prepareStock` (as system) | `limit?` (1 to 200, default 50), `after?` (the `next` of the previous answer) | objects of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all); others count in `skipped` | `{phase, done, skipped, passed, next}` (`passed`: objects already in place, passed over without work); call again with `after: next` until `next` is `null`; a call stops after about 4 s of work and goes on from there with its `next`; phase `rooms` passes over mails already in the room of their mailbox without reading them again; phases `channel` and `mailboxRooms` also answer `failed` and `firstFailure?`: mailboxes `dms:adoptChannel` would refuse are passed over without a call (as in `setup`) and the run goes on; they stay in `withoutChannel` for a later run (in `mailboxRooms` such a mailbox still gets its room); a mailbox the carrier cannot read counts there as well (`firstFailure` names its `error`) |
 | `placeWork` (as system, hook only) | from the filter hook | | see [hooks.md](hooks.md#placework) |
 | `followMailbox` (as system, hook only) | from the hook | | see [hooks.md](hooks.md#followmailbox) |
 | `setup` (as system, hook only) | from the lifecycle hook | | `{linked: 0, created: 0, skipped: [], more: false, pendingMailboxRooms, pendingChannels}`: no work over the stock and no call of another module (the kernel runs it as one order within 10 s and holds the module back while it fails); `pendingMailboxRooms` true when a mailbox without a room and without a connection is left for `prepareStock`, `pendingChannels` when a mailbox with a room is no channel of `dms` yet (filter `channelToAdopt`, phase `channel` of `prepareStock`); see [hooks.md](hooks.md#setup) |
@@ -212,7 +212,8 @@ whole too, which a deposit or an attachment never passes. A clerk who may write 
   localized or prefixed drafts or trash folder, `Entwürfe`, `INBOX.Drafts`, `INBOX/Drafts`,
   `Papierkorb`, `INBOX.Trash` and the like, get `Drafts` or `Trash`, so `freezeStock` leaves them
   open; run it before `freezeStock`), `mailboxRooms` (mailboxes without a room get one: linked to
-  the room `createMailbox` made with it, or a new room below `mail`; then adopted as channels),
+  the room `createMailbox` made with it, or a new room below `mail`, moved there with `from` the
+  room it lay in, never a work room; then adopted as channels),
   `channel` (mailboxes without `dms:Channel`, filter `withoutChannel`, become channels of `dms`
   through `dms:adoptChannel` with their room and ingest rooms; those without a room are skipped
   and counted), `mailboxes` (mailboxes the depositing drone reaches into

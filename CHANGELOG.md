@@ -12,6 +12,13 @@
   mailbox into its room below the connection's room (outside the module's rooms), is still refused
   by the kernel there; the room of a connection lies in a module `mail` does not require, so no
   narrower room than the root room covers it.
+- Every move of a mailbox names the room it leaves (`from`: the room it was created in, or the room
+  it lies in apart from the work rooms), never a work room: a mailbox reached over IMAP lies in
+  `mail-work/imap-proposal` as well, and the kernel refuses a move without `from` of an object in
+  several rooms of its own (`move.from_required`). The phase `mailboxRooms` of `prepareStock` was
+  stuck on such a mailbox. That phase now also answers `failed` and `firstFailure`: a mailbox the
+  carrier cannot read is passed over and reported, and one `dms:adoptChannel` would refuse gets its
+  room without the call (the phase `channel` reports it again), so the phase always moves on.
 - Re-check contract: `recheckMail` takes `idempotencyKey` (required, kept as `lastKey`) as
   `cutMail` does, and `key` as the mail key the drone read (information only, `keyMatches` in the
   answer). In `stored` of `recheckJob`, `null` means not compared: `texts` always names `txt` and

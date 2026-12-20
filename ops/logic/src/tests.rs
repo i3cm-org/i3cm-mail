@@ -2273,10 +2273,10 @@ fn create_mailbox_makes_room_and_mailbox_in_one_call() {
     let host = admin(Fake::new());
     let out = create_mailbox(&host, &json!({ "name": "Accounting inbox", "server": "imap.example.org:993", "account": "acc", "credentialRef": "secret-1", "readers": ["g1", "u2", "g1"], "parent": "room-mail" })).unwrap();
     assert_eq!(out["mailbox"], "id-mb");
-    assert_eq!(out["room"], "id-r");
+    assert_eq!(out["room"], "id-room-id-mb");
     // readers are recorded; who reads is up to the tenant administrator, at the mailbox's room
     assert_eq!(out["readers"]["profile"], "mail:reader");
-    assert_eq!(out["readers"]["room"], "id-r");
+    assert_eq!(out["readers"]["room"], "id-room-id-mb");
     // first the mailbox as the carrier, in the parent room, with its channel part and its readers
     assert!(host.orders.borrow().is_empty());
     let ops = host.ops();
@@ -2307,14 +2307,15 @@ fn create_mailbox_makes_room_and_mailbox_in_one_call() {
     assert_eq!(room_ops[0]["types"][ROOM]["name"], "Accounting inbox");
     assert_eq!(room_ops[1]["reference"], LINK_PARENT);
     assert_eq!(room_ops[1]["to"], "room-mail");
+    // out of the room it was created in, by name: it may lie in a work room as well
     assert_eq!(
         room_ops[2],
-        json!({ "op": "move", "id": "id-mb", "room": "r" })
+        json!({ "op": "move", "id": "id-mb", "room": "room-id-mb", "from": "room-mail" })
     );
     // and the mailbox points to its room: its readers read what lies there
     assert_eq!(
         room_ops[3],
-        json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "r" })
+        json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "room-id-mb" })
     );
 }
 
@@ -2890,9 +2891,10 @@ fn create_mailbox_links_the_room_also_below_a_given_parent() {
     .unwrap();
     let sys = host.system_orders.borrow();
     assert_eq!(sys[1][1]["to"], "p");
+    assert_eq!(sys[1][2]["from"], "p");
     assert_eq!(
         sys[1][3],
-        json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "r" })
+        json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "room-id-mb" })
     );
 }
 
@@ -10457,11 +10459,81 @@ fn assert_the_hook_passes_a_room_the_module_made() {
     );
 }
 
-/// The order created a room `r` and pointed `mailbox` to it.
+/// The order created a room (`r` below a connection's room, `room-<mailbox>` below a module
+/// room) and pointed `mailbox` to it.
 fn assert_room_given(ops: &[Value], mailbox: &str) {
-    assert!(ops.iter().any(|o| o["op"] == "create" && o["ref"] == "r"));
-    assert!(ops.iter().any(|o| *o
-        == json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": "r" })));
+    let own = format!("room-{mailbox}");
+    let r = if ops
+        .iter()
+        .any(|o| o["op"] == "create" && o["ref"] == own.as_str())
+    {
+        own
+    } else {
+        "r".to_string()
+    };
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "create" && o["ref"] == r.as_str())
+    );
+    assert!(
+        ops.iter().any(|o| *o
+            == json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": r }))
+    );
+}
+
+#[test]
+fn prepare_stock_moves_a_mailbox_out_of_its_room_never_out_of_its_work_room() {
+    let mut h = rooms_host();
+    // as at the runtime test: the mailboxes lie in the module room and, reached over IMAP, in the
+    // work room of the depositing drone; the kernel wants `from` then
+    for id in ["mbV", "mbW"] {
+        add_view(
+            &h,
+            id,
+            json!({ "id": id, "rooms": ["room-mail", ROOM_DEPOSIT], "parts": [ { "type": MAILBOX, "attributes": { "name": id, "server": "s", "account": id } } ] }),
+        );
+    }
+    // one the carrier cannot read is reported and passed over
+    h.system_hidden.push("mbX".into());
+    h.mailboxes = vec![
+        json!({ "id": "mbX" }),
+        json!({ "id": "mbV" }),
+        json!({ "id": "mbW" }),
+    ];
+    let out = prepare_stock(&h, &json!({ "after": "mailboxRooms:" })).unwrap();
+    assert_eq!(out["done"], 2, "{out}");
+    assert_eq!(out["failed"], 1, "{out}");
+    assert_eq!(out["firstFailure"]["mailbox"], "mbX");
+    assert_eq!(out["next"], "channel:");
+    let ops = sys_ops(&h);
+    for id in ["mbV", "mbW"] {
+        assert_room_given(&ops, id);
+        let r = format!("room-{id}");
+        assert!(
+            ops.contains(&json!({ "op": "move", "id": id, "room": r, "from": "room-mail" })),
+            "{ops:?}"
+        );
+    }
+    assert!(!ops.iter().any(|o| o["from"] == ROOM_DEPOSIT));
+}
+
+#[test]
+fn prepare_stock_gives_a_room_but_no_adoption_dms_would_refuse() {
+    let mut h = rooms_host();
+    h.offers = true;
+    h.system_may = false;
+    add_view(
+        &h,
+        "mbN",
+        json!({ "id": "mbN", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "N", "server": "s", "account": "n" } } ] }),
+    );
+    h.mailboxes = vec![json!({ "id": "mbN" })];
+    let out = prepare_stock(&h, &json!({ "after": "mailboxRooms:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["failed"], 1, "{out}");
+    assert_eq!(out["firstFailure"]["reason"], "not_writable");
+    assert_room_given(&sys_ops(&h), "mbN");
+    assert!(adopt_calls(&h).is_empty());
 }
 
 #[test]
@@ -12410,7 +12482,7 @@ fn create_own_mailbox_makes_mailbox_room_and_two_assignments() {
     .unwrap();
     assert_eq!(
         out,
-        json!({ "mailbox": "id-mb", "room": "id-r", "created": true, "assigned": ["mail:reader", "mail:importer"] })
+        json!({ "mailbox": "id-mb", "room": "id-room-id-mb", "created": true, "assigned": ["mail:reader", "mail:importer"] })
     );
     assert!(
         h.orders.borrow().is_empty(),
@@ -12434,11 +12506,11 @@ fn create_own_mailbox_makes_mailbox_room_and_two_assignments() {
     );
     assert_eq!(
         sys[1][1],
-        json!({ "op": "link", "reference": LINK_PARENT, "from": "r", "to": ROOM_PRIVATE })
+        json!({ "op": "link", "reference": LINK_PARENT, "from": "room-id-mb", "to": ROOM_PRIVATE })
     );
     assert_eq!(
         sys[1][2],
-        json!({ "op": "move", "id": "id-mb", "room": "r" })
+        json!({ "op": "move", "id": "id-mb", "room": "room-id-mb", "from": ROOM_PRIVATE })
     );
     let own = h.owner_orders.borrow();
     assert_eq!(own.len(), 2, "each assignment in an order of its own");
@@ -12512,7 +12584,7 @@ fn create_own_mailbox_gives_a_room_to_the_callers_mailbox_without_one() {
         json!({ "id": "own1", "room": ROOM_PRIVATE, "references": { "readers": ["acct-person"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
     ));
     let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
-    assert_eq!(out["room"], "id-r");
+    assert_eq!(out["room"], "id-room-own1");
     assert_eq!(out["created"], false);
     let sys = h.system_orders.borrow();
     assert_eq!(sys.len(), 1, "only the room");
@@ -12853,7 +12925,7 @@ fn create_mailbox_creates_the_channel_part_and_adopts_it_in_its_room() {
     assert_eq!(
         adopt_calls(&h),
         vec![
-            json!({ "id": "id-mb", "kind": "mailbox", "name": "Office", "room": "id-r", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["id-r"] })
+            json!({ "id": "id-mb", "kind": "mailbox", "name": "Office", "room": "id-room-id-mb", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["id-room-id-mb"] })
         ]
     );
     assert!(h.caller_calls.borrow().is_empty());
@@ -12879,8 +12951,8 @@ fn an_own_mailbox_is_adopted_with_its_room() {
     );
     let calls = adopt_calls(&h);
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["room"], "id-r");
-    assert_eq!(calls[0]["ingestRooms"], json!(["id-r"]));
+    assert_eq!(calls[0]["room"], "id-room-id-mb");
+    assert_eq!(calls[0]["ingestRooms"], json!(["id-room-id-mb"]));
 }
 
 #[test]

@@ -216,7 +216,8 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": r }));
     }
     let mailbox = created_mailbox(&host.order_as_system(&Value::Array(ops))?)?;
-    let room = room_for(host, &mailbox, &name, &parent)?;
+    // created in `parent`, it moves out of it (it may lie in a work room as well)
+    let room = room_for(host, &mailbox, &name, &parent, &parent)?;
     crate::channel::adopt(host, &mailbox, &name, &room, false)?;
     Ok(json!({ "mailbox": mailbox, "room": room, "readers": readers_hint(&room) }))
 }
@@ -243,22 +244,30 @@ fn created_mailbox(result: &Value) -> Result<String, String> {
 }
 
 /// As carrier `system`, in one order: the room of a new mailbox below `parent`, and the move of the
-/// mailbox into it. (A room created in one order call is not yet known to a later order call of
-/// the same operation, so the room is not created first.)
+/// mailbox into it out of `from`, the room it lies in apart from the work rooms (the parent it was
+/// created in, or the module room). The move names `from`: a mailbox a drone reaches lies in a
+/// work room as well, and the kernel refuses a move without `from` of an object lying in several
+/// rooms of its own (`move.from_required`); the work room is left as it is. (A room created in one
+/// order call is not yet known to a later order call of the same operation, so the room is not
+/// created first.)
 pub(crate) fn room_for(
     host: &dyn Host,
     mailbox: &str,
     name: &str,
     parent: &str,
+    from: &str,
 ) -> Result<String, String> {
+    // the kernel keeps local names for the whole open order: one per mailbox, so an operation
+    // giving several mailboxes their rooms (`prepareStock`) names each room once
+    let r = format!("room-{mailbox}");
     let room_ops = json!([
-        { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
-        { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
-        { "op": "move", "id": mailbox, "room": "r" },
-        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": "r" },
+        { "op": "create", "ref": r, "room": parent, "types": { ROOM: { "name": name } } },
+        { "op": "link", "reference": LINK_PARENT, "from": r, "to": parent },
+        { "op": "move", "id": mailbox, "room": r, "from": from },
+        { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": r },
     ]);
     host.order_as_system(&room_ops)?
-        .get("r")
+        .get(&r)
         .and_then(Value::as_str)
         .map(String::from)
         .ok_or_else(|| {
@@ -347,10 +356,13 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
             (mb, room)
         }
         Some((mb, None)) => {
-            let name = part(&host.get_as_system(&mb)?, MAILBOX)
+            let view = host.get_as_system(&mb)?;
+            let name = part(&view, MAILBOX)
                 .and_then(|a| a.get("name").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| account.clone());
-            let room = room_for(host, &mb, &name, &private_room)?;
+            // it leaves the room it lies in apart from the work rooms (`mail-private`)
+            let from = crate::work::home_room(host, &view).unwrap_or_else(|| private_room.clone());
+            let room = room_for(host, &mb, &name, &private_room, &from)?;
             crate::channel::ensure(host, &mb, &room)?;
             (mb, room)
         }
@@ -375,7 +387,7 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
             ]);
             let mb = created_mailbox(&host.order_as_system(&ops)?)?;
             // `room_for` moves it: afterwards it lies in its room only
-            let room = room_for(host, &mb, &name, &private_room)?;
+            let room = room_for(host, &mb, &name, &private_room, &private_room)?;
             crate::channel::adopt(host, &mb, &name, &room, false)?;
             (mb, room)
         }

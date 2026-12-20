@@ -194,21 +194,8 @@ pub fn adopt_refusal(
     view: &Value,
     room: &str,
 ) -> Result<Option<&'static str>, String> {
-    let own: Vec<&str> = view
-        .get("parts")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|p| p.get("type").and_then(Value::as_str))
-        .filter(|t| !t.starts_with("dms:"))
-        .collect();
-    if own.is_empty() {
-        return Ok(Some("not_writable"));
-    }
-    for t in own {
-        if !host.may_as_system(id, &format!("write@{t}"))? {
-            return Ok(Some("not_writable"));
-        }
+    if let Some(r) = write_refusal(host, id, view)? {
+        return Ok(Some(r));
     }
     if !crate::work::rooms_of(view).iter().any(|r| r == room) {
         return Ok(Some("not_in_room"));
@@ -229,6 +216,32 @@ pub fn adopt_refusal(
             })
         {
             return Ok(Some("room_of_another_channel"));
+        }
+    }
+    Ok(None)
+}
+
+/// The first check of `adopt_refusal`: the carrier may write each type of the mailbox outside
+/// `dms` (`not_writable`).
+pub fn write_refusal(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+) -> Result<Option<&'static str>, String> {
+    let own: Vec<&str> = view
+        .get("parts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.get("type").and_then(Value::as_str))
+        .filter(|t| !t.starts_with("dms:"))
+        .collect();
+    if own.is_empty() {
+        return Ok(Some("not_writable"));
+    }
+    for t in own {
+        if !host.may_as_system(id, &format!("write@{t}"))? {
+            return Ok(Some("not_writable"));
         }
     }
     Ok(None)

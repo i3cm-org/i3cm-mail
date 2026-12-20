@@ -556,8 +556,10 @@ room as well:
   `room` and without a connection is left for the phase `mailboxRooms` of `prepareStock`.
 - `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, as the
   hooks would have, in the phases `mailboxRooms` (mailboxes without a room: linked to the room
-  `createMailbox` made with it, or a new room below `mail`; mailboxes of connections and outside
-  `mail` are skipped),
+  `createMailbox` made with it, or a new room below `mail`, the mailbox moved out of the room it
+  lay in, never out of a work room; mailboxes of connections and outside `mail` are skipped; one
+  that cannot be read, or that `dms:adoptChannel` would refuse, is reported in `failed` and
+  `firstFailure` and the phase goes on),
   `mailboxes`, `rooms` (mails into the room of their mailbox, those of connection mailboxes into
   `mail-private` as well; at most 50 mails per call; the loose `dms` objects of their attachments follow
   them), `smtp`, `archive` (open archive tasks), `tnef` (a received mail that is neither frozen

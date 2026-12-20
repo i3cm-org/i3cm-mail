@@ -462,43 +462,92 @@ impl Budget {
     }
 }
 
-/// What `room_for_mailbox` did with a mailbox without a room.
+/// What `give_room` did with a mailbox without a room.
 enum Setup {
     Linked,
     Created,
     Skipped,
 }
 
-/// Gives one mailbox without a `room` its room, as the carrier: one that still lies in the room
-/// `createMailbox` made with it is linked to it (as `linkMailboxRoom` does); any other gets a new
-/// room below the module room and moves there. Mailboxes of mailbox connections, and mailboxes
-/// outside the module room (where the carrier cannot move them), are left as they are.
-fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Option<Setup>, String> {
+/// What `give_room` is to do with a mailbox without a room, found by reads alone (a read that
+/// fails aborts nothing, an order or call that fails aborts the whole order): nothing (it has a
+/// room, or lies nowhere), pass it over, link it to the room it lies in (`at`), or give it a new
+/// room below the module room, moving it out of `at`. `refusal`: why `dms:adoptChannel` would
+/// refuse the mailbox afterwards (then it gets its room but is not adopted here; the phase
+/// `channel` reports it again).
+enum Plan {
+    Nothing,
+    Skip,
+    Link {
+        at: String,
+        refusal: Option<&'static str>,
+    },
+    Create {
+        at: String,
+        name: String,
+        refusal: Option<&'static str>,
+    },
+}
+
+/// Plans the room of one mailbox without a `room`, read as the carrier: one that still lies in the
+/// room `createMailbox` made with it is linked to it (as `linkMailboxRoom` does); any other gets a
+/// new room below the module room and moves there out of the room it lies in apart from the work
+/// rooms. Mailboxes of mailbox connections, and mailboxes outside the module room (where the
+/// carrier cannot move them), are passed over.
+fn plan_room(host: &dyn Host, id: &str, module_room: &str) -> Result<Plan, String> {
     let view = host.get_as_system(id)?;
     if !refs(&view, "room").is_empty() {
-        return Ok(None);
+        return Ok(Plan::Nothing);
     }
     if attr(&view, MAILBOX, "connection").is_some() {
-        return Ok(Some(Setup::Skipped));
+        return Ok(Plan::Skip);
     }
     let Some(at) = home_room(host, &view) else {
-        return Ok(None);
+        return Ok(Plan::Nothing);
     };
     if !within(host, &at, module_room)? {
-        return Ok(Some(Setup::Skipped));
+        return Ok(Plan::Skip);
     }
     if at != module_room && crate::mailbox::check_own_room(host, id, &view, &at, "").is_ok() {
-        host.order_as_system(&json!([
-            { "op": "link", "reference": crate::LINK_MAILBOX_ROOM, "from": id, "to": at }
-        ]))?;
-        // with its room it becomes a channel of `dms`
-        crate::channel::ensure(host, id, &at)?;
-        return Ok(Some(Setup::Linked));
+        let refusal = crate::channel::adopt_refusal(host, id, &view, &at)?;
+        return Ok(Plan::Link { at, refusal });
     }
+    // the new room is readable, below the module room and of no other channel; the mailbox will
+    // lie in it: only the carrier's write on the mailbox's own types is left to ask
+    let refusal = crate::channel::write_refusal(host, id, &view)?;
     let name = attr(&view, MAILBOX, "name").unwrap_or(id).to_string();
-    let room = crate::mailbox::room_for(host, id, &name, module_room)?;
-    crate::channel::ensure(host, id, &room)?;
-    Ok(Some(Setup::Created))
+    Ok(Plan::Create { at, name, refusal })
+}
+
+/// Does what `plan_room` planned, as the carrier, and lets `dms` adopt the mailbox at its room
+/// unless it would refuse.
+fn give_room(
+    host: &dyn Host,
+    id: &str,
+    module_room: &str,
+    plan: Plan,
+) -> Result<Option<Setup>, String> {
+    match plan {
+        Plan::Nothing => Ok(None),
+        Plan::Skip => Ok(Some(Setup::Skipped)),
+        Plan::Link { at, refusal } => {
+            host.order_as_system(&json!([
+                { "op": "link", "reference": crate::LINK_MAILBOX_ROOM, "from": id, "to": at }
+            ]))?;
+            // with its room it becomes a channel of `dms`
+            if refusal.is_none() {
+                crate::channel::ensure(host, id, &at)?;
+            }
+            Ok(Some(Setup::Linked))
+        }
+        Plan::Create { at, name, refusal } => {
+            let room = crate::mailbox::room_for(host, id, &name, module_room, &at)?;
+            if refusal.is_none() {
+                crate::channel::ensure(host, id, &room)?;
+            }
+            Ok(Some(Setup::Created))
+        }
+    }
 }
 
 /// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): the kernel runs it as one
@@ -674,7 +723,8 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut passed = 0;
     let mut writable: Map<String, Value> = Map::new();
     let (mut done, mut skipped) = (0, 0);
-    // phase `channel`: mailboxes `dms:adoptChannel` would refuse, and the first of them
+    // phases `channel` and `mailboxRooms`: mailboxes passed over or that `dms:adoptChannel` would
+    // refuse, and the first of them
     let mut failed = 0;
     let mut first_failure: Option<Value> = None;
     let mut ops: Vec<Value> = vec![];
@@ -721,7 +771,19 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             break;
         }
         last = Some(id.to_string());
-        let view = host.get_as_system(id)?;
+        // in the phases over mailboxes, one that cannot be read is reported and passed over, so
+        // the phase moves on (a read that fails aborts nothing)
+        let view = match host.get_as_system(id) {
+            Ok(v) => v,
+            Err(e) if phase == "mailboxRooms" || phase == "channel" => {
+                failed += 1;
+                first_failure.get_or_insert_with(
+                    || json!({ "mailbox": id, "error": crate::mailbox::error_id(&e) }),
+                );
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         // phase recheck: the re-check a mail needs, none for one that has it or needs none
         let recheck = if phase == "recheck" {
             match crate::recheck::stock_ops(host, id, &view, &format!("rc{done}"))? {
@@ -796,13 +858,38 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     }
                 }
             }
-            "mailboxRooms" => match room_for_mailbox(host, id, &module_room)? {
-                Some(Setup::Linked | Setup::Created) => {}
-                _ => {
-                    skipped += 1;
-                    continue;
+            // a mailbox whose room cannot be planned (a read failed) is passed over and reported,
+            // so the phase moves on; one `dms:adoptChannel` would refuse gets its room and is
+            // reported (the phase `channel` reports it again)
+            "mailboxRooms" => {
+                let plan = match plan_room(host, id, &module_room) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        failed += 1;
+                        first_failure.get_or_insert_with(
+                            || json!({ "mailbox": id, "error": crate::mailbox::error_id(&e) }),
+                        );
+                        continue;
+                    }
+                };
+                if let Plan::Link {
+                    refusal: Some(r), ..
                 }
-            },
+                | Plan::Create {
+                    refusal: Some(r), ..
+                } = &plan
+                {
+                    failed += 1;
+                    first_failure.get_or_insert_with(|| crate::channel::failure(id, r));
+                }
+                match give_room(host, id, &module_room, plan)? {
+                    Some(Setup::Linked | Setup::Created) => {}
+                    _ => {
+                        skipped += 1;
+                        continue;
+                    }
+                }
+            }
             // a mailbox of an earlier version becomes a channel of `dms` (which attaches
             // `dms:Channel`); one without a room cannot be a channel yet
             // one `dms:adoptChannel` would refuse is passed over and reported (a failed call
@@ -922,7 +1009,7 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     };
     let mut out =
         json!({ "phase": phase, "done": done, "skipped": skipped, "passed": passed, "next": next });
-    if phase == "channel" {
+    if phase == "channel" || phase == "mailboxRooms" {
         out["failed"] = json!(failed);
         if let Some(f) = first_failure {
             out["firstFailure"] = f;
