@@ -1484,7 +1484,9 @@ pub const DEFAULT_SEND_RATE: i64 = 30;
 /// (`eml`, base64; built by `send`, or by `sendRendered` when it was queued), `sendRate` (mails
 /// per minute of the mailbox, default 30, for the drone to keep), the envelope recipients (`rcpt`: `recipients` as fixed by `send`, each once;
 /// `to`, `cc` and `bcc` for mails queued without it), the mailbox to send from, `messageId`, and `copy` when the mailbox wants sent mails
-/// stored in its IMAP sent folder. It reads only, in the caller's identity.
+/// stored in its IMAP sent folder. It writes nothing; it reads in the caller's identity, except
+/// the room of the mailbox, which it reads as the carrier (the kernel hides a room from a caller
+/// without an assignment in it, and a drone has none).
 pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of the queued mail")?;
     let view = host.get(&id)?;

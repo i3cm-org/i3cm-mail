@@ -5,7 +5,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.14.1" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.14.2" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -128,9 +128,12 @@ export const profiles: ProfileDef[] = [
   { name: "keeper",
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     // received and sent mails freeze with their parts (attachments, nested mails, deposits, archive
-    // PDFs of earlier versions); the module writes no text at a frozen mail, so it holds no derive
-    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "dms:Document", "dms:Image"], room: "mail" },
-    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "dms:Document", "dms:Image"], room: "mail-private" },
+    // PDFs of earlier versions); the module writes no text at a frozen mail, so it holds no derive.
+    // `mail:CutRecord` too: the last cut report asks whether it may freeze the mail while the
+    // record is still on it (the kernel asks on every type the object carries); the same order
+    // removes the record before the freeze, so no record is ever frozen
+    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:CutRecord", "dms:Document", "dms:Image"], room: "mail" },
+    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:CutRecord", "dms:Document", "dms:Image"], room: "mail-private" },
     // archive tasks and the sources of mails
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail-private" },
@@ -292,6 +295,8 @@ export const filters: Record<string, FilterDef> = {
  *   `sendFrom` that is not an address (`mail.bad_params`);
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text from the sender address of the mail's mailbox, warnings); it writes nothing;
+ *   it reads the mail also as carrier `system`, only to refuse a mail that is still being cut (a
+ *   caller may not read its cut record);
  * - `compose {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, inReplyTo?, references?, attachments?}`
  *   builds a finished message as `send` does and stores nothing: `{eml, rcpt, from, messageId,
  *   contentHash}`; attachments are `{document}` (an object with content the caller may read) or
@@ -299,10 +304,13 @@ export const filters: Record<string, FilterDef> = {
  * - `draft {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, answering?, attachments?}` stores a draft
  *   (`sendStatus` `draft`, folder `Drafts`) in the room of the mailbox, its text as `md`, attachments
  *   from upload handles `[{upload, filename?, mediaType}]`; it needs the rights of `importer`;
+ *   `compose` and `draft` read the room of the mailbox as carrier `system` (the kernel hides a room
+ *   from a caller without an assignment in it), everything else in the caller's identity;
  * - `forward {id, to?, cc?, bcc?, mailbox?, subjectPrefix?, additionalText?, asAttachment?}` makes a
  *   draft forwarding a mail: new text, the original quoted below its header, its attachments named
  *   in `forwarded` (the same objects), images of the original quoted as their alternative text;
- *   with `asAttachment` the original itself goes along as the file `<subject>.eml`; it needs the
+ *   with `asAttachment` the original itself goes along as the file `<subject>.eml`; it reads the
+ *   mail and the mailbox's room as carrier `system` as `reply` and `draft` do, and needs the
  *   rights `draft` needs; `checkForwarded` (hook) lets the writer
  *   of `forwarded` name only objects with a file that it reads;
  * - `send {id}` builds the final RFC 822 message of a draft (or of a mail whose sending failed),
@@ -343,7 +351,7 @@ export const filters: Record<string, FilterDef> = {
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
  *   (the stored message as base64, the envelope recipients as `send` fixed them, the mails per
  *   minute of the mailbox (default 30), `copy` when the mailbox has `appendSent`);
- *   it reads only;
+ *   it reads only, the room of the mailbox as carrier `system`;
  * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent` or `done`, `failed`, or
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the mail lies in the
  *   work room `mail-work/smtp` (`mail.not_waiting` otherwise) and that the caller holds the marker
@@ -443,15 +451,19 @@ export const operations: OperationDef[] = [
   { name: "createMailbox", impersonates: ["system"] },
   { name: "linkMailboxRoom", impersonates: ["system"] },
   { name: "checkMailboxRoom", impersonates: ["system"] },
-  { name: "reply" },
-  { name: "compose" },
-  { name: "draft" },
-  { name: "forward" },
+  // reads the mail as the carrier: a caller may not read its cut record
+  { name: "reply", impersonates: ["system"] },
+  // read the room of the mailbox as the carrier; write in the caller's identity
+  { name: "compose", impersonates: ["system"] },
+  { name: "draft", impersonates: ["system"] },
+  // reads the mail and the mailbox's room as the carrier; writes in the caller's identity
+  { name: "forward", impersonates: ["system"] },
   // runs in the identity of the order: the writer must read what forwarded names
   { name: "checkForwarded" },
   // reads a draft's letterhead reference as the carrier
   { name: "send", impersonates: ["system"] },
-  { name: "sendJob" },
+  // reads the room of the mail's mailbox as the carrier (a drone may not read rooms)
+  { name: "sendJob", impersonates: ["system"] },
   // writes the mails as the carrier, after its own checks
   { name: "sendRendered", impersonates: ["system"] },
   { name: "sent", impersonates: ["system"] },
