@@ -48,7 +48,7 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
   `mailbox`). The module calls, only where the kernel offers them (a failed call aborts the order):
   `dms:adoptChannel` as its carrier, after creating a mailbox (in the same operation, once the
   mailbox lies in its room), whenever a mailbox's room changes, and for mailboxes of earlier
-  versions (`setup`, `prepareStock`); and `dms:mayIngest` in the caller's identity in `import`, so
+  versions (the phases `mailboxRooms` and `channel` of `prepareStock`; `setup` adopts nothing); and `dms:mayIngest` in the caller's identity in `import`, so
   that the channel lists of `dms` (`myChannels`) and the import answer alike. `import` answers a
   paused or retired channel with the ids of `dms` (`dms.channel_paused`, `dms.channel_retired`).
   The list of a mail channel's documents is the list of its mails (`mailbox = <id>`); the module
@@ -102,7 +102,7 @@ Every answer of `import` falls into one class, which tells an importer what to d
 | `mail.duplicate` | 409 | `duplicate` | yes | records where it found the mail (`addSource`) and goes on |
 | `integrity.not_unique` (kernel) | 409 | `duplicate` | yes | as `mail.duplicate`: a parallel import stored it first |
 | `mail.bad_params` | 400 | `skip` | yes | leaves this message and reports it; the call is wrong for it (see `params.param`) |
-| `mail.too_large` | 400 | `skip` | yes | only for `base64` over 16 MiB: give the original as `upload` instead, which takes any size |
+| `mail.too_large` | 422 | `skip` | yes | only for `base64` over 16 MiB: give the original as `upload` instead, which takes any size |
 | `module.content_too_large` (kernel) | | `skip` | yes | as `mail.too_large` |
 | `mail.not_a_mailbox` | 404 | `stop` | yes | stops for this mailbox: the id is not a mailbox, or the mailbox has no room |
 | `mail.not_importer` | 404 | `stop` | yes | stops for this mailbox: no right to store mails there |
@@ -277,10 +277,22 @@ reading the original give what was stored? The state lies in a `mail:Recheck` be
 `mail:Recheck` in `mail` and `mail-private`, `write` only to lock) follows `@mail:needsRecheck`
 and takes re-checks by lock from `@mail:readyToRecheck` (it uses `now()`: poll it).
 
-- `recheckJob {id}` (the re-check) → `{worker: "mail-recheck", task: {id, mail, tries, lastKey?,
+- `recheckJob {id}` (the re-check) → `{worker: "mail-recheck", task: {id, mail, tries, limits,
   stored}, inputs: [{name: "eml", object, sha256}]}`; `object` is the mail, `sha256` the hash of
   its original. It reads only. `stored` is what was stored of the mail, always with every field:
   `{contentHash, messageId, subject, from, to, sentAt, attachments, texts: {txt, html}}`.
+- `limits` names the parser limits (`mail_read::parse::Limits`) the stored values were read
+  with; read the original with the same ones, or `attachments` and the rest may differ:
+  - `"module"`: `Limits::MODULE`, 100 objects (attachments, inline parts and nested mails over
+    all levels), 20 nested mails, level 3 (deeper nested mails stay attachments): the module's
+    own reading (`import`, also from a stripped copy);
+  - `"cut"`: `Limits::CUT`, 10 000 objects, 1 000 nested mails, level 3: a mail the cutting drone
+    cut.
+  Nothing on a mail whose cut ended says the drone cut it, so the module decides from what is
+  stored: `"cut"` for a mail still carrying `mail:CutRecord`, or one with more objects (its
+  attachments and nested mails over all levels, without parts unpacked from a TNEF attachment
+  later) or more nested mails than `Limits::MODULE` allows; `"module"` otherwise. A mail within
+  the module's limits reads alike under both.
   **`null` means "not stored, not compared"**: compare only the fields that are not null in
   `stored` (in `texts` each of `txt` and `html` on its own); a value the module did not store
   cannot be told from one the original lacks. An empty `to` is null as well.
@@ -319,7 +331,9 @@ and takes re-checks by lock from `@mail:readyToRecheck` (it uses `now()`: poll i
   replacement, keyMatches}`.
 - `failRecheck {id, status, errorId?, description?, error?}`: `retry` counts a try (it waits 1
   minute after the first, 5 after the second; the third makes it `failed`); `failed` gives up at
-  once. Answers `{id, status, tries, waiting}`.
+  once. Answers `{id, status, tries, waiting}`. Like `failCut` and `failArchivePdf` it is not
+  idempotent: it takes no key, and a repeated report counts another try, so the drone sends each
+  failure once.
 - A caller who may not write the re-check gets `mail.not_cutter` (404); a re-check that is done
   `mail.not_waiting` (409), one that failed `mail.recheck_failed` (409). `lock.held`,
   `version.changed` and `order.retry` are not tries: send the same report again with the same
@@ -355,9 +369,10 @@ carrier, and a mailing the carrier cannot read holds nothing back.
 A mailbox can be reached through a mailbox connection: a sign-in held by the drone that reaches the
 mailbox (`access` `davmail`, `server` `postzugang`, no `credentialRef`). The mailbox lies in
 `mail-private` and in its own room below the connection's room. The module reads the connection as
-a plain object by id and needs no module of it. The connection's module gives its owner and its
-drone the right to create a `mail:Mailbox` in the connection's room, which `createConnectionMailbox`
-asks for at the connection. Nobody is made a reader of such a mailbox: who reaches it follows from
+a plain object by id and needs no module of it. The connection's module must give its owner and its
+drone create on both `mail:Mailbox` and `dms:Channel` in the connection's room (a mailbox requires
+its channel part): `createConnectionMailbox` asks `may(connection, "create@mail:Mailbox+dms:Channel")`
+at the connection. Nobody is made a reader of such a mailbox: who reaches it follows from
 the rights at the connection's room, which the mailbox's room lies below.
 
 | Attribute of the connection | Use |

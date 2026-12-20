@@ -176,12 +176,12 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 |---|---|---|
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle; any size the kernel takes, see below) or `base64` (at most 16 MiB, only for code in a module and for tests); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`?, `messageId`? (a search aid for an uncut mail until it is cut) | `{"mail", "attachments", "embedded", "duplicateOf", "frozen", "waiting", "warnings"}` (`waiting` `folder`, `tnef`, `cut` or `null`; see Freezing); an uncut mail adds `"cut": "pending"` |
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, `mail` or a room below it, default `mail`; else `mail.bad_parent`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `sendFrom`?, `appendSent`?, `sendRate`? (1–600), `sendWindow`? (1–1000) (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room", "readers"}`: a room below `parent` and the mailbox in it, pointing to it; `readers` `{"profile": "mail:reader", "room", "hint"}` says that readers read once the tenant administrator assigns them `mail:reader` at that room |
-| `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room"}`: the mailbox points to the room it lies in (an earlier link is ended) |
+| `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room", "rehomed"}`: the mailbox points to the room it lies in (an earlier link is ended); `rehomed` true when `dms:adoptChannel` moved the channel's own room (`channelRoom`) to that room in this call |
 | `checkAttachment` | `id` (an attachment) | `{}`; runs as a hook before every update, delete, new content or new `txt` or `html` text of a `mail:MailAttachment` and before every link or unlink at its `mail`, `fromTnef`, `concerns` and `duplicateOf`: an attachment of a queued mail or of a mail waiting for TNEF is written only by the module (`mail.module_only`; `contentHash` and derived texts pass); before every update also `mail.tnef_fields` and at the end of every order that links or unlinks TNEF parts (`mail.tnef_fields`) or unlinks an attachment from its mail (`mail.attachment_fixed`) |
 | `checkForwarded` | as a hook | `{}`; runs before every create and update of a `mail:Mail` that writes `forwarded` (see Forwarding) |
 | `fillWindow` | as a hook | `{}`; runs after every update of a `mail:Mailbox` that writes `sendWindow`: the oldest waiting mails take the free places (see Send window) |
 | `checkMail` | as a hook | `{}`; runs before every create and update of a `mail:Mail` and before new content or a new `txt` or `html` text of one. Only from the module (`mail.module_only`; a value written back unchanged passes): `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow`, `queueMailbox`, `queuedAt` and `retryAfter`; a `sendStatus` that sets or ends `queued` or `cancelled`; and, while a mail is queued (or cancelled while in the send window), any change of its attributes, its content and its `txt` and `html` texts (a queued mail is sent as it was queued and cannot be withdrawn by editing it; `cancelSend` takes it back). A mail waiting for TNEF (`waitsFor`, written only by the module) is fixed the same way, and so are the nested mails of a queued or waiting mail. Also before every link or unlink of `mailbox`, `carrier`, `concerns` and `duplicateOf` and before every delete of such a mail (`mail.module_only`); only `contentHash`, which `dms` derives, and the derived texts pass. And at the end of every order that links a letterhead to a mail (only a draft: `mail.not_a_draft`) |
-| `checkMailboxRoom` | `id` (a mailbox you can read) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox, or links one to a room or unlinks it, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`); before every create and update it refuses a `sendRate` outside 1 to 600 or not a whole number (`mail.bad_send_rate`; a `sendFrom` that is not an address: `mail.bad_params`), and a `queueSeq` written by anyone but the module (`mail.module_only`) |
+| `checkMailboxRoom` | `id` (a mailbox; no read right needed: a caller who cannot read it gets the same error ids without the rooms or mailboxes involved) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox, or links one to a room or unlinks it, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`); before every create and update it refuses a `sendRate` outside 1 to 600 or not a whole number (`mail.bad_send_rate`; a `sendFrom` that is not an address: `mail.bad_params`), and a `queueSeq` written by anyone but the module (`mail.module_only`) |
 | `checkLetterhead` | as a hook | `{}`; runs before every create and update of a `mail:Letterhead` (see Letterheads) |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (a message, base64); nothing is written or sent |
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`?, `replyTo`?, `fromName`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
@@ -212,7 +212,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `prepareStock` | `limit`? (1 to 200, default 50), `after`? (the `next` of the previous answer) | `{"phase", "done", "skipped", "next"}`: what earlier versions stored brought into the rooms, in batches; call again with `after` set to `next` until `next` is `null` (see Rooms) |
 | `freezeStock` | `limit`? (default 50, at most 100; with `count` 500), `after`?, `dryRun`?, `count`? | `{"frozen", "waiting", "open", "skipped", "skippedFor", "deposits": {"deleted", "failed"}, "next", "dryRun"}` (see Freezing) |
 | `addSource` | `mail` (id), `origin`, `account`, `path`? | `{"mail", "source", "created"}` (see Sources) |
-| `recheckJob` | `id` (a `mail:Recheck`) | `{"worker": "mail-recheck", "task": {"id", "mail", "tries", "lastKey"?, "stored": {"contentHash", "messageId", "subject", "from", "to", "sentAt", "attachments", "texts": {"txt", "html"}}}, "inputs": [{"name": "eml", "object", "sha256"}]}`: the cutting drone's job; `null` in `stored` means not compared (as `mail_read::stored::Stored` gives it); reads only (see Large mails) |
+| `recheckJob` | `id` (a `mail:Recheck`) | `{"worker": "mail-recheck", "task": {"id", "mail", "tries", "limits", "stored": {"contentHash", "messageId", "subject", "from", "to", "sentAt", "attachments", "texts": {"txt", "html"}}}, "inputs": [{"name": "eml", "object", "sha256"}]}`: the cutting drone's job; `limits` (`module` or `cut`) names the parser limits the stored values were read with (see [interfaces.md](docs/developer/interfaces.md)); `null` in `stored` means not compared (as `mail_read::stored::Stored` gives it); reads only (see Large mails) |
 | `recheckMail` | `id`, `sha256` (of the original read), `idempotencyKey` (the report's key, kept as `lastKey`), `key?` (the mail key the drone read, information only), `matches` (boolean, the drone's verdict) | `{"id", "status", "replacement", "keyMatches"}`: `matches`, or `differs` with the new uncut mail stored from the same original; the same `idempotencyKey` again answers the same with `repeated`; `keyMatches` compares `key` with the stored key (null without either) |
 | `failRecheck` | `id`, `status` (`failed` or `retry`), `errorId`?, `description`?, `error`? | `{"id", "status", "tries", "waiting"}` |
 | `checkModuleOnly`, `checkArchivePdf` | as hooks only | only the module writes archive tasks, sources, cut records and re-checks (`mail.module_only`); an archive PDF points to exactly one mail (`mail.bad_archive_ref`) |
@@ -510,7 +510,9 @@ caller may create mails and attachments in every room of the channel's `ingestRo
 is needed, so an importer may be blind. Into a mailbox not yet adopted the caller must read the
 mailbox and be allowed to create mails and attachments in its room (`may(room, "create@mail:Mail")`
 and `create@mail:MailAttachment`, at the room the mailbox points to, else the room it lies in apart
-from the work rooms; profile `importer` or `fetcher`). Asked beside the mailbox, the kernel would
+from the work rooms; profile `importer` or `fetcher`); for a mailbox of a mailbox connection, whose
+room lies below the connection's room outside `mail`, the right at its room or at `mail-private`
+(the rooms its mails go to) suffices. `addSource` and `send` ask the same way. Asked beside the mailbox, the kernel would
 answer for every room the mailbox lies in, also the work room of the depositing drone, where an
 importer holds no right. A refused caller who reads the
 mailbox gets `mail.not_importer`, any other `mail.not_a_mailbox`, as for an unknown id. Rights come
@@ -556,12 +558,14 @@ room as well:
   moved mail's attachments follow it: the module calls `dms:alignRooms` for them afterwards.
 - `setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock (the kernel runs
   it as one order within 10 s and holds the module back until it succeeds); it answers
-  `{"linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms"}`, never `more` (the kernel would call it again at once); `pendingMailboxRooms` true when a mailbox without a
-  `room` and without a connection is left for the phase `mailboxRooms` of `prepareStock`.
+  `{"linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms", "pendingChannels"}`, never `more` (the kernel would call it again at once); `pendingMailboxRooms` true when a mailbox without a
+  `room` and without a connection is left for the phase `mailboxRooms` of `prepareStock`,
+  `pendingChannels` true when a mailbox with a room is no channel of `dms` yet (phase `channel`).
 - `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, as the
   hooks would have, in the phases `mailboxRooms` (mailboxes without a room: linked to the room
   `createMailbox` made with it, or a new room below `mail`, the mailbox moved out of the room it
-  lay in, never out of a work room; mailboxes of connections and outside `mail` are skipped; one
+  lay in, never out of a work room; mailboxes of connections are skipped; a mailbox outside `mail`
+  is reported as failed (`mail.mailbox_outside_module`, `reason` `outside_module_room`); one
   that cannot be read, or that `dms:adoptChannel` would refuse, is reported in `failed` and
   `firstFailure` and the phase goes on),
   `mailboxes`, `rooms` (mails into the room of their mailbox, those of connection mailboxes into
@@ -628,10 +632,10 @@ for whoever starts such an order; one who cannot read the mailbox (a person whos
 the owner of a connection whose mailbox, the carrier makes before the operation hands on the
 rights) gets the same error ids, without the rooms or mailboxes involved.
 Attaching `mail:Mailbox` to an existing object is refused with `mail.no_attach`, since that object's
-age says nothing about its room. The check is also the operation `checkMailboxRoom {id}`; it answers
-only about a mailbox the caller can read, though its errors may name the room or another mailbox
-involved. Its answer tells an id that does not exist or lies outside the room tree (`{}`) from a
-mailbox the caller cannot read (`mail.not_a_mailbox`); ids are random, so this reveals little. Links
+age says nothing about its room. The check is also the operation `checkMailboxRoom {id}`; it needs
+no read right on the mailbox: a caller who can read it gets errors that may name the room or another
+mailbox involved, one who cannot gets the same error ids without them. An id that does not exist
+or lies outside the room tree answers `{}`. Links
 made while mail was not active in the tenant were never checked; for a mailbox that lies in a room
 of its own, `linkMailboxRoom` ends them and links that room, otherwise unlink them by hand. If
 another module's type with an end named `room` is attached to a mailbox, the check refuses when the
@@ -882,8 +886,9 @@ origin with `addSource {mail, origin, account, path?}` (`origin` one of `imap`, 
 `deposit`; `account` the mailbox account or import profile; `path` the folder or file): a
 `mail:Source` (`origin`, `account`, `path`, `at`) pointing to the mail (`mail`, listed at the mail's
 `sources`), in the room of the mail, also for a frozen mail. The caller must be allowed to store
-mails in the room of the mail's mailbox (or, for a mail without one, in the room the source goes
-to; `mail.not_importer` otherwise). The same origin, account and path a
+mails in the room of the mail's mailbox (for a mailbox of a mailbox connection, there or in
+`mail-private`; for a mail without a mailbox, in the room the source goes to; `mail.not_importer`
+otherwise). The same origin, account and path a
 second time writes nothing (`created: false`). It answers `{"mail", "source", "created"}`. Only
 the module writes sources (hook `checkModuleOnly`). `import` itself records no source yet.
 
@@ -1043,10 +1048,11 @@ nothing.
   changes nothing. To let it look again (the folder was renamed or recreated), clear
   `draftsFolderName`; open previews then need a new one.
 - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection, after its first
-  sign-in. The caller must read the connection and may create a `mail:Mailbox` in the connection's
-  room (asked at the connection: `may(connection, "read")` and
-  `may(connection, "create@mail:Mailbox")`, a right the connection's module gives its owner and its
-  drone), else `rights.denied` (404). The connection must be `verbunden` and have an address
+  sign-in. The caller must read the connection and may create a `mail:Mailbox` with its
+  `dms:Channel` part in the connection's room (asked at the connection: `may(connection, "read")`
+  and `may(connection, "create@mail:Mailbox+dms:Channel")`; the connection's module must grant its
+  owner and its drone create on both types, `mail:Mailbox` and `dms:Channel`), else
+  `rights.denied` (404). The connection must be `verbunden` and have an address
   (`mail.connection_unavailable`, `mail.connection_not_ready`). As the carrier `system`, in one
   order, the module creates the mailbox in `mail-private` (`name` and `account` the address in
   lower case, `server` `postzugang`, `access` `davmail`, `connection` the id), creates its room
@@ -1084,7 +1090,7 @@ nothing.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable` (a message the module built itself cannot be read back; `import` stores such a mail uncut), `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.no_room_of_its_own`, `mail.room_shared`, `mail.too_many_mailboxes` (more than 5000 mailboxes: the room checks cannot finish), `mail.no_attach` (`mail:Mailbox` attached to an existing object),
+`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.room_unreadable` (the caller of `linkMailboxRoom` cannot read the room the mailbox lies in), `mail.no_room_of_its_own`, `mail.room_shared`, `mail.too_many_mailboxes` (more than 5000 mailboxes: the room checks cannot finish), `mail.no_attach` (`mail:Mailbox` attached to an existing object),
 `mail.not_a_mail`, `mail.no_recipient` (no usable address in `to`, `cc` and `bcc`),
 `mail.no_sender` (the mail has no mailbox, or the mailbox has no address in `sendFrom`,
 `smtpAccount` or `account`), `mail.not_a_draft`, `mail.not_queued` (also for `cancelSend` of a mail that is not queued), `mail.not_dispatcher` (the caller of `sent`
@@ -1112,12 +1118,12 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 `mail.campaign_not_released` (the mailing is not approved, does not name the caller as its
 dispatcher, or cannot be read), `mail.not_sender` (the caller of `sendRendered` or `cancelCampaign` may not create
 mails in the mailbox's room), `mail.not_campaign_dispatcher` (the caller of `cancelCampaign` is not the mailing's dispatcher, and the mailing is not `cancelled` as far as the module's carrier can read it), `mail.module_only` (an attribute only the module writes, a change of a queued mail, or relinking its `mailbox`),
-`mail.not_cut` (`reply` or `forward` on a mail waiting for the cutting drone), `mail.not_cutter` (the caller of `cutMail` or `failCut` may not write the mail's `mail:CutRecord`), `mail.cut_failed` (a report for a mail whose cut failed for good), `mail.cut_out_of_order`, `mail.cut_stale_round`, `mail.recheck_failed` (a job or report for a re-check that failed for good), `mail.cut_incomplete`, `mail.cut_too_large`, `mail.part_mismatch` (reports of the cutting drone; see [interfaces.md](docs/developer/interfaces.md)),
+`mail.not_cut` (`reply` or `forward` on a mail waiting for the cutting drone), `mail.not_cutter` (the caller of `cutMail` or `failCut` may not write the mail's `mail:CutRecord`, or the caller of `recheckJob`, `recheckMail` or `failRecheck` the `mail:Recheck`), `mail.cut_failed` (a report for a mail whose cut failed for good), `mail.cut_out_of_order`, `mail.cut_stale_round`, `mail.recheck_failed` (a job or report for a re-check that failed for good), `mail.mailbox_retired` (sending from a mailbox whose channel is `retired`), `mail.cut_incomplete`, `mail.cut_too_large`, `mail.part_mismatch` (reports of the cutting drone; see [interfaces.md](docs/developer/interfaces.md)),
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,
-`mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed`, `mail.attachment_changed`, `mail.room_shared`, `mail.deposit_busy`, `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`, `mail.connection_not_ready`, `mail.deposit_queued`, `mail.campaign_not_released`, `mail.not_cut`, `mail.cut_failed`, `mail.cut_out_of_order` and `mail.cut_stale_round`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
-`mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin`, `mail.not_tnef_worker`, `mail.not_depositor`, `mail.not_importer`, `rights.denied`, `mail.connection_unavailable`, `mail.forward_unreadable` and `mail.not_sender`, `mail.not_campaign_dispatcher`, `mail.not_cutter`, 422 for `mail.too_large`,
+`mail.not_a_draft`, `mail.not_queued`, `mail.not_waiting`, `mail.content_changed`, `mail.attachment_changed`, `mail.room_shared`, `mail.deposit_busy`, `mail.preview_stale`, `mail.not_confirmed`, `mail.not_deposit_queued`, `mail.connection_not_ready`, `mail.deposit_queued`, `mail.campaign_not_released`, `mail.not_cut`, `mail.cut_failed`, `mail.cut_out_of_order`, `mail.cut_stale_round`, `mail.recheck_failed` and `mail.mailbox_retired`, 404 for `mail.not_a_mailbox`, `mail.not_a_mail`,
+`mail.not_dispatcher`, `mail.not_readable`, `mail.not_archiver`, `mail.not_mailbox_admin`, `mail.room_unreadable`, `mail.not_tnef_worker`, `mail.not_depositor`, `mail.not_importer`, `rights.denied`, `mail.connection_unavailable`, `mail.forward_unreadable` and `mail.not_sender`, `mail.not_campaign_dispatcher`, `mail.not_cutter`, 422 for `mail.too_large`,
 `mail.no_content`, `mail.not_a_pdf`, `mail.no_room_of_its_own`, `mail.too_many_mailboxes`, `mail.no_attach`, `mail.not_tnef`, `mail.tnef_fields`, `mail.attachment_fixed`, `mail.no_drafts_folder`, `mail.folder_mismatch`, `mail.deposit_fixed`, `mail.connection_mismatch`, `mail.mailbox_access`, `mail.connection_fixed`, `mail.no_smtp`, `mail.no_deposit_way`, `mail.bad_parent`, `mail.module_only`, `mail.cut_incomplete`, `mail.cut_too_large` and `mail.part_mismatch`, 400 otherwise (also for the limits
 `mail.too_many_parts`, `mail.too_many_items`, `mail.item_too_large`, `mail.bad_send_rate` and `mail.bad_send_window`, and for
 `mail.kernel_too_old`: go by `error_id`). Errors of the kernel (about rights, upload handles such as

@@ -40,9 +40,10 @@ get one from `prepareStock`). The module rooms lie directly below the root room;
 
 An object lies in several rooms: a mail in its mailbox room, and, while a drone or worker has work
 on it, in that program's work room as well; attachments lie where their mail lies. The carrier's
-rights reach the root room, so activation reports them `red`: it reads rooms and mailboxes there,
-creates (but never writes) rooms, and places and removes mailboxes and mails there, because the
-rooms of connection mailboxes lie below the connections' rooms, outside the module's rooms. In
+rights reach the root room, so activation reports them `red`: it reads rooms, mailboxes and
+accounts and groups (`base:Carrier`) there, creates (but never writes) rooms, places and removes
+`mail:Mailbox`, `dms:Channel` and `mail:Mail`, and places `mail:Recheck` there, because the rooms
+of connection mailboxes lie below the connections' rooms, outside the module's rooms. In
 the module's rooms it places and removes only the types placed there.
 
 Updates reach existing tenants at the next start; profiles of the module are set to the module's

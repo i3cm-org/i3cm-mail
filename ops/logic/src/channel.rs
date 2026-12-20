@@ -5,8 +5,8 @@
 //! carrier) links the channel's room and sets what an importer must be allowed to create
 //! (`ingestTypes`) and where (`ingestRooms`). Whenever the room of a mailbox changes the module
 //! calls it again, so the lists follow. Mailboxes of earlier versions become channels the same
-//! way: `dms` attaches `dms:Channel` itself (the module may not attach it), from the lifecycle hook
-//! `setup` and the phase `channel` of `prepareStock`.
+//! way: `dms` attaches `dms:Channel` itself (the module may not attach it), from the phase
+//! `channel` of `prepareStock` (the lifecycle hook `setup` only reports them as `pendingChannels`).
 //!
 //! The channel's `state` decides two things: `import` refuses a `paused` channel
 //! (`dms.channel_paused`) and a `retired` one (`dms.channel_retired`), with the same error ids as
@@ -34,7 +34,7 @@ pub const INGEST_TYPES: [&str; 2] = [MAIL, ATTACHMENT];
 pub const END_CHANNEL_ROOM: &str = "channelRoom";
 /// The other end, at the room: the channels whose room it is.
 pub const END_ROOM_CHANNELS: &str = "channel";
-/// The error id a mailbox passed over by `setup` or `prepareStock` is reported with.
+/// The error id a mailbox passed over by `prepareStock` is reported with.
 pub const NOT_ADOPTABLE: &str = "mail.channel_not_adoptable";
 
 /// The channel part a new mailbox is created with: its name, the kind, `active`. Nothing else: the
@@ -206,7 +206,7 @@ pub fn refuse_import(mailbox: &str, state: Option<&str>) -> Result<(), String> {
 /// Why `dms:adoptChannel` would refuse to make mailbox `id` (`view`, read as the carrier) a channel
 /// at its room `room`, as far as the module can tell before calling; `None` when it knows of no
 /// refusal. A call that fails aborts the whole order, also when the module catches the error, so a
-/// run over many mailboxes (the lifecycle hook `setup`, the phase `channel` of `prepareStock`)
+/// run over many mailboxes (the phases `mailboxRooms` and `channel` of `prepareStock`)
 /// asks first and passes over a mailbox that would be refused, instead of failing for all. The
 /// checks follow those of `dms:adoptChannel`: the carrier may write each type of the mailbox
 /// outside `dms` (`not_writable`); the mailbox lies in `room` (`not_in_room`); the carrier reads

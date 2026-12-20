@@ -97,16 +97,19 @@ The sending drone's profile comes from the way module `mail-smtp`, the depositin
 way module `mail-imap-proposal` (not part of this repository). The way module `mail-imap` of the
 fetching drone is empty for now: that drone uses `mail:fetcher`.
 
-**Carrier.** The module has one carrier, `system` (profile `keeper`). Operations check the caller's
+**Carriers.** The module has two carriers: `system` (profile `keeper`) and `owner` (profile
+`ownerGrant`, which only `createOwnMailbox` uses to hand on reader and importer at the room of a
+person's own mailbox to that person). Operations check the caller's
 rights first, then write the steps the caller may not write directly (queue states, reports of
 drones and workers, rooms of mailboxes, imports into a mailbox, placements in rooms) as `system`. Every such write is listed in
 [developer/ops.md](developer/ops.md). The carrier's rights are kept small: per room it places and
 removes only the types placed there, and at the root room it reads and creates rooms (never writes
-them) and places mailboxes and mails, because the rooms of connection mailboxes lie below the
+them), reads mailboxes, places and removes `mail:Mailbox`, `dms:Channel` and `mail:Mail`, places
+`mail:Recheck` and reads `base:Carrier`, because the rooms of connection mailboxes lie below the
 connections' rooms, outside the module's rooms. It also reads rooms in `mail` and `mail-private`
 (named there as well: a carrier's view lists only the rooms it may read, which the room checks of
-`dms:adoptChannel` rely on) and accounts and groups (`base:Carrier`) at the root room, to link a
-mailbox to its readers.
+`dms:adoptChannel` rely on); the read on accounts and groups (`base:Carrier`) at the root room
+serves to link a mailbox to its readers.
 
 ## How a mail is stored
 

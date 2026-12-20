@@ -2,6 +2,22 @@
 
 ## 0.15.0 (unreleased)
 
+- `linkMailboxRoom` answers `rehomed`: whether `dms:adoptChannel` moved the channel's own room
+  (`channelRoom`) to the mailbox's room in this call.
+- `mail.room_unreadable` has the status 404, like the other rights refusals.
+- Create rights at a mailbox of a mailbox connection (`import` into a mailbox not adopted yet,
+  `addSource`, `send`): its room lies below the connection's room, outside the module's rooms,
+  where profiles such as `fetcher` and `importer` hold no create right. The check now succeeds
+  when the caller may create at any room the mailbox's mails go to: for a connection mailbox its
+  room or `mail-private`, otherwise its room.
+- `checkMail` guards the reverse end `replacedBy` as well as `replaces`: only the module links or
+  unlinks either (`mail.module_only`); the hook is registered for both ends.
+- `recheckJob` no longer hands out `lastKey` (it was only written together with `matches` or
+  `differs`, after which the job answers `mail.not_waiting`). Its task names `limits`: `module`
+  (`mail_read::parse::Limits::MODULE`) or `cut` (the new `Limits::CUT`, 10 000 objects and 1 000
+  nested mails) for a mail with more objects or nested mails than the module reads, so the drone
+  reads the original with the limits the stored values were read with.
+
 - The commit hook `checkMailboxRoom` no longer refuses a caller who cannot read the mailbox: the
   carrier makes a person's own mailbox (`createOwnMailbox`) and a connection's mailbox
   (`createConnectionMailbox`) before the operation hands on the rights, so the caller cannot read

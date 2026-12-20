@@ -763,7 +763,7 @@ pub(crate) fn check_own_room(
     let made_with = match (created_at(view), created_at(&room_view)) {
         (Some(m), Some(r)) if r >= m => {
             // made with the mailbox, or made for it later by the module itself (a room the
-            // carrier created after the mailbox: `createConnectionMailbox`, `setup`, `prepareStock`)
+            // carrier created after the mailbox: `createConnectionMailbox`, `prepareStock`)
             (r - m).num_seconds() <= ROOM_WINDOW_SECS || made_by_module(host, &room_view)?
         }
         _ => false,
@@ -977,9 +977,9 @@ fn unseen(params: &Value, id: &str) -> Result<Value, String> {
 /// linked at `room` must be one `system` reads; the kernel hides links to rooms it cannot read. A
 /// mailbox that points to no room passes, and so does one `system` cannot read (gone, or outside
 /// the room tree) unless the order linked it at `room`. Called as an operation, the events of an
-/// order do not count. The identity that started the order must read the mailbox
-/// (`mail.not_a_mailbox` otherwise); called as an operation, it answers only about such a mailbox,
-/// though its errors may name the room or another mailbox involved.
+/// order do not count. The identity that started the order need not read the mailbox: the checks
+/// hold for everyone, and one who cannot read it gets the same error ids without the rooms or
+/// mailboxes involved in `params`; one who reads it gets errors that may name them.
 ///
 /// In phase `before` of `create` it refuses attaching `mail:Mailbox` to an existing object
 /// (`mail.no_attach`): that object keeps its own creation time and could pass as made with a room.

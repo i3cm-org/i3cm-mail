@@ -23,8 +23,9 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Deposit` | create, update | before | `checkDeposit` |
 | `mail:Deposit` | link, unlink at `mail` | commit | `checkDeposit` |
 | `mail:ArchiveTask`, `mail:Source`, `mail:CutRecord`, `mail:Recheck` | create, update, delete | before | `checkModuleOnly` |
+| `mail:OwnMailbox` | create | before | `checkModuleOnly` |
 | `mail:Recheck` | link, unlink at `mail`, `replacement` | before | `checkModuleOnly` |
-| `mail:Mail` | link, unlink at `replaces` | before | `checkMail` |
+| `mail:Mail` | link, unlink at `replaces`, `replacedBy` | before | `checkMail` |
 | `mail:ArchivePdf` | create; link at `source`, `mail` | commit | `checkArchivePdf` |
 
 Filter hooks run when an object enters or leaves a named filter; lifecycle hooks when the module
@@ -101,8 +102,9 @@ read everything in its room.
   address (`mail.bad_params`).
 - In a tenant with more than 5000 mailboxes the check cannot finish (`mail.too_many_mailboxes`).
 
-Called directly (`checkMailboxRoom {id}`) it answers `{}` or the error for a mailbox the caller
-can read.
+Called directly (`checkMailboxRoom {id}`) it answers `{}` or the error; the caller need not read
+the mailbox. One who cannot read it gets the same error ids, without the rooms or mailboxes
+involved in `params`.
 
 ## `followMailbox`
 
@@ -180,9 +182,9 @@ content) is refused as well. Missing files are checked when a mail is built.
 ## `checkModuleOnly`
 
 Any create, update or delete of a `mail:ArchiveTask`, a `mail:Source`, a `mail:CutRecord` or a
-`mail:Recheck` (also linking a re-check), and any link of a mail's `replaces` (`checkMail`) (also
-attaching and detaching it) that is not the module's own write as its carrier is refused
-(`mail.module_only`).
+`mail:Recheck` (also linking a re-check), any create of a `mail:OwnMailbox`, and any link or
+unlink of a mail's `replaces` or `replacedBy` (`checkMail`) (also attaching and detaching it)
+that is not the module's own write as its carrier is refused (`mail.module_only`).
 
 ## `checkArchivePdf`
 

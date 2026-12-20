@@ -38,8 +38,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" } ] },
   /**
    * For fetching drones: stores mails in mailboxes (`import`) without reading any mail. It reads
-   * mailboxes only; `import` checks that it may create mails and attachments beside the mailbox
-   * and then writes as the carrier, and its duplicate search runs as the carrier too
+   * mailboxes only; `import` checks that it may create mails and attachments at the room(s) the
+   * mailbox's mails go to (for a mailbox adopted as a channel of `dms`: `dms:mayIngest`) and
+   * then writes as the carrier, and its duplicate search runs as the carrier too
    * (`mail.duplicate` names only the id of the mail there). Assign it without a room: it acts in
    * `mail` and in `mail-private`.
    */
@@ -427,7 +428,7 @@ export const filters: Record<string, FilterDef> = {
  *   first);
  * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
  *   `cancelled`, 50 per call (`{cancelled, more}`: call again while `more`); the caller must be
- *   allowed to create mails beside the mailbox and be the mailing's dispatcher, or the mailing
+ *   allowed to create mails at the mailbox's room and be the mailing's dispatcher, or the mailing
  *   (read as carrier `system`) must be `cancelled`;
  * - waiting mails of a campaign move into the send window only while its mailing is `approved`;
  * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
@@ -502,8 +503,10 @@ export const filters: Record<string, FilterDef> = {
  *   operation; `prepareStock` (phase `recheck`) makes one for every mail of `recheckStock` without
  *   one;
  * - `recheckJob {id}` (a re-check) gives the cutting drone its job: `{worker: "mail-recheck",
- *   task: {id, mail, tries, lastKey?, stored: {contentHash, messageId, subject, from, to, sentAt,
- *   attachments, texts: {txt, html}}}, inputs: [{name: "eml", object, sha256}]}` (`stored`: what
+ *   task: {id, mail, tries, limits, stored: {contentHash, messageId, subject, from, to, sentAt,
+ *   attachments, texts: {txt, html}}}, inputs: [{name: "eml", object, sha256}]}` (`limits`:
+ *   `module` or `cut`, the limits of `mail_read::parse::Limits` the stored values were read with,
+ *   `cut` for a mail that only the cutting drone can have read; `stored`: what
  *   was stored of the mail, in the form of `mail_read::stored::Stored`; `null` means not stored
  *   and not compared, also for an empty `to`; `sentAt` in UTC, `attachments` the number of the
  *   mail's own attachments, `texts` the sha256 of the stored texts); it reads only;
@@ -517,7 +520,8 @@ export const filters: Record<string, FilterDef> = {
  *   `{id, status, replacement, keyMatches}`; a failed re-check is `mail.recheck_failed`, a done one
  *   `mail.not_waiting`;
  * - `failRecheck {id, status: "failed" | "retry", errorId?, description?, error?}` counts a failed
- *   try like `failCut` (three, then `failed`);
+ *   try like `failCut` (three, then `failed`); like `failCut` and `failArchivePdf` it is not
+ *   idempotent: each report counts another try, so the drone sends each failure once;
  *
  * - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection for the
  *   owner or drone of the connection (it must read the connection and be allowed to create a
@@ -553,15 +557,21 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail-imap-proposal:depositor`);
  * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
  *   `followMailbox` (hook) keeps a mail in the room of its mailbox; `setup` (lifecycle hooks)
- *   makes mailboxes of earlier versions with a room channels of `dms` (`dms:adoptChannel`, which
- *   attaches `dms:Channel`), at most 50 per call; a mailbox `dms:adoptChannel` would refuse is
- *   passed over without a call and counted (`failed`, `firstFailure`), and `more` carries `state`
- *   `{after}` so every call moves on; it does no other work over the stock;
+ *   adopts nothing, calls no other module and does no work over the stock: it answers `{linked:
+ *   0, created: 0, skipped: [], more: false, pendingMailboxRooms, pendingChannels}`, the two flags
+ *   true while mailboxes are left for the phases `mailboxRooms` and `channel` of `prepareStock`;
  *   `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
  *   batches and phases (`mailboxRooms` for mailboxes without a room, except those of connections,
  *   `channel` for mailboxes not yet channels of `dms` (those without a room skipped and counted), then mailboxes, mails (at
  *   most 50 per call), work rooms, ways and deposits, and last `recheck`, the re-checks of mails
- *   stored from a stripped copy; `{phase, done, skipped, next}`), for mailboxes the caller may write.
+ *   stored from a stripped copy; `{phase, done, skipped, passed, next}`, where `passed` counts
+ *   objects passed over that need nothing), for mailboxes the caller may write; the phases
+ *   `mailboxRooms` and `channel` add `failed` (mailboxes passed over and reported) and
+ *   `firstFailure` (the first of them: `{mailbox, error, reason?}`; `error`
+ *   `mail.channel_not_adoptable` with `reason` `not_writable`, `not_in_room`, `room_unreadable`,
+ *   `root_room` or `room_of_another_channel`, `mail.mailbox_outside_module` with `reason`
+ *   `outside_module_room` for a mailbox outside `mail` in `mailboxRooms`, or, without `reason`,
+ *   the error id of a mailbox that could not be read or planned).
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */
@@ -620,7 +630,7 @@ export const operations: OperationDef[] = [
   { name: "placeWork", impersonates: ["system"], hookOnly: true },
   // a mail lies in the room of its mailbox; relinked, it moves along
   { name: "followMailbox", impersonates: ["system"], hookOnly: true },
-  // lifecycle: mailboxes of earlier versions become channels of `dms`, in pages
+  // lifecycle: reports what earlier versions left for `prepareStock`; adopts nothing, calls nothing
   { name: "setup", impersonates: ["system"], hookOnly: true },
   // takes a queued mail out of the queue, for a caller who may write it
   { name: "cancelSend", impersonates: ["system"] },
