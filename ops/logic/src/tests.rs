@@ -88,6 +88,17 @@ fn keeper_holds(art: &str, t: &str, path: &str) -> bool {
     })
 }
 
+#[test]
+fn the_carrier_may_freeze_a_mail_that_still_carries_its_cut_record() {
+    // the kernel asks `freeze` on every type of the mail; the last cut report asks while the
+    // record is still attached
+    for room in ["mail", "mail-private"] {
+        for t in ["mail:Mail", "mail:CutRecord", "dms:Document"] {
+            assert!(keeper_holds("freeze", t, room), "freeze {t} in {room}");
+        }
+    }
+}
+
 /// A host that records orders and answers reads from fixed data.
 struct Fake {
     docs: Vec<Doc>,

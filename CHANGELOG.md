@@ -2,6 +2,10 @@
 
 ## 0.15.0 (unreleased)
 
+- The last cut report froze no mail (warning `mail.cannot_freeze`): the kernel asks `freeze` on
+  every type the mail carries, and the carrier held no freeze right on `mail:CutRecord`, which is
+  still attached when the report asks. The carrier now holds it where it freezes mails; the record
+  is removed in the same order before the freeze.
 - `import` of an uncut mail without `receivedAt` no longer fails with `value.required`: the mail
   holds the time of its import, and the new `mail:CutRecord` attribute `cutReceivedGiven` records
   whether the importer gave `receivedAt`. `cutJob` hands out `receivedAt` and the cut keeps it only
