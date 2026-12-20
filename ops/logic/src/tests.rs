@@ -9093,6 +9093,22 @@ fn senders_of_the_mailbox_stop_the_mails_of_a_cancelled_mailing() {
 }
 
 #[test]
+fn a_cancelled_mailing_the_carrier_cannot_read_is_read_as_the_caller() {
+    let mut h = rendering_host();
+    h.system_hidden.push("c1".into());
+    mailing_of(&h, "cancelled", "acct-other");
+    assert_eq!(
+        cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
+        json!({ "cancelled": 0, "more": false })
+    );
+    mailing_of(&h, "paused", "acct-other");
+    assert_eq!(
+        err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()),
+        "mail.not_campaign_dispatcher"
+    );
+}
+
+#[test]
 fn a_mail_queued_before_the_window_counts_as_in_it() {
     let h = queued_host(true);
     cancel_d1(&h, true);
@@ -9231,17 +9247,6 @@ fn only_the_module_queues_a_mail() {
     assert_eq!(err_id(&e), "mail.not_a_mail");
     assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 404);
     assert!(h.system_orders.borrow().is_empty());
-}
-
-#[test]
-fn a_mailing_the_carrier_cannot_read_lets_no_one_but_the_dispatcher_cancel() {
-    let mut h = rendering_host();
-    mailing_of(&h, "cancelled", "acct-other");
-    h.system_hidden.push("c1".into());
-    assert_eq!(
-        err_id(&cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()),
-        "mail.not_campaign_dispatcher"
-    );
 }
 
 fn paused_campaigns(h: &Fake, from: usize, to: usize) -> Value {

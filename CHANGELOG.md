@@ -2,6 +2,10 @@
 
 ## 0.15.0 (unreleased)
 
+- `cancelCampaign` reads the mailing's status in the caller's identity first and as the carrier
+  only when that fails: the carrier need not read the mailing's module type, so a sender who is
+  not the dispatcher could not stop the mails of a cancelled mailing.
+- `sendJob` documents that the sending drone's account needs read on the mailbox.
 - `linkMailboxRoom` answers `rehomed`: whether `dms:adoptChannel` moved the channel's own room
   (`channelRoom`) to the mailbox's room in this call.
 - `mail.room_unreadable` has the status 404, like the other rights refusals.

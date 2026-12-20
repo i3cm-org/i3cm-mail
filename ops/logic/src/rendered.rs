@@ -906,7 +906,7 @@ pub const CANCEL_CHUNK: usize = 50;
 /// `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from a mailbox become
 /// `cancelled`, at most 50 per call (fewer when waiting mails move into freed places) (`more` says whether queued ones remain: call again). The
 /// caller must be the mailing's `dispatcher` (read in the caller's identity, whatever its status),
-/// or the mailing (read as the carrier) must be `cancelled`, else `mail.not_campaign_dispatcher`;
+/// or the mailing (read as the caller, else as the carrier) must be `cancelled`, else `mail.not_campaign_dispatcher`;
 /// and the caller may create mails in the mailbox's room (as for
 /// `sendRendered`, else `mail.not_sender`). Cancelled mails leave the send window; waiting mails
 /// of other campaigns take the places. Mails in the window go first. Returns `{cancelled, more}`.
@@ -958,14 +958,18 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
             .and_then(Value::as_str)
             == Some(me.as_str())
     });
-    // a mailing cancelled after it was handed over: who may send from the mailbox stops its mails
+    // a mailing cancelled after it was handed over: who may send from the mailbox stops its mails;
+    // the status is read in the caller's identity, else as the carrier (which need not read the
+    // mailing's module types)
+    let is_cancelled = |v: Value| {
+        part(&v, MAILING)
+            .and_then(|a| a.get("status"))
+            .and_then(Value::as_str)
+            == Some("cancelled")
+    };
     let cancelled = || {
-        host.get_as_system(&campaign).ok().is_some_and(|v| {
-            part(&v, MAILING)
-                .and_then(|a| a.get("status"))
-                .and_then(Value::as_str)
-                == Some("cancelled")
-        })
+        host.get(&campaign).ok().is_some_and(is_cancelled)
+            || host.get_as_system(&campaign).ok().is_some_and(is_cancelled)
     };
     if !dispatcher && !cancelled() {
         return Err(not_dispatcher());

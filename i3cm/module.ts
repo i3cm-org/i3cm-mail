@@ -429,7 +429,7 @@ export const filters: Record<string, FilterDef> = {
  * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
  *   `cancelled`, 50 per call (`{cancelled, more}`: call again while `more`); the caller must be
  *   allowed to create mails at the mailbox's room and be the mailing's dispatcher, or the mailing
- *   (read as carrier `system`) must be `cancelled`;
+ *   (read in the caller's identity, else as carrier `system`) must be `cancelled`;
  * - waiting mails of a campaign move into the send window only while its mailing is `approved`;
  * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
  *   mailbox take the free places;

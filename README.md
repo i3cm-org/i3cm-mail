@@ -486,8 +486,9 @@ failures.
 - `cancelCampaign {mailbox, campaign}` stops a campaign: its mails from the mailbox that are still
   `queued` become `cancelled`. The caller may create mails in the room of the mailbox (as for
   `sendRendered`, else `mail.not_sender`) and must be the mailing's `dispatcher` (read in the
-  caller's identity; the mailing's status does not matter), or the mailing (read as the module's
-  carrier; a mailing it cannot read does not count) must be `cancelled`, so an author who cancels a mailing after handing it over can stop its
+  caller's identity; the mailing's status does not matter), or the mailing (read in the caller's
+  identity, else as the module's carrier; a mailing neither can read does not count) must be
+  `cancelled`, so an author who cancels a mailing after handing it over can stop its
   queued mails; else `mail.not_campaign_dispatcher`. Mails of a mailing that is not `approved`
   no longer move into the send window anyway, also before anyone calls `cancelCampaign`. One call writes at most 50 mails (the
   cancelled ones and the waiting mails moving into freed places, so that the call ends well within the
