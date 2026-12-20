@@ -142,7 +142,9 @@ All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `import` (i
 `linkMailboxRoom`, `createConnectionMailbox`, `send`, `cancelSend`, `sendRendered`, `cancelCampaign`, `sent`,
 `storeArchivePdf`, `failArchivePdf`, `retryArchive`, `addTnefParts`, `failTnef`, `depositPreview`, `confirmDeposit`, `deposit`,
 `deposited`, `draftsFolderFound`, `prepareStock`, `freezeStock` and `addSource` write
-as the module's carrier `system` after their own checks (`tnefJob` reads the mail as `system`). Wherever an
+as the module's carrier `system` after their own checks (`tnefJob` reads the mail as `system`; `reply`
+and `forward` read the mail as `system` only to refuse an uncut mail; `draft`, `compose`, `forward` and
+`sendJob` read the room of the mailbox as `system`). Wherever an
 operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 give an upload's pickup ticket:
 
 | Operation | Parameters | Result |
