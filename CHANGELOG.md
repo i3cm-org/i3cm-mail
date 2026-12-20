@@ -2,6 +2,15 @@
 
 ## 0.15.0 (unreleased)
 
+- `setup` no longer fails over one mailbox: before `dms:adoptChannel` it checks what that
+  operation would refuse (the carrier may not write the mailbox, the mailbox does not lie in its
+  room, the room is unreadable, the root room or another channel's) and passes such a mailbox over
+  without a call, counting it in `failed` (the first as `firstFailure`, `{mailbox, error:
+  "mail.channel_not_adoptable", reason}`); a failed call cannot be caught, the kernel aborts the
+  hook's order and held the module back in the tenant. `more` now carries `state` `{after}`, the
+  last mailbox handled, and each call starts after it, so a page of passed-over mailboxes never
+  repeats. The phase `channel` of `prepareStock` passes over such mailboxes the same way and
+  answers `failed` and `firstFailure`; they stay in `withoutChannel` for a later run.
 - The profile `keeper` (carrier `system`) reads `base:Carrier` at the root room: linking a mailbox
   to its readers (`createOwnMailbox`, `createMailbox` with `readers`) is a lookup on the accounts
   linked and was refused (`rights.denied`, read on `base:Carrier`). It also reads `base:Room` in

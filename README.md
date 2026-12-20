@@ -156,8 +156,9 @@ mailbox comes from `mail:reader` at its room, and its `readers` stay the module'
 (they read the mailbox's own; `typecat` warns `name.shadows_host`).
 
 Mailboxes of earlier versions become channels without a new object: the lifecycle hook `setup`
-adopts those with a room, at most 50 per call, and the phase `channel` of `prepareStock` takes the
-rest (`dms` attaches `dms:Channel` itself; the module may not attach it). The channel's `state`
+adopts those with a room, at most 50 per call, passing over (and counting in `failed`) any that
+`dms:adoptChannel` would refuse, so that one mailbox never holds the module back in the tenant; the
+phase `channel` of `prepareStock` takes the rest and tries those again (`dms` attaches `dms:Channel` itself; the module may not attach it). The channel's `state`
 decides: `import` refuses `paused` and `retired`; `send`, `sendRendered` and `sendJob` refuse only
 `retired` (`mail.mailbox_retired`, 409); `paused` stops only the inbound direction.
 

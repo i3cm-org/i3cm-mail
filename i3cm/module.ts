@@ -541,8 +541,9 @@ export const filters: Record<string, FilterDef> = {
  * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
  *   `followMailbox` (hook) keeps a mail in the room of its mailbox; `setup` (lifecycle hooks)
  *   makes mailboxes of earlier versions with a room channels of `dms` (`dms:adoptChannel`, which
- *   attaches `dms:Channel`), at most 50 per call, answering `more` only after progress; it does no
- *   other work over the stock;
+ *   attaches `dms:Channel`), at most 50 per call; a mailbox `dms:adoptChannel` would refuse is
+ *   passed over without a call and counted (`failed`, `firstFailure`), and `more` carries `state`
+ *   `{after}` so every call moves on; it does no other work over the stock;
  *   `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
  *   batches and phases (`mailboxRooms` for mailboxes without a room, except those of connections,
  *   `channel` for mailboxes not yet channels of `dms` (those without a room skipped and counted), then mailboxes, mails (at

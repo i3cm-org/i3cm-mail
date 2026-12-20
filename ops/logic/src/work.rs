@@ -16,7 +16,8 @@
 //!   does not hold the marker. `may` is asked at the work room (see `report`). A TNEF report is
 //!   also refused to a caller who holds the marker at the mail itself.
 //! * `setup` (lifecycle hooks `activate` and `upgrade`) makes mailboxes of earlier versions
-//!   channels of `dms`, in pages; it does no other work over the stock.
+//!   channels of `dms`, in pages, passing over those `dms:adoptChannel` would refuse; it does no
+//!   other work over the stock.
 //! * `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
 //!   batches: call it again with `after` = `next` until `next` is null.
 
@@ -503,25 +504,38 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
 
 /// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): the kernel runs it as one
 /// order with a fixed time limit and holds the module back in the tenant until it succeeds, so it
-/// does no work over mails. Mailboxes of earlier versions that have a room but are no channel of
-/// `dms` yet (filter `channelToAdopt`) are adopted (`dms:adoptChannel`, which attaches
-/// `dms:Channel`), at most 50 per call within the time budget; while some are left it answers
-/// `more`, but only after a call that made at least one of them a channel (the kernel calls
-/// `setup` again at once while it answers `more`, so a call without progress never asks for
-/// another; what is left then, like mailboxes without a room, goes to the phase `channel` of
-/// `prepareStock`). Mailboxes without a `room` get one in the phase `mailboxRooms` of
-/// `prepareStock`, in pieces. Answers `{linked: 0, created: 0, skipped: [], channels, more,
-/// pendingMailboxRooms}`: `channels` the mailboxes adopted by this call; `pendingMailboxRooms` is
-/// true when a mailbox without a `room` and without a connection is left for `prepareStock`
-/// (filter `roomToGive`; one outside the module room, which `prepareStock` leaves, counts too).
-pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
+/// does no work over mails and must not fail over one mailbox. Mailboxes of earlier versions that
+/// have a room but are no channel of `dms` yet (filter `channelToAdopt`) are adopted
+/// (`dms:adoptChannel`, which attaches `dms:Channel`), at most 50 per call within the time budget
+/// (`channel::adopt_stock`). One that `dms:adoptChannel` would refuse (`channel::adopt_refusal`)
+/// is passed over, counted in `failed` (the first in `firstFailure`, `{mailbox, error, reason}`)
+/// and left to the phase `channel` of `prepareStock`, which tries it again; a call that failed
+/// would abort the hook's order even if caught. While mailboxes are left it answers `more` with
+/// `state` `{after}`, the last mailbox handled: the kernel calls `setup` again at once, with that
+/// state, and the next call starts after it, so every call moves on and passed-over mailboxes
+/// never come back in this run. Mailboxes without a `room` get one in the phase `mailboxRooms`
+/// of `prepareStock`, in pieces. Answers `{linked: 0, created: 0, skipped: [], channels, failed,
+/// firstFailure?, more, state?, pendingMailboxRooms}`: `channels` the mailboxes adopted by this
+/// call; `pendingMailboxRooms` is true when a mailbox without a `room` and without a connection is
+/// left for `prepareStock` (filter `roomToGive`; one outside the module room, which `prepareStock`
+/// leaves, counts too).
+pub fn setup(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // a reference in a query of module code only through a named filter alone
     let (page, _) =
         items(&host.query_as_system(MAILBOX, &json!({ "where": "@roomToGive", "limit": 1 }))?);
-    let (channels, more) = crate::channel::adopt_stock(host)?;
-    Ok(
-        json!({ "linked": 0, "created": 0, "skipped": [], "channels": channels, "more": more, "pendingMailboxRooms": !page.is_empty() }),
-    )
+    let after = params
+        .get("state")
+        .and_then(|s| s.get("after"))
+        .and_then(Value::as_str);
+    let run = crate::channel::adopt_stock(host, after)?;
+    let mut out = json!({ "linked": 0, "created": 0, "skipped": [], "channels": run.adopted, "failed": run.failed, "more": run.more, "pendingMailboxRooms": !page.is_empty() });
+    if let Some(f) = run.first_failure {
+        out["firstFailure"] = f;
+    }
+    if run.more {
+        out["state"] = json!({ "after": run.after });
+    }
+    Ok(out)
 }
 
 /// Most mails the phase `rooms` of `prepareStock` moves per call.
@@ -673,6 +687,9 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut passed = 0;
     let mut writable: Map<String, Value> = Map::new();
     let (mut done, mut skipped) = (0, 0);
+    // phase `channel`: mailboxes `dms:adoptChannel` would refuse, and the first of them
+    let mut failed = 0;
+    let mut first_failure: Option<Value> = None;
     let mut ops: Vec<Value> = vec![];
     // top mails given `waitsFor` in this call
     let mut waits_set: Vec<String> = vec![];
@@ -801,11 +818,20 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             },
             // a mailbox of an earlier version becomes a channel of `dms` (which attaches
             // `dms:Channel`); one without a room cannot be a channel yet
+            // one `dms:adoptChannel` would refuse is passed over and reported (a failed call
+            // would abort the whole run); it stays in the filter for a later run
             "channel" => {
                 let Some(room) = refs(&view, "room").into_iter().next() else {
                     skipped += 1;
                     continue;
                 };
+                if part(&view, crate::channel::CHANNEL).is_none()
+                    && let Some(reason) = crate::channel::adopt_refusal(host, id, &view, &room)?
+                {
+                    failed += 1;
+                    first_failure.get_or_insert_with(|| crate::channel::failure(id, reason));
+                    continue;
+                }
                 if !crate::channel::ensure(host, id, &room)? {
                     skipped += 1;
                     continue;
@@ -907,5 +933,13 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         (true, Some(id), _) | (false, _, Some(id)) => Some(format!("{phase}:{id}")),
         _ => PHASES.get(n + 1).map(|(p, _, _)| format!("{p}:")),
     };
-    Ok(json!({ "phase": phase, "done": done, "skipped": skipped, "passed": passed, "next": next }))
+    let mut out =
+        json!({ "phase": phase, "done": done, "skipped": skipped, "passed": passed, "next": next });
+    if phase == "channel" {
+        out["failed"] = json!(failed);
+        if let Some(f) = first_failure {
+            out["firstFailure"] = f;
+        }
+    }
+    Ok(out)
 }
