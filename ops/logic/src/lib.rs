@@ -348,6 +348,7 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_readable"
         | "mail.not_archiver"
         | "mail.not_mailbox_admin"
+        | "mail.room_unreadable"
         | "mail.not_tnef_worker"
         | "mail.not_depositor"
         | "mail.not_importer"

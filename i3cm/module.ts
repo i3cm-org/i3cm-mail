@@ -671,6 +671,8 @@ export const hooks: HookDef[] = [
   // which mail a mail replaces is the module's record of a re-check
   { type: "mail:Mail", on: "link", end: "replaces", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "unlink", end: "replaces", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "link", end: "replacedBy", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "unlink", end: "replacedBy", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "after", op: "followMailbox" },
   { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "after", op: "followMailbox" },
   // work rooms: what a drone or worker has to do lies in its work room as well

@@ -225,22 +225,31 @@ pub(crate) fn mailbox_home(host: &dyn Host, id: &str, view: &Value) -> Option<St
         .or_else(|| home_room(host, view))
 }
 
-/// Whether the caller may create (`art`, `create@…`) in the room of a mailbox. Asked at the room,
-/// not at the mailbox: since WIT 0.10 `may(<mailbox>, "create@…")` means a create beside the
-/// mailbox, in every room it lies in of its own, the work rooms included, where no person holds
-/// rights. The room is the one the mailbox points to (`room`, read as the carrier), else the room
-/// it lies in apart from the work rooms (the module room its mails would go to); a mailbox the
-/// carrier cannot read, or that lies in no such room, gives `false`. Asked at a room, `may`
-/// answers as an order creating there would, also when the caller cannot read the room.
+/// Whether the caller may create (`art`, `create@…`) in a room the mailbox's mails go to. Asked at
+/// the rooms, not at the mailbox: since WIT 0.10 `may(<mailbox>, "create@…")` means a create
+/// beside the mailbox, in every room it lies in of its own, the work rooms included, where no
+/// person holds rights. The room is the one the mailbox points to (`room`, read as the carrier),
+/// else the room it lies in apart from the work rooms (the module room its mails would go to); the
+/// rooms are those `import` creates in (`channel::ingest_rooms`): that room, and `mail-private` for
+/// a mailbox of a mailbox connection, whose room lies below the connection's room, outside the
+/// module's rooms. The caller may create when it may at any of them. A mailbox the carrier cannot
+/// read, or that lies in no such room, gives `false`. Asked at a room, `may` answers as an order
+/// creating there would, also when the caller cannot read the room.
 pub fn may_create_at_mailbox(host: &dyn Host, mailbox: &str, art: &str) -> Result<bool, String> {
-    let room = host
-        .get_as_system(mailbox)
-        .ok()
-        .and_then(|v| home_room(host, &v));
-    match room {
-        Some(r) => host.may(&r, art),
-        None => Ok(false),
+    let Ok(view) = host.get_as_system(mailbox) else {
+        return Ok(false);
+    };
+    let Some(room) = home_room(host, &view) else {
+        return Ok(false);
+    };
+    let rooms = crate::channel::ingest_rooms(host, &room, crate::channel::of_connection(&view))
+        .unwrap_or_else(|_| vec![room.clone()]);
+    for r in rooms {
+        if host.may(&r, art)? {
+            return Ok(true);
+        }
     }
+    Ok(false)
 }
 
 /// The room a mailbox points to, read as the carrier.

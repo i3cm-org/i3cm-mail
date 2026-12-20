@@ -827,7 +827,9 @@ pub(crate) fn check_own_room(
 /// not depend on what the caller can read: the room must have been made with the mailbox (at most
 /// `ROOM_WINDOW_SECS` after it) and point to no other mailbox (`mail.no_room_of_its_own`), and no
 /// other mailbox may lie in it (`mail.room_shared`). Then `dms` adopts the mailbox's channel for
-/// that room, unless it is a channel with the right lists already. Returns `{mailbox, room}`.
+/// that room, unless it is a channel with the right lists already. Returns `{mailbox, room,
+/// rehomed}`: `rehomed` tells whether `dms:adoptChannel` moved the channel's own room
+/// (`channelRoom`) to the mailbox's room in this call.
 pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let given = str_param(params, "id").ok_or_else(|| {
         error(
@@ -892,8 +894,9 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         host.order_as_system(&ops)?;
     }
     // the rooms its import creates in follow the room
-    crate::channel::ensure(host, &id, &room)?;
-    Ok(json!({ "mailbox": id, "room": room }))
+    let adopted = crate::channel::ensure_answer(host, &id, &room)?;
+    let rehomed = crate::channel::rehomed(adopted.as_ref());
+    Ok(json!({ "mailbox": id, "room": room, "rehomed": rehomed }))
 }
 
 /// The events of a hook call in phase `commit`: `triggers`, or the parameters themselves for one

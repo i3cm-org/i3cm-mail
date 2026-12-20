@@ -54,7 +54,7 @@ pub fn state(view: &Value) -> Option<String> {
 
 /// Whether a mailbox of a mailbox connection: its mails are created in `mail-private` and placed
 /// in its room.
-fn of_connection(view: &Value) -> bool {
+pub(crate) fn of_connection(view: &Value) -> bool {
     part(view, MAILBOX)
         .and_then(|a| a.get("connection"))
         .and_then(Value::as_str)
@@ -84,15 +84,25 @@ pub fn adopt(
     room: &str,
     connection: bool,
 ) -> Result<bool, String> {
+    Ok(adopt_answer(host, id, name, room, connection)?.is_some())
+}
+
+/// As `adopt`, but returns the answer of `dms:adoptChannel` (none where it was not called).
+fn adopt_answer(
+    host: &dyn Host,
+    id: &str,
+    name: &str,
+    room: &str,
+    connection: bool,
+) -> Result<Option<Value>, String> {
     if !host.offers(ADOPT_CHANNEL) {
-        return Ok(false);
+        return Ok(None);
     }
     let params = json!({
         "id": id, "kind": KIND_MAILBOX, "name": name, "room": room,
         "ingestTypes": INGEST_TYPES, "ingestRooms": ingest_rooms(host, room, connection)?,
     });
-    host.call_as_system(ADOPT_CHANNEL, &params)?;
-    Ok(true)
+    host.call_as_system(ADOPT_CHANNEL, &params).map(Some)
 }
 
 fn strings(v: Option<&Value>) -> Vec<String> {
@@ -131,19 +141,33 @@ pub fn adopted(host: &dyn Host, view: &Value, room: &str) -> Result<bool, String
 /// Adopts mailbox `id` in room `room` unless it is a channel with the right lists already (read
 /// as the carrier): a repeat call changes nothing then. Returns whether it called.
 pub fn ensure(host: &dyn Host, id: &str, room: &str) -> Result<bool, String> {
+    Ok(ensure_answer(host, id, room)?.is_some())
+}
+
+/// As `ensure`, but returns the answer of `dms:adoptChannel` (none where it was not called).
+pub fn ensure_answer(host: &dyn Host, id: &str, room: &str) -> Result<Option<Value>, String> {
     if !host.offers(ADOPT_CHANNEL) {
-        return Ok(false);
+        return Ok(None);
     }
     let view = host.get_as_system(id)?;
     if adopted(host, &view, room)? {
-        return Ok(false);
+        return Ok(None);
     }
     let name = part(&view, MAILBOX)
         .and_then(|a| a.get("name"))
         .and_then(Value::as_str)
         .unwrap_or(id)
         .to_string();
-    adopt(host, id, &name, room, of_connection(&view))
+    adopt_answer(host, id, &name, room, of_connection(&view))
+}
+
+/// Whether an answer of `dms:adoptChannel` says it moved the channel's own room (`channelRoom`)
+/// to the room given (`rehomed: true`).
+pub fn rehomed(answer: Option<&Value>) -> bool {
+    answer
+        .and_then(|a| a.get("rehomed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Sending from a mailbox whose channel is `retired` is refused (`mail.mailbox_retired`); a

@@ -263,9 +263,59 @@ fn stored(host: &dyn Host, mail: &str, view: &Value) -> Value {
     .to_json()
 }
 
+/// The limits the stored values of a mail were read with, for the drone to read the original
+/// with the same ones: `"cut"` (`parse::Limits::CUT`) for a mail the cutting drone cut, `"module"`
+/// (`parse::Limits::MODULE`) for one the module read itself (`import`, also from a stripped copy).
+/// Nothing on a mail whose cut ended says that the drone cut it, so the stored objects decide: a
+/// mail still waiting for its cut, or one with more objects (attachments, inline parts and nested
+/// mails over all levels, without parts unpacked from a TNEF attachment later) or more nested
+/// mails than the module's limits allow, was cut by the drone; any other the module could have
+/// read, and both limits read it alike.
+fn limits_of(host: &dyn Host, view: &Value) -> &'static str {
+    if crate::uncut::is_uncut(view) {
+        return LIMITS_CUT;
+    }
+    let (mut objects, mut nested) = (0usize, 0usize);
+    let mut level: Vec<Value> = vec![view.clone()];
+    for _ in 0..=crate::parse::MAX_LEVEL {
+        let mut next = vec![];
+        for v in &level {
+            objects += refs(v, "attachments")
+                .iter()
+                .filter(|a| {
+                    host.get_as_system(a)
+                        .map(|av| refs(&av, "fromTnef").is_empty())
+                        .unwrap_or(true)
+                })
+                .count();
+            for e in refs(v, "embedded") {
+                objects += 1;
+                nested += 1;
+                if let Ok(ev) = host.get_as_system(&e) {
+                    next.push(ev);
+                }
+            }
+        }
+        if objects > crate::parse::MAX_OBJECTS || nested > crate::parse::MAX_EMBEDDED {
+            return LIMITS_CUT;
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    LIMITS_MODULE
+}
+
+/// The value of `limits` in the task for the module's own limits.
+pub const LIMITS_MODULE: &str = "module";
+/// The value of `limits` in the task for the cutting drone's limits.
+pub const LIMITS_CUT: &str = "cut";
+
 /// `recheckJob {id}` (`id` the re-check) → `{worker: "mail-recheck", task: {id, mail, tries,
-/// lastKey?, stored}, inputs: [{name: "eml", object, sha256}]}`: `object` is the mail, `sha256`
-/// the hash of its original. It reads only.
+/// limits, stored}, inputs: [{name: "eml", object, sha256}]}`: `object` is the mail, `sha256` the
+/// hash of its original, `limits` the limits the stored values were read with (`limits_of`). It
+/// reads only.
 pub fn recheck_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params)?;
     let c = check_of(host, &id)?;
@@ -277,11 +327,8 @@ pub fn recheck_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": id, "mail": c.mail, "hint": "report it with failRecheck failed" }),
         )
     })?;
-    let mut task = json!({ "id": id, "mail": c.mail, "tries": attr_u64(&c.view, "tries"),
-        "stored": stored(host, &c.mail, &c.mail_view) });
-    if let Some(k) = attr_str(&c.view, "lastKey") {
-        task["lastKey"] = json!(k);
-    }
+    let task = json!({ "id": id, "mail": c.mail, "tries": attr_u64(&c.view, "tries"),
+        "limits": limits_of(host, &c.mail_view), "stored": stored(host, &c.mail, &c.mail_view) });
     Ok(
         json!({ "worker": WORKER, "task": task, "inputs": [ { "name": "eml", "object": c.mail, "sha256": sha } ] }),
     )

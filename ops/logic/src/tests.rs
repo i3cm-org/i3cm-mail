@@ -2406,7 +2406,10 @@ fn link_mailbox_room_points_the_mailbox_to_its_room() {
         json!({ "id": "mb2", "room": "r2" }),
     ];
     let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
-    assert_eq!(out, json!({ "mailbox": "mb1", "room": "r1" }));
+    assert_eq!(
+        out,
+        json!({ "mailbox": "mb1", "room": "r1", "rehomed": false })
+    );
     let so = h.system_orders.borrow();
     assert_eq!(so.len(), 1);
     // an earlier link ends in the same order, also one the caller cannot see
@@ -2502,6 +2505,8 @@ fn link_mailbox_room_needs_write_and_a_room_of_its_own() {
         "mail.not_mailbox_admin"
     );
     assert_eq!(crate::status("mail.not_mailbox_admin"), 404);
+    // a room the caller cannot read is refused like the other rights refusals
+    assert_eq!(crate::status("mail.room_unreadable"), 404);
     h.may = true;
     assert_eq!(
         err_id(&link_mailbox_room(&h, &json!({ "id": "nope" })).unwrap_err()),
@@ -11053,6 +11058,39 @@ fn freeze_stock_skips_the_tnef_wait_of_a_sent_mail() {
 // ---------------------------------------------------------------- addSource
 
 #[test]
+fn create_rights_at_a_mailbox_are_asked_at_its_room() {
+    // a mailbox of the module: its room counts, mail-private does not
+    let mut h = Fake::new();
+    assert!(crate::work::may_create_at_mailbox(&h, "mb1", "create@mail:Mail").unwrap());
+    h.grants
+        .push(("r1".into(), "create@mail:Mail".into(), false));
+    h.room_grants
+        .push((ROOM_PRIVATE.into(), "create@mail:Mail".into()));
+    assert!(!crate::work::may_create_at_mailbox(&h, "mb1", "create@mail:Mail").unwrap());
+    // the room of a mailbox the carrier cannot read: none
+    assert!(!crate::work::may_create_at_mailbox(&h, "nope", "create@mail:Mail").unwrap());
+}
+
+#[test]
+fn create_rights_at_a_connection_mailbox_count_in_its_room_or_mail_private() {
+    // its mails go to its room (below the connection's room) and to mail-private
+    let mut h = Fake::new();
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1" } } ] });
+    h.grants
+        .push(("r1".into(), "create@mail:Mail".into(), false));
+    assert!(!crate::work::may_create_at_mailbox(&h, "mb1", "create@mail:Mail").unwrap());
+    // a fetcher holding create in mail-private only
+    h.room_grants
+        .push((ROOM_PRIVATE.into(), "create@mail:Mail".into()));
+    assert!(crate::work::may_create_at_mailbox(&h, "mb1", "create@mail:Mail").unwrap());
+    // or create in its room only
+    h.room_grants.clear();
+    h.grants
+        .push(("r1".into(), "create@mail:Mail".into(), true));
+    assert!(crate::work::may_create_at_mailbox(&h, "mb1", "create@mail:Mail").unwrap());
+}
+
+#[test]
 fn add_source_records_a_further_source_once() {
     let mut h = rooms_host();
     h.may = false;
@@ -11456,12 +11494,16 @@ fn the_module_registers_no_hook_at_ends_of_other_types() {
         .collect();
     for e in &ends {
         assert!(
-            // `replaces` is held by the mail too: only the module links it
-            crate::guard::MAIL_ENDS.contains(e) || *e == "letterhead" || *e == "replaces",
+            // `replaces` and `replacedBy` are held by the mail too: only the module links them
+            crate::guard::MAIL_ENDS.contains(e)
+                || *e == "letterhead"
+                || *e == "replaces"
+                || *e == "replacedBy",
             "hook at end {e} of mail:Mail"
         );
     }
     assert!(ends.contains(&"concerns") && ends.contains(&"duplicateOf"));
+    assert!(ends.contains(&"replaces") && ends.contains(&"replacedBy"));
 }
 
 #[test]
@@ -13053,6 +13095,30 @@ fn link_mailbox_room_adopts_again_only_while_the_lists_do_not_fit() {
     assert_eq!(adopt_calls(&h).len(), 2);
 }
 
+#[test]
+fn link_mailbox_room_reports_whether_dms_moved_the_channel_room() {
+    let mut h = admin_host();
+    h.offers = true;
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+    h.answers
+        .borrow_mut()
+        .push(Ok(json!({ "id": "mb1", "rehomed": true })));
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(out["rehomed"], true);
+    // a repeat calls dms no more: nothing moved in this call
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(out["rehomed"], false);
+    assert_eq!(adopt_calls(&h).len(), 1);
+    // an adoption that did not move the room
+    h.views.borrow_mut()[0].1["parts"][1]["attributes"]["ingestRooms"] = json!(["r-old"]);
+    h.answers
+        .borrow_mut()
+        .push(Ok(json!({ "id": "mb1", "rehomed": false })));
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(out["rehomed"], false);
+    assert_eq!(adopt_calls(&h).len(), 2);
+}
+
 /// A mailbox that is a channel, the caller blind to it, `dms:mayIngest` answering `ok`.
 fn channel_host(ok: bool, readable: bool, state: Option<&str>) -> Fake {
     let mut h = Fake::new();
@@ -13508,13 +13574,53 @@ fn recheck_host(extra: Value) -> Fake {
 }
 
 #[test]
+fn recheck_job_names_the_limits_the_mail_was_read_with() {
+    // within the module's limits: the module's own reading
+    let h = recheck_host(json!({}));
+    let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
+    assert_eq!(job["task"]["limits"], "module");
+    // more objects than the module reads: the cutting drone cut it
+    let h = recheck_host(json!({}));
+    let many: Vec<String> = (0..=MAX_OBJECTS).map(|i| format!("x{i}")).collect();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "o1")
+        .unwrap()
+        .1["references"]["attachments"] = json!(many);
+    let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
+    assert_eq!(job["task"]["limits"], "cut");
+    // more nested mails than the module reads, counted over the levels
+    let h = recheck_host(json!({}));
+    let top: Vec<String> = (0..10).map(|i| format!("n{i}")).collect();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "o1")
+        .unwrap()
+        .1["references"]["embedded"] = json!(top);
+    let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
+    assert_eq!(job["task"]["limits"], "module");
+    for i in 0..10 {
+        let inner: Vec<String> = (0..2).map(|j| format!("n{i}-{j}")).collect();
+        add_view(
+            &h,
+            &format!("n{i}"),
+            json!({ "id": format!("n{i}"), "rooms": ["r1"], "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "embedded": inner } }),
+        );
+    }
+    let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
+    assert_eq!(job["task"]["limits"], "cut");
+}
+
+#[test]
 fn recheck_job_hands_out_the_original_and_what_was_stored() {
     let h = recheck_host(json!({}));
     let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
     assert_eq!(
         job,
         json!({ "worker": "mail-recheck",
-            "task": { "id": "rc1", "mail": "o1", "tries": 0, "stored": {
+            "task": { "id": "rc1", "mail": "o1", "tries": 0, "limits": "module", "stored": {
                 "contentHash": "mailv2:abc", "messageId": "big@example.org", "subject": "Big",
                 "from": "anna@example.org", "to": ["bob@example.com", "carol@example.com"],
                 "sentAt": "2026-12-08T09:00:00Z", "attachments": 2,
@@ -13522,7 +13628,8 @@ fn recheck_job_hands_out_the_original_and_what_was_stored() {
             "inputs": [ { "name": "eml", "object": "o1", "sha256": CUT_SHA } ] })
     );
     assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty());
-    // without texts, they are null (not compared); the last key is named
+    // without texts, they are null (not compared); a last key is not handed out (after a report
+    // the re-check waits no more)
     let mut h = recheck_host(json!({ "lastKey": "k0", "tries": 1 }));
     h.texts.clear();
     let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
@@ -13530,7 +13637,7 @@ fn recheck_job_hands_out_the_original_and_what_was_stored() {
         job["task"]["stored"]["texts"],
         json!({ "txt": null, "html": null })
     );
-    assert_eq!(job["task"]["lastKey"], "k0");
+    assert!(job["task"].get("lastKey").is_none());
     assert_eq!(job["task"]["tries"], 1);
     // not the drone
     let mut h = recheck_host(json!({}));
@@ -13905,19 +14012,26 @@ fn stage_two_of_the_duplicate_check_skips_replaced_mails() {
 #[test]
 fn only_the_module_links_which_mail_a_mail_replaces() {
     let mut h = Fake::new();
-    for on in ["link", "unlink"] {
-        let p =
-            json!({ "phase": "before", "on": on, "end": "replaces", "id": "m1", "other": "o1" });
-        assert_eq!(err_id(&check_mail(&h, &p).unwrap_err()), "mail.module_only");
+    for end in ["replaces", "replacedBy"] {
+        for on in ["link", "unlink"] {
+            let p = json!({ "phase": "before", "on": on, "end": end, "id": "m1", "other": "o1" });
+            assert_eq!(
+                err_id(&check_mail(&h, &p).unwrap_err()),
+                "mail.module_only",
+                "{on} {end}"
+            );
+        }
     }
     h.system = true;
-    assert!(
-        check_mail(
-            &h,
-            &json!({ "phase": "before", "on": "link", "end": "replaces", "id": "m1" })
-        )
-        .is_ok()
-    );
+    for end in ["replaces", "replacedBy"] {
+        assert!(
+            check_mail(
+                &h,
+                &json!({ "phase": "before", "on": "link", "end": end, "id": "m1" })
+            )
+            .is_ok()
+        );
+    }
 }
 
 #[test]

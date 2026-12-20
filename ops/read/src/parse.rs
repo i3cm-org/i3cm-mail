@@ -39,6 +39,14 @@ impl Limits {
         level: MAX_LEVEL,
     };
 
+    /// The limits of the cutting drone, which cuts mails beyond the module's limits: more objects
+    /// and nested mails, the same `level` (so the same nested mails become mails).
+    pub const CUT: Limits = Limits {
+        objects: 10_000,
+        embedded: 1_000,
+        level: MAX_LEVEL,
+    };
+
     /// Nesting depth the parser follows (multiparts and nested messages count); deeper nested
     /// mails than `level` are cut by `read`, this only bounds the parser.
     fn parser_depth(&self) -> usize {
