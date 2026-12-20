@@ -120,6 +120,14 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             // leave the queue of its mailbox and lie in a room its sender did not choose
             if matches!(on, Some("link" | "unlink")) {
                 let end = params.get("end").and_then(Value::as_str).unwrap_or("");
+                // which mail a mail replaces is the module's record of a re-check
+                if end == "replaces" && !host.is_system()? {
+                    return Err(error(
+                        "mail.module_only",
+                        "which mail a mail replaces is written only by the module",
+                        json!({ "id": id, "attribute": end, "hint": "a re-check of the cutting drone that finds a difference links it" }),
+                    ));
+                }
                 if !MAIL_ENDS.contains(&end) || host.is_system()? {
                     return Ok(json!({}));
                 }

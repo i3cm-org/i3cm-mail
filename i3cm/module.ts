@@ -29,7 +29,7 @@ export const profiles: ProfileDef[] = [
   /** Reads mailboxes, mails, attachments, deposits and archive PDFs below the room it is assigned
    * at. Assigned at the room of a mailbox, it reads that mailbox and what lies in its room. */
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck"], room: "mail" },
     // loose parts of attachments (page images, unpacked parts) are documents and images of `dms`
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail" } ] },
   /** For importers: reads and creates mails; changes and deletes nothing. */
@@ -112,15 +112,19 @@ export const profiles: ProfileDef[] = [
    * and attachments, and reports on uncut mails, those carrying `mail:CutRecord` (`cutMail`,
    * `failCut` ask for `write@mail:CutRecord` at the mail, then write as carrier `system`). It
    * holds no write on the mail; `write` on the record only lets it lock the mail
-   * (`@mail:readyToCut`), and `checkModuleOnly` keeps it from changing the record. Assign it
-   * without a room.
+   * (`@mail:readyToCut`), and `checkModuleOnly` keeps it from changing the record. It re-checks
+   * once the mails stored from a stripped copy (`recheckJob`, `recheckMail`, `failRecheck` ask for
+   * `write@mail:Recheck` at the re-check), with `write` on `mail:Recheck` only to lock it
+   * (`@mail:readyToRecheck`). Assign it without a room.
    */
   { name: "cutter",
     selfService: "the cutting drone ends the work on a mail it cut; that it then may no longer lock it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail-private" },
     { sign: "+", art: ["read", "write"], types: ["mail:CutRecord"], room: "mail" },
-    { sign: "+", art: ["read", "write"], types: ["mail:CutRecord"], room: "mail-private" } ] },
+    { sign: "+", art: ["read", "write"], types: ["mail:CutRecord"], room: "mail-private" },
+    { sign: "+", art: ["read", "write"], types: ["mail:Recheck"], room: "mail" },
+    { sign: "+", art: ["read", "write"], types: ["mail:Recheck"], room: "mail-private" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
    * points the mailbox to it (also for `linkMailboxRoom`); creates the mailbox of a mailbox
@@ -128,7 +132,9 @@ export const profiles: ProfileDef[] = [
    * places objects in the work rooms and mails in the room of their mailbox;
    * records the sending drone's report on a mail (`sent`); stores archive PDFs and
    * records the archiving worker's reports on an archive task (`storeArchivePdf`, `failArchivePdf`);
-   * freezes received and sent mails, makes their archive tasks, and records their sources.
+   * freezes received and sent mails, makes their archive tasks, and records their sources;
+   * makes and records the re-checks of mails stored from a stripped copy, and on a difference
+   * stores the original again as a new uncut mail (as at an import).
    */
   { name: "keeper",
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
@@ -186,6 +192,11 @@ export const profiles: ProfileDef[] = [
     // the work on an uncut mail: attached at its import, detached with the drone's last report
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:CutRecord"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:CutRecord"], room: "mail-private" },
+    // the re-checks of mails stored from a stripped copy (import, prepareStock, the drone's
+    // reports); one of a connection's mail lies in the mailbox's room as well, wherever that lies
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:Recheck"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:Recheck"], room: "mail-private" },
+    { sign: "+", art: ["place"], types: ["mail:Recheck"], room: "root" },
     // a cut given up or restarted (failCut) deletes the attachments and nested mails the drone's
     // earlier groups stored; they are never frozen yet, and the module deletes nothing else
     { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
@@ -204,7 +215,7 @@ export const profiles: ProfileDef[] = [
   { name: "ownerGrant",
     selfService: "only the carrier owner holds this profile; createOwnMailbox hands on reader and importer at the room of the caller's own mailbox, to the caller", rights: [
     { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "mail-private" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "dms:Image"], room: "mail-private" },
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" } ] },
 ];
 
@@ -241,6 +252,15 @@ export const filters: Record<string, FilterDef> = {
   needsCut: { type: "mail:CutRecord", where: "cutStatus.empty() and (cutTries.empty() or cutTries < 3)" },
   readyToCut: { type: "mail:CutRecord", where: "@needsCut and (cutRetryAfter.empty() or cutRetryAfter <= now())" },
   waitingForCut: { type: "mail:CutRecord", where: "cutRound.exists()" },
+  /**
+   * Re-checks of mails stored from a stripped copy, for the cutting drone: `needsRecheck` those
+   * still open with fewer than three failed tries, `readyToRecheck` (polled, taken by lock) those
+   * not waiting for a retry; `recheckDiffers` those whose original gave something else (each has a
+   * `replacement`), the operator's list.
+   */
+  needsRecheck: { type: "mail:Recheck", where: "status = 'open' and (tries.empty() or tries < 3)" },
+  readyToRecheck: { type: "mail:Recheck", where: "@needsRecheck and (retryAfter.empty() or retryAfter <= now())" },
+  recheckDiffers: { type: "mail:Recheck", where: "status = 'differs'" },
   /**
    * TNEF attachments (`winmail.dat`) waiting for the unpacking worker: by media type, or sent as
    * `application/octet-stream` under the name `winmail.dat`; not yet unpacked, or only in part,
@@ -282,6 +302,15 @@ export const filters: Record<string, FilterDef> = {
   roomToGive: { type: "mail:Mailbox", where: "room.empty() and connection.empty()" },
   inMailbox: { type: "mail:Mail", where: "mailbox.exists()" },
   localFolder: { type: "mail:Mail", where: "_frozen = false and sendStatus.empty() and folder in ('entwürfe', 'Entwürfe', 'ENTWÜRFE', 'papierkorb', 'Papierkorb', 'PAPIERKORB', 'INBOX.entwürfe', 'INBOX.Entwürfe', 'INBOX.ENTWÜRFE', 'INBOX.papierkorb', 'INBOX.Papierkorb', 'INBOX.PAPIERKORB', 'INBOX.drafts', 'INBOX.Drafts', 'INBOX.DRAFTS', 'INBOX.trash', 'INBOX.Trash', 'INBOX.TRASH', 'INBOX/entwürfe', 'INBOX/Entwürfe', 'INBOX/ENTWÜRFE', 'INBOX/papierkorb', 'INBOX/Papierkorb', 'INBOX/PAPIERKORB', 'INBOX/drafts', 'INBOX/Drafts', 'INBOX/DRAFTS', 'INBOX/trash', 'INBOX/Trash', 'INBOX/TRASH', 'Inbox.entwürfe', 'Inbox.Entwürfe', 'Inbox.ENTWÜRFE', 'Inbox.papierkorb', 'Inbox.Papierkorb', 'Inbox.PAPIERKORB', 'Inbox.drafts', 'Inbox.Drafts', 'Inbox.DRAFTS', 'Inbox.trash', 'Inbox.Trash', 'Inbox.TRASH', 'Inbox/entwürfe', 'Inbox/Entwürfe', 'Inbox/ENTWÜRFE', 'Inbox/papierkorb', 'Inbox/Papierkorb', 'Inbox/PAPIERKORB', 'Inbox/drafts', 'Inbox/Drafts', 'Inbox/DRAFTS', 'Inbox/trash', 'Inbox/Trash', 'Inbox/TRASH', 'inbox.entwürfe', 'inbox.Entwürfe', 'inbox.ENTWÜRFE', 'inbox.papierkorb', 'inbox.Papierkorb', 'inbox.PAPIERKORB', 'inbox.drafts', 'inbox.Drafts', 'inbox.DRAFTS', 'inbox.trash', 'inbox.Trash', 'inbox.TRASH', 'inbox/entwürfe', 'inbox/Entwürfe', 'inbox/ENTWÜRFE', 'inbox/papierkorb', 'inbox/Papierkorb', 'inbox/PAPIERKORB', 'inbox/drafts', 'inbox/Drafts', 'inbox/DRAFTS', 'inbox/trash', 'inbox/Trash', 'inbox/TRASH')" },
+  /**
+   * For the phase `recheck` of `prepareStock`: the mails earlier versions may have stored from a
+   * stripped copy. Nothing on a mail says so; an importer used a stripped copy only for an
+   * original larger than module code reads (16 MiB), so these are the top mails with an original
+   * over 16 MiB that are cut (no `mail:CutRecord`), not sent and no replacement of another. Mails
+   * of that size the cutting drone cut count as well; their re-check matches. Whether a mail has
+   * its re-check already is looked at per mail (the end `recheck` is the re-check's).
+   */
+  recheckStock: { type: "mail:Mail", where: "carrier.empty() and _content.size > 16777216 and cutRound.empty() and sendStatus.empty() and replaces.empty()" },
   stockToFreeze: { type: "mail:Mail", where: "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and cutRound.empty() and (sendStatus.empty() or sendStatus = 'sent')" },
   /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
@@ -447,6 +476,23 @@ export const filters: Record<string, FilterDef> = {
  *   (`restart`, at most three without a finished cut); a given-up or restarted cut deletes the
  *   parts stored so far;
  * - `retryCut {id}` opens a mail whose cutting failed, for whoever may write its mailbox;
+ * - `import` with `stripped` makes the mail's re-check (`mail:Recheck`, `open`) in the same
+ *   operation; `prepareStock` (phase `recheck`) makes one for every mail of `recheckStock` without
+ *   one;
+ * - `recheckJob {id}` (a re-check) gives the cutting drone its job: `{worker: "mail-recheck",
+ *   task: {id, mail, tries, lastKey?, stored: {contentHash, messageId, subject, from, to, sentAt,
+ *   attachments, texts: {txt?, html?}}}, inputs: [{name: "eml", object, sha256}]}` (`stored`: what
+ *   was stored of the mail; `sentAt` in UTC, `attachments` the number of the mail's attachments,
+ *   `texts` the sha256 of the stored texts); it reads only;
+ * - `recheckMail {id, sha256, key, matches}` takes the drone's report, for a caller who may write
+ *   the re-check (`mail.not_cutter`), on the original handed out (`mail.content_changed`), once per
+ *   `key` (the same key again gets the same answer, `repeated`); `matches` true closes it
+ *   (`matches`), false makes it `differs` and stores the same original as a new uncut mail with
+ *   `mail:CutRecord` in the mail's rooms that `replaces` the old one (`replacement`); answers
+ *   `{id, status, replacement}`; a failed re-check is `mail.recheck_failed`, a done one
+ *   `mail.not_waiting`;
+ * - `failRecheck {id, status: "failed" | "retry", errorId?, description?, error?}` counts a failed
+ *   try like `failCut` (three, then `failed`);
  *
  * - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection for the
  *   owner or drone of the connection (it must read the connection and be allowed to create a
@@ -487,8 +533,8 @@ export const filters: Record<string, FilterDef> = {
  *   `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
  *   batches and phases (`mailboxRooms` for mailboxes without a room, except those of connections,
  *   `channel` for mailboxes not yet channels of `dms` (those without a room skipped and counted), then mailboxes, mails (at
- *   most 50 per call), work rooms, ways and deposits; `{phase, done, skipped, next}`), for
- *   mailboxes the caller may write.
+ *   most 50 per call), work rooms, ways and deposits, and last `recheck`, the re-checks of mails
+ *   stored from a stripped copy; `{phase, done, skipped, next}`), for mailboxes the caller may write.
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */
@@ -522,6 +568,11 @@ export const operations: OperationDef[] = [
   { name: "cutMail", impersonates: ["system"] },
   { name: "failCut", impersonates: ["system"] },
   { name: "retryCut", impersonates: ["system"] },
+  // the cutting drone's re-check of mails stored from a stripped copy; a difference stores the
+  // original again as a new mail, as the carrier
+  { name: "recheckJob", impersonates: ["system"] },
+  { name: "recheckMail", impersonates: ["system"] },
+  { name: "failRecheck", impersonates: ["system"] },
   { name: "checkAttachment", impersonates: ["system"] },
   { name: "depositPreview", impersonates: ["system"] },
   { name: "confirmDeposit", impersonates: ["system"] },
@@ -553,7 +604,7 @@ export const operations: OperationDef[] = [
   { name: "freezeStock", impersonates: ["system"] },
   // opens a failed archive task again, for a caller who may write the mailbox
   { name: "retryArchive", impersonates: ["system"] },
-  // archive tasks, sources and cut records are written only by the module
+  // archive tasks, sources, cut records and re-checks are written only by the module
   { name: "checkModuleOnly", impersonates: ["system"], hookOnly: true },
   // an archive PDF points to one mail
   { name: "checkArchivePdf", impersonates: ["system"], hookOnly: true },
@@ -590,6 +641,9 @@ export const hooks: HookDef[] = [
   { type: "mail:Mail", on: "unlink", end: "concerns", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "duplicateOf", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "unlink", end: "duplicateOf", phase: "before", op: "checkMail" },
+  // which mail a mail replaces is the module's record of a re-check
+  { type: "mail:Mail", on: "link", end: "replaces", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "unlink", end: "replaces", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "after", op: "followMailbox" },
   { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "after", op: "followMailbox" },
   // work rooms: what a drone or worker has to do lies in its work room as well
@@ -646,6 +700,15 @@ export const hooks: HookDef[] = [
   { type: "mail:CutRecord", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "update", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "delete", phase: "before", op: "checkModuleOnly" },
+  // re-checks: written only by the module (also against the cutting drone, which holds write on
+  // them only to lock them)
+  { type: "mail:Recheck", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Recheck", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Recheck", on: "delete", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Recheck", on: "link", end: "mail", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Recheck", on: "unlink", end: "mail", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Recheck", on: "link", end: "replacement", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Recheck", on: "unlink", end: "replacement", phase: "before", op: "checkModuleOnly" },
   // the links of tasks and sources are the module's too (the archiver writes tasks in its work room)
   { type: "mail:ArchiveTask", on: "link", end: "source", phase: "before", op: "checkModuleOnly" },
   { type: "mail:ArchiveTask", on: "unlink", end: "source", phase: "before", op: "checkModuleOnly" },

@@ -53,7 +53,10 @@ assigned without a room cannot read. A clerk who may write the object does not h
 - `base64` over 16 MiB is `mail.too_large` (only an upload can be stored uncut).
 - Transition: `stripped` (a copy with the large bodies left empty) and `parts`
   (`[{part, upload, size, sha256}]`) are still taken from importers that cut mails over 16 MiB
-  themselves. They are not part of the contract for importers and will be removed.
+  themselves. They are not part of the contract for importers and will be removed. Such a mail
+  gets its `mail:Recheck` in the same operation (the answer names it in `recheck`): the cutting
+  drone checks it once against its original (`recheckJob`, `recheckMail`, `failRecheck`, see
+  [interfaces.md](interfaces.md)).
 - A message without `Received`, `Date` and `receivedAt` is taken with the time of its import
   (warning `mail.no_date`).
 - Limits of the module's own reading: 100 objects and 20 nested mails per import, nesting depth 3,
@@ -217,7 +220,8 @@ assigned without a room cannot read. A clerk who may write the object does not h
   `reportable` and open archive tasks into their work rooms), `tnef` (a received mail that is
   neither frozen nor in `Trash` or `Drafts` with an unfinished TNEF attachment gets `waitsFor`, the
   attachment goes into `mail-work/tnef`), `ways` (`way` on deposits from their `access`) and `deposits`
-  (queued deposits into the work room of their way). It handles at most `limit` objects of one
+  (queued deposits into the work room of their way), and last `recheck` (a `mail:Recheck` for each
+  mail of `recheckStock` that has none; a mail with one is passed over). It handles at most `limit` objects of one
   phase per call. It never touches readers. Running it again changes nothing.
 - Known limitation: attachments stored by earlier versions keep their own placement in the room
   they were created in, besides following their mail. The kernel's view does not show which
@@ -263,6 +267,7 @@ the status groups them.
 | `mail.cut_failed` | 409 | a report for a mail whose cut has failed for good (`retryCut` opens it again) |
 | `mail.cut_out_of_order` | 409 | a group of `cutMail` that is not the next one |
 | `mail.cut_stale_round` | 409 | a report of an earlier round of the cut |
+| `mail.recheck_failed` | 409 | a job or report for a re-check that failed for good |
 | `mail.deposit_queued` | 409 | `send` of a draft queued for the drafts folder |
 | `mail.content_changed` | 409 | the original changed since the job |
 | `mail.attachment_changed` | 409 | `sendRendered`: an attachment's content or media type is not the `sha256` or `mediaType` given; `params` `{attachment, expected: {sha256, mediaType}, found: {sha256, mediaType}}` |
@@ -290,7 +295,7 @@ the status groups them.
 | `mail.forward_unreadable` | 404 | an object to forward cannot be read or holds no file |
 | `mail.not_sender` | 404 | the caller may not create mails in the mailbox's room |
 | `mail.not_campaign_dispatcher` | 404 | the caller of `cancelCampaign` is not the dispatcher and the mailing is not cancelled |
-| `mail.not_cutter` | 404 | the caller of `cutMail` or `failCut` may not write the mail's `mail:CutRecord` (not the cutting drone, profile `mail:cutter`) |
+| `mail.not_cutter` | 404 | the caller of `cutMail` or `failCut` may not write the mail's `mail:CutRecord`, or the caller of `recheckJob`, `recheckMail` or `failRecheck` the `mail:Recheck` (not the cutting drone, profile `mail:cutter`) |
 | `mail.too_large` | 422 | over 16 MiB where no upload of any size is taken (`base64` in `import`, a PDF in `storeArchivePdf`, a draft or attachment to send) |
 | `mail.no_content` | 422 | an object without content where one is needed |
 | `mail.cut_incomplete` | 422 | the last group of `cutMail`: the stored parts do not match `totals` |

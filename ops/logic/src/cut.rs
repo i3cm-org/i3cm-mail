@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
-use crate::import::{Duplicates, duplicates, mail_attributes, part};
+use crate::import::{Duplicates, duplicates_unreplaced, mail_attributes, part};
 use crate::parse::{Header, Mail};
 use crate::uncut::{WAITS_CUT, is_uncut};
 use crate::work::{home_room, room_id, rooms_of, work_ids};
@@ -198,7 +198,7 @@ pub fn cut_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// mail lies), as `import` does: `mail-private` for a mail there (a mailbox of a connection, whose
 /// room lies outside the module's rooms), else the room of the mail's mailbox, else its first room
 /// apart from the work rooms.
-fn create_room(host: &dyn Host, id: &str, view: &Value) -> Result<String, String> {
+pub(crate) fn create_room(host: &dyn Host, id: &str, view: &Value) -> Result<String, String> {
     crate::freeze::room_of_mail(host, view)
         .or_else(|| {
             let work = work_ids(host);
@@ -926,7 +926,9 @@ fn finish(
     if let Some(m) = &md {
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": m }));
     }
-    let duplicate = match duplicates(host, &key, home, true)? {
+    // stage 2 of the duplicate check, on the key; a replaced mail (the old one of a re-check that
+    // found a difference, which this mail may replace) counts no more
+    let duplicate = match duplicates_unreplaced(host, &key, home, true)? {
         Duplicates::SameRoom(o) => Some(o),
         Duplicates::Elsewhere(o) => {
             upd.insert("contentHash".into(), json!(key));

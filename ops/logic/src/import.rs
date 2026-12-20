@@ -109,6 +109,35 @@ pub fn duplicates(
     room: &str,
     system: bool,
 ) -> Result<Duplicates, String> {
+    duplicates_where(host, key, room, system, &|_: &Value| true)
+}
+
+/// `duplicates` among the mails that are no replaced ones: a mail another mail `replaces` (the
+/// old mail of a re-check that found a difference) is no duplicate of anything any more, so the
+/// cut of its replacement (stage 2 of the duplicate check) does not point to it. Whether a mail is
+/// replaced is read as the carrier.
+pub fn duplicates_unreplaced(
+    host: &dyn Host,
+    key: &str,
+    room: &str,
+    system: bool,
+) -> Result<Duplicates, String> {
+    let keep = |v: &Value| {
+        id_of(v)
+            .and_then(|i| host.get_as_system(&i).ok())
+            .is_none_or(|s| crate::freeze::refs(&s, "replacedBy").is_empty())
+    };
+    duplicates_where(host, key, room, system, &keep)
+}
+
+/// `duplicates` among the hits `keep` keeps.
+fn duplicates_where(
+    host: &dyn Host,
+    key: &str,
+    room: &str,
+    system: bool,
+    keep: &dyn Fn(&Value) -> bool,
+) -> Result<Duplicates, String> {
     if key.contains('\'') {
         return Ok(Duplicates::None);
     }
@@ -117,7 +146,10 @@ pub fn duplicates(
     if system {
         let mut same = None;
         search(host, key, true, |page| {
-            same = page.iter().find(|v| crate::work::lies_in(v, room)).cloned();
+            same = page
+                .iter()
+                .find(|v| crate::work::lies_in(v, room) && keep(v))
+                .cloned();
             same.is_none()
         })?;
         if let Some(v) = same {
@@ -128,6 +160,7 @@ pub fn duplicates(
     let mut hits: Vec<Value> = Vec::new();
     let mut same = None;
     search(host, key, false, |page| {
+        let page: Vec<Value> = page.iter().filter(|v| keep(v)).cloned().collect();
         if !system {
             // where a mail lies is read as the carrier: the caller's view lists only the rooms whose
             // room object it reads
@@ -907,11 +940,21 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         external,
         tnef,
     } = import_ops(host, &parsed, &placement)?;
-    let ops = if system {
+    let mut ops = if system {
         parts_follow(ops, &create_room, private.then_some(room.as_str()))
     } else {
         ops
     };
+    // a mail read from a stripped copy is checked once against its original by the cutting drone:
+    // its re-check is made in the same order (into a room, by the carrier right after the caller's
+    // order, since only the module writes re-checks)
+    let also = private.then_some(room.as_str());
+    if system
+        && stripped.is_some()
+        && let Value::Array(list) = &mut ops
+    {
+        list.extend(crate::recheck::create_ops("m", &create_room, also, "rc"));
+    }
     // The check above catches every duplicate stored before; an import of the same mail running
     // at the same moment is not seen (the key is not declared unique per room, as a mail also
     // lies in work rooms shared by mailboxes). Into a mailbox the module writes as the carrier,
@@ -941,9 +984,23 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .map(|w| json!({ "error_id": w.id, "params": { "detail": w.detail } }))
         .collect();
     let mail = id("m")?;
+    let recheck = match (stripped, system) {
+        (None, _) => None,
+        (Some(_), true) => Some(id("rc")?),
+        (Some(_), false) => host
+            .order_as_system(&Value::Array(crate::recheck::create_ops(
+                &mail,
+                &create_room,
+                None,
+                "rc",
+            )))?
+            .get("rc")
+            .and_then(Value::as_str)
+            .map(String::from),
+    };
     let tnef = tnef.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()?;
     let (frozen, waiting) = settle(host, &mail, &create_room, folder.as_deref(), &tnef)?;
-    Ok(json!({
+    let mut out = json!({
         "mail": mail,
         "attachments": top.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()?,
         "embedded": embedded.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()?,
@@ -951,7 +1008,11 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "frozen": frozen,
         "waiting": waiting,
         "warnings": warnings,
-    }))
+    });
+    if let Some(r) = recheck {
+        out["recheck"] = json!(r);
+    }
+    Ok(out)
 }
 
 /// After the import's order, as the carrier in a further order of the same operation. This is

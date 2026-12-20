@@ -264,6 +264,46 @@ those waiting after a `retry`; poll it, it uses `now()`).
   false}`. The last group ends the waiting: sent again, it answers `mail.not_waiting` (409), which
   then means the cut is done (`cutJob` answers the same).
 
+## Re-checking mails stored from a stripped copy
+
+Earlier importers sent a large mail as a stripped copy (the original without the bodies of its
+large parts) and the large parts separately; the module read the mail from the stripped copy and
+froze it. Each such mail is checked once against its real original by the cutting drone: does
+reading the original give what was stored? The state lies in a `mail:Recheck` beside the mail
+(not on the frozen mail); `import` makes one for each mail it still reads from a stripped copy,
+`prepareStock` (phase `recheck`) for the mails earlier versions stored (see `recheckStock` in
+[types.md](types.md)). The drone (profile `mail:cutter`, which holds `read` and `write` on
+`mail:Recheck` in `mail` and `mail-private`, `write` only to lock) follows `@mail:needsRecheck`
+and takes re-checks by lock from `@mail:readyToRecheck` (it uses `now()`: poll it).
+
+- `recheckJob {id}` (the re-check) → `{worker: "mail-recheck", task: {id, mail, tries, lastKey?,
+  stored}, inputs: [{name: "eml", object, sha256}]}`; `object` is the mail, `sha256` the hash of
+  its original. `stored` is what was stored of the mail, always with every field (null when
+  missing): `contentHash` (the duplicate key, `mailv2:<hex>`), `messageId` (without brackets),
+  `subject`, `from` (the bare address), `to` (bare addresses as stored: compare them as a set,
+  order and repeats do not count), `sentAt` (RFC 3339 in UTC, `Z`: compare in UTC), `attachments`
+  (the number of the mail's own attachments and inline parts; nested mails and their parts not
+  counted), `texts` (`{txt?, html?}`: the sha256 hex of the stored plain and HTML body, each only
+  when there is one, read as the module's carrier). It reads only.
+- `recheckMail {id, sha256, key, matches}`: one report. `sha256` is the hash of the original the
+  drone read (another one is `mail.content_changed`, 409: take the job again). `key` is the
+  report's idempotency key: what it is made of is the drone's business (for example the re-check
+  id, the sha256 and the revision of its reading); a report with the key of the last one answers
+  the same again with `repeated: true` and writes nothing. `matches: true` closes the re-check
+  (`matches`, `checkedAt`). `matches: false` makes it `differs` and stores the same original
+  again as a new uncut mail in the mail's rooms and mailbox, with `mail:CutRecord`, as `import`
+  stores one for the drone; it `replaces` the old mail, which stays as it is, and the re-check
+  names it as `replacement`. The drone then cuts the new mail like any other
+  (`@mail:readyToCut`); when its cut ends, the duplicate check of stage 2 passes over replaced
+  mails, so the new mail does not point to the old one as a duplicate. Answers `{id, status,
+  replacement}`.
+- `failRecheck {id, status, errorId?, description?, error?}`: `retry` counts a try (it waits 1
+  minute after the first, 5 after the second; the third makes it `failed`); `failed` gives up at
+  once. Answers `{id, status, tries, waiting}`.
+- A caller who may not write the re-check gets `mail.not_cutter` (404); a re-check that is done
+  `mail.not_waiting` (409), one that failed `mail.recheck_failed` (409). `lock.held`,
+  `version.changed` and `order.retry` are not tries: send the same report again with the same key.
+
 ## Modules that send their own letters
 
 A module that keeps its own letters and sends them through the sending drone calls

@@ -528,7 +528,7 @@ const ROOMS_MAX: usize = 50;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 10] = [
+const PHASES: [(&str, &str, &str); 11] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("channel", MAILBOX, "@withoutChannel"),
@@ -539,6 +539,7 @@ const PHASES: [(&str, &str, &str); 10] = [
     ("tnef", ATTACHMENT, "@needsTnef"),
     ("ways", DEPOSIT, "way.empty()"),
     ("deposits", DEPOSIT, "@needsDeposit"),
+    ("recheck", MAIL, "@recheckStock"),
 ];
 
 /// Whether a mail of the query (with its references) already lies where phase `rooms` would put
@@ -659,7 +660,7 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     // in phase `rooms` the objects come with their references, so a mail already in place is
     // passed over without reading it again (most of a stock)
-    if phase == "rooms" {
+    if phase == "rooms" || phase == "recheck" {
         q["references"] = json!(true);
     }
     let (page, next) = items(&host.query_as_system(t, &q)?);
@@ -701,6 +702,8 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                         .and_then(crate::freeze::known_folder)
                         .is_none()
             }
+            // a mail that has its re-check already
+            "recheck" => item.get("references").is_some() && !refs(item, "recheck").is_empty(),
             _ => false,
         };
         if pass {
@@ -714,6 +717,18 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         last = Some(id.to_string());
         let view = host.get_as_system(id)?;
+        // phase recheck: the re-check a mail needs, none for one that has it or needs none
+        let recheck = if phase == "recheck" {
+            match crate::recheck::stock_ops(host, id, &view, &format!("rc{done}"))? {
+                Some(o) => o,
+                None => {
+                    passed += 1;
+                    continue;
+                }
+            }
+        } else {
+            vec![]
+        };
         let Some(mb) = mailbox_of(host, t, &view) else {
             // a mail imported into a room without a mailbox: renamed if the caller may write it,
             // as `freezeStock` decides for it
@@ -723,6 +738,13 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     crate::freeze::mail_attr(&view, "folder").and_then(crate::freeze::known_folder)
             {
                 ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "folder": k } } }));
+                done += 1;
+                continue;
+            }
+            // a mail imported into a room without a mailbox gets its re-check if the caller may
+            // write it
+            if phase == "recheck" && host.may(id, "write@mail:Mail")? {
+                ops.extend(recheck);
                 done += 1;
                 continue;
             }
@@ -853,6 +875,7 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     ops.push(json!({ "op": "place", "id": id, "room": rid }));
                 }
             }
+            "recheck" => ops.extend(recheck),
             "ways" => {
                 let access = attr(&view, DEPOSIT, "access");
                 if let Some(w) = way_for_access(access) {

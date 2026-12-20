@@ -1,4 +1,4 @@
-import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, autoFreeze, iconWeight, Ref, DateTime, Enum, Int } from "@i3cm/lib";
+import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, autoFreeze, noFreeze, iconWeight, Ref, DateTime, Enum, Int } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Channel, Document } from "@i3cm/dms";
 
@@ -144,6 +144,10 @@ export class LetterheadFile {
  * earlier versions stay parts of their mail (`archivePdf`); `archivePdfAt`, `archiveTries`,
  * `archiveError` and `archiveRetryAfter` are what earlier versions recorded and are no longer
  * written. Further places the same message was found are its `sources` (`addSource`).
+ *
+ * A mail stored from a stripped copy (an earlier importer's transition) is checked once against its
+ * original (`mail:Recheck`, end `recheck`); when the original gives something else, a new mail is
+ * stored from it that `replaces` the old one (the old mail's end `replacedBy`).
  */
 @ns("mail") @hasContent("message/rfc822")
 export class Mail extends Document {
@@ -215,6 +219,9 @@ export class Mail extends Document {
   /** At a received top mail: `tnef` while a TNEF attachment of it (or of a nested mail) waits for
    * the unpacking worker. The mail freezes when it is cleared. Written only by the module. */
   @indexed waitsFor?: Enum<"tnef">;
+  /** At a mail stored again from the original of a mail whose re-check found a difference: that
+   * mail (which stays as it is, frozen). Written only by the module (`checkMail`). */
+  replaces?: Ref<Mail, "replacedBy", "0..1">;
 }
 
 /**
@@ -244,6 +251,34 @@ export class CutRecord {
   cutError?: string;
   @indexed cutStatus?: Enum<"failed">;
   cutRestarts?: Int;
+}
+
+/**
+ * The one-time re-check of a mail stored from a stripped copy (the original without the bodies of
+ * its large parts, which earlier importers sent with the large parts uploaded separately): the
+ * cutting drone reads the real original once and reports whether it gives what was stored. A
+ * frozen mail takes no new part, so the re-check is an object of its own beside the mail: it
+ * points to the mail (`mail`; the link is held here, so the frozen mail is not written), lies in
+ * the mail's rooms and is never frozen. `import` makes one for each mail it reads from a stripped
+ * copy, `prepareStock` (phase `recheck`) for those earlier versions stored.
+ * - `status`: `open` while it waits for the drone (filters `needsRecheck`, `readyToRecheck`),
+ *   `matches` or `differs` after its report (`checkedAt`), `failed` after the last try.
+ * - `replacement`: on a difference, the new mail stored from the same original, uncut, for the
+ *   cutting drone; it `replaces` the old one.
+ * - `tries`, `retryAfter`, `error`: failed tries (`failRecheck`), when the drone may try again,
+ *   and the last error; `lastKey`: the idempotency key of the last report.
+ * Written only by the module (`checkModuleOnly`); the drone holds `write` on it only to lock it.
+ */
+@ns("mail") @noFreeze
+export class Recheck {
+  mail?: Ref<Mail, "recheck", "0..1">;
+  @indexed status!: Enum<"open" | "matches" | "differs" | "failed">;
+  checkedAt?: DateTime;
+  replacement?: Ref<Mail, "replacementFor", "0..1">;
+  @indexed tries?: Int;
+  @indexed retryAfter?: DateTime;
+  error?: string;
+  lastKey?: string;
 }
 
 /**

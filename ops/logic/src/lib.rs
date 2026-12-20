@@ -41,6 +41,7 @@ pub mod guard;
 pub mod import;
 pub mod letterhead;
 pub mod mailbox;
+pub mod recheck;
 pub mod rendered;
 pub mod reply;
 pub mod send;
@@ -69,6 +70,7 @@ pub use mailbox::{
     check_mailbox_room, create_connection_mailbox, create_mailbox, create_own_mailbox,
     link_mailbox_room,
 };
+pub use recheck::{fail_recheck, recheck_job, recheck_mail};
 pub use rendered::{cancel_campaign, send_rendered};
 pub use reply::{reply, reply_subject};
 pub use send::{cancel_send, compose, draft, send, send_job, sent};
@@ -88,6 +90,8 @@ pub const ARCHIVE_TASK: &str = "mail:ArchiveTask";
 pub const SOURCE: &str = "mail:Source";
 /// The work on an uncut mail for the cutting drone, a part attached to the mail.
 pub const CUT_RECORD: &str = "mail:CutRecord";
+/// The one-time re-check of a mail stored from a stripped copy, an object beside the mail.
+pub const RECHECK: &str = "mail:Recheck";
 pub const DEPOSIT: &str = "mail:Deposit";
 pub const LETTERHEAD: &str = "mail:Letterhead";
 pub const LETTERHEAD_FILE: &str = "mail:LetterheadFile";
@@ -107,6 +111,9 @@ pub const LINK_SOURCE_MAIL: &str = "mail:Source.mail";
 pub const LINK_FROM_TNEF: &str = "mail:MailAttachment.fromTnef";
 pub const LINK_DEPOSIT: &str = "mail:Deposit.mail";
 pub const LINK_LETTERHEAD: &str = "mail:Mail.letterhead";
+pub const LINK_RECHECK_MAIL: &str = "mail:Recheck.mail";
+pub const LINK_RECHECK_REPLACEMENT: &str = "mail:Recheck.replacement";
+pub const LINK_REPLACES: &str = "mail:Mail.replaces";
 
 pub const TEXT_TXT: &str = "dms:txt";
 pub const TEXT_HTML: &str = "dms:html";
@@ -331,6 +338,7 @@ pub fn status(id: &str) -> u16 {
         | "mail.cut_failed"
         | "mail.cut_out_of_order"
         | "mail.cut_stale_round"
+        | "mail.recheck_failed"
         | "mail.mailbox_retired"
         | "dms.channel_paused"
         | "dms.channel_retired" => 409,

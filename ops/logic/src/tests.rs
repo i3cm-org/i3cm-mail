@@ -258,7 +258,7 @@ impl Fake {
 /// As the kernel: a query of module code follows no reference (`query.path_not_allowed`), unless its
 /// `where` is one named filter alone, which the catalog declares.
 fn no_reference_path(filter: &Value) {
-    const ENDS: [&str; 22] = [
+    const ENDS: [&str; 27] = [
         "archiveCopies",
         "archivePdf",
         "archiveTask",
@@ -276,6 +276,11 @@ fn no_reference_path(filter: &Value) {
         "mails",
         "readableMailboxes",
         "readers",
+        "recheck",
+        "replacedBy",
+        "replacement",
+        "replacementFor",
+        "replaces",
         "room",
         "roomMailbox",
         "source",
@@ -478,6 +483,10 @@ impl Host for Fake {
 
     fn uploads(&self) -> bool {
         self.uploads.is_some()
+    }
+
+    fn content_ticket_as_system(&self, id: &str) -> Result<String, String> {
+        Ok(format!("ticket-{id}"))
     }
 
     fn rooms(&self) -> Result<Value, String> {
@@ -9669,6 +9678,8 @@ fn prepare_stock_works_in_phases_and_batches() {
     );
     // the last phase ends
     let out = prepare_stock(&h, &json!({ "after": "deposits:" })).unwrap();
+    assert_eq!(out["next"], "recheck:");
+    let out = prepare_stock(&h, &json!({ "after": "recheck:" })).unwrap();
     assert_eq!(out["next"], Value::Null);
     // nothing touches readers
     assert!(!sys_ops(&h).iter().any(|o| o["reference"] == LINK_READERS));
@@ -10993,7 +11004,8 @@ fn the_module_registers_no_hook_at_ends_of_other_types() {
         .collect();
     for e in &ends {
         assert!(
-            crate::guard::MAIL_ENDS.contains(e) || *e == "letterhead",
+            // `replaces` is held by the mail too: only the module links it
+            crate::guard::MAIL_ENDS.contains(e) || *e == "letterhead" || *e == "replaces",
             "hook at end {e} of mail:Mail"
         );
     }
@@ -12828,5 +12840,488 @@ fn setup_adopts_mailboxes_in_pages_and_asks_for_more_only_after_progress() {
     assert!(
         setup(&n, &json!({})).is_err(),
         "a failed call fails the hook"
+    );
+}
+
+// ---------------------------------------------------------------- re-check of stripped imports
+
+#[test]
+fn stripped_import_makes_a_recheck_in_the_same_order() {
+    let (full, stripped, pdf) = large_and_stripped();
+    let host = Fake::with_uploads(&[
+        ("orig", full.as_bytes()),
+        ("strip", stripped.as_bytes()),
+        ("big", &pdf),
+    ]);
+    let part = json!([{ "part": "2", "upload": "big", "size": pdf.len(), "sha256": crate::hash::sha256_hex(&pdf) }]);
+    let out = import(
+        &host,
+        &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part }),
+    )
+    .unwrap();
+    assert_eq!(out["recheck"], "id-rc");
+    // in the order that stores the mail, as the carrier, in the mail's room
+    let first = host.system_orders.borrow()[0].clone();
+    let ops = first.as_array().unwrap();
+    let rc = create(ops, "rc");
+    assert_eq!(rc["types"][RECHECK], json!({ "status": "open" }));
+    assert_eq!(rc["room"], create(ops, "m")["room"]);
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_RECHECK_MAIL
+        && o["from"] == "rc"
+        && o["to"] == "m"));
+    // the re-check is not taken out of the room as the mail's parts are
+    assert!(!ops.iter().any(|o| o["op"] == "remove" && o["id"] == "rc"));
+    // into a room (no mailbox): the carrier makes it after the caller's order
+    let host = Fake::with_uploads(&[
+        ("orig", full.as_bytes()),
+        ("strip", stripped.as_bytes()),
+        ("big", &pdf),
+    ]);
+    let out = import(
+        &host,
+        &json!({ "room": "r9", "upload": "orig", "stripped": "strip", "parts": part }),
+    )
+    .unwrap();
+    assert_eq!(out["recheck"], "id-rc");
+    let ops = sys_ops(&host);
+    assert_eq!(create(&ops, "rc")["room"], "r9");
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "link" && o["reference"] == LINK_RECHECK_MAIL && o["to"] == "id-m")
+    );
+    // a mail read from its complete original gets none
+    let host = Fake::new();
+    let out = import_eml(&host, PLAIN).unwrap();
+    assert!(out.get("recheck").is_none());
+    assert!(!json!(host.ops()).to_string().contains(RECHECK));
+}
+
+#[test]
+fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
+    let mut h = rooms_host();
+    add_view(&h, "s1", mail_in("s1", &["rA"], Some("mbA"), None));
+    // a connection's mail: made in mail-private, placed in the mailbox's room as well
+    add_view(
+        &h,
+        "s2",
+        mail_in("s2", &[ROOM_PRIVATE, "rP"], Some("mbP"), None),
+    );
+    // has one already (seen only when read)
+    let mut s3 = mail_in("s3", &["rA"], Some("mbA"), None);
+    s3["references"]["recheck"] = json!(["rcOld"]);
+    add_view(&h, "s3", s3);
+    add_view(
+        &h,
+        "mbN",
+        json!({ "id": "mbN", "rooms": ["rN"], "parts": [ { "type": MAILBOX, "attributes": {} } ], "references": { "room": ["rN"] } }),
+    );
+    add_view(&h, "s5", mail_in("s5", &["rN"], Some("mbN"), None));
+    h.grants
+        .push(("mbN".into(), "write@mail:Mailbox".into(), false));
+    // a replacement made by a re-check needs none
+    let mut s6 = mail_in("s6", &["rA"], Some("mbA"), None);
+    s6["references"]["replaces"] = json!(["s1"]);
+    add_view(&h, "s6", s6);
+    h.found.borrow_mut().push((
+        "@recheckStock".into(),
+        json!({ "items": [{ "id": "s1" }, { "id": "s2" }, { "id": "s3" },
+            { "id": "s4", "references": { "recheck": ["rc4"] } }, { "id": "s5" }, { "id": "s6" }], "next": "s6" }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "recheck:", "limit": 6 })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "phase": "recheck", "done": 2, "skipped": 1, "passed": 3, "next": "recheck:s6" })
+    );
+    let q = h.queries.borrow().last().unwrap().1.clone();
+    assert_eq!(q["where"], "@recheckStock");
+    assert_eq!(q["references"], true);
+    assert_eq!(
+        last_sys(&h),
+        json!([
+            { "op": "create", "ref": "rc0", "room": "rA", "types": { RECHECK: { "status": "open" } } },
+            { "op": "link", "reference": LINK_RECHECK_MAIL, "from": "rc0", "to": "s1" },
+            { "op": "create", "ref": "rc1", "room": ROOM_PRIVATE, "types": { RECHECK: { "status": "open" } } },
+            { "op": "link", "reference": LINK_RECHECK_MAIL, "from": "rc1", "to": "s2" },
+            { "op": "place", "id": "rc1", "room": "rP" },
+        ])
+    );
+    // the page after
+    h.found.borrow_mut().clear();
+    h.found
+        .borrow_mut()
+        .push(("@recheckStock".into(), json!([])));
+    let out = prepare_stock(&h, &json!({ "after": "recheck:s6" })).unwrap();
+    assert_eq!(out["next"], Value::Null);
+    assert_eq!(h.queries.borrow().last().unwrap().1["after"], "s6");
+}
+
+/// A host with the re-check `rc1` of the frozen mail `o1` (mailbox `mb1`, room `r1`); the caller
+/// is the cutting drone (it may write the re-check).
+fn recheck_host(extra: Value) -> Fake {
+    let mut h = Fake::with_uploads(&[]);
+    h.may = true;
+    let mut a = json!({ "status": "open" });
+    for (k, v) in extra.as_object().unwrap() {
+        a[k] = v.clone();
+    }
+    let mut refs = json!({ "mail": ["o1"] });
+    if let Some(r) = extra.get("replacementRef") {
+        refs["replacement"] = json!([r]);
+        a.as_object_mut().unwrap().remove("replacementRef");
+    }
+    add_view(
+        &h,
+        "rc1",
+        json!({ "id": "rc1", "_version": 3, "rooms": ["r1"], "parts": [ { "type": RECHECK, "attributes": a } ], "references": refs }),
+    );
+    add_view(
+        &h,
+        "o1",
+        json!({ "id": "o1", "_version": 9, "frozen": true, "rooms": ["r1"],
+            "content": { "sha256": CUT_SHA, "size": 20000000, "mediaType": "message/rfc822", "filename": "big.eml" },
+            "parts": [ { "type": MAIL, "attributes": { "subject": "Big", "from": "anna@example.org",
+                "to": ["bob@example.com", "carol@example.com"], "sentAt": "2026-12-08T10:00:00+01:00",
+                "messageId": "big@example.org", "receivedAt": "2026-12-08T09:05:00Z", "folder": "INBOX", "flags": ["\\Seen"] } },
+              { "type": DOCUMENT, "attributes": { "title": "Big", "contentHash": "mailv2:abc" } } ],
+            "references": { "mailbox": ["mb1"], "attachments": ["a1", "a2"] } }),
+    );
+    h.texts = vec![
+        ("o1".into(), TEXT_TXT.into(), "Hello".into()),
+        ("o1".into(), TEXT_HTML.into(), "<p>Hello</p>".into()),
+    ];
+    h
+}
+
+#[test]
+fn recheck_job_hands_out_the_original_and_what_was_stored() {
+    let h = recheck_host(json!({}));
+    let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
+    assert_eq!(
+        job,
+        json!({ "worker": "mail-recheck",
+            "task": { "id": "rc1", "mail": "o1", "tries": 0, "stored": {
+                "contentHash": "mailv2:abc", "messageId": "big@example.org", "subject": "Big",
+                "from": "anna@example.org", "to": ["bob@example.com", "carol@example.com"],
+                "sentAt": "2026-12-08T09:00:00Z", "attachments": 2,
+                "texts": { "txt": crate::hash::sha256_hex(b"Hello"), "html": crate::hash::sha256_hex(b"<p>Hello</p>") } } },
+            "inputs": [ { "name": "eml", "object": "o1", "sha256": CUT_SHA } ] })
+    );
+    assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty());
+    // without texts, the stored ones are left out; the last key is named
+    let mut h = recheck_host(json!({ "lastKey": "k0", "tries": 1 }));
+    h.texts.clear();
+    let job = crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap();
+    assert_eq!(job["task"]["stored"]["texts"], json!({}));
+    assert_eq!(job["task"]["lastKey"], "k0");
+    assert_eq!(job["task"]["tries"], 1);
+    // not the drone
+    let mut h = recheck_host(json!({}));
+    h.may = false;
+    assert_eq!(
+        err_id(&crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap_err()),
+        "mail.not_cutter"
+    );
+    // failed, done, not a re-check
+    let h = recheck_host(json!({ "status": "failed" }));
+    assert_eq!(
+        err_id(&crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap_err()),
+        "mail.recheck_failed"
+    );
+    let h = recheck_host(json!({ "status": "matches" }));
+    assert_eq!(
+        err_id(&crate::recheck::recheck_job(&h, &json!({ "id": "rc1" })).unwrap_err()),
+        "mail.not_waiting"
+    );
+    assert_eq!(
+        err_id(&crate::recheck::recheck_job(&h, &json!({ "id": "o1" })).unwrap_err()),
+        "mail.not_waiting"
+    );
+    assert_eq!(
+        err_id(&crate::recheck::recheck_job(&h, &json!({})).unwrap_err()),
+        "mail.bad_params"
+    );
+}
+
+fn recheck_report(matches: bool) -> Value {
+    json!({ "id": "rc1", "sha256": CUT_SHA, "key": "k1", "matches": matches })
+}
+
+/// No operation writes the frozen old mail (only links held by other objects point to it).
+fn old_mail_untouched(h: &Fake) {
+    for o in sys_ops(h).iter().chain(h.ops().iter()) {
+        assert_ne!(o["id"], "o1", "{o}");
+        assert_ne!(o["from"], "o1", "{o}");
+    }
+}
+
+#[test]
+fn recheck_mail_that_matches_closes_the_recheck() {
+    let h = recheck_host(json!({}));
+    let out = crate::recheck::recheck_mail(&h, &recheck_report(true)).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": "rc1", "status": "matches", "replacement": null })
+    );
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0]["expectVersions"]["rc1"], 3);
+    assert_eq!(
+        sys_ops(&h),
+        json!([{ "op": "update", "id": "rc1", "types": { RECHECK: {
+            "status": "matches", "checkedAt": "2026-11-29T18:00:00Z", "lastKey": "k1", "retryAfter": null } } }])
+        .as_array()
+        .unwrap()
+        .clone()
+    );
+    old_mail_untouched(&h);
+    assert!(h.orders.borrow().is_empty());
+}
+
+#[test]
+fn recheck_mail_is_idempotent_and_checks_original_rights_and_params() {
+    // the same key again: the same answer, nothing written
+    let h = recheck_host(json!({ "status": "matches", "lastKey": "k1" }));
+    let out = crate::recheck::recheck_mail(&h, &recheck_report(true)).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": "rc1", "status": "matches", "replacement": null, "repeated": true })
+    );
+    let h = recheck_host(json!({ "status": "differs", "lastKey": "k1", "replacementRef": "n1" }));
+    let out = crate::recheck::recheck_mail(&h, &recheck_report(false)).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": "rc1", "status": "differs", "replacement": "n1", "repeated": true })
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // another key on a done re-check
+    let mut r = recheck_report(true);
+    r["key"] = json!("k2");
+    assert_eq!(
+        err_id(&crate::recheck::recheck_mail(&h, &r).unwrap_err()),
+        "mail.not_waiting"
+    );
+    // another original than the one handed out
+    let h = recheck_host(json!({}));
+    let mut r = recheck_report(false);
+    r["sha256"] = json!(PART_SHA);
+    assert_eq!(
+        err_id(&crate::recheck::recheck_mail(&h, &r).unwrap_err()),
+        "mail.content_changed"
+    );
+    // not the drone
+    let mut h = recheck_host(json!({}));
+    h.may = false;
+    assert_eq!(
+        err_id(&crate::recheck::recheck_mail(&h, &recheck_report(true)).unwrap_err()),
+        "mail.not_cutter"
+    );
+    // parameters
+    let h = recheck_host(json!({}));
+    for k in ["key", "matches", "sha256"] {
+        let mut r = recheck_report(true);
+        r.as_object_mut().unwrap().remove(k);
+        assert_eq!(
+            err_id(&crate::recheck::recheck_mail(&h, &r).unwrap_err()),
+            "mail.bad_params",
+            "{k}"
+        );
+    }
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn recheck_mail_that_differs_stores_the_original_again_as_an_uncut_replacement() {
+    let h = recheck_host(json!({}));
+    let out = crate::recheck::recheck_mail(&h, &recheck_report(false)).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": "rc1", "status": "differs", "replacement": "id-m" })
+    );
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 1, "one order, as the carrier");
+    assert_eq!(orders[0]["expectVersions"]["rc1"], 3);
+    let ops = sys_ops(&h);
+    // a new uncut mail as `import` stores one: the same original, in the mail's room and mailbox
+    let m = create(&ops, "m");
+    assert_eq!(m["room"], "r1");
+    assert_eq!(m["types"][CUT_RECORD], json!({ "cutRound": 1 }));
+    assert_eq!(
+        m["types"][MAIL],
+        json!({ "title": "big.eml", "documentDate": "2026-12-08", "folder": "INBOX", "flags": ["\\Seen"],
+            "receivedAt": "2026-12-08T09:05:00Z", "messageId": "big@example.org" })
+    );
+    assert!(ops.iter().any(|o| o["op"] == "content"
+        && o["id"] == "m"
+        && o["upload"] == "ticket-o1"
+        && o["mediaType"] == "message/rfc822"));
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_MAILBOX
+        && o["from"] == "m"
+        && o["to"] == "mb1"));
+    // the new mail holds the link to the old one, the re-check the one to the new mail
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_REPLACES
+        && o["from"] == "m"
+        && o["to"] == "o1"));
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_RECHECK_REPLACEMENT
+        && o["from"] == "rc1"
+        && o["to"] == "m"));
+    let upd = ops
+        .iter()
+        .find(|o| o["op"] == "update" && o["id"] == "rc1")
+        .unwrap();
+    assert_eq!(upd["types"][RECHECK]["status"], "differs");
+    assert_eq!(upd["types"][RECHECK]["checkedAt"], "2026-11-29T18:00:00Z");
+    assert_eq!(upd["types"][RECHECK]["lastKey"], "k1");
+    old_mail_untouched(&h);
+    // a connection's mail: the new one is made in mail-private and placed in the mailbox's room
+    let h = recheck_host(json!({}));
+    add_view(
+        &h,
+        "mbP",
+        json!({ "id": "mbP", "rooms": ["rP"], "parts": [ { "type": MAILBOX, "attributes": { "connection": "c1" } } ], "references": { "room": ["rP"] } }),
+    );
+    {
+        let mut views = h.views.borrow_mut();
+        let o = &mut views.iter_mut().find(|(i, _)| i == "o1").unwrap().1;
+        o["rooms"] = json!([ROOM_PRIVATE, "rP"]);
+        o["references"]["mailbox"] = json!(["mbP"]);
+    }
+    crate::recheck::recheck_mail(&h, &recheck_report(false)).unwrap();
+    let ops = sys_ops(&h);
+    assert_eq!(create(&ops, "m")["room"], ROOM_PRIVATE);
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "place" && o["id"] == "m" && o["room"] == "rP")
+    );
+    old_mail_untouched(&h);
+}
+
+#[test]
+fn fail_recheck_counts_tries_and_gives_up_at_the_third() {
+    let h = recheck_host(json!({}));
+    let out = crate::recheck::fail_recheck(
+        &h,
+        &json!({ "id": "rc1", "status": "retry", "errorId": "drone.timeout", "description": "slow" }),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": "rc1", "status": "open", "tries": 1, "waiting": true })
+    );
+    assert_eq!(
+        sys_ops(&h)[0]["types"][RECHECK],
+        json!({ "tries": 1, "error": "drone.timeout: slow", "retryAfter": "2026-11-29T18:01:00Z" })
+    );
+    let h = recheck_host(json!({ "tries": 1 }));
+    crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "retry" })).unwrap();
+    assert_eq!(
+        sys_ops(&h)[0]["types"][RECHECK]["retryAfter"],
+        "2026-11-29T18:05:00Z"
+    );
+    let h = recheck_host(json!({ "tries": 2 }));
+    let out = crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "retry" })).unwrap();
+    assert_eq!(out["status"], "failed");
+    assert_eq!(
+        sys_ops(&h)[0]["types"][RECHECK],
+        json!({ "tries": 3, "status": "failed", "retryAfter": null })
+    );
+    let h = recheck_host(json!({}));
+    let out =
+        crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "failed" })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": "rc1", "status": "failed", "tries": 3, "waiting": false })
+    );
+    old_mail_untouched(&h);
+    // a failed one takes no more reports; a bad status; not the drone
+    let h = recheck_host(json!({ "status": "failed", "tries": 3 }));
+    assert_eq!(
+        err_id(
+            &crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "retry" }))
+                .unwrap_err()
+        ),
+        "mail.recheck_failed"
+    );
+    assert_eq!(
+        err_id(
+            &crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "restart" }))
+                .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
+    let mut h = recheck_host(json!({}));
+    h.may = false;
+    assert_eq!(
+        err_id(
+            &crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "retry" }))
+                .unwrap_err()
+        ),
+        "mail.not_cutter"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn stage_two_of_the_duplicate_check_skips_replaced_mails() {
+    let one_group = || {
+        let mut r = cut_report(1, false);
+        r["totals"] = json!({ "parts": 0, "nested": 0, "groups": 1 });
+        r["headers"] = json!({ "subject": "Big" });
+        r
+    };
+    // a mail with the same key in the room: the cut mail points to it
+    let h = cut_host(json!({}));
+    h.found.borrow_mut().push((
+        "contentHash = '".into(),
+        json!([{ "id": "old1", "room": "r1", "rooms": ["r1"] }]),
+    ));
+    let out = crate::cut::cut_mail(&h, &one_group()).unwrap();
+    assert_eq!(out["duplicateOf"], "old1");
+    // the same mail, replaced by the one being cut: no duplicate
+    let h = cut_host(json!({}));
+    h.found.borrow_mut().push((
+        "contentHash = '".into(),
+        json!([{ "id": "old1", "room": "r1", "rooms": ["r1"] }]),
+    ));
+    add_view(
+        &h,
+        "old1",
+        json!({ "id": "old1", "rooms": ["r1"], "frozen": true, "parts": [ { "type": MAIL, "attributes": {} } ],
+            "references": { "replacedBy": ["u1"] } }),
+    );
+    let out = crate::cut::cut_mail(&h, &one_group()).unwrap();
+    assert_eq!(out["duplicateOf"], Value::Null, "{out}");
+    let ops = sys_ops(&h);
+    assert!(!ops.iter().any(|o| o["reference"] == LINK_DUPLICATE));
+    let end = ops
+        .iter()
+        .rfind(|o| o["op"] == "update" && o["id"] == "u1")
+        .unwrap();
+    assert!(
+        end["types"][MAIL]["contentHash"]
+            .as_str()
+            .unwrap()
+            .starts_with("mailv2:")
+    );
+}
+
+#[test]
+fn only_the_module_links_which_mail_a_mail_replaces() {
+    let mut h = Fake::new();
+    for on in ["link", "unlink"] {
+        let p =
+            json!({ "phase": "before", "on": on, "end": "replaces", "id": "m1", "other": "o1" });
+        assert_eq!(err_id(&check_mail(&h, &p).unwrap_err()), "mail.module_only");
+    }
+    h.system = true;
+    assert!(
+        check_mail(
+            &h,
+            &json!({ "phase": "before", "on": "link", "end": "replaces", "id": "m1" })
+        )
+        .is_ok()
     );
 }

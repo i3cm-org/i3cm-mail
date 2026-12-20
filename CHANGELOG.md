@@ -2,6 +2,22 @@
 
 ## 0.15.0 (unreleased)
 
+- Re-check of mails stored from a stripped copy: new type `mail:Recheck` (an object of its own
+  beside the mail, `@noFreeze`; `mail`, `status` `open`/`matches`/`differs`/`failed`,
+  `checkedAt`, `replacement`, `tries`, `retryAfter`, `error`, `lastKey`), written only by the
+  module (`checkModuleOnly`). `import` with `stripped` makes one in the same operation (answer
+  `recheck`); `prepareStock` has a last phase `recheck` for the stock (filter `recheckStock`: top
+  mails with an original over 16 MiB that are cut, not sent and no replacement; mails with a
+  re-check are passed over). New operations for the cutting drone `recheckJob` (the original and
+  what was stored: key, Message-ID, subject, sender, `to`, `sentAt` in UTC, number of attachments,
+  sha256 of the stored texts), `recheckMail` (idempotent on `key`; a difference stores the same
+  original again as a new uncut mail with `mail:CutRecord` that `replaces` the old one) and
+  `failRecheck`; new filters `needsRecheck`, `readyToRecheck`, `recheckDiffers`; new error
+  `mail.recheck_failed` (409). `mail:Mail` gets `replaces` (other end `replacedBy`), linked only by
+  the module (`checkMail`). Stage 2 of the duplicate check (the end of a cut) passes over replaced
+  mails. Rights: `cutter` reads and writes `mail:Recheck` in `mail` and `mail-private`, `keeper`
+  reads, creates and writes it there and places it anywhere, `reader` (and `ownerGrant`) read it.
+
 - Mailboxes are inbound channels of `dms` (requires `dms` 0.6.0): `mail:Mailbox` requires
   `dms:Channel`. `createMailbox`, `createOwnMailbox` and `createConnectionMailbox` create the
   mailbox as the module's carrier with its channel part (`name`, `kind` `mailbox`, `state`

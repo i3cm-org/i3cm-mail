@@ -130,6 +130,7 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 | `mail:ArchivePdf` | The archive copy of a mail as one PDF/A file (content `application/pdf`): `source`? (the mail, other end: `archiveCopies`), `tool`?, `toolVersion`?, `pdfA`? (level, for example `2b`), `pages`?, `fromSha256`? (hash of the original it was made from), `warnings`?. Frozen as it is made. Not a `dms:Document`, so document renderers leave it alone. It lies in the room of its mail; rights do not pass through `source`. Archive PDFs of earlier versions point to their mail through `mail`? (other end: `archivePdf`) instead, are parts of it and freeze with it; a PDF has exactly one of the two (`mail.bad_archive_ref`). |
 | `mail:ArchiveTask` | The archive PDF still to make for a mail: `source`? (the mail, other end: `archiveTask`), `status` (`open` or `failed`), `tries`?, `error`?, `retryAfter`?. Written only by the module; in the room of its mail and, while open, in `mail-work/archive` (see Archive PDF). |
 | `mail:CutRecord` | The cutting drone's work on an uncut mail, a part type of `mail:Mail`: `cutRound`, `cutGroups`?, `cutKey`?, `cutTotals`?, `cutTries`?, `cutRetryAfter`?, `cutError`?, `cutStatus`? (`failed`), `cutRestarts`?. Attached when the mail is stored uncut, detached by the drone's last report; written only by the module (see Large mails). |
+| `mail:Recheck` | The one-time re-check of a mail stored from a stripped copy, an object of its own beside the mail (never frozen): `mail`? (the mail, other end: `recheck`), `status` (`open`, `matches`, `differs`, `failed`), `checkedAt`?, `replacement`? (on a difference the new mail stored from the same original, other end: `replacementFor`), `tries`?, `retryAfter`?, `error`?, `lastKey`?. In the rooms of its mail; written only by the module (see Large mails). The new mail points to the old one through `replaces`? (other end: `replacedBy`). |
 | `mail:Source` | A further origin of a mail: `mail`? (other end: `sources`), `origin` (`imap`, `import`, `send`, `deposit`, `client`), `account`, `path`?, `at`. Written only by the module, through `addSource` (see Sources). |
 | `mail:Deposit` | A draft frozen for the drafts folder of its mailbox (content `message/rfc822`, the message as it will lie there): `mail` (other end: `deposit`), `depositStatus` (`preview`, `confirmed`, `queued`, `deposited`, `failed`), `fingerprint`, `target` (JSON), `access`, `depositId`, `messageId`, `previewAt`?, `confirmedBy`? (account id), `confirmedAt`?, `queuedAt`?, `depositAttempts`?, `retryAfter`?, `depositError`? (`{class, code}` as JSON), `folder`?, `uid`?, `uidValidity`?, `depositedAt`?, `letterheadName`?, `way`? (the way module that deposits it, `mail-imap-proposal` for a mailbox reached over IMAP or DavMail). Part of its mail and in its room (a queued deposit also in the work room of its way), at most one per mail; only the module writes it (see Deposit). |
 | `mail:Letterhead` | The frame a mail's text is put into: `name`, `html` (with `{{ content }}` where the text goes), `txt`? (the frame of the text part, also with `{{ content }}`), `description`? (see Letterheads). |
@@ -165,7 +166,7 @@ decides: `import` refuses `paused` and `retired`; `send`, `sendRendered` and `se
 All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `import` (into a mailbox), `createMailbox`,
 `linkMailboxRoom`, `createConnectionMailbox`, `createOwnMailbox` (also as its carrier `owner`), `send`, `cancelSend`, `sendRendered`, `cancelCampaign`, `sent`,
 `storeArchivePdf`, `failArchivePdf`, `retryArchive`, `addTnefParts`, `failTnef`, `depositPreview`, `confirmDeposit`, `deposit`,
-`deposited`, `draftsFolderFound`, `prepareStock`, `freezeStock` and `addSource` write
+`deposited`, `draftsFolderFound`, `prepareStock`, `freezeStock`, `addSource`, `recheckMail` and `failRecheck` write
 as the module's carrier `system` after their own checks (`tnefJob` reads the mail as `system`). Wherever an
 operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 give an upload's pickup ticket:
 
@@ -209,7 +210,10 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `prepareStock` | `limit`? (1 to 200, default 50), `after`? (the `next` of the previous answer) | `{"phase", "done", "skipped", "next"}`: what earlier versions stored brought into the rooms, in batches; call again with `after` set to `next` until `next` is `null` (see Rooms) |
 | `freezeStock` | `limit`? (default 50, at most 100; with `count` 500), `after`?, `dryRun`?, `count`? | `{"frozen", "waiting", "open", "skipped", "skippedFor", "deposits": {"deleted", "failed"}, "next", "dryRun"}` (see Freezing) |
 | `addSource` | `mail` (id), `origin`, `account`, `path`? | `{"mail", "source", "created"}` (see Sources) |
-| `checkModuleOnly`, `checkArchivePdf` | as hooks only | only the module writes archive tasks, sources and cut records (`mail.module_only`); an archive PDF points to exactly one mail (`mail.bad_archive_ref`) |
+| `recheckJob` | `id` (a `mail:Recheck`) | `{"worker": "mail-recheck", "task": {"id", "mail", "tries", "lastKey"?, "stored": {"contentHash", "messageId", "subject", "from", "to", "sentAt", "attachments", "texts": {"txt"?, "html"?}}}, "inputs": [{"name": "eml", "object", "sha256"}]}`: the cutting drone's job; reads only (see Large mails) |
+| `recheckMail` | `id`, `sha256` (of the original read), `key` (idempotency key), `matches` (boolean) | `{"id", "status", "replacement"}`: `matches`, or `differs` with the new uncut mail stored from the same original; the same key again answers the same with `repeated` |
+| `failRecheck` | `id`, `status` (`failed` or `retry`), `errorId`?, `description`?, `error`? | `{"id", "status", "tries", "waiting"}` |
+| `checkModuleOnly`, `checkArchivePdf` | as hooks only | only the module writes archive tasks, sources, cut records and re-checks (`mail.module_only`); an archive PDF points to exactly one mail (`mail.bad_archive_ref`) |
 | `placeWork`, `followMailbox`, `setup` | as hooks only | see Rooms |
 
 **Sending:** the module writes and queues mails; a sending drone sends them over SMTP and reports
@@ -556,7 +560,8 @@ room as well:
   `mail-private` as well; at most 50 mails per call; the loose `dms` objects of their attachments follow
   them), `smtp`, `archive` (open archive tasks), `tnef` (a received mail that is neither frozen
   nor in `Trash` or `Drafts` with an unfinished TNEF attachment: the mail waits, the attachment
-  goes into `mail-work/tnef`), `ways` (sets `way` at deposits) and `deposits`: at most
+  goes into `mail-work/tnef`), `ways` (sets `way` at deposits), `deposits` and `recheck` (a
+  `mail:Recheck` for each mail of `recheckStock` without one, see Large mails): at most
   `limit` objects (default 50, at most 200) per call; it answers `{"phase", "done", "skipped",
   "next"}`; call it again with `after` set to `next` until `next` is `null`. It touches only objects
   of mailboxes the caller may write (`write@mail:Mailbox`; the tenant administrator may write all;
@@ -695,6 +700,19 @@ be stored uncut.
 (a copy with the bodies of the large parts left empty) and `parts`
 (`[{"part": "2.1", "upload", "size", "sha256"}]`, the decoded large parts by MIME path). The module
 still takes them, but they are not part of the contract for importers and will be removed.
+
+**Re-check:** a mail read from a stripped copy is checked once against its real original by the
+cutting drone. Its state is a `mail:Recheck` beside the mail (a frozen mail takes no new part):
+`import` makes it with such a mail (the answer names it in `recheck`), and `prepareStock` (phase
+`recheck`) makes one for every mail earlier versions may have stored that way. Nothing on a mail
+says it came from a stripped copy; an importer used one only for an original over 16 MiB, so the
+phase takes the top mails with an original over 16 MiB that are cut, not sent and no replacement
+(filter `recheckStock`), and leaves out those with a re-check. Mails of that size the drone cut
+itself are re-checked as well, and match. The drone takes re-checks from `readyToRecheck` and
+reports with `recheckJob`, `recheckMail` and `failRecheck`
+([interfaces.md](docs/developer/interfaces.md)): a match closes the re-check; a difference stores
+the same original again as a new uncut mail that `replaces` the old one (which stays as it is)
+and is cut like any other; `recheckDiffers` lists those re-checks.
 
 **Limits** of the module's own reading: at most 100 objects (attachments, inline parts and nested
 mails) and 20 nested mails per import, nesting depth 3 (deeper mails stay `.eml` attachments, with
@@ -1083,7 +1101,7 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 `mail.campaign_not_released` (the mailing is not approved, does not name the caller as its
 dispatcher, or cannot be read), `mail.not_sender` (the caller of `sendRendered` or `cancelCampaign` may not create
 mails in the mailbox's room), `mail.not_campaign_dispatcher` (the caller of `cancelCampaign` is not the mailing's dispatcher, and the mailing is not `cancelled` as far as the module's carrier can read it), `mail.module_only` (an attribute only the module writes, a change of a queued mail, or relinking its `mailbox`),
-`mail.not_cut` (`reply` or `forward` on a mail waiting for the cutting drone), `mail.not_cutter` (the caller of `cutMail` or `failCut` may not write the mail's `mail:CutRecord`), `mail.cut_failed` (a report for a mail whose cut failed for good), `mail.cut_out_of_order`, `mail.cut_stale_round`, `mail.cut_incomplete`, `mail.cut_too_large`, `mail.part_mismatch` (reports of the cutting drone; see [interfaces.md](docs/developer/interfaces.md)),
+`mail.not_cut` (`reply` or `forward` on a mail waiting for the cutting drone), `mail.not_cutter` (the caller of `cutMail` or `failCut` may not write the mail's `mail:CutRecord`), `mail.cut_failed` (a report for a mail whose cut failed for good), `mail.cut_out_of_order`, `mail.cut_stale_round`, `mail.recheck_failed` (a job or report for a re-check that failed for good), `mail.cut_incomplete`, `mail.cut_too_large`, `mail.part_mismatch` (reports of the cutting drone; see [interfaces.md](docs/developer/interfaces.md)),
 `mail.upload` (only from a host without upload handles; the shipped component always has them),
 `mail.unknown_operation`, `mail.order_result` (the kernel did not report a created object); each
 with `hint` and an HTTP `status`: 409 for `mail.duplicate`, `mail.mailbox_exists`,

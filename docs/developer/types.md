@@ -222,6 +222,33 @@ mail.
 | `cutStatus?` | `Enum<"failed">`, indexed | `failed` after the last try or a final failure |
 | `cutRestarts?` | `Int` | restarts without a finished cut |
 
+## `mail:Recheck`
+
+The one-time re-check of a mail stored from a stripped copy (the original without the bodies of its
+large parts, which earlier importers sent with the large parts uploaded separately): the cutting
+drone reads the real original once and reports whether it gives what was stored. A frozen mail
+takes no new part, so the re-check is an object of its own beside the mail (`@noFreeze`, no
+`@requires`): it points to the mail through `mail` (the link is held by the re-check, so the
+frozen mail is not written) and lies in the mail's rooms (for a mail of a mailbox connection in
+`mail-private` and the mailbox's room). `import` makes one for each mail it reads from a stripped
+copy; `prepareStock` (phase `recheck`) for the mails earlier versions stored that way. Written only
+by the module (`checkModuleOnly`); the cutting drone holds `write` on it only to lock it.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `mail?` | `Ref<Mail, "recheck", "0..1">` | the mail re-checked; at most one re-check per mail |
+| `status` | `Enum<"open" \| "matches" \| "differs" \| "failed">`, indexed | `open` until the drone's report; `failed` after the last try |
+| `checkedAt?` | `DateTime` | when the drone's report was taken |
+| `replacement?` | `Ref<Mail, "replacementFor", "0..1">` | on `differs`: the new mail stored from the same original |
+| `tries?` | `Int`, indexed | failed tries (`failRecheck`) |
+| `retryAfter?` | `DateTime`, indexed | when the drone may try again |
+| `error?` | `string` | the last error |
+| `lastKey?` | `string` | the idempotency key of the last report |
+
+A mail stored again on a difference points to the old mail through `replaces?: Ref<Mail,
+"replacedBy", "0..1">` (held by the new mail; only the module links it, `checkMail`). The old mail
+stays as it is.
+
 ## Filters
 
 Named filters (`@mail:<name>`) for events, locks and the work rooms. Filters marked "work room" put
@@ -251,6 +278,10 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `needsCut` | `mail:CutRecord` | uncut mails the drone still tries: not failed, fewer than 3 tries |
 | `readyToCut` | `mail:CutRecord` | `needsCut` and no `cutRetryAfter` ahead (poll); the drone locks by it |
 | `waitingForCut` | `mail:CutRecord` | all uncut mails, failed ones too |
+| `needsRecheck` | `mail:Recheck` | open re-checks with fewer than 3 failed tries |
+| `readyToRecheck` | `mail:Recheck` | `needsRecheck` and no `retryAfter` ahead (poll); the drone locks by it |
+| `recheckDiffers` | `mail:Recheck` | re-checks whose original gave something else (each with its `replacement`) |
+| `recheckStock` | `mail:Mail` | top mails with an original over 16 MiB that are cut, not sent and no replacement: the mails earlier versions may have stored from a stripped copy (an importer used one only for such an original); the module's own paging in `prepareStock` (phase `recheck`), which skips those with a re-check |
 | `stockToFreeze` | `mail:Mail` | top mails with content and key, not frozen, not waiting, not uncut, received or sent; the module's own paging in `freezeStock` |
 
 The lists of a delivery way (its deposits, mailboxes without a drafts folder) belong to its way
