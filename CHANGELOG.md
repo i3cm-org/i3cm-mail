@@ -2,6 +2,18 @@
 
 ## 0.15.0 (unreleased)
 
+- `reply` and `forward` failed on every call (404 `module.impersonate_denied`): they read the mail
+  as carrier `system` to refuse a mail that is still being cut, but were not declared to
+  impersonate it. `compose` and `draft` (and `forward`, which stores its draft like `draft`) read
+  the room of the mailbox as the carrier; undeclared, that read failed and they fell back to the
+  room the caller sees, so they failed (`mail.not_a_mailbox`, "the mailbox has no room") for a
+  caller without an assignment in the mailbox's room. All four are now declared with
+  `impersonates: ["system"]`; what they write is still written in the caller's identity.
+- A test checks, for every operation, that each carrier its code can reach (`system` or `owner`)
+  is declared in its `impersonates`.
+- Documentation: the operations that write or read as the carrier include `cutMail`, `failCut`,
+  `retryCut`, `cutJob` and `recheckJob`; `retryCut` has its row in the operations table, and the
+  tenant administrator's guide names it for `mailboxAdmin`.
 - `retryCut` answered a mailbox administrator (profile `mailboxAdmin`, which reads no mails) with
   409 `mail.not_waiting`. It now reads the mail as the carrier and checks the right first: a caller
   who may write the mail's mailbox (the mail, when it has none) opens the cut again; any other

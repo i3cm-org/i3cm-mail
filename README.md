@@ -168,8 +168,11 @@ decides: `import` refuses `paused` and `retired`; `send`, `sendRendered` and `se
 All run in the caller's identity (`POST /v1/modules/mail/ops/<op>`); `import` (into a mailbox), `createMailbox`,
 `linkMailboxRoom`, `createConnectionMailbox`, `createOwnMailbox` (also as its carrier `owner`), `send`, `cancelSend`, `sendRendered`, `cancelCampaign`, `sent`,
 `storeArchivePdf`, `failArchivePdf`, `retryArchive`, `addTnefParts`, `failTnef`, `depositPreview`, `confirmDeposit`, `deposit`,
-`deposited`, `draftsFolderFound`, `prepareStock`, `freezeStock`, `addSource`, `recheckMail` and `failRecheck` write
-as the module's carrier `system` after their own checks (`tnefJob` reads the mail as `system`). Wherever an
+`deposited`, `draftsFolderFound`, `prepareStock`, `freezeStock`, `addSource`, `cutMail`, `failCut`, `retryCut`,
+`recheckMail` and `failRecheck` write as the module's carrier `system` after their own checks (`tnefJob`, `cutJob`
+and `recheckJob` read the mail as `system`; `reply` and `forward` read the mail as `system` to refuse one still
+being cut; `compose`, `draft`, `forward` and `sendJob` read the room of the mailbox as `system`). Every operation
+that acts as a carrier is declared with it (`impersonates`). Wherever an
 operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 give an upload's pickup ticket:
 
 | Operation | Parameters | Result |
@@ -197,6 +200,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `storeArchivePdf` | `id`, `status` (`done`), `upload` (handle of the PDF, any size the instance takes), `mediaType`? (`application/pdf`, parameters ignored), `filename`? (default `archive.pdf`), `sha256`? (of the original, as `archiveJob` gave it), `tool`?, `toolVersion`?, `pdfA`?, `pages`? (number), `warnings`? (list of strings), `metrics`? (only `metrics.pages` is used, when `pages` is missing), `note`? (ignored); `id` an archive task or its mail | `{"mail", "archivePdf", "archiveTask"}`: the PDF stored beside the mail, the task deleted |
 | `failArchivePdf` | `id` (an archive task or its mail), `status` (`failed` or `retry`), `errorId`?, `description`?, `error`?, `hint`? (ignored) | `{"mail", "archiveTask", "archiveTries", "waiting"}`: a failed try of the worker recorded |
 | `retryArchive` | `id` (a failed archive task or its mail) | `{"mail", "archiveTask", "status": "open"}`: the task opened again (see Archive PDF) |
+| `retryCut` | `id` (a mail whose cut failed for good; the caller must be allowed to write its mailbox, or the mail when it has none, else `mail.not_mailbox_admin`) | `{"id", "round", "waiting": true}`: the cut opened again in a new round (see Large mails) |
 | `tnefJob` | `id` (a TNEF attachment) | `{"worker": "tnef", "task": {}, "inputs": [{"name": "tnef", "object", "sha256"}]}`: the job of the TNEF worker; reads only |
 | `addTnefParts` | `id`, `status` (`done`), `sha256` (of the TNEF), `outcome` (`ok`, `partial` or `skipped`), `parts` (at most 100 of `{upload, filename, mediaType?, size?, sha256}`), `body`? (`{md}`, the RTF body), `note`?, `toolVersion`? (ignored) | `{"id", "mail", "parts" (ids of the new attachments), "skipped", "outcome", "bodyToMail", "frozen", "dropped" (parts over the limit of the mail)}` |
 | `failTnef` | `id`, `status` (`failed` or `retry`), `errorId`?, `description`?, `error`?, `hint`? (ignored) | `{"id", "tnefTries", "waiting", "frozen"}` |

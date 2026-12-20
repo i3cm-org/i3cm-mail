@@ -388,6 +388,8 @@ export const filters: Record<string, FilterDef> = {
  *   `sendFrom` that is not an address (`mail.bad_params`);
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text from the sender address of the mail's mailbox, warnings); it writes nothing;
+ *   it reads the mail also as carrier `system`, only to refuse a mail that is still being cut (a
+ *   caller may not read its cut record);
  * - `compose {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, inReplyTo?, references?, attachments?}`
  *   builds a finished message as `send` does and stores nothing: `{eml, rcpt, from, messageId,
  *   contentHash}`; attachments are `{document}` (an object with content the caller may read) or
@@ -395,10 +397,13 @@ export const filters: Record<string, FilterDef> = {
  * - `draft {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, answering?, attachments?}` stores a draft
  *   (`sendStatus` `draft`, folder `Drafts`) in the room of the mailbox, its text as `md`, attachments
  *   from upload handles `[{upload, filename?, mediaType}]`; it needs the rights of `importer`;
+ *   `compose` and `draft` read the room of the mailbox as carrier `system` (the kernel hides a room
+ *   from a caller without an assignment in it), everything else in the caller's identity;
  * - `forward {id, to?, cc?, bcc?, mailbox?, subjectPrefix?, additionalText?, asAttachment?}` makes a
  *   draft forwarding a mail: new text, the original quoted below its header, its attachments named
  *   in `forwarded` (the same objects), images of the original quoted as their alternative text;
- *   with `asAttachment` the original itself goes along as the file `<subject>.eml`; it needs the
+ *   with `asAttachment` the original itself goes along as the file `<subject>.eml`; it reads the
+ *   mail and the mailbox's room as carrier `system` as `reply` and `draft` do, and needs the
  *   rights `draft` needs; `checkForwarded` (hook) lets the writer
  *   of `forwarded` name only objects with a file that it reads;
  * - `send {id}` builds the final RFC 822 message of a draft (or of a mail whose sending failed),
@@ -588,10 +593,13 @@ export const operations: OperationDef[] = [
   { name: "createOwnMailbox", impersonates: ["system", "owner"], humanOnly: true },
   { name: "linkMailboxRoom", impersonates: ["system"] },
   { name: "checkMailboxRoom", impersonates: ["system"] },
-  { name: "reply" },
-  { name: "compose" },
-  { name: "draft" },
-  { name: "forward" },
+  // reads the mail as the carrier: a caller may not read its cut record
+  { name: "reply", impersonates: ["system"] },
+  // read the room of the mailbox as the carrier; write in the caller's identity
+  { name: "compose", impersonates: ["system"] },
+  { name: "draft", impersonates: ["system"] },
+  // reads the mail and the mailbox's room as the carrier; writes in the caller's identity
+  { name: "forward", impersonates: ["system"] },
   // runs in the identity of the order: the writer must read what forwarded names
   { name: "checkForwarded" },
   // reads a draft's letterhead reference as the carrier
