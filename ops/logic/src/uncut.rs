@@ -54,9 +54,11 @@ fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// The part a new uncut mail carries: the work for the drone, first round.
-fn record() -> Value {
-    json!({ "cutRound": 1 })
+/// The part a new uncut mail carries: the work for the drone, first round, and whether the
+/// importer gave `receivedAt` (`cutReceivedGiven`; without it the mail holds the time of its
+/// import until the cut takes the date the drone reads).
+fn record(received_given: bool) -> Value {
+    json!({ "cutRound": 1, "cutReceivedGiven": received_given })
 }
 
 /// The operations that store an uncut mail (local name `m`). Written as the carrier (into a
@@ -77,16 +79,15 @@ pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
     if !u.flags.is_empty() {
         a.insert("flags".into(), json!(u.flags));
     }
-    if let Some(t) = u.received_at {
-        a.insert("receivedAt".into(), json!(stamp(t)));
-    }
+    // `receivedAt` is required: the time of the import stands in until the cut
+    a.insert("receivedAt".into(), json!(stamp(date)));
     if let Some(m) = u.message_id {
         a.insert("messageId".into(), json!(m));
     }
     let mut types = Map::new();
     types.insert(MAIL.into(), Value::Object(a));
     if u.system {
-        types.insert(CUT_RECORD.into(), record());
+        types.insert(CUT_RECORD.into(), record(u.received_at.is_some()));
     }
     let mut ops = vec![
         json!({ "op": "create", "ref": "m", "room": u.create_room, "types": types }),
@@ -102,8 +103,8 @@ pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
 }
 
 /// After a mail stored as the caller: the carrier attaches the work for the drone.
-fn record_ops(mail: &str) -> Value {
-    json!([{ "op": "attach", "id": mail, "type": CUT_RECORD, "values": record() }])
+fn record_ops(mail: &str, received_given: bool) -> Value {
+    json!([{ "op": "attach", "id": mail, "type": CUT_RECORD, "values": record(received_given) }])
 }
 
 /// Stage 1 of the duplicate check: another mail with the same original. In the same room the
@@ -176,7 +177,7 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
         {
             return Err(crate::freeze::cannot_freeze(&mail));
         }
-        host.order_as_system(&record_ops(&mail))?;
+        host.order_as_system(&record_ops(&mail, u.received_at.is_some()))?;
     }
     // the kernel shows the attached content in the same operation; without its sha256 the
     // duplicate check of this stage cannot run, and the import is refused (the error aborts the

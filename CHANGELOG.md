@@ -2,6 +2,14 @@
 
 ## 0.15.0 (unreleased)
 
+- `import` of an uncut mail without `receivedAt` no longer fails with `value.required`: the mail
+  holds the time of its import, and the new `mail:CutRecord` attribute `cutReceivedGiven` records
+  whether the importer gave `receivedAt`. `cutJob` hands out `receivedAt` and the cut keeps it only
+  when it was given; otherwise the cut takes the date the drone reads. A record without the
+  attribute (stored by earlier versions) counts as given when the mail has `receivedAt`.
+- `sendJob` answers `mail.not_a_mailbox` (404) when the mail points to a mailbox the caller cannot
+  read (the kernel hides that reference), instead of `mail.no_sender`, which made the sending
+  drone fail the mail for good; `mail.no_sender` stays for a mail without a mailbox.
 - `cancelCampaign` reads the mailing's status in the caller's identity first and as the carrier
   only when that fails: the carrier need not read the mailing's module type, so a sender who is
   not the dispatcher could not stop the mails of a cancelled mailing.

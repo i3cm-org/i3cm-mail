@@ -13851,7 +13851,10 @@ fn recheck_mail_that_differs_stores_the_original_again_as_an_uncut_replacement()
     // a new uncut mail as `import` stores one: the same original, in the mail's room and mailbox
     let m = create(&ops, "m");
     assert_eq!(m["room"], "r1");
-    assert_eq!(m["types"][CUT_RECORD], json!({ "cutRound": 1 }));
+    assert_eq!(
+        m["types"][CUT_RECORD],
+        json!({ "cutRound": 1, "cutReceivedGiven": true })
+    );
     assert_eq!(
         m["types"][MAIL],
         json!({ "title": "big.eml", "documentDate": "2026-12-08", "folder": "INBOX", "flags": ["\\Seen"],
@@ -14057,4 +14060,155 @@ fn the_carrier_moves_only_objects_that_carry_a_mailbox() {
     // an unknown object neither
     let e = crate::mailbox::only_mailbox(&h, "nope").unwrap_err();
     assert_eq!(err_id(&e), "mail.not_a_mailbox");
+}
+
+#[test]
+fn an_uncut_import_without_received_at_stores_the_import_time() {
+    // `receivedAt` is required: without one from the importer the time of the import stands in,
+    // and the record says it was not given
+    let host = Fake::with_uploads(&[]);
+    import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap();
+    let ops = sys_ops(&host);
+    let create = ops.iter().find(|o| o["op"] == "create").unwrap();
+    assert_eq!(create["types"][MAIL]["receivedAt"], "2026-11-29T18:00:00Z");
+    assert_eq!(create["types"][MAIL]["documentDate"], "2026-11-29");
+    assert_eq!(create["types"][CUT_RECORD]["cutReceivedGiven"], false);
+    // given by the importer
+    let host = Fake::with_uploads(&[]);
+    import(
+        &host,
+        &json!({ "mailbox": "mb1", "upload": "huge", "receivedAt": "2026-12-09T10:00:00Z" }),
+    )
+    .unwrap();
+    let ops = sys_ops(&host);
+    let create = ops.iter().find(|o| o["op"] == "create").unwrap();
+    assert_eq!(create["types"][MAIL]["receivedAt"], "2026-12-09T10:00:00Z");
+    assert_eq!(create["types"][CUT_RECORD]["cutReceivedGiven"], true);
+    // into a room: the record the carrier attaches says the same
+    let host = Fake::with_uploads(&[]);
+    import(&host, &json!({ "room": "r1", "upload": "huge" })).unwrap();
+    let caller: Vec<Value> = host
+        .orders
+        .borrow()
+        .iter()
+        .flat_map(|o| {
+            o.get("ops")
+                .unwrap_or(o)
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    let create = caller.iter().find(|o| o["op"] == "create").unwrap();
+    assert_eq!(create["types"][MAIL]["receivedAt"], "2026-11-29T18:00:00Z");
+    assert!(sys_ops(&host).iter().any(|o| o["op"] == "attach"
+        && o["type"] == CUT_RECORD
+        && o["values"]["cutReceivedGiven"] == false));
+}
+
+#[test]
+fn cut_job_hands_out_received_at_only_when_the_importer_gave_it() {
+    let job = |h: &Fake| crate::cut::cut_job(h, &json!({ "id": "u1" })).unwrap()["task"].clone();
+    // the import time stands in: the drone reads the date itself
+    let t = job(&cut_host(json!({ "cutReceivedGiven": false })));
+    assert!(t.get("receivedAt").is_none(), "{t}");
+    let t = job(&cut_host(json!({ "cutReceivedGiven": true })));
+    assert_eq!(t["receivedAt"], "2026-12-09T10:00:00Z");
+    // a record of an earlier version (receivedAt stored only when given)
+    let t = job(&cut_host(json!({})));
+    assert_eq!(t["receivedAt"], "2026-12-09T10:00:00Z");
+}
+
+#[test]
+fn the_cut_replaces_an_import_time_by_the_date_read() {
+    let report = |headers: Value| {
+        let mut r = cut_report(1, false);
+        r["totals"] = json!({ "parts": 0, "nested": 0, "groups": 1 });
+        r["headers"] = headers;
+        r
+    };
+    let received = |h: &Fake| sys_ops(h)[0]["types"][MAIL].get("receivedAt").cloned();
+    // not given: the reported receivedAt, else the date sent
+    let h = cut_host(json!({ "cutReceivedGiven": false }));
+    crate::cut::cut_mail(
+        &h,
+        &report(json!({ "receivedAt": "2026-12-08T09:05:00Z", "sentAt": "2026-12-08T09:00:00Z" })),
+    )
+    .unwrap();
+    assert_eq!(received(&h), Some(json!("2026-12-08T09:05:00Z")));
+    let h = cut_host(json!({ "cutReceivedGiven": false }));
+    crate::cut::cut_mail(&h, &report(json!({ "sentAt": "2026-12-08T09:00:00Z" }))).unwrap();
+    assert_eq!(received(&h), Some(json!("2026-12-08T09:00:00Z")));
+    // given, or a record without the field: the stored one stays
+    for c in [json!({ "cutReceivedGiven": true }), json!({})] {
+        let h = cut_host(c);
+        crate::cut::cut_mail(
+            &h,
+            &report(
+                json!({ "receivedAt": "2026-12-08T09:05:00Z", "sentAt": "2026-12-08T09:00:00Z" }),
+            ),
+        )
+        .unwrap();
+        assert_eq!(received(&h), None, "the importer's receivedAt stays");
+    }
+}
+
+#[test]
+fn send_job_tells_a_hidden_mailbox_from_a_mail_without_one() {
+    // the kernel hides a reference whose target the caller cannot read
+    struct Hiding(Fake);
+    impl Host for Hiding {
+        fn get(&self, id: &str) -> Result<Value, String> {
+            let mut v = self.0.get(id)?;
+            if id == "d1"
+                && let Some(r) = v.get_mut("references").and_then(Value::as_object_mut)
+            {
+                r.remove("mailbox");
+            }
+            Ok(v)
+        }
+        fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+            self.0.query(t, f)
+        }
+        fn order(&self, o: &Value) -> Result<Value, String> {
+            self.0.order(o)
+        }
+        fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+            self.0.order_as_system(o)
+        }
+        fn get_as_system(&self, id: &str) -> Result<Value, String> {
+            self.0.get_as_system(id)
+        }
+        fn text(&self, id: &str, t: &str) -> Result<String, String> {
+            self.0.text(id, t)
+        }
+        fn content(&self, id: &str) -> Result<Vec<u8>, String> {
+            self.0.content(id)
+        }
+        fn now(&self) -> chrono::DateTime<Utc> {
+            self.0.now()
+        }
+        fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+            self.0.may(id, art)
+        }
+    }
+    let h = queued_host(true);
+    let hid = Hiding(h);
+    let e = send_job(&hid, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_a_mailbox");
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["status"], 404);
+    assert!(e.contains("mb1"), "{e}");
+    // the mail truly has no mailbox
+    let h = queued_host(true);
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["references"] = json!({});
+    assert_eq!(
+        err_id(&send_job(&Hiding(h), &json!({ "id": "d1" })).unwrap_err()),
+        "mail.no_sender"
+    );
 }

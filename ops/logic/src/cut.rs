@@ -57,6 +57,24 @@ fn attr<'a>(view: &'a Value, k: &str) -> Option<&'a Value> {
     part(view, t).and_then(|a| a.get(k))
 }
 
+/// The stored `receivedAt` of the mail.
+fn stored_received(view: &Value) -> Option<DateTime<Utc>> {
+    attr(view, "receivedAt")
+        .and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&Utc))
+}
+
+/// The `receivedAt` the importer gave, which the cut keeps: the stored one unless the record says
+/// it was not given (`cutReceivedGiven: false`, the time of the import). A record without the
+/// field (stored by earlier versions, which wrote `receivedAt` only when given) counts as given.
+fn given_received(view: &Value) -> Option<DateTime<Utc>> {
+    if attr(view, "cutReceivedGiven").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    stored_received(view)
+}
+
 fn attr_u64(view: &Value, k: &str) -> u64 {
     attr(view, k).and_then(Value::as_u64).unwrap_or(0)
 }
@@ -186,7 +204,9 @@ pub fn cut_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(k) = attr(&view, "cutKey").and_then(Value::as_str) {
         task["lastKey"] = json!(k);
     }
-    if let Some(r) = attr(&view, "receivedAt").and_then(Value::as_str) {
+    if given_received(&view).is_some()
+        && let Some(r) = attr(&view, "receivedAt").and_then(Value::as_str)
+    {
         task["receivedAt"] = json!(r);
     }
     Ok(
@@ -523,10 +543,9 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let room = create_room(host, &id, &view)?;
     // duplicates are looked for in the room of the mailbox, as `import` does
     let home = home_room(host, &view).unwrap_or_else(|| room.clone());
-    let received_at = attr(&view, "receivedAt")
-        .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|t| t.with_timezone(&Utc));
+    let received_at = given_received(&view);
+    // the receivedAt a nested mail falls back to: the mail's, as group 1 sets it, else as stored
+    let mut outer_received = stored_received(&view);
     let mut budget = MAX_TICKET_TEXTS;
     let mut ops: Vec<Value> = vec![];
     let mut mail_update = Map::new();
@@ -543,6 +562,7 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             .or(reported_received)
             .or(time(h, "sentAt")?)
             .unwrap_or_else(|| host.now());
+        outer_received = Some(at);
         mail_update = mail_attrs(header(h)?, at, received_at.is_some());
         // what the header does not give is cleared: a value of an earlier round, or the
         // `messageId` the importer gave as a search aid, would else enter the key, which must be
@@ -599,7 +619,7 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         let h = n.get("headers").cloned().unwrap_or(Value::Null);
         let at = time(&h, "sentAt")?
-            .or(received_at)
+            .or(outer_received)
             .unwrap_or_else(|| host.now());
         let r = format!("n{i}");
         let carrier = totals.carrier_of(&path, &id);

@@ -237,6 +237,9 @@ export class Mail extends Document {
  * - `cutTries`, `cutRetryAfter`, `cutError`: failed tries (`failCut`), when the drone may try
  *   again, and the last error; `cutStatus` is `failed` after the last try or a final failure;
  *   `cutRestarts`: restarts without a finished cut.
+ * - `cutReceivedGiven`: whether the importer gave `receivedAt`; when not (`false`), the mail holds
+ *   the time of its import and the cut replaces it by the date the drone reads. A record without
+ *   it (stored by earlier versions) counts as given when the mail has `receivedAt`.
  * The names carry `cut` because filters of a mail name them alone (a filter at `mail:Mail` reaches
  * the attributes of an attachable type; a view path does not).
  */
@@ -251,6 +254,7 @@ export class CutRecord {
   cutError?: string;
   @indexed cutStatus?: Enum<"failed">;
   cutRestarts?: Int;
+  cutReceivedGiven?: boolean;
 }
 
 /**

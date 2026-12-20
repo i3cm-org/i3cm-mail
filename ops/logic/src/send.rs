@@ -1508,13 +1508,26 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": id, "sendStatus": current, "hint": "take mails from the filter readyToSend" }),
         ));
     }
-    let mb = refs(&view, "mailbox").into_iter().next().ok_or_else(|| {
-        error(
-            "mail.no_sender",
-            "the mail belongs to no mailbox",
-            json!({ "id": id, "hint": "link the mail to the mailbox to send from" }),
-        )
-    })?;
+    let mb = match refs(&view, "mailbox").into_iter().next() {
+        Some(mb) => mb,
+        None => {
+            // the kernel hides a reference whose target the caller cannot read: a mailbox the
+            // carrier sees is a missing right of the drone's account, not a mail without sender
+            let carrier = host.get_as_system(&id).ok();
+            if let Some(mb) = carrier.and_then(|v| refs(&v, "mailbox").into_iter().next()) {
+                return Err(error(
+                    "mail.not_a_mailbox",
+                    "the mailbox of the mail cannot be read",
+                    json!({ "id": mb, "mail": id, "hint": "give the sending drone's account read on the mailbox (e.g. mail:reader in its room)" }),
+                ));
+            }
+            return Err(error(
+                "mail.no_sender",
+                "the mail belongs to no mailbox",
+                json!({ "id": id, "hint": "link the mail to the mailbox to send from" }),
+            ));
+        }
+    };
     let (mb_attrs, _) = mailbox(host, &mb)?;
     // a mail queued before its mailbox was retired is not handed out any more
     crate::channel::refuse_retired(host, &mb)?;

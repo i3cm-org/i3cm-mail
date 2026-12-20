@@ -221,6 +221,7 @@ mail.
 | `cutError?` | `string` | the last error |
 | `cutStatus?` | `Enum<"failed">`, indexed | `failed` after the last try or a final failure |
 | `cutRestarts?` | `Int` | restarts without a finished cut |
+| `cutReceivedGiven?` | `boolean` | whether the importer gave `receivedAt`; `false`: the mail holds the time of its import until the cut replaces it by the date read. Missing (records of earlier versions): given when the mail has `receivedAt` |
 
 ## `mail:Recheck`
 

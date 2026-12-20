@@ -226,7 +226,7 @@ A mail the module cannot read or cut itself is stored uncut ([decision 0012](../
 its original as content, header data empty, and the part `mail:CutRecord` attached. The record
 marks the mail as unfinished work; it is not a job in a queue, and there is no work room. The record holds
 the state of the cut (`cutRound`, `cutGroups`, `cutKey`, `cutTotals`, `cutTries`,
-`cutRetryAfter`, `cutError`, `cutStatus`, `cutRestarts`); only the module writes it
+`cutRetryAfter`, `cutError`, `cutStatus`, `cutRestarts`, `cutReceivedGiven`); only the module writes it
 (`checkModuleOnly`), and the drone's last report detaches it.
 The cutting drone gets the profile `mail:cutter`, assigned without a room: it reads in `mail` and
 `mail-private` and holds `write` on `mail:CutRecord` only, so that it can lock the mail; it has no
@@ -237,6 +237,9 @@ those waiting after a `retry`; poll it, it uses `now()`).
 - `cutJob {id}` → `{worker: "mail-cut", task: {id, groups, round, lastKey?, receivedAt?}, inputs:
   [{name: "eml", object, sha256}]}`. `groups` counts the groups already stored in this round and
   `lastKey` names the last one: a drone that stopped goes on with group `groups + 1`.
+  `receivedAt` is there only when the importer gave it, and the cut keeps it; without it the
+  uncut mail holds the time of its import (`cutReceivedGiven: false`), and group 1 replaces it by
+  the reported `receivedAt`, else `sentAt`.
 - `cutMail {id, sha256, idempotencyKey, group, more?, totals?, headers?, texts?, parts?, nested?,
   warnings?}`, one call per group, in order from 1:
   - `idempotencyKey` is `cut:<id>:<sha256>:<round>:<group>:<rev>`; the same key again answers
