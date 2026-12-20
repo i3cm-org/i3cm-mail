@@ -5493,7 +5493,10 @@ fn sys_ops(h: &Fake) -> Vec<Value> {
 
 /// The draft d1 with deposit dep1 in the given state, made from a real preview.
 fn with_deposit(h: &mut Fake, status: &str) -> (String, String) {
+    // an operation of its own, before and after what the test calls
+    h.next_operation();
     let out = deposit_preview(h, &json!({ "id": "d1" })).unwrap();
+    h.next_operation();
     let ops = sys_ops(h);
     // the frozen message as the kernel stores it, readable as the deposit's content
     let c = ops
@@ -5614,6 +5617,7 @@ fn preview_needs_a_known_drafts_folder_and_a_writable_draft() {
 fn a_new_preview_replaces_one_not_yet_queued() {
     let mut h = deposit_host();
     with_deposit(&mut h, "confirmed");
+    h.next_operation();
     deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
     let ops = sys_ops(&h);
     assert_eq!(ops[0], json!({ "op": "delete", "id": "dep1" }));
@@ -6526,6 +6530,7 @@ fn create_connection_mailbox_takes_over_the_mailbox_of_a_removed_connection() {
     );
     // a mailbox whose connection is still there is not taken
     h.system_orders.borrow_mut().clear();
+    h.next_operation();
     h.mailboxes.retain(|m| m["id"] != "mb9");
     h.mailboxes
         .push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
@@ -8496,6 +8501,7 @@ fn items_bring_their_own_headers_after_those_of_the_call() {
             .map(|i| json!([format!("X-I{i}"), "v"]))
             .collect::<Vec<_>>()
     );
+    h.next_operation();
     assert!(
         send_rendered(
             &h,
@@ -11044,6 +11050,7 @@ fn add_source_records_a_further_source_once() {
     );
     // the same source again: nothing written
     let n = h.system_orders.borrow().len();
+    h.next_operation();
     let again = add_source(
         &h,
         &json!({ "mail": "s1", "origin": "imap", "account": "a", "path": "INBOX" }),
@@ -11052,6 +11059,7 @@ fn add_source_records_a_further_source_once() {
     assert_eq!(again["created"], false);
     assert_eq!(h.system_orders.borrow().len(), n);
     // a mail client (an add-on) is an origin of its own
+    h.next_operation();
     let client = add_source(
         &h,
         &json!({ "mail": "s1", "origin": "client", "account": "thunderbird", "path": "Inbox" }),
@@ -12514,12 +12522,14 @@ fn create_own_mailbox_makes_mailbox_room_and_two_assignments() {
     );
     let own = h.owner_orders.borrow();
     assert_eq!(own.len(), 2, "each assignment in an order of its own");
-    for (o, profile) in own.iter().zip(["mail:reader", "mail:importer"]) {
+    // each with a local name of its own: the kernel keeps them for the whole open order
+    for (i, (o, profile)) in own.iter().zip(["mail:reader", "mail:importer"]).enumerate() {
+        let a = format!("assignment{i}");
         assert_eq!(
             o,
             &json!([
-                { "op": "create", "ref": "a", "room": "id-r", "types": { "base:Assignment": { "profile": profile } } },
-                { "op": "link", "reference": "base:Assignment.holder", "from": "a", "to": "acct-person" },
+                { "op": "create", "ref": a, "room": "id-room-id-mb", "types": { "base:Assignment": { "profile": profile } } },
+                { "op": "link", "reference": "base:Assignment.holder", "from": a, "to": "acct-person" },
             ])
         );
     }
@@ -12559,7 +12569,7 @@ fn create_own_mailbox_again_gives_the_callers_mailbox_and_what_is_missing() {
     // the reader assignment was made, the importer one failed
     h.grants.push(("own1".into(), "read".into(), true));
     h.grants
-        .push(("own1".into(), "create@mail:Mail".into(), false));
+        .push(("r-own".into(), "create@mail:Mail".into(), false));
     let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
     assert_eq!(
         out,

@@ -19,6 +19,10 @@
   stuck on such a mailbox. That phase now also answers `failed` and `firstFailure`: a mailbox the
   carrier cannot read is passed over and reported, and one `dms:adoptChannel` would refuse gets its
   room without the call (the phase `channel` reports it again), so the phase always moves on.
+- Local names are unique within an operation: the kernel keeps them for the whole open order,
+  across the orders of an operation, and answered `order.duplicate_ref` to `createOwnMailbox`
+  (both assignments were named `a`, now `assignment0` and `assignment1`) and to a `prepareStock`
+  call giving several mailboxes a room (each room is now named `room-<mailbox>`).
 - Re-check contract: `recheckMail` takes `idempotencyKey` (required, kept as `lastKey`) as
   `cutMail` does, and `key` as the mail key the drone read (information only, `keyMatches` in the
   answer). In `stored` of `recheckJob`, `null` means not compared: `texts` always names `txt` and

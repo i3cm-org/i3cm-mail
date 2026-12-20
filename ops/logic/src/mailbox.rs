@@ -393,14 +393,24 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
         }
     };
     let mut assigned = Vec::new();
-    for (profile, art) in OWN_PROFILES {
-        if !created && host.may(&mailbox, art)? {
+    for (i, (profile, art)) in OWN_PROFILES.into_iter().enumerate() {
+        // a create right is asked at the room: asked beside the mailbox it would mean every room
+        // the mailbox lies in
+        let held = if art.starts_with("create@") {
+            host.may(&room, art)?
+        } else {
+            host.may(&mailbox, art)?
+        };
+        if !created && held {
             continue;
         }
-        // an assignment carries no other type; the kernel marks it as made by the module
+        // an assignment carries no other type; the kernel marks it as made by the module. Each
+        // order names its assignment apart: the kernel keeps local names for the whole open order,
+        // across the orders of the operation
+        let a = format!("assignment{i}");
         let ops = json!([
-            { "op": "create", "ref": "a", "room": room, "types": { ASSIGNMENT: { "profile": profile } } },
-            { "op": "link", "reference": LINK_HOLDER, "from": "a", "to": me },
+            { "op": "create", "ref": a, "room": room, "types": { ASSIGNMENT: { "profile": profile } } },
+            { "op": "link", "reference": LINK_HOLDER, "from": a, "to": me },
         ]);
         host.order_as_owner(&ops)?;
         assigned.push(profile);
