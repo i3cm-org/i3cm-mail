@@ -22,8 +22,8 @@ jobs:
       rust-toolchain: stable
       typecat: true
       module-deps: |                     # required module dms 0.6 (dms:Channel, adoptChannel, mayIngest), its published package
-        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.6.0-alpha.1/dms-0.6.0-alpha.1.tar.gz 7ce17fa892bcc6c2095971d65cd72dfadb3a00945c5fd7b8fd483ff11d2668b9
-      kernel-ref: c724210081d655490b0b381c47086f7e47af9273  # kernel main at tag v0.12.4-rc.1, the module is built against it
+        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.6.0-alpha.2/dms-0.6.0-alpha.2.tar.gz 40bdabcd92a79eea13a55d42e3ee44767712369528d584ffbe7af7da14aac6c7
+      kernel-ref: 4e234f9bddc0d2b6b7975790cfbe872b178411ca  # kernel tag v0.12.7, the module is built against it
       test-command: cargo test --locked -p mail-read -p mail-logic
       clippy-args: -p mail-read -p mail-logic --all-targets -- -D warnings
 
