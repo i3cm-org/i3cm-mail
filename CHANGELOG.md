@@ -6,6 +6,8 @@
   only when that fails: the carrier need not read the mailing's module type, so a sender who is
   not the dispatcher could not stop the mails of a cancelled mailing.
 - `sendJob` documents that the sending drone's account needs read on the mailbox.
+- The send window documentation says that a paused or cancelled mailing holds its waiting mails
+  back only if the module's carrier can read it, which it cannot: `cancelCampaign` stops them.
 - `linkMailboxRoom` answers `rehomed`: whether `dms:adoptChannel` moved the channel's own room
   (`channelRoom`) to the mailbox's room in this call.
 - `mail.room_unreadable` has the status 404, like the other rights refusals.

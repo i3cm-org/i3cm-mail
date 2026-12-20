@@ -362,7 +362,10 @@ holds no reference to it; `campaign` is a plain id):
 | `massmail:Mailing` | `dispatcher` (string) | the account id that sends it; `sendRendered` and `cancelCampaign` compare it with the caller |
 
 `sendRendered` reads the mailing in the caller's identity; the send window reads it as the module's
-carrier, and a mailing the carrier cannot read holds nothing back.
+carrier, and a mailing the carrier cannot read holds nothing back. The carrier holds no right on
+`massmail:Mailing`, so pausing or cancelling a mailing does not hold its waiting mails back by
+itself: the mailing module calls `cancelCampaign` to stop them. `cancelCampaign` reads the status in
+the caller's identity first.
 
 ## Mailbox connection modules
 

@@ -308,9 +308,11 @@ back, the module itself never connects to a server.
   - Waiting mails of a campaign move in only while its mailing (read as the module's carrier) is
     `approved`: the mails of a paused or cancelled mailing (or of an object without a mailing
     part) stay out (and are passed over) until it is approved again or the mails are cancelled.
-    A mailing the carrier cannot read (no read right, or gone) holds nothing back. So pausing or
-    stopping a campaign in the window depends on the carrier's read right on `massmail:Mailing`,
-    which the module does not grant itself; whether the kernel gives it is still to be clarified.
+    A mailing the carrier cannot read (no read right, or gone) holds nothing back. The module's
+    carrier holds no right on the mailing module's types, so in practice a paused or cancelled
+    mailing does not keep its waiting mails out of the window: only `cancelCampaign` stops them.
+    The mailing module calls it when a mailing is cancelled. (A later version replaces this read by
+    calls from the mailing module to pause and resume a campaign.)
   - Every object an operation reads or writes costs time, and an operation must end within its
     time limit. So one fill moves at most 10 waiting mails into the window; a window enlarged by
     much fills over the following events in the mailbox, and mails queued meanwhile wait behind
