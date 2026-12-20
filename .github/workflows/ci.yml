@@ -17,7 +17,7 @@ jobs:
     uses: i3cm-org/.github/.github/workflows/push.yml@d0a6a64d579262eb05292e411d05812ba06ec01c
     with:
       kind: module
-      public: false
+      public: true                       # public repository: never the self-hosted runners
       tag-runner: github                 # tag builds on GitHub-hosted runners (see i3cm-org/.github)
       rust-toolchain: stable
       typecat: true
