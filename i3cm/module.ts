@@ -5,7 +5,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises).
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.14.1" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.14.2" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -128,9 +128,12 @@ export const profiles: ProfileDef[] = [
   { name: "keeper",
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     // received and sent mails freeze with their parts (attachments, nested mails, deposits, archive
-    // PDFs of earlier versions); the module writes no text at a frozen mail, so it holds no derive
-    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "dms:Document", "dms:Image"], room: "mail" },
-    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "dms:Document", "dms:Image"], room: "mail-private" },
+    // PDFs of earlier versions); the module writes no text at a frozen mail, so it holds no derive.
+    // `mail:CutRecord` too: the last cut report asks whether it may freeze the mail while the
+    // record is still on it (the kernel asks on every type the object carries); the same order
+    // removes the record before the freeze, so no record is ever frozen
+    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:CutRecord", "dms:Document", "dms:Image"], room: "mail" },
+    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:CutRecord", "dms:Document", "dms:Image"], room: "mail-private" },
     // archive tasks and the sources of mails
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail-private" },
@@ -343,7 +346,7 @@ export const filters: Record<string, FilterDef> = {
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
  *   (the stored message as base64, the envelope recipients as `send` fixed them, the mails per
  *   minute of the mailbox (default 30), `copy` when the mailbox has `appendSent`);
- *   it reads only;
+ *   it reads only, the room of the mailbox as carrier `system`;
  * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent` or `done`, `failed`, or
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the mail lies in the
  *   work room `mail-work/smtp` (`mail.not_waiting` otherwise) and that the caller holds the marker
@@ -451,7 +454,8 @@ export const operations: OperationDef[] = [
   { name: "checkForwarded" },
   // reads a draft's letterhead reference as the carrier
   { name: "send", impersonates: ["system"] },
-  { name: "sendJob" },
+  // reads the room of the mail's mailbox as the carrier (a drone may not read rooms)
+  { name: "sendJob", impersonates: ["system"] },
   // writes the mails as the carrier, after its own checks
   { name: "sendRendered", impersonates: ["system"] },
   { name: "sent", impersonates: ["system"] },

@@ -32,6 +32,68 @@ const MODULE_ROOM_IDS: [&str; 6] = [
     ROOM_ARCHIVE,
 ];
 
+/// The rights of one profile in `module.ts`: `(arts, types, room)` per right.
+fn profile_rights(name: &str) -> Vec<(Vec<String>, Vec<String>, String)> {
+    let src = include_str!("../../../i3cm/module.ts");
+    let start = src.find("export const profiles").unwrap();
+    let end = src[start..].find("export const carriers").unwrap() + start;
+    let head = format!("{{ name: \"{name}\"");
+    let at = src[start..end]
+        .find(&head)
+        .unwrap_or_else(|| panic!("no profile {name}"))
+        + start;
+    let stop = src[at + 1..end]
+        .find("{ name: \"")
+        .map_or(end, |i| i + at + 1);
+    let list = |line: &str, key: &str| -> Vec<String> {
+        let from = line.find(key).unwrap() + key.len();
+        let to = line[from..].find(']').unwrap() + from;
+        line[from..to]
+            .split(',')
+            .map(|x| x.trim().trim_matches('"').to_string())
+            .filter(|x| !x.is_empty())
+            .collect()
+    };
+    src[at..stop]
+        .lines()
+        .filter(|l| l.contains("sign: \"+\""))
+        .map(|l| {
+            let from = l.find("room: \"").unwrap() + 7;
+            let room = l[from..from + l[from..].find('"').unwrap()].to_string();
+            (list(l, "art: ["), list(l, "types: ["), room)
+        })
+        .collect()
+}
+
+/// Whether `keeper` holds `art` on type `t` at the module room `path` (a right at the root room
+/// reaches every room).
+fn keeper_holds(art: &str, t: &str, path: &str) -> bool {
+    profile_rights("keeper").iter().any(|(arts, types, room)| {
+        arts.iter().any(|a| a == art)
+            && types.iter().any(|x| x == t)
+            && (room == path || room == "root")
+    })
+}
+
+#[test]
+fn the_carrier_may_freeze_a_mail_that_still_carries_its_cut_record() {
+    // the kernel asks `freeze` on every type of the mail; the last cut report asks while the
+    // record is still attached
+    for room in ["mail", "mail-private"] {
+        for t in ["mail:Mail", "mail:CutRecord", "dms:Document"] {
+            assert!(keeper_holds("freeze", t, room), "freeze {t} in {room}");
+        }
+    }
+}
+
+#[test]
+fn the_sending_drone_reads_the_mailbox_room_as_the_carrier() {
+    // `sendJob` reads the room of the mail's mailbox as the carrier; without the impersonation it
+    // runs in the drone's identity, which may not read rooms
+    let src = include_str!("../../../i3cm/module.ts");
+    assert!(src.contains("{ name: \"sendJob\", impersonates: [\"system\"] }"));
+}
+
 /// A host that records orders and answers reads from fixed data.
 struct Fake {
     docs: Vec<Doc>,
