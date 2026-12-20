@@ -243,6 +243,27 @@ fn created_mailbox(result: &Value) -> Result<String, String> {
         })
 }
 
+/// The carrier places, removes and moves only objects that carry `mail:Mailbox`: its right to
+/// place `dms:Channel` (needed beside the mailbox, a channel of `dms`, also at the root room for
+/// the rooms below connections) never reaches a channel of `dms` alone (a scan source, a channel
+/// made with `dms:createChannel`). Refused with `mail.not_a_mailbox` before any order. Asked for
+/// every object the module did not create in the same operation; the other paths find their
+/// mailboxes by a query of `mail:Mailbox` or check the part themselves (`linkMailboxRoom`, the
+/// mailbox of a connection, which must fit the connection).
+pub(crate) fn only_mailbox(host: &dyn Host, id: &str) -> Result<(), String> {
+    if host
+        .get_as_system(id)
+        .is_ok_and(|v| part(&v, MAILBOX).is_some())
+    {
+        return Ok(());
+    }
+    Err(error(
+        "mail.not_a_mailbox",
+        "the object is no mailbox of the module",
+        json!({ "id": id, "hint": "the module places and moves only its own mailboxes" }),
+    ))
+}
+
 /// As carrier `system`, in one order: the room of a new mailbox below `parent`, and the move of the
 /// mailbox into it out of `from`, the room it lies in apart from the work rooms (the parent it was
 /// created in, or the module room). The move names `from`: a mailbox a drone reaches lies in a

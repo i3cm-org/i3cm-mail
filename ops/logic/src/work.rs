@@ -559,6 +559,7 @@ fn give_room(
             Ok(Some(Setup::Linked))
         }
         Plan::Create { at, name, refusal } => {
+            crate::mailbox::only_mailbox(host, id)?;
             let room = crate::mailbox::room_for(host, id, &name, module_room, &at)?;
             if refusal.is_none() {
                 crate::channel::ensure(host, id, &room)?;

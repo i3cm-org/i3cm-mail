@@ -3,15 +3,16 @@
 ## 0.15.0 (unreleased)
 
 - The profile `keeper` (carrier `system`) may place and remove `dms:Channel` wherever it places and
-  removes mailboxes in the module's rooms (`mail`, `mail-private`, `mail-work/imap-proposal`): a
+  removes mailboxes (`mail`, `mail-private`, `mail-work/imap-proposal`, and the root room for the
+  rooms of connection mailboxes): a
   mailbox carries its channel part, and the kernel checks place and remove on every type of the
   object, so `createMailbox` failed (`rights.denied`, place of `dms:Channel`) when `placeWork` put
   the new mailbox into `mail-work/imap-proposal`, as did `prepareStock` (`mailboxes`) and every
-  move of a mailbox into its room. No other profile places or removes mailboxes. Known limit:
-  `dms:Channel` is not granted at the root room, so `createConnectionMailbox`, which places the
-  mailbox into its room below the connection's room (outside the module's rooms), is still refused
-  by the kernel there; the room of a connection lies in a module `mail` does not require, so no
-  narrower room than the root room covers it.
+  move of a mailbox into its room. No other profile places or removes mailboxes. At the root room
+  the right stands beside the one on `mail:Mailbox`: `createConnectionMailbox` places the mailbox
+  into its room below the connection's room, which lies in a module `mail` does not require, so no
+  narrower room covers it. The module places, removes and moves only objects that carry
+  `mail:Mailbox` (`mail.not_a_mailbox` otherwise), never a channel of `dms` alone.
 - Every move of a mailbox names the room it leaves (`from`: the room it was created in, or the room
   it lies in apart from the work rooms), never a work room: a mailbox reached over IMAP lies in
   `mail-work/imap-proposal` as well, and the kernel refuses a move without `from` of an object in

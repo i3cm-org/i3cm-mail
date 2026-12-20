@@ -216,10 +216,13 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" },
     // the rooms of connections' mailboxes lie below the connections' rooms, outside the module's
     // rooms: a mailbox is placed there (and leaves an earlier one when taken over), and its mails
-    // follow it. `dms:Channel` is deliberately not named at the root room: the carrier places
-    // channels only in the module's own rooms, so a mailbox (a channel) is not placed below a
-    // connection's room by this right alone
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Mail"], room: "root" } ] },
+    // follow it. The kernel checks place and remove on every type of the object, and a mailbox is
+    // also a `dms:Channel` (its required host), so `dms:Channel` stands beside `mail:Mailbox` here:
+    // a profile can name no room of a module the module does not require (the connection's
+    // module), so the root room is the narrowest scope. The module places, removes and moves only
+    // objects that carry `mail:Mailbox` (`only_mailbox`), never a channel of `dms` alone; the
+    // channel's own room (`channelRoom`) only `dms:adoptChannel` changes
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail"], room: "root" } ] },
   /**
    * Only for the carrier `owner`: hands on `mail:reader` and `mail:importer` at the room of a
    * person's own mailbox to that person (`createOwnMailbox`, an operation only a person starts).

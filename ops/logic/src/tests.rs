@@ -10050,12 +10050,10 @@ fn keeper_places_the_channel_part_wherever_it_places_a_mailbox() {
         mirrored,
         ["mail", "mail-private", "mail-work/imap-proposal"]
     );
-    // channels are placed only in the module's own rooms, never by a right at the root room
-    assert!(
-        !keeper.iter().any(|(a, t, r)| r == "root"
-            && t.iter().any(|x| x == CHANNEL)
-            && !moving(a).is_empty())
-    );
+    // at the root room (rooms below connections) the channel part stands beside the mailbox too
+    for a in ["place", "remove"] {
+        assert!(keeper_holds(a, MAILBOX, "root") && keeper_holds(a, CHANNEL, "root"));
+    }
     // no other profile places or removes a mailbox: only the carrier moves mailboxes
     let src = include_str!("../../../i3cm/module.ts");
     let start = src.find("export const profiles").unwrap();
@@ -10081,20 +10079,15 @@ fn keeper_places_the_channel_part_wherever_it_places_a_mailbox() {
 }
 
 #[test]
-fn the_fake_kernel_refuses_a_mailbox_placed_where_keeper_may_not() {
+fn the_fake_kernel_checks_the_channel_part_of_a_placed_mailbox() {
     let h = rooms_host();
     add_view(
         &h,
         "mbX",
         json!({ "id": "mbX", "room": "rX", "parts": [ { "type": MAILBOX, "attributes": { "name": "x" } } ] }),
     );
-    let e = h
-        .order_as_system(&json!([{ "op": "place", "id": "mbX", "room": ROOM_SMTP }]))
-        .unwrap_err();
-    assert_eq!(
-        crate::mailbox::error_id(&e).as_deref(),
-        Some("rights.denied")
-    );
+    // with both types granted at the root room the place of a mailbox is never refused for
+    // its channel part; the check of each type stays (see keeper_places_the_channel_part_...)
     // where keeper places mailboxes it places their channel part as well
     h.order_as_system(&json!([{ "op": "place", "id": "mbX", "room": ROOM_DEPOSIT }]))
         .unwrap();
@@ -13907,4 +13900,24 @@ fn only_the_module_links_which_mail_a_mail_replaces() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn the_carrier_moves_only_objects_that_carry_a_mailbox() {
+    let h = Fake::with_uploads(&[]);
+    // a channel of dms alone (a scan source): no mail:Mailbox part
+    add_view(
+        &h,
+        "ch1",
+        json!({ "id": "ch1", "rooms": ["rS"], "parts": [ { "type": "dms:Channel", "attributes": { "name": "Scanner", "kind": "scan" } } ] }),
+    );
+    let e = crate::mailbox::only_mailbox(&h, "ch1").unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_a_mailbox");
+    assert!(h.system_orders.borrow().is_empty(), "no order at all");
+    // linkMailboxRoom refuses it too, before any order
+    assert!(link_mailbox_room(&h, &json!({ "mailbox": "ch1" })).is_err());
+    assert!(h.system_orders.borrow().is_empty());
+    // an unknown object neither
+    let e = crate::mailbox::only_mailbox(&h, "nope").unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_a_mailbox");
 }
