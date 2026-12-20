@@ -109,9 +109,13 @@ pub const TEXT_TXT: &str = "dms:txt";
 pub const TEXT_HTML: &str = "dms:html";
 pub const TEXT_MD: &str = "dms:md";
 
-/// What the operations need from the kernel. Everything but `order_as_system` acts in the caller's
-/// identity, so the kernel checks every read and write against the caller's rights;
-/// `order_as_system` acts as the module's carrier `system`.
+/// What the operations need from the kernel. Everything acts in the caller's identity, so the
+/// kernel checks every read and write against the caller's rights, except the methods named
+/// `…_as_system`, `is_system` and `system_account`: they act as (or ask about) the module's
+/// carrier `system`, for reads as well as writes (`sendJob`, for one, reads the room of the
+/// mailbox as the carrier). The kernel lets an operation impersonate the carrier only when
+/// `module.ts` declares it with `impersonates: ["system"]`; a test checks that every operation
+/// whose code can reach these methods does.
 pub trait Host {
     /// One object as the kernel's object view (`parts` with attributes per type, `references`).
     fn get(&self, id: &str) -> Result<Value, String>;

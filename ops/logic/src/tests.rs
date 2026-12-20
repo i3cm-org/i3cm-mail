@@ -11562,3 +11562,352 @@ fn a_mail_being_cut_is_written_only_by_the_module() {
         );
     }
 }
+
+// ---- the carriers an operation's code can reach ----
+
+fn scan_ident(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// Rust source without comments. String and char literals keep their text only with
+/// `keep_strings` (their braces blanked); otherwise they become empty, so that braces and names
+/// in them are not counted.
+fn scan_code(s: &str, keep_strings: bool) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    let literal = |text: &str, out: &mut String| {
+        if keep_strings {
+            out.push_str(&text.replace(['{', '}'], " "));
+        } else {
+            out.push_str("\"\"");
+        }
+    };
+    while i < b.len() {
+        let c = b[i];
+        if b[i..].starts_with(b"//") {
+            i = s[i..].find('\n').map_or(b.len(), |j| i + j);
+            continue;
+        }
+        if b[i..].starts_with(b"/*") {
+            let mut depth = 0;
+            while i < b.len() {
+                if b[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if b[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // raw strings `r"…"`, `r#"…"#`, `br"…"`
+        let starts_word = i == 0
+            || !scan_ident(b[i - 1])
+            || (b[i - 1] == b'b' && (i == 1 || !scan_ident(b[i - 2])));
+        if c == b'r' && starts_word {
+            let mut j = i + 1;
+            while j < b.len() && b[j] == b'#' {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'"' {
+                let close = format!("\"{}", "#".repeat(j - i - 1));
+                let end = s[j + 1..].find(&close).unwrap() + j + 1 + close.len();
+                literal(&s[i..end], &mut out);
+                i = end;
+                continue;
+            }
+        }
+        if c == b'"' {
+            let mut j = i + 1;
+            while b[j] != b'"' {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            literal(&s[i..=j], &mut out);
+            i = j + 1;
+            continue;
+        }
+        if c == b'\'' {
+            if b.get(i + 1) == Some(&b'\\') {
+                let mut j = i + 3;
+                while b[j] != b'\'' {
+                    j += 1;
+                }
+                out.push_str("' '");
+                i = j + 1;
+                continue;
+            }
+            // a char literal of one char; otherwise a lifetime or a label
+            if let Some(ch) = s[i + 1..].chars().next() {
+                let k = i + 1 + ch.len_utf8();
+                if b.get(k) == Some(&b'\'') {
+                    out.push_str("' '");
+                    i = k + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// The index of the brace closing the one at `open`.
+fn scan_closing(code: &str, open: usize) -> usize {
+    let mut depth = 0;
+    for (i, c) in code[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return open + i;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced braces");
+}
+
+/// Every function with a body in `code`, as `(name, body)`; a nested function also lies in the
+/// body of the one around it.
+fn scan_functions(code: &str) -> Vec<(String, String)> {
+    let b = code.as_bytes();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = code[from..].find("fn ").map(|i| i + from) {
+        from = at + 3;
+        if at > 0 && scan_ident(b[at - 1]) {
+            continue;
+        }
+        let name: String = code[from..]
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        // the body opens at the first `{` outside parentheses and brackets (`[u8; 4]`)
+        let mut depth = 0i32;
+        let Some(open) = code[from..]
+            .char_indices()
+            .find(|&(_, c)| {
+                match c {
+                    '(' | '[' => depth += 1,
+                    ')' | ']' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0 && (c == '{' || c == ';')
+            })
+            .map(|(i, _)| i + from)
+        else {
+            break;
+        };
+        if b[open] == b';' {
+            continue;
+        }
+        let close = scan_closing(code, open);
+        out.push((name, code[open..=close].to_string()));
+    }
+    out
+}
+
+/// The names `body` calls: a name followed by `(` or `::<` (functions, methods, macros alike).
+fn scan_calls(body: &str) -> std::collections::BTreeSet<&str> {
+    let b = body.as_bytes();
+    let mut out = std::collections::BTreeSet::new();
+    let mut i = 0;
+    while i < b.len() {
+        if scan_ident(b[i]) && (i == 0 || !scan_ident(b[i - 1])) {
+            let start = i;
+            while i < b.len() && scan_ident(b[i]) {
+                i += 1;
+            }
+            let rest = body[i..].trim_start();
+            if rest.starts_with('(') || rest.starts_with("::<") {
+                out.insert(&body[start..i]);
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The kernel lets module code impersonate a carrier only in an operation declared with
+/// `impersonates` for that carrier (`module.impersonate_denied` otherwise): `reply` and `forward`
+/// once read the mailbox as `system` while declared without it, and failed on every call. The
+/// fake host here does not impersonate, so no behaviour test can see this. The check is static
+/// and errs on the safe side: the host methods that impersonate, and which carrier, come from the
+/// component's `Host` implementation; each operation's function comes from the component's
+/// dispatch; from there every call by name into the module's own functions is followed (a name
+/// defined twice follows both), on every path, error paths included; whatever carrier is reached
+/// must be in the operation's `impersonates` in `module.ts`.
+#[test]
+fn every_operation_declares_the_carriers_its_code_can_reach() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let component = scan_code(include_str!("../../component/src/lib.rs"), true);
+    // the host methods that impersonate, by carrier
+    let at = component
+        .find("impl mail_logic::Host for Kernel")
+        .expect("the component implements Host");
+    let open = at + component[at..].find('{').unwrap();
+    let close = scan_closing(&component, open);
+    let mut sinks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (name, body) in scan_functions(&component[open + 1..close]) {
+        for piece in body.split("impersonate(\"mail:").skip(1) {
+            let carrier = &piece[..piece.find('"').unwrap()];
+            sinks
+                .entry(name.clone())
+                .or_default()
+                .insert(carrier.to_string());
+        }
+    }
+    for m in ["get_as_system", "order_as_system", "is_system"] {
+        assert_eq!(sinks.get(m).map(|c| c.len()), Some(1), "{m}: {sinks:?}");
+    }
+    // the operations and the function each runs
+    let from = component.find("match op.as_str()").unwrap();
+    let dispatch = &component[from..];
+    let mut entries: BTreeMap<String, String> = BTreeMap::new();
+    let arms: Vec<&str> = dispatch.split("=>").collect();
+    for (i, before) in arms.iter().enumerate().take(arms.len() - 1) {
+        let before = before.trim_end();
+        let Some(head) = before.strip_suffix('"') else {
+            continue;
+        };
+        let op = &head[head.rfind('"').unwrap() + 1..];
+        let after = arms[i + 1];
+        let path_at = after.find("mail_logic::").expect(op) + "mail_logic::".len();
+        let path: String = after[path_at..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+            .collect();
+        entries.insert(
+            op.to_string(),
+            path.rsplit("::").next().unwrap().to_string(),
+        );
+    }
+    // the module's own functions (not the default bodies of the trait `Host`)
+    let sources: &[(&str, &str)] = &[
+        ("lib", include_str!("lib.rs")),
+        ("archive", include_str!("archive.rs")),
+        ("clean", include_str!("clean.rs")),
+        ("cut", include_str!("cut.rs")),
+        ("deposit", include_str!("deposit.rs")),
+        ("forward", include_str!("forward.rs")),
+        ("freeze", include_str!("freeze.rs")),
+        ("guard", include_str!("guard.rs")),
+        ("hash", include_str!("hash.rs")),
+        ("html", include_str!("html.rs")),
+        ("import", include_str!("import.rs")),
+        ("letterhead", include_str!("letterhead.rs")),
+        ("mailbox", include_str!("mailbox.rs")),
+        ("parse", include_str!("parse.rs")),
+        ("rendered", include_str!("rendered.rs")),
+        ("reply", include_str!("reply.rs")),
+        ("send", include_str!("send.rs")),
+        ("source", include_str!("source.rs")),
+        ("tnef", include_str!("tnef.rs")),
+        ("uncut", include_str!("uncut.rs")),
+        ("window", include_str!("window.rs")),
+        ("work", include_str!("work.rs")),
+    ];
+    let lib = sources.iter().find(|(m, _)| *m == "lib").unwrap().1;
+    for line in lib.lines() {
+        if let Some(m) = line
+            .strip_prefix("pub mod ")
+            .and_then(|l| l.strip_suffix(';'))
+        {
+            assert!(
+                sources.iter().any(|(n, _)| *n == m),
+                "add {m}.rs to the sources of this check"
+            );
+        }
+    }
+    let mut index: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (module, src) in sources {
+        let mut code = scan_code(src, false);
+        if *module == "lib" {
+            let at = code.find("pub trait Host").unwrap();
+            let open = at + code[at..].find('{').unwrap();
+            let close = scan_closing(&code, open);
+            code.replace_range(at..=close, "");
+        }
+        for (name, body) in scan_functions(&code) {
+            index.entry(name).or_default().push(body);
+        }
+    }
+    // the carriers an operation reaches, each with one place that reaches it
+    let reach = |entry: &str| -> BTreeMap<String, String> {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![entry.to_string()];
+        let mut found = BTreeMap::new();
+        while let Some(f) = todo.pop() {
+            if !seen.insert(f.clone()) {
+                continue;
+            }
+            for body in index.get(&f).into_iter().flatten() {
+                for c in scan_calls(body) {
+                    for carrier in sinks.get(c).into_iter().flatten() {
+                        found
+                            .entry(carrier.clone())
+                            .or_insert_with(|| format!("{f} calls {c}"));
+                    }
+                    if index.contains_key(c) {
+                        todo.push(c.to_string());
+                    }
+                }
+            }
+        }
+        found
+    };
+    // the declarations in module.ts
+    let ts = include_str!("../../../i3cm/module.ts");
+    let start = ts.find("export const operations").unwrap();
+    let end = ts[start..].find("\n];").unwrap() + start;
+    let mut declared: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for piece in ts[start..end].split("{ name: \"").skip(1) {
+        let name = &piece[..piece.find('"').unwrap()];
+        let decl = &piece[..piece.find('}').unwrap()];
+        let carriers: BTreeSet<String> = decl
+            .find("impersonates: [")
+            .map(|i| {
+                let list = &decl[i + "impersonates: [".len()..];
+                list[..list.find(']').unwrap()]
+                    .split(',')
+                    .map(|x| x.trim().trim_matches('"').to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        declared.insert(name.to_string(), carriers);
+    }
+    assert!(entries.len() >= 40, "{entries:?}");
+    let mut wrong = Vec::new();
+    for (op, entry) in &entries {
+        assert!(index.contains_key(entry), "{op}: no function {entry}");
+        let Some(have) = declared.get(op) else {
+            wrong.push(format!("{op}: not declared in module.ts"));
+            continue;
+        };
+        for (carrier, place) in reach(entry.as_str()) {
+            if !have.contains(&carrier) {
+                wrong.push(format!(
+                    "{op}: reaches carrier {carrier} ({place}) but declares impersonates {have:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
