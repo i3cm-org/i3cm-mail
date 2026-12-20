@@ -90,7 +90,7 @@ read everything in its room.
   checks the end state as `system`: the mailbox must lie in the room it points to (besides, perhaps,
   a work room) and point to one room only; the room must
   have been made with the mailbox (within 10 seconds after it) or by the carrier `system` after
-  it (the module giving an existing mailbox its room: `createConnectionMailbox`, `setup`,
+  it (the module giving an existing mailbox its room: `createConnectionMailbox`,
   `prepareStock`), must not be the module room, must
   not point to another mailbox, and no other mailbox may lie in it (`mail.no_room_of_its_own`,
   `mail.room_shared`). A mailbox outside the room tree cannot be checked and is refused.
@@ -133,26 +133,18 @@ taken out by the worker's reports.
 
 ## `setup`
 
-On activation and upgrade, as the carrier. It does no work over mails: the kernel runs it as one
-order with a fixed time limit (10 s) and holds the module back in the tenant until it succeeds, so a
-large stock would never fit. It makes mailboxes of earlier versions that have a room but no
-`dms:Channel` (filter `channelToAdopt`) channels of `dms` (`dms:adoptChannel`, which attaches
-`dms:Channel`), at most 50 per call and within about 4 s. It must not fail over one mailbox: a
-failing hook leaves the module held back in the tenant (every operation answers
-`module.upgrade_pending`). A failed `dms:adoptChannel` cannot be caught (the kernel aborts the
-whole order even when module code catches the error), so `setup` asks first: a mailbox that
-`dms:adoptChannel` would refuse is passed over without a call and counted in `failed`, the first
-as `firstFailure` `{mailbox, error: "mail.channel_not_adoptable", reason}`. The reasons follow the
-checks of `dms:adoptChannel`: `not_writable` (the carrier may not write each of the mailbox's types
-outside `dms`), `not_in_room` (the mailbox does not lie in the room it points to),
-`room_unreadable`, `root_room` and `room_of_another_channel`. Such a mailbox stays in
-`channelToAdopt`; the phase `channel` of `prepareStock` tries it again. An error `dms` raises for
-another reason still fails the hook. It answers `{linked: 0, created: 0, skipped: [], channels,
-failed, firstFailure?, more, state?, pendingMailboxRooms}`: `more` while mailboxes are left after
-the last one this call handled, with `state` `{after}` naming it; the kernel calls the hook again at
-once with that `state`, and the next call starts after it, so every call moves on, also over a
-page of passed-over mailboxes, and the run ends after the last page; `pendingMailboxRooms` true
-when a mailbox without a `room` and without a connection is left; the phase `mailboxRooms` of `prepareStock` gives those
+On activation and upgrade, as the carrier. It does no work over the stock and calls no other
+module: the kernel runs it as one order with a fixed time limit (10 s) and holds the module back
+in the tenant until it succeeds (every operation answers `module.upgrade_pending`), and a call of
+another module that fails aborts the whole order even when module code catches the error. So an
+upgrade cannot lock a tenant over the stock. What earlier versions left is unfinished work found
+by named filters: mailboxes with a room that are no channel of `dms` yet (filter
+`channelToAdopt`) are adopted by the phase `channel` of `prepareStock`, which passes over and
+reports any that `dms:adoptChannel` would refuse (`mail.channel_not_adoptable`), and a mailbox
+becomes a channel when it is created or moved. It answers `{linked: 0, created: 0, skipped: [],
+more: false, pendingMailboxRooms, pendingChannels}`: `pendingChannels` true when such a mailbox
+is left; `pendingMailboxRooms` true when a mailbox without a `room` and without a connection is
+left; the phase `mailboxRooms` of `prepareStock` gives those
 their rooms, in pieces (a mailbox that still lies in the room `createMailbox` made with it is
 linked to it, as `linkMailboxRoom` does; any other gets a new room below `mail` and moves there;
 mailboxes of mailbox connections and mailboxes outside `mail` are left as they are).

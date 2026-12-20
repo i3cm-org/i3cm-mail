@@ -306,7 +306,7 @@ export const filters: Record<string, FilterDef> = {
   /**
    * Mailboxes not yet channels of `dms` (no `dms:Channel`, so no `kind`, an attribute of the
    * required host type): `withoutChannel` for the phase `channel` of `prepareStock`,
-   * `channelToAdopt` (those with a room) for the lifecycle hook `setup`.
+   * `channelToAdopt` (those with a room) for the answer of the lifecycle hook `setup`.
    */
   withoutChannel: { type: "mail:Mailbox", where: "kind.empty()" },
   channelToAdopt: { type: "mail:Mailbox", where: "kind.empty() and room.exists()" },

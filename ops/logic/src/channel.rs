@@ -179,9 +179,6 @@ pub fn refuse_import(mailbox: &str, state: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// Most mailboxes `setup` adopts in one call.
-pub const SETUP_PAGE: usize = 50;
-
 /// Why `dms:adoptChannel` would refuse to make mailbox `id` (`view`, read as the carrier) a channel
 /// at its room `room`, as far as the module can tell before calling; `None` when it knows of no
 /// refusal. A call that fails aborts the whole order, also when the module catches the error, so a
@@ -240,78 +237,4 @@ pub fn adopt_refusal(
 /// A mailbox passed over because `dms:adoptChannel` would refuse it, for an answer.
 pub fn failure(id: &str, reason: &str) -> Value {
     json!({ "mailbox": id, "error": NOT_ADOPTABLE, "reason": reason })
-}
-
-/// What one call of `adopt_stock` did.
-#[derive(Debug, Default)]
-pub struct AdoptRun {
-    /// Mailboxes made channels.
-    pub adopted: usize,
-    /// Mailboxes passed over because `dms:adoptChannel` would refuse them (`adopt_refusal`); they
-    /// stay in `channelToAdopt` for the phase `channel` of `prepareStock`.
-    pub failed: usize,
-    /// The first of them (`failure`).
-    pub first_failure: Option<Value>,
-    /// The last mailbox handled: the next call starts after it.
-    pub after: Option<String>,
-    /// Whether mailboxes are left after `after`.
-    pub more: bool,
-}
-
-/// The step of the lifecycle hook `setup`: mailboxes of earlier versions that have a room but no
-/// `dms:Channel` yet (filter `channelToAdopt`), after the mailbox `after`, become channels, as the
-/// carrier, at most `SETUP_PAGE` per call and within the time budget. A mailbox `dms:adoptChannel`
-/// would refuse (`adopt_refusal`) is passed over and counted (`failed`), never called: a failed
-/// call would fail the hook, and the kernel then holds the module back in the tenant. `more` only
-/// when mailboxes are left and this call handled at least one, so `after` moved on: the kernel
-/// calls `setup` again at once while it answers `more`, and each call starts after the last
-/// mailbox handled, so a page of passed-over mailboxes never comes back.
-pub fn adopt_stock(host: &dyn Host, after: Option<&str>) -> Result<AdoptRun, String> {
-    let mut run = AdoptRun::default();
-    if !host.offers(ADOPT_CHANNEL) {
-        return Ok(run);
-    }
-    let budget = crate::work::Budget::start(host);
-    let mut q = json!({ "where": "@channelToAdopt", "limit": SETUP_PAGE });
-    if let Some(a) = after.filter(|a| !a.is_empty()) {
-        q["after"] = json!(a);
-    }
-    let (page, next) = crate::import::items(&host.query_as_system(MAILBOX, &q)?);
-    let mut stopped = false;
-    for (n, item) in page.iter().enumerate() {
-        if n > 0 && budget.spent(host) {
-            stopped = true;
-            break;
-        }
-        let Some(id) = item.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        run.after = Some(id.to_string());
-        let view = host.get_as_system(id)?;
-        if part(&view, CHANNEL).is_some() {
-            continue;
-        }
-        let Some(room) = crate::freeze::refs(&view, "room").into_iter().next() else {
-            continue;
-        };
-        if let Some(reason) = adopt_refusal(host, id, &view, &room)? {
-            run.failed += 1;
-            run.first_failure.get_or_insert_with(|| failure(id, reason));
-            continue;
-        }
-        let name = part(&view, MAILBOX)
-            .and_then(|a| a.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or(id)
-            .to_string();
-        adopt(host, id, &name, &room, of_connection(&view))?;
-        if host
-            .get_as_system(id)
-            .is_ok_and(|v| part(&v, CHANNEL).is_some())
-        {
-            run.adopted += 1;
-        }
-    }
-    run.more = (stopped || next.is_some()) && run.after.is_some();
-    Ok(run)
 }

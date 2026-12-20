@@ -10270,7 +10270,7 @@ fn setup_does_no_work_over_the_stock() {
     let out = setup(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "linked": 0, "created": 0, "skipped": [], "channels": 0, "failed": 0, "more": false, "pendingMailboxRooms": true })
+        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms": true, "pendingChannels": true })
     );
     assert!(h.system_orders.borrow().is_empty());
     h.mailboxes = vec![];
@@ -12905,73 +12905,32 @@ fn prepare_stock_makes_mailboxes_channels_and_skips_those_without_a_room() {
 }
 
 #[test]
-fn setup_adopts_mailboxes_in_pages_and_asks_for_more_only_after_progress() {
+fn setup_adopts_nothing_and_leaves_it_to_prepare_stock() {
     let mut h = Fake::with_uploads(&[]);
     h.offers = true;
     h.system = true;
     add_view(
         &h,
         "mbA",
-        json!({ "id": "mbA", "rooms": ["rA"], "parts": [ { "type": MAILBOX, "attributes": { "name": "A", "server": "s", "account": "a", "connection": "c1" } } ], "references": { "room": ["rA"] } }),
+        json!({ "id": "mbA", "rooms": ["rA"], "parts": [ { "type": MAILBOX, "attributes": { "name": "A", "server": "s", "account": "a" } } ], "references": { "room": ["rA"] } }),
     );
     add_room(&h, "rA");
     h.found.borrow_mut().push((
         "@channelToAdopt".into(),
-        json!({ "items": [ { "id": "mbA" } ], "next": "mbA" }),
+        json!({ "items": [ { "id": "mbA" } ], "next": null }),
     ));
-    let out = setup(&h, &json!({})).unwrap();
-    assert_eq!(out["channels"], 1);
-    assert_eq!(out["more"], true);
-    assert_eq!(out["state"], json!({ "after": "mbA" }));
-    assert_eq!(
-        adopt_calls(&h)[0]["ingestRooms"],
-        json!(["rA", ROOM_PRIVATE])
-    );
-    // the kernel calls again with that state; the same mailbox (a stale list) is a channel now
-    // and is passed over; the next call starts after it
-    let out = setup(&h, &json!({ "state": { "after": "mbA" }, "section": 1 })).unwrap();
-    assert_eq!(out["channels"], 0);
-    assert_eq!(adopt_calls(&h).len(), 1);
-    assert_eq!(
-        h.queries
-            .borrow()
-            .iter()
-            .rfind(|(_, f)| f["where"] == "@channelToAdopt")
-            .unwrap()
-            .1["after"],
-        "mbA"
-    );
-    // without a mailbox left nothing more
-    let mut e = Fake::with_uploads(&[]);
-    e.offers = true;
-    e.found.borrow_mut().push((
-        "@channelToAdopt".into(),
-        json!({ "items": [], "next": null }),
-    ));
-    let out = setup(&e, &json!({ "state": { "after": "mbZ" } })).unwrap();
-    assert_eq!(out["more"], false);
-    assert!(out.get("state").is_none());
-    // a call that fails anyway fails the hook: the kernel aborts the order even when caught, so
-    // the module asks first (setup_passes_over_mailboxes_dms_would_refuse)
-    let mut n = Fake::with_uploads(&[]);
-    n.offers = true;
-    add_view(
-        &n,
-        "mbA",
-        json!({ "id": "mbA", "rooms": ["rA"], "parts": [ { "type": MAILBOX, "attributes": { "name": "A", "server": "s", "account": "a" } } ], "references": { "room": ["rA"] } }),
-    );
-    add_room(&n, "rA");
-    n.answers
+    // even a dms that would refuse cannot fail the hook: it is not called
+    h.answers
         .borrow_mut()
         .push(Err(error("dms.bad_params", "x", json!({}))));
-    n.found.borrow_mut().push((
-        "@channelToAdopt".into(),
-        json!({ "items": [ { "id": "mbA" } ], "next": "mbA" }),
-    ));
-    assert!(
-        setup(&n, &json!({})).is_err(),
-        "a failed call fails the hook"
-    );
+    let out = setup(&h, &json!({})).unwrap();
+    assert!(adopt_calls(&h).is_empty());
+    assert!(h.system_orders.borrow().is_empty());
+    assert_eq!(out["pendingChannels"], true);
+    assert_eq!(out["more"], false);
+    assert!(out.get("state").is_none());
+    h.found.borrow_mut()[0].1 = json!({ "items": [], "next": null });
+    assert_eq!(setup(&h, &json!({})).unwrap()["pendingChannels"], false);
 }
 
 /// A room below the module room `mail`, as the carrier reads it.
@@ -13011,54 +12970,6 @@ fn refused_stock(filter: &str) -> Fake {
         json!({ "items": [ { "id": "mbA" }, { "id": "mbB" }, { "id": "mbC" } ], "next": "mbC" }),
     ));
     h
-}
-
-#[test]
-fn setup_passes_over_mailboxes_dms_would_refuse_and_moves_on() {
-    let h = refused_stock("@channelToAdopt");
-    let out = setup(&h, &json!({})).unwrap();
-    // no call for the two refused mailboxes: a failed call would fail the hook
-    assert_eq!(adopt_calls(&h).len(), 1);
-    assert_eq!(adopt_calls(&h)[0]["id"], "mbC");
-    assert_eq!(out["failed"], 2);
-    assert_eq!(
-        out["firstFailure"],
-        json!({ "mailbox": "mbA", "error": "mail.channel_not_adoptable", "reason": "not_in_room" })
-    );
-    assert_eq!(out["more"], true);
-    assert_eq!(out["state"], json!({ "after": "mbC" }));
-    // a page of refused mailboxes only: the hook still finishes and moves on, never stays put
-    let h = refused_stock("@channelToAdopt");
-    h.found.borrow_mut()[0].1 =
-        json!({ "items": [ { "id": "mbA" }, { "id": "mbB" } ], "next": "mbB" });
-    let out = setup(&h, &json!({})).unwrap();
-    assert!(adopt_calls(&h).is_empty());
-    assert_eq!(out["channels"], 0);
-    assert_eq!(out["failed"], 2);
-    assert_eq!(out["state"], json!({ "after": "mbB" }));
-    let out = setup(&h, &json!({ "state": { "after": "mbB" }, "section": 1 })).unwrap();
-    let afters: Vec<Value> = h
-        .queries
-        .borrow()
-        .iter()
-        .filter(|(_, f)| f["where"] == "@channelToAdopt")
-        .map(|(_, f)| f["after"].clone())
-        .collect();
-    assert_eq!(afters, vec![Value::Null, json!("mbB")]);
-    assert_eq!(out["failed"], 2);
-    // the last page: done, whatever failed
-    h.found.borrow_mut()[0].1 = json!({ "items": [ { "id": "mbB" } ], "next": null });
-    let out = setup(&h, &json!({ "state": { "after": "mbA" } })).unwrap();
-    assert_eq!(out["failed"], 1);
-    assert_eq!(out["more"], false);
-    assert_eq!(out["firstFailure"]["reason"], "room_of_another_channel");
-    // a mailbox the carrier may not write is passed over too
-    let mut h = refused_stock("@channelToAdopt");
-    h.system_may = false;
-    let out = setup(&h, &json!({})).unwrap();
-    assert!(adopt_calls(&h).is_empty());
-    assert_eq!(out["failed"], 3);
-    assert_eq!(out["firstFailure"]["reason"], "not_writable");
 }
 
 #[test]

@@ -9,15 +9,10 @@
   unpacked from a TNEF attachment. `mail-read` has `stored::Stored` (with `of_mail`, `of_streamed`
   and `to_json`), which gives these values from a reading of the original; `recheckJob` builds
   `stored` with it.
-- `setup` no longer fails over one mailbox: before `dms:adoptChannel` it checks what that
-  operation would refuse (the carrier may not write the mailbox, the mailbox does not lie in its
-  room, the room is unreadable, the root room or another channel's) and passes such a mailbox over
-  without a call, counting it in `failed` (the first as `firstFailure`, `{mailbox, error:
-  "mail.channel_not_adoptable", reason}`); a failed call cannot be caught, the kernel aborts the
-  hook's order and held the module back in the tenant. `more` now carries `state` `{after}`, the
-  last mailbox handled, and each call starts after it, so a page of passed-over mailboxes never
-  repeats. The phase `channel` of `prepareStock` passes over such mailboxes the same way and
-  answers `failed` and `firstFailure`; they stay in `withoutChannel` for a later run.
+- `setup` adopts no mailbox and calls no other module, so an upgrade cannot hold the module back
+  in a tenant: mailboxes of earlier versions become channels through the phase `channel` of
+  `prepareStock` (which passes over and reports those `dms:adoptChannel` would refuse) and when
+  they are created or moved. `setup` answers `pendingChannels` when such mailboxes are left.
 - The profile `keeper` (carrier `system`) reads `base:Carrier` at the root room: linking a mailbox
   to its readers (`createOwnMailbox`, `createMailbox` with `readers`) is a lookup on the accounts
   linked and was refused (`rights.denied`, read on `base:Carrier`). It also reads `base:Room` in
@@ -67,8 +62,7 @@
   mailbox in `parent` with `may` (`rights.denied`) and creates as the carrier: only a module
   carrier may create a channel of the kind `mailbox`. The profile `keeper` may read, create and
   write `dms:Channel` in `mail` and `mail-private`.
-- Mailboxes of earlier versions become channels: the lifecycle hook `setup` adopts those with a
-  room, at most 50 per call (`more` only after progress), and `prepareStock` has a new phase
+- Mailboxes of earlier versions become channels: `prepareStock` has a new phase
   `channel` (after `mailboxRooms`; mailboxes without a room are skipped and counted). New filters
   `withoutChannel` and `channelToAdopt`.
 - `import` into a channel asks `dms:mayIngest` in the caller's identity: an importer allowed to

@@ -15,9 +15,8 @@
 //!   `mail:Report` in that work room, which it holds there only. A clerk who may write the object
 //!   does not hold the marker. `may` is asked at the work room (see `report`). A TNEF report is
 //!   also refused to a caller who holds the marker at the mail itself.
-//! * `setup` (lifecycle hooks `activate` and `upgrade`) makes mailboxes of earlier versions
-//!   channels of `dms`, in pages, passing over those `dms:adoptChannel` would refuse; it does no
-//!   other work over the stock.
+//! * `setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock and calls no
+//!   other module; it only says whether `prepareStock` has work left.
 //! * `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
 //!   batches: call it again with `after` = `next` until `next` is null.
 
@@ -504,38 +503,26 @@ fn room_for_mailbox(host: &dyn Host, id: &str, module_room: &str) -> Result<Opti
 
 /// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): the kernel runs it as one
 /// order with a fixed time limit and holds the module back in the tenant until it succeeds, so it
-/// does no work over mails and must not fail over one mailbox. Mailboxes of earlier versions that
-/// have a room but are no channel of `dms` yet (filter `channelToAdopt`) are adopted
-/// (`dms:adoptChannel`, which attaches `dms:Channel`), at most 50 per call within the time budget
-/// (`channel::adopt_stock`). One that `dms:adoptChannel` would refuse (`channel::adopt_refusal`)
-/// is passed over, counted in `failed` (the first in `firstFailure`, `{mailbox, error, reason}`)
-/// and left to the phase `channel` of `prepareStock`, which tries it again; a call that failed
-/// would abort the hook's order even if caught. While mailboxes are left it answers `more` with
-/// `state` `{after}`, the last mailbox handled: the kernel calls `setup` again at once, with that
-/// state, and the next call starts after it, so every call moves on and passed-over mailboxes
-/// never come back in this run. Mailboxes without a `room` get one in the phase `mailboxRooms`
-/// of `prepareStock`, in pieces. Answers `{linked: 0, created: 0, skipped: [], channels, failed,
-/// firstFailure?, more, state?, pendingMailboxRooms}`: `channels` the mailboxes adopted by this
-/// call; `pendingMailboxRooms` is true when a mailbox without a `room` and without a connection is
-/// left for `prepareStock` (filter `roomToGive`; one outside the module room, which `prepareStock`
-/// leaves, counts too).
-pub fn setup(host: &dyn Host, params: &Value) -> Result<Value, String> {
+/// does no work over the stock and calls no other module: an upgrade must never lock a tenant.
+/// What earlier versions left is unfinished work found by named filters and done by
+/// `prepareStock` (mailboxes without a `room`: filter `roomToGive`, phase `mailboxRooms`;
+/// mailboxes that are no channel of `dms` yet: filter `channelToAdopt`, phase `channel`), and a
+/// mailbox becomes a channel too when it is created or moved to another room. Answers `{linked:
+/// 0, created: 0, skipped: [], more: false, pendingMailboxRooms, pendingChannels}`:
+/// `pendingMailboxRooms` is true when a mailbox without a `room` and without a connection is left
+/// for `prepareStock` (one outside the module room, which `prepareStock` leaves, counts too);
+/// `pendingChannels` when a mailbox with a room is no channel yet.
+pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     // a reference in a query of module code only through a named filter alone
-    let (page, _) =
-        items(&host.query_as_system(MAILBOX, &json!({ "where": "@roomToGive", "limit": 1 }))?);
-    let after = params
-        .get("state")
-        .and_then(|s| s.get("after"))
-        .and_then(Value::as_str);
-    let run = crate::channel::adopt_stock(host, after)?;
-    let mut out = json!({ "linked": 0, "created": 0, "skipped": [], "channels": run.adopted, "failed": run.failed, "more": run.more, "pendingMailboxRooms": !page.is_empty() });
-    if let Some(f) = run.first_failure {
-        out["firstFailure"] = f;
-    }
-    if run.more {
-        out["state"] = json!({ "after": run.after });
-    }
-    Ok(out)
+    let pending = |filter: &str| -> Result<bool, String> {
+        let (page, _) =
+            items(&host.query_as_system(MAILBOX, &json!({ "where": filter, "limit": 1 }))?);
+        Ok(!page.is_empty())
+    };
+    Ok(
+        json!({ "linked": 0, "created": 0, "skipped": [], "more": false,
+        "pendingMailboxRooms": pending("@roomToGive")?, "pendingChannels": pending("@channelToAdopt")? }),
+    )
 }
 
 /// Most mails the phase `rooms` of `prepareStock` moves per call.

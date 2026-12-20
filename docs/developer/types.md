@@ -45,8 +45,8 @@ mailbox of a mailbox connection, `mail-private`). `channelReaders` stays empty (
 the mailbox's own `readers` and `room` are kept apart from the channel's ends. At a mailbox, the
 names `name` and `description` read the mailbox's own (they hide the channel's; `typecat` warns
 `name.shadows_host`); the other channel attributes (`kind`, `state`, ...) can be named at the
-mailbox directly. Mailboxes of earlier versions carry no channel until `setup` or `prepareStock`
-adopts them.
+mailbox directly. Mailboxes of earlier versions carry no channel until `prepareStock` (phase
+`channel`) adopts them.
 
 ## `mail:Mail` extends `dms:Document`
 
@@ -272,7 +272,7 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `prepareStock` |
 | `roomToGive` | `mail:Mailbox` | mailboxes without a room and without a connection; `setup` asks whether one is left |
 | `withoutChannel` | `mail:Mailbox` | mailboxes not yet channels of `dms` (`kind.empty()`, an attribute of the host type); phase `channel` of `prepareStock` |
-| `channelToAdopt` | `mail:Mailbox` | `withoutChannel` with a room; `setup` adopts them |
+| `channelToAdopt` | `mail:Mailbox` | `withoutChannel` with a room; `setup` reports them (`pendingChannels`) |
 | `inMailbox` | `mail:Mail` | mails linked to a mailbox; the module's own paging in `prepareStock` |
 | `localFolder` | `mail:Mail` | open received mails under a localized or prefixed drafts or trash folder, in the spellings it names (lower case, capitalized, upper case; prefix `INBOX`, `Inbox` or `inbox`); the module's own paging in `prepareStock` (phase `folders`). `freezeStock` leaves such mails open in any spelling |
 | `needsCut` | `mail:CutRecord` | uncut mails the drone still tries: not failed, fewer than 3 tries |
