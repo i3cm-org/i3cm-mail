@@ -907,7 +907,7 @@ pub const CANCEL_CHUNK: usize = 50;
 /// `cancelled`, at most 50 per call (fewer when waiting mails move into freed places) (`more` says whether queued ones remain: call again). The
 /// caller must be the mailing's `dispatcher` (read in the caller's identity, whatever its status),
 /// or the mailing (read as the carrier) must be `cancelled`, else `mail.not_campaign_dispatcher`;
-/// and the caller may create mails beside the mailbox (as for
+/// and the caller may create mails in the mailbox's room (as for
 /// `sendRendered`, else `mail.not_sender`). Cancelled mails leave the send window; waiting mails
 /// of other campaigns take the places. Mails in the window go first. Returns `{cancelled, more}`.
 pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {

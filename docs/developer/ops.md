@@ -166,7 +166,8 @@ whole too, which a deposit or an attachment never passes. A clerk who may write 
   second; `failed` or the third try ends the tries (an archive task becomes `failed` and leaves
   `mail-work/archive`).
 - `failArchivePdf`, `failTnef`, `failCut` and `failRecheck` are not idempotent: they take no key,
-  and a repeated report counts another try. A worker or drone sends each failure once.
+  and a repeated report counts another try while the task is still open (once it has failed, a further
+  report is refused). A worker or drone sends each failure once.
 - `addTnefParts` skips a part with the same file name and SHA-256 as one already there; a mail gets
   parts only up to 100 attachments in all (the rest counted in `dropped`). `body.md` becomes the text
   of the TNEF attachment, and of the mail when it has no body. New parts that are TNEF themselves

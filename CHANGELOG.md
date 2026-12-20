@@ -15,7 +15,8 @@
 - `recheckJob` no longer hands out `lastKey` (it was only written together with `matches` or
   `differs`, after which the job answers `mail.not_waiting`). Its task names `limits`: `module`
   (`mail_read::parse::Limits::MODULE`) or `cut` (the new `Limits::CUT`, 10 000 objects and 1 000
-  nested mails) for a mail with more objects or nested mails than the module reads, so the drone
+  nested mails) for a mail that still carries `mail:CutRecord` or has more objects or nested mails
+  than the module reads, so the drone
   reads the original with the limits the stored values were read with.
 
 - The commit hook `checkMailboxRoom` no longer refuses a caller who cannot read the mailbox: the
