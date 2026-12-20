@@ -65,6 +65,9 @@ export const profiles: ProfileDef[] = [
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
+    // a mailbox is created with its `dms:Channel` part: `createMailbox` asks whether the caller may
+    // create both at once (`create@mail:Mailbox+dms:Channel`)
+    { sign: "+", art: ["create"], types: ["dms:Channel"], room: "mail" },
     // failed archive tasks are opened again with retryArchive
     { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
@@ -337,7 +340,8 @@ export const filters: Record<string, FilterDef> = {
  *   over 16 MiB cut by the importer) are still taken from earlier importers, as a transition only;
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
  *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}` creates,
- *   for a caller who may create a mailbox in `parent` (`rights.denied` otherwise), as carrier
+ *   for a caller who may create a mailbox with its channel part in `parent`
+ *   (`create@mail:Mailbox+dms:Channel`, `rights.denied` otherwise), as carrier
  *   `system`, the mailbox with its channel part (`dms:Channel`: the same `name`, `kind`
  *   `mailbox`, `active`) and its room below `parent` or the module room `mail`, and
  *   points the mailbox to that room; then `dms:adoptChannel` (as the carrier) links the channel's
@@ -496,7 +500,8 @@ export const filters: Record<string, FilterDef> = {
  *
  * - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection for the
  *   owner or drone of the connection (it must read the connection and be allowed to create a
- *   mailbox in the connection's room, `rights.denied` otherwise): the connection must be
+ *   mailbox with its channel part in the connection's room, `create@mail:Mailbox+dms:Channel`,
+ *   `rights.denied` otherwise): the connection must be
  *   `verbunden` and have an address; as carrier `system` the mailbox (`access` `davmail`, `server`
  *   `postzugang`, `account` the address, `connection`) in `mail-private`, its room below the
  *   connection's room with the mailbox placed there too, in one order; nobody is made a reader;

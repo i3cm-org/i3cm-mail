@@ -2,6 +2,11 @@
 
 ## 0.15.0 (unreleased)
 
+- `createMailbox` and `createConnectionMailbox` ask `may(…, "create@mail:Mailbox+dms:Channel")`:
+  a mailbox requires a channel, and the kernel answers `false` for `create@mail:Mailbox` alone on
+  a room or on an object that is no channel, so both refused every caller. `mailboxAdmin` may
+  create `dms:Channel` in `mail`; the module of a mailbox connection must give its owner and
+  drone create on both types in the connection's room.
 - `storeArchivePdf` has no size limit of its own any more: a PDF larger than module code may read
   is taken unread (without the `%PDF-` check) and assigned by the carrier; only the instance's
   upload limit applies. Before, it was refused with `mail.too_large` above 16 MiB.

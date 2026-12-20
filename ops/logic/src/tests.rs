@@ -572,6 +572,11 @@ impl Host for Fake {
     }
 
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        // as the kernel: a type that needs a host (`mail:Mailbox` requires `dms:Channel`) is only
+        // ever attached, so asked alone on a room or on an object that is no channel it is `false`
+        if art == "create@mail:Mailbox" {
+            return Ok(false);
+        }
         // a kernel that asks `create` at a room as an order creating there would (also when the
         // room is not readable)
         if self.room_grants.iter().any(|(i, a)| i == id && a == art) {
@@ -2059,11 +2064,50 @@ fn reply_subject_with_multibyte_text() {
 fn admin(mut h: Fake) -> Fake {
     for p in ["p", "pY"] {
         h.grants
-            .push((p.into(), "create@mail:Mailbox".into(), true));
+            .push((p.into(), "create@mail:Mailbox+dms:Channel".into(), true));
     }
     h.room_grants
-        .push(("room-mail".into(), "create@mail:Mailbox".into()));
+        .push(("room-mail".into(), "create@mail:Mailbox+dms:Channel".into()));
     h
+}
+
+#[test]
+fn creating_a_mailbox_asks_for_the_mailbox_with_its_channel_part() {
+    assert_eq!(
+        crate::mailbox::MAY_CREATE_MAILBOX,
+        "create@mail:Mailbox+dms:Channel"
+    );
+    let params = json!({ "name": "Inbox", "server": "imap.example.org:993", "account": "acc", "parent": "room-mail" });
+    // the type alone, which needs a host, is never granted by the kernel: asking only for it fails
+    let mut h = Fake::new();
+    h.room_grants
+        .push(("room-mail".into(), "create@mail:Mailbox".into()));
+    assert_eq!(
+        err_id(&create_mailbox(&h, &params).unwrap_err()),
+        "rights.denied"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    let mut h = Fake::new();
+    h.room_grants
+        .push(("room-mail".into(), "create@mail:Mailbox+dms:Channel".into()));
+    create_mailbox(&h, &params).unwrap();
+    // the mailbox of a connection: the same question, at the connection
+    let h = fixed_room(
+        connection_mailbox_host(),
+        &[("conn1", "read"), ("conn1", "create@mail:Mailbox")],
+    );
+    assert_eq!(
+        err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
+        "rights.denied"
+    );
+    let h = fixed_room(
+        connection_mailbox_host(),
+        &[
+            ("conn1", "read"),
+            ("conn1", "create@mail:Mailbox+dms:Channel"),
+        ],
+    );
+    create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
 }
 
 #[test]
@@ -6220,8 +6264,11 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
         err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
         "mail.connection_mismatch"
     );
-    h.grants
-        .push(("conn1".into(), "create@mail:Mailbox".into(), false));
+    h.grants.push((
+        "conn1".into(),
+        "create@mail:Mailbox+dms:Channel".into(),
+        false,
+    ));
     assert_eq!(
         err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
         "rights.denied",
@@ -6232,8 +6279,11 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
 #[test]
 fn create_connection_mailbox_only_for_the_drone_and_a_connected_connection() {
     let mut h = connection_mailbox_host();
-    h.grants
-        .push(("conn1".into(), "create@mail:Mailbox".into(), false));
+    h.grants.push((
+        "conn1".into(),
+        "create@mail:Mailbox+dms:Channel".into(),
+        false,
+    ));
     assert_eq!(
         err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
         "rights.denied"
@@ -6305,8 +6355,11 @@ fn create_connection_mailbox_takes_over_the_mailbox_of_a_removed_connection() {
     h2.mailboxes
         .push(json!({ "id": "mb9", "server": "postzugang", "account": "pia@example.org" }));
     add_view(&h2, "mb9", old_box("conn0"));
-    h2.grants
-        .push(("conn1".into(), "create@mail:Mailbox".into(), false));
+    h2.grants.push((
+        "conn1".into(),
+        "create@mail:Mailbox+dms:Channel".into(),
+        false,
+    ));
     assert_eq!(
         err_id(&create_connection_mailbox(&h2, &json!({ "connection": "conn1" })).unwrap_err()),
         "rights.denied"
@@ -9859,13 +9912,19 @@ fn import_and_connection_mailbox_are_checked_at_objects_for_fixed_room_profiles(
     // createConnectionMailbox: read the connection and create a mailbox in its room
     let h = fixed_room(
         connection_mailbox_host(),
-        &[("conn1", "read"), ("conn1", "create@mail:Mailbox")],
+        &[
+            ("conn1", "read"),
+            ("conn1", "create@mail:Mailbox+dms:Channel"),
+        ],
     );
     create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
     for g in [
         vec![("conn1", "read")],
-        vec![("conn1", "create@mail:Mailbox")],
-        vec![("conn1", "read"), (ROOM_PRIVATE, "create@mail:Mailbox")],
+        vec![("conn1", "create@mail:Mailbox+dms:Channel")],
+        vec![
+            ("conn1", "read"),
+            (ROOM_PRIVATE, "create@mail:Mailbox+dms:Channel"),
+        ],
     ] {
         let h = fixed_room(connection_mailbox_host(), &g);
         assert_eq!(

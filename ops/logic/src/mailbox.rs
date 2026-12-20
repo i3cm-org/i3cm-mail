@@ -1,6 +1,6 @@
 //! `createMailbox`: a room for one mailbox and the mailbox in it, in one order. Only callers who
-//! may create a `mail:Mailbox` in the parent room succeed (asked with `may`); the mailbox, with its
-//! `dms:Channel` part (a mailbox is an inbound channel of `dms`, see `channel`), and the room are
+//! may create a `mail:Mailbox` with its `dms:Channel` part in the parent room succeed (asked with
+//! `may`); the mailbox, with its `dms:Channel` part (a mailbox is an inbound channel of `dms`, see `channel`), and the room are
 //! created by the module's carrier `system` (callers usually may not create rooms, and only a
 //! module carrier may create a channel of the kind `mailbox`), which then moves the mailbox into
 //! the room and lets `dms` adopt the channel (`dms:adoptChannel`). A mailbox with the same server and account that the caller can read is
@@ -21,6 +21,10 @@ use crate::{
 pub const MAX_READERS: usize = 200;
 /// The `server` of a mailbox reached through a mailbox connection.
 pub const SERVER_CONNECTION: &str = "postzugang";
+/// What `may` is asked before a mailbox is made: one object carrying `mail:Mailbox` and its host
+/// type `dms:Channel`. A mailbox requires a channel (`@requires`), so the kernel answers `false`
+/// for `create@mail:Mailbox` alone on a room or on any object that is not a channel.
+pub const MAY_CREATE_MAILBOX: &str = "create@mail:Mailbox+dms:Channel";
 
 fn str_param(params: &Value, key: &str) -> Option<String> {
     params
@@ -119,7 +123,7 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     }
 
     // the carrier creates the mailbox below: the caller must be allowed to create one there
-    if !host.may(&parent, &format!("create@{MAILBOX}"))? {
+    if !host.may(&parent, MAY_CREATE_MAILBOX)? {
         return Err(error(
             "rights.denied",
             "you may not create a mailbox in this room",
@@ -395,7 +399,7 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
 /// `createConnectionMailbox {connection}`: the mailbox of a mailbox connection (`postzugang:Connection`,
 /// read in the caller's identity: readable, `verbunden`, with an address). The caller must read the
 /// connection and be allowed to create a mailbox in the connection's room (`may(<connection>,
-/// "create@mail:Mailbox")`, a right the connection's module gives its owner and drone), else
+/// "create@mail:Mailbox+dms:Channel")`, rights the connection's module gives its owner and drone), else
 /// `rights.denied`. As carrier `system`, in one order: the mailbox (`access` `davmail`, `server`
 /// `postzugang`, `account` and `name` the connection's address, `connection` its id) in
 /// `mail-private` (which no profile of a person names), and its room below the room of the
@@ -433,7 +437,7 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
     let view = host.get(&conn).map_err(|_| gone())?;
     let a = part(&view, crate::deposit::CONNECTION).ok_or_else(gone)?;
     // asked at the connection: a room object is not readable for a caller assigned without a room
-    if !host.may(&conn, "read")? || !host.may(&conn, "create@mail:Mailbox")? {
+    if !host.may(&conn, "read")? || !host.may(&conn, MAY_CREATE_MAILBOX)? {
         return Err(denied());
     }
     let status = a.get("status").and_then(Value::as_str);
