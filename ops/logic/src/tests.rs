@@ -32,6 +32,62 @@ const MODULE_ROOM_IDS: [&str; 6] = [
     ROOM_ARCHIVE,
 ];
 
+/// The path of a module room the fake kernel knows by id.
+fn module_room_path(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "room-mail" => "mail",
+        ROOM_PRIVATE => "mail-private",
+        ROOM_SMTP => "mail-work/smtp",
+        ROOM_DEPOSIT => "mail-work/imap-proposal",
+        ROOM_TNEF => "mail-work/tnef",
+        ROOM_ARCHIVE => "mail-work/archive",
+        _ => return None,
+    })
+}
+
+/// The rights of one profile in `module.ts`: `(arts, types, room)` per right.
+fn profile_rights(name: &str) -> Vec<(Vec<String>, Vec<String>, String)> {
+    let src = include_str!("../../../i3cm/module.ts");
+    let start = src.find("export const profiles").unwrap();
+    let end = src[start..].find("export const carriers").unwrap() + start;
+    let head = format!("{{ name: \"{name}\"");
+    let at = src[start..end]
+        .find(&head)
+        .unwrap_or_else(|| panic!("no profile {name}"))
+        + start;
+    let stop = src[at + 1..end]
+        .find("{ name: \"")
+        .map_or(end, |i| i + at + 1);
+    let list = |line: &str, key: &str| -> Vec<String> {
+        let from = line.find(key).unwrap() + key.len();
+        let to = line[from..].find(']').unwrap() + from;
+        line[from..to]
+            .split(',')
+            .map(|x| x.trim().trim_matches('"').to_string())
+            .filter(|x| !x.is_empty())
+            .collect()
+    };
+    src[at..stop]
+        .lines()
+        .filter(|l| l.contains("sign: \"+\""))
+        .map(|l| {
+            let from = l.find("room: \"").unwrap() + 7;
+            let room = l[from..from + l[from..].find('"').unwrap()].to_string();
+            (list(l, "art: ["), list(l, "types: ["), room)
+        })
+        .collect()
+}
+
+/// Whether `keeper` holds `art` on type `t` at the module room `path` (a right at the root room
+/// reaches every room).
+fn keeper_holds(art: &str, t: &str, path: &str) -> bool {
+    profile_rights("keeper").iter().any(|(arts, types, room)| {
+        arts.iter().any(|a| a == art)
+            && types.iter().any(|x| x == t)
+            && (room == path || room == "root")
+    })
+}
+
 /// A host that records orders and answers reads from fixed data.
 struct Fake {
     docs: Vec<Doc>,
@@ -91,6 +147,11 @@ struct Fake {
     system_may: bool,
     clock_ms: std::cell::Cell<i64>,
     tick_ms: i64,
+    /// the local names the orders of the running operation created (the kernel keeps them for the
+    /// whole open order, across `order` calls and identities); `next_operation` starts anew
+    local_refs: RefCell<Vec<String>>,
+    /// the ids and local names of mailboxes created by the orders
+    new_mailboxes: RefCell<Vec<String>>,
 }
 
 /// The account of the module's carrier `system` in the fake kernel.
@@ -158,7 +219,98 @@ impl Fake {
             system_may: true,
             clock_ms: std::cell::Cell::new(0),
             tick_ms: 0,
+            local_refs: RefCell::new(vec![]),
+            new_mailboxes: RefCell::new(vec![]),
         }
+    }
+
+    /// A further operation on the same fake kernel: its orders are a new open order, whose local
+    /// names start anew.
+    fn next_operation(&self) {
+        self.local_refs.borrow_mut().clear();
+    }
+
+    /// Whether `id` is a mailbox: a view or a listed mailbox with that id, or one an order created.
+    fn is_mailbox(&self, id: &str) -> bool {
+        self.new_mailboxes.borrow().iter().any(|m| m == id)
+            || self.mailboxes.iter().any(|m| m["id"] == id)
+            || self
+                .views
+                .borrow()
+                .iter()
+                .any(|(i, v)| i == id && crate::import::part(v, MAILBOX).is_some())
+    }
+
+    /// What the kernel checks in every order before applying it: a local name is used once per
+    /// open order (`order.duplicate_ref`), a `move` names the room it leaves (`move.from_required`;
+    /// the kernel asks for it only of an object lying in several rooms of its own, which a mailbox
+    /// in a work room does), and, for the carrier (`keeper`), place and remove of a mailbox need
+    /// the right on every explicit type of the object, `dms:Channel` included (`rights.denied`).
+    fn check_order(&self, ops: &Value, keeper: bool) -> Result<(), String> {
+        let list = ops
+            .get("ops")
+            .unwrap_or(ops)
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for op in &list {
+            if op["op"] == "move" && op.get("from").is_none_or(Value::is_null) {
+                return Err(error(
+                    "move.from_required",
+                    "the object lies in several rooms of its own; name the one it leaves",
+                    json!({ "id": op["id"] }),
+                ));
+            }
+            if keeper {
+                let id = op["id"].as_str().unwrap_or_default();
+                let arts: Vec<(&str, &Value)> = match op["op"].as_str() {
+                    Some("place") => vec![("place", &op["room"])],
+                    Some("remove") => vec![("remove", &op["room"])],
+                    Some("move") => vec![("place", &op["room"]), ("remove", &op["from"])],
+                    _ => vec![],
+                };
+                for (art, room) in arts {
+                    let Some(path) = room.as_str().and_then(module_room_path) else {
+                        continue;
+                    };
+                    if !self.is_mailbox(id) {
+                        continue;
+                    }
+                    for t in [MAILBOX, crate::channel::CHANNEL] {
+                        if !keeper_holds(art, t, path) {
+                            return Err(error(
+                                "rights.denied",
+                                "right missing",
+                                json!({ "art": art, "type": t, "room": path }),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let mut seen = self.local_refs.borrow_mut();
+        for op in &list {
+            if op["op"] != "create" {
+                continue;
+            }
+            let Some(r) = op["ref"].as_str() else {
+                continue;
+            };
+            if seen.iter().any(|x| x == r) {
+                return Err(error(
+                    "order.duplicate_ref",
+                    "local reference used twice",
+                    json!({ "ref": r }),
+                ));
+            }
+            seen.push(r.to_string());
+            if op["types"].get(MAILBOX).is_some() {
+                let mut m = self.new_mailboxes.borrow_mut();
+                m.push(r.to_string());
+                m.push(format!("id-{r}"));
+            }
+        }
+        Ok(())
     }
 
     /// The operations of every order, the caller's and the carrier's.
@@ -364,6 +516,7 @@ impl Host for Fake {
     fn order(&self, ops: &Value) -> Result<Value, String> {
         // uploads belong to who made them: the caller cannot assign one of the carrier
         uploads_owned(ops, "sys-")?;
+        self.check_order(ops, false)?;
         self.orders.borrow_mut().push(ops.clone());
         Ok(result_for(ops))
     }
@@ -459,6 +612,7 @@ impl Host for Fake {
     }
 
     fn order_as_owner(&self, ops: &Value) -> Result<Value, String> {
+        self.check_order(ops, false)?;
         self.owner_orders.borrow_mut().push(ops.clone());
         Ok(result_for(ops))
     }
@@ -473,6 +627,7 @@ impl Host for Fake {
         // module code's uploads made in the caller's identity cannot be assigned by the carrier (only
         // handles of the request's parameters can)
         uploads_owned(ops, "put-")?;
+        self.check_order(ops, true)?;
         self.system_orders.borrow_mut().push(ops.clone());
         let mut r = result_for(ops);
         if let Some(c) = &self.conflicts {
@@ -9835,6 +9990,88 @@ fn no_profile_of_a_person_names_the_private_room() {
         assert!(!block.contains("when:"), "profile {name} has a condition");
     }
     assert_eq!(seen, 6);
+}
+
+#[test]
+fn keeper_places_the_channel_part_wherever_it_places_a_mailbox() {
+    use crate::channel::CHANNEL;
+    let keeper = profile_rights("keeper");
+    let moving = |arts: &Vec<String>| -> Vec<String> {
+        arts.iter()
+            .filter(|a| *a == "place" || *a == "remove")
+            .cloned()
+            .collect()
+    };
+    let mut mirrored = vec![];
+    for (arts, types, room) in &keeper {
+        if !types.iter().any(|t| t == MAILBOX) || moving(arts).is_empty() {
+            continue;
+        }
+        if room == "root" {
+            continue;
+        }
+        for a in moving(arts) {
+            assert!(
+                keeper_holds(&a, CHANNEL, room),
+                "keeper may {a} a mailbox in {room} but not its dms:Channel part"
+            );
+        }
+        mirrored.push(room.clone());
+    }
+    assert_eq!(
+        mirrored,
+        ["mail", "mail-private", "mail-work/imap-proposal"]
+    );
+    // channels are placed only in the module's own rooms, never by a right at the root room
+    assert!(
+        !keeper.iter().any(|(a, t, r)| r == "root"
+            && t.iter().any(|x| x == CHANNEL)
+            && !moving(a).is_empty())
+    );
+    // no other profile places or removes a mailbox: only the carrier moves mailboxes
+    let src = include_str!("../../../i3cm/module.ts");
+    let start = src.find("export const profiles").unwrap();
+    let end = src[start..].find("export const carriers").unwrap() + start;
+    let mut names = 0;
+    for block in src[start..end].split("{ name: \"").skip(1) {
+        let name = &block[..block.find('"').unwrap()];
+        names += 1;
+        if name == "keeper" {
+            continue;
+        }
+        for (arts, types, room) in profile_rights(name) {
+            assert!(
+                moving(&arts).is_empty()
+                    || !types
+                        .iter()
+                        .any(|t| t == MAILBOX || t == CHANNEL || t == "*"),
+                "profile {name} places or removes mailboxes in {room}"
+            );
+        }
+    }
+    assert!(names > 5);
+}
+
+#[test]
+fn the_fake_kernel_refuses_a_mailbox_placed_where_keeper_may_not() {
+    let h = rooms_host();
+    add_view(
+        &h,
+        "mbX",
+        json!({ "id": "mbX", "room": "rX", "parts": [ { "type": MAILBOX, "attributes": { "name": "x" } } ] }),
+    );
+    let e = h
+        .order_as_system(&json!([{ "op": "place", "id": "mbX", "room": ROOM_SMTP }]))
+        .unwrap_err();
+    assert_eq!(
+        crate::mailbox::error_id(&e).as_deref(),
+        Some("rights.denied")
+    );
+    // where keeper places mailboxes it places their channel part as well
+    h.order_as_system(&json!([{ "op": "place", "id": "mbX", "room": ROOM_DEPOSIT }]))
+        .unwrap();
+    h.order_as_system(&json!([{ "op": "remove", "id": "mbX", "room": "room-mail" }]))
+        .unwrap();
 }
 
 // ---------------------------------------------------------------- profiles with fixed rooms

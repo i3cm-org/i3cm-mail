@@ -193,11 +193,13 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Deposit"], room: "mail-private" },
     // placements, per room only the types placed there: a mailbox moves into its room and a mail
     // follows its mailbox (imported attachments and nested mails leave the room they were made in
-    // and follow their mail); objects with work lie in a work room too
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment"], room: "mail" },
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment"], room: "mail-private" },
+    // and follow their mail); objects with work lie in a work room too. A mailbox carries its
+    // `dms:Channel` part, and the kernel checks place and remove on every explicit type of the
+    // object: wherever a mailbox is placed or removed, `dms:Channel` is named beside it
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:MailAttachment"], room: "mail" },
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:MailAttachment"], room: "mail-private" },
     { sign: "+", art: ["place", "remove"], types: ["mail:Mail"], room: "mail-work/smtp" },
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Deposit"], room: "mail-work/imap-proposal" },
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Deposit"], room: "mail-work/imap-proposal" },
     { sign: "+", art: ["place", "remove"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
     { sign: "+", art: ["place", "remove"], types: ["mail:ArchiveTask"], room: "mail-work/archive" },
     // the work on an uncut mail: attached at its import, detached with the drone's last report
@@ -214,7 +216,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" },
     // the rooms of connections' mailboxes lie below the connections' rooms, outside the module's
     // rooms: a mailbox is placed there (and leaves an earlier one when taken over), and its mails
-    // follow it
+    // follow it. `dms:Channel` is deliberately not named at the root room: the carrier places
+    // channels only in the module's own rooms, so a mailbox (a channel) is not placed below a
+    // connection's room by this right alone
     { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "mail:Mail"], room: "root" } ] },
   /**
    * Only for the carrier `owner`: hands on `mail:reader` and `mail:importer` at the room of a

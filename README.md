@@ -1165,7 +1165,12 @@ the connections' rooms, outside the module's rooms; and it places and removes, p
 types placed there: mailboxes, mails and attachments in `mail` and `mail-private`, mails in
 `mail-work/smtp`, archive tasks in `mail-work/archive`, mailboxes and deposits in `mail-work/imap-proposal`,
 attachments in `mail-work/tnef`, and mailboxes and mails at the root room (for the rooms of
-connection mailboxes). It reads accounts and groups (`base:Carrier`) at the root room: linking a
+connection mailboxes). A mailbox carries its `dms:Channel` part, and the kernel checks placing and
+removing on every type of the object: wherever it places or removes mailboxes in the module's rooms
+(`mail`, `mail-private`, `mail-work/imap-proposal`), it holds the same on `dms:Channel`, but not at
+the root room, so it does not place channels outside the module's rooms (see the 0.15.0 entry in the
+changelog for the rooms of connection mailboxes). Every move it makes names the room the object
+leaves (`from`). It reads accounts and groups (`base:Carrier`) at the root room: linking a
 mailbox to its readers (`createMailbox`, `createOwnMailbox`) needs read on the accounts linked.
 
 ## Views

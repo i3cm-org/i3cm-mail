@@ -2,6 +2,16 @@
 
 ## 0.15.0 (unreleased)
 
+- The profile `keeper` (carrier `system`) may place and remove `dms:Channel` wherever it places and
+  removes mailboxes in the module's rooms (`mail`, `mail-private`, `mail-work/imap-proposal`): a
+  mailbox carries its channel part, and the kernel checks place and remove on every type of the
+  object, so `createMailbox` failed (`rights.denied`, place of `dms:Channel`) when `placeWork` put
+  the new mailbox into `mail-work/imap-proposal`, as did `prepareStock` (`mailboxes`) and every
+  move of a mailbox into its room. No other profile places or removes mailboxes. Known limit:
+  `dms:Channel` is not granted at the root room, so `createConnectionMailbox`, which places the
+  mailbox into its room below the connection's room (outside the module's rooms), is still refused
+  by the kernel there; the room of a connection lies in a module `mail` does not require, so no
+  narrower room than the root room covers it.
 - Re-check contract: `recheckMail` takes `idempotencyKey` (required, kept as `lastKey`) as
   `cutMail` does, and `key` as the mail key the drone read (information only, `keyMatches` in the
   answer). In `stored` of `recheckJob`, `null` means not compared: `texts` always names `txt` and
