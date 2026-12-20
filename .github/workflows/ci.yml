@@ -23,7 +23,7 @@ jobs:
       typecat: true
       module-deps: |                     # required module dms 0.6 (dms:Channel, adoptChannel, mayIngest) and tasks, which dms requires; their published packages
         https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.11/tasks-0.7.0-alpha.11.tar.gz 1dbbc0d0c70160b684bdf82280664aa1dcfd272a7f1182db43db2c8b2c94126a
-        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.6.0-alpha.4/dms-0.6.0-alpha.4.tar.gz 6fca5f0d75178932281d6933d543f47cbf9c1293a274e709dcecc2bb7671ce8b
+        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.6.0-alpha.5/dms-0.6.0-alpha.5.tar.gz 3f3d5cebfa909e3696f1ab019a64c3cfc3c73f39f49c1460043ff5d454463f18
       kernel-ref: 4e234f9bddc0d2b6b7975790cfbe872b178411ca  # kernel tag v0.12.7, the module is built against it
       test-command: cargo test --locked -p mail-read -p mail-logic
       clippy-args: -p mail-read -p mail-logic --all-targets -- -D warnings
