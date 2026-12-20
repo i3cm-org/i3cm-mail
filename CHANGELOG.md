@@ -2,6 +2,9 @@
 
 ## 0.15.0 (unreleased)
 
+- `storeArchivePdf` has no size limit of its own any more: a PDF larger than module code may read
+  is taken unread (without the `%PDF-` check) and assigned by the carrier; only the instance's
+  upload limit applies. Before, it was refused with `mail.too_large` above 16 MiB.
 - Re-check of mails stored from a stripped copy: new type `mail:Recheck` (an object of its own
   beside the mail, `@noFreeze`; `mail`, `status` `open`/`matches`/`differs`/`failed`,
   `checkedAt`, `replacement`, `tries`, `retryAfter`, `error`, `lastKey`), written only by the

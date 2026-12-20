@@ -18,8 +18,6 @@ use crate::{ARCHIVE, ARCHIVE_TASK, Host, LINK_ARCHIVE_SOURCE, MAIL, MAILBOX, cle
 
 /// Tries of the worker before a task becomes `failed` and leaves `needsArchivePdf`.
 pub const MAX_TRIES: u64 = 3;
-/// Largest PDF stored, in bytes (what module code may read of an upload).
-pub const MAX_PDF: usize = 16 * 1024 * 1024;
 /// Most pages taken from a report; a larger number is no page count.
 const MAX_PAGES: u64 = 1_000_000;
 
@@ -181,11 +179,20 @@ pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// and deletes the task. The mail must be frozen (`mail.not_frozen`); it does not change. `sha256`
 /// is the hash of the original the PDF was made from (as `archiveJob` gave it); when it is given
 /// and is not the original's, the PDF is refused (`mail.content_changed`). The upload is read in
-/// the caller's identity and must be a PDF (`mail.not_a_pdf`) of at most `MAX_PDF` bytes
-/// (`mail.too_large`); everything is written as carrier `system`, in one order expecting the
+/// the caller's identity and must be a PDF (`mail.not_a_pdf`); an upload larger than module code
+/// may read is taken without that check, unread, as there is no size limit of the module; everything is written as carrier `system`, in one order expecting the
 /// task's version, after the caller is found to be the worker; that order assigns the caller's
 /// upload itself, which uses it up. Of `metrics` only `pages` is used, when `pages` is missing.
 /// Returns `{mail, archivePdf, archiveTask}`.
+/// The kernel's refusal to hand module code an upload above its limit.
+fn too_large_to_read(e: &str) -> bool {
+    serde_json::from_str::<Value>(e)
+        .ok()
+        .and_then(|k| k.get("error_id").and_then(Value::as_str).map(String::from))
+        .as_deref()
+        == Some("module.content_too_large")
+}
+
 pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
@@ -254,25 +261,19 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
             json!({ "id": mail, "sha256": from, "current": current, "hint": "take the job again with archiveJob" }),
         ));
     }
-    let data = host.upload(&upload).map_err(|e| {
-        let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
-        let kernel_id = kernel.get("error_id").and_then(Value::as_str);
-        if kernel_id == Some("module.content_too_large") {
-            error(
-                "mail.too_large",
-                "the PDF is larger than module code can read",
-                json!({ "limit": MAX_PDF, "hint": "make a smaller PDF (lower image resolution)" }),
-            )
-        } else {
-            e
+    // the header is checked when module code may read the upload; a larger PDF is taken unread,
+    // since the carrier assigns the upload itself and only the operator's upload limit applies
+    match host.upload(&upload) {
+        Ok(data) if !data.starts_with(b"%PDF-") => {
+            return Err(error(
+                "mail.not_a_pdf",
+                "the upload is not a PDF",
+                json!({ "upload": upload, "hint": "upload the PDF file the worker made" }),
+            ));
         }
-    })?;
-    if !data.starts_with(b"%PDF-") {
-        return Err(error(
-            "mail.not_a_pdf",
-            "the upload is not a PDF",
-            json!({ "upload": upload, "hint": "upload the PDF file the worker made" }),
-        ));
+        Ok(_) => {}
+        Err(e) if too_large_to_read(&e) => {}
+        Err(e) => return Err(e),
     }
     let room = crate::freeze::room_of_mail(host, &sv).ok_or_else(|| {
         error(
@@ -341,7 +342,7 @@ pub fn store_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Strin
         // may not); an upload gone meanwhile keeps the kernel's own error
         let kernel: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
         // (the read again is the only way module code has to see that the upload still exists)
-        if kernel.get("error_id").and_then(Value::as_str) == Some("upload.not_found") && host.upload(&upload).is_ok() {
+        if kernel.get("error_id").and_then(Value::as_str) == Some("upload.not_found") && host.upload(&upload).map_or_else(|e| too_large_to_read(&e), |_| true) {
             error("mail.kernel_too_old", "the kernel refused the worker's upload for the carrier", json!({ "needs": "kernel 0.12 or later", "upload": upload, "cause": kernel, "hint": "do not report a try: release the task, delete or keep the upload, and stop archiving until the operator has updated the kernel" }))
         } else {
             e

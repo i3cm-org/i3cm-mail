@@ -4058,6 +4058,35 @@ fn store_archive_pdf_names_an_old_kernel() {
 }
 
 #[test]
+fn store_archive_pdf_takes_a_pdf_too_large_to_read_unread() {
+    let h = archive_host(true);
+    let out = store_archive_pdf(
+        &h,
+        &json!({ "id": "k1", "status": "done", "upload": "huge" }),
+    )
+    .unwrap();
+    assert_eq!(out["archivePdf"], "id-p");
+    assert!(
+        sys_ops(&h)
+            .iter()
+            .any(|o| o["op"] == "content" && o["id"] == "p" && o["upload"] == "huge")
+    );
+    // an old kernel refusing the carrier the large upload is still named
+    let mut g = archive_host(true);
+    g.fail_system_order = Some(error(
+        "upload.not_found",
+        "no such upload",
+        json!({ "id": "huge" }),
+    ));
+    let e = store_archive_pdf(
+        &g,
+        &json!({ "id": "k1", "status": "done", "upload": "huge" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "mail.kernel_too_old");
+}
+
+#[test]
 fn a_repeated_store_finds_no_task() {
     // the first store deleted the task: the mail no longer names one
     let h = archive_host(true);

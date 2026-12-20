@@ -296,7 +296,7 @@ the status groups them.
 | `mail.not_sender` | 404 | the caller may not create mails in the mailbox's room |
 | `mail.not_campaign_dispatcher` | 404 | the caller of `cancelCampaign` is not the dispatcher and the mailing is not cancelled |
 | `mail.not_cutter` | 404 | the caller of `cutMail` or `failCut` may not write the mail's `mail:CutRecord`, or the caller of `recheckJob`, `recheckMail` or `failRecheck` the `mail:Recheck` (not the cutting drone, profile `mail:cutter`) |
-| `mail.too_large` | 422 | over 16 MiB where no upload of any size is taken (`base64` in `import`, a PDF in `storeArchivePdf`, a draft or attachment to send) |
+| `mail.too_large` | 422 | over 16 MiB where no upload of any size is taken (`base64` in `import`, a draft or attachment to send) |
 | `mail.no_content` | 422 | an object without content where one is needed |
 | `mail.cut_incomplete` | 422 | the last group of `cutMail`: the stored parts do not match `totals` |
 | `mail.cut_too_large` | 422 | the texts of one `cutMail` report are larger than 32 MiB |

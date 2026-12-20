@@ -192,7 +192,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
 | `cancelSend` | `id` (a queued mail the caller may write) | `{"mail", "sendStatus": "failed"}`: taken out of the queue, `sendError` `cancelSend`; `mail.not_queued` for a mail that is not queued |
 | `archiveJob` | `id` (an archive task or its mail) | `{"worker": "archive-pdf", "task": {}, "archiveTask", "inputs": [{"name": "eml", "object", "sha256"}]}`: the job of the archiving worker; reads only |
-| `storeArchivePdf` | `id`, `status` (`done`), `upload` (handle of the PDF, at most 16 MiB), `mediaType`? (`application/pdf`, parameters ignored), `filename`? (default `archive.pdf`), `sha256`? (of the original, as `archiveJob` gave it), `tool`?, `toolVersion`?, `pdfA`?, `pages`? (number), `warnings`? (list of strings), `metrics`? (only `metrics.pages` is used, when `pages` is missing), `note`? (ignored); `id` an archive task or its mail | `{"mail", "archivePdf", "archiveTask"}`: the PDF stored beside the mail, the task deleted |
+| `storeArchivePdf` | `id`, `status` (`done`), `upload` (handle of the PDF, any size the instance takes), `mediaType`? (`application/pdf`, parameters ignored), `filename`? (default `archive.pdf`), `sha256`? (of the original, as `archiveJob` gave it), `tool`?, `toolVersion`?, `pdfA`?, `pages`? (number), `warnings`? (list of strings), `metrics`? (only `metrics.pages` is used, when `pages` is missing), `note`? (ignored); `id` an archive task or its mail | `{"mail", "archivePdf", "archiveTask"}`: the PDF stored beside the mail, the task deleted |
 | `failArchivePdf` | `id` (an archive task or its mail), `status` (`failed` or `retry`), `errorId`?, `description`?, `error`?, `hint`? (ignored) | `{"mail", "archiveTask", "archiveTries", "waiting"}`: a failed try of the worker recorded |
 | `retryArchive` | `id` (a failed archive task or its mail) | `{"mail", "archiveTask", "status": "open"}`: the task opened again (see Archive PDF) |
 | `tnefJob` | `id` (a TNEF attachment) | `{"worker": "tnef", "task": {}, "inputs": [{"name": "tnef", "object", "sha256"}]}`: the job of the TNEF worker; reads only |
@@ -825,8 +825,9 @@ the job and stores the result, it renders nothing itself.
   `mail.not_waiting` without an open task, `mail.no_content` for a mail without original.
 - `storeArchivePdf` takes only `status` `done`. The mail must be frozen (`mail.not_frozen`, 409).
   With `sha256` it refuses the PDF when it was not made from the mail's original
-  (`mail.content_changed`). It reads the upload in the caller's identity (at most 16 MiB, else
-  `mail.too_large`; it must start with `%PDF-`, else `mail.not_a_pdf`), then, as carrier `system`,
+  (`mail.content_changed`). It reads the upload in the caller's identity (it must start with `%PDF-`, else
+  `mail.not_a_pdf`; a PDF larger than module code may read is taken unread, as the module sets no
+  size limit of its own), then, as carrier `system`,
   in one order expecting the task's version, creates a new `mail:ArchivePdf` in the room of the
   mail pointing to it (`source`), with the caller's upload as its content (which uses the upload
   up), and deletes the task. The PDF is frozen as it is made (`@autoFreeze`); the mail does not
@@ -854,7 +855,7 @@ the job and stores the result, it renders nothing itself.
   expecting the version of the task they checked: of two workers reporting the same task, the
   later one gets `version.changed`.
 - Only reports count as tries. The worker must report every failure, including a store that the
-  module refuses (`mail.not_a_pdf`, `mail.too_large`, `mail.content_changed`), with
+  module refuses (`mail.not_a_pdf`, `mail.content_changed`), with
   `failArchivePdf`; a worker that stops without a report leaves the task waiting, so it is taken
   again. `mail.not_waiting` and `mail.kernel_too_old` need no report.
 - A `mail:ArchivePdf` points to exactly one mail, through `source` (new) or `mail` (archive PDFs
