@@ -1107,27 +1107,35 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
 }
 
 /// `retryCut {id}`: opens a mail whose cutting failed for good, for whoever may write its mailbox
-/// (or the mail, when it has no mailbox): `cutStatus` and the tries cleared, a new round.
+/// (`mailboxAdmin`; or the mail, when it has no mailbox): `cutStatus` and the tries cleared, a new
+/// round. The mail is read as the carrier (a mailbox administrator reads no mails), but nothing of
+/// it is told before the rights check: a caller without the right, or an id the carrier does not
+/// find, gets `mail.not_mailbox_admin`; only then `mail.not_failed`.
 pub fn retry_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params)?;
-    let view = host.get(&id).map_err(|_| not_waiting(&id))?;
-    let sys = host.get_as_system(&id).unwrap_or(view);
-    if !is_uncut(&sys) || attr(&sys, "cutStatus").and_then(Value::as_str) != Some("failed") {
-        return Err(error(
-            "mail.not_failed",
-            "cutting this mail has not failed",
-            json!({ "id": id, "hint": "only a mail in waitingForCut with cutStatus failed is opened again" }),
-        ));
-    }
+    let refused = || {
+        error(
+            "mail.not_mailbox_admin",
+            "you may not open this mail again",
+            json!({ "id": id, "hint": "ask for the profile mailboxAdmin at the mailbox" }),
+        )
+    };
+    let sys = host
+        .get_as_system(&id)
+        .or_else(|_| host.get(&id))
+        .map_err(|_| refused())?;
     let may = match crate::freeze::refs(&sys, "mailbox").into_iter().next() {
         Some(mb) => host.may(&mb, "write@mail:Mailbox")?,
         None => host.may(&id, "write@mail:Mail")?,
     };
     if !may {
+        return Err(refused());
+    }
+    if !is_uncut(&sys) || attr(&sys, "cutStatus").and_then(Value::as_str) != Some("failed") {
         return Err(error(
-            "mail.not_mailbox_admin",
-            "you may not open this mail again",
-            json!({ "id": id, "hint": "ask an administrator of the mailbox" }),
+            "mail.not_failed",
+            "cutting this mail has not failed",
+            json!({ "id": id, "hint": "only a mail in waitingForCut with cutStatus failed is opened again" }),
         ));
     }
     let round = attr_u64(&sys, "cutRound").max(1) + 1;

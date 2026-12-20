@@ -12070,6 +12070,43 @@ fn retry_cut_opens_a_failed_mail() {
 }
 
 #[test]
+fn retry_cut_checks_the_right_before_it_tells_the_state() {
+    // a mailbox administrator reads no mails: the mail is read as the carrier
+    let mut h = cut_host(json!({ "cutStatus": "failed", "cutTries": 3 }));
+    h.hidden = vec!["u1".into()];
+    h.may = false;
+    h.grants
+        .push(("mb1".into(), "write@mail:Mailbox".into(), true));
+    let out = crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap();
+    assert_eq!(out["round"], 2);
+    assert_eq!(
+        sys_ops(&h)[0]["types"][CUT_RECORD]["cutStatus"],
+        Value::Null
+    );
+    // without write on the mailbox: the rights error, whatever state the cut is in
+    for extra in [json!({ "cutStatus": "failed" }), json!({})] {
+        let mut h = cut_host(extra);
+        h.hidden = vec!["u1".into()];
+        h.may = false;
+        h.grants
+            .push(("mb1".into(), "write@mail:Mailbox".into(), false));
+        assert_eq!(
+            err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()),
+            "mail.not_mailbox_admin"
+        );
+        assert!(sys_ops(&h).is_empty());
+    }
+    // a mail neither the carrier nor the caller finds
+    let mut h = cut_host(json!({ "cutStatus": "failed" }));
+    h.hidden = vec!["u1".into()];
+    h.system_hidden = vec!["u1".into()];
+    assert_eq!(
+        err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()),
+        "mail.not_mailbox_admin"
+    );
+}
+
+#[test]
 fn stock_operations_stop_within_their_time_budget() {
     // the clock moves 3 s per reading: prepareStock stops early and goes on after the last
     // mailbox it handled

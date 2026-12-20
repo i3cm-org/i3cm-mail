@@ -2,6 +2,11 @@
 
 ## 0.15.0 (unreleased)
 
+- `retryCut` answered a mailbox administrator (profile `mailboxAdmin`, which reads no mails) with
+  409 `mail.not_waiting`. It now reads the mail as the carrier and checks the right first: a caller
+  who may write the mail's mailbox (the mail, when it has none) opens the cut again; any other
+  caller gets `mail.not_mailbox_admin`, also for an id that is not found, before anything about
+  the mail (`mail.not_failed`) is told.
 - The last cut report froze no mail (warning `mail.cannot_freeze`): the kernel asks `freeze` on
   every type the mail carries, and the carrier held no freeze right on `mail:CutRecord`, which is
   still attached when the report asks. The carrier now holds it where it freezes mails; the record

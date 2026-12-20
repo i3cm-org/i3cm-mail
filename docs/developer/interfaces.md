@@ -262,7 +262,10 @@ those waiting after a `retry`; poll it, it uses `now()`).
   cut fails, `cutStatus: "failed"`); `failed` gives up at once; `restart` starts a new round
   (the drone's reading changed, the groups so far are void; at most three restarts, then it counts
   as a try). A given-up or restarted cut deletes the parts stored so far.
-- `retryCut {id}`, for whoever may write the mailbox: opens a failed cut again in a new round.
+- `retryCut {id}`, for whoever may write the mailbox (profile `mailboxAdmin`; the mail, when it has
+  no mailbox): opens a failed cut again in a new round. The mail is read as the carrier, so the
+  administrator needs no read on mails; a caller without the right gets `mail.not_mailbox_admin`
+  (also for an id that is not found), before `mail.not_failed` for a cut that has not failed.
 - `lock.held`, `version.changed` and `order.retry` are not tries: send the same group again (with
   the same key); a group that was stored meanwhile answers `{id, group, repeated: true, done:
   false}`. The last group ends the waiting: sent again, it answers `mail.not_waiting` (409), which

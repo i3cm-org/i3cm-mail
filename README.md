@@ -1095,7 +1095,7 @@ nothing.
 
 **Errors:** `mail.bad_params`, `mail.bad_base64`, `mail.too_large`, `mail.too_many_parts`,
 `mail.unparsable` (a message the module built itself cannot be read back; `import` stores such a mail uncut), `mail.duplicate`, `mail.not_a_mailbox`, `mail.mailbox_exists`,
-`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` may not write the mailbox), `mail.room_unreadable` (the caller of `linkMailboxRoom` cannot read the room the mailbox lies in), `mail.no_room_of_its_own`, `mail.room_shared`, `mail.too_many_mailboxes` (more than 5000 mailboxes: the room checks cannot finish), `mail.no_attach` (`mail:Mailbox` attached to an existing object),
+`mail.not_mailbox_admin` (the caller of `linkMailboxRoom` or `retryCut` may not write the mailbox), `mail.room_unreadable` (the caller of `linkMailboxRoom` cannot read the room the mailbox lies in), `mail.no_room_of_its_own`, `mail.room_shared`, `mail.too_many_mailboxes` (more than 5000 mailboxes: the room checks cannot finish), `mail.no_attach` (`mail:Mailbox` attached to an existing object),
 `mail.not_a_mail`, `mail.no_recipient` (no usable address in `to`, `cc` and `bcc`),
 `mail.no_sender` (the mail has no mailbox, or the mailbox has no address in `sendFrom`,
 `smtpAccount` or `account`), `mail.not_a_draft`, `mail.not_queued` (also for `cancelSend` of a mail that is not queued), `mail.not_dispatcher` (the caller of `sent`

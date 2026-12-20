@@ -63,7 +63,8 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
     // the archive tasks show what the archiving worker still has to do
     { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" } ] },
-  /** Manages mailboxes and names their readers; may call `createMailbox` and `linkMailboxRoom`. */
+  /** Manages mailboxes and names their readers; may call `createMailbox`, `linkMailboxRoom`,
+   * `retryArchive` and `retryCut`. */
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
@@ -501,7 +502,9 @@ export const filters: Record<string, FilterDef> = {
  *   failed try (three, then `cutStatus: "failed"`), or starts the cut again in a new round
  *   (`restart`, at most three without a finished cut); a given-up or restarted cut deletes the
  *   parts stored so far;
- * - `retryCut {id}` opens a mail whose cutting failed, for whoever may write its mailbox;
+ * - `retryCut {id}` opens a mail whose cutting failed, for whoever may write its mailbox
+ *   (`mailboxAdmin`; the mail, when it has no mailbox), else `mail.not_mailbox_admin` before
+ *   anything about the mail; it reads the mail as carrier `system`;
  * - `import` with `stripped` makes the mail's re-check (`mail:Recheck`, `open`) in the same
  *   operation; `prepareStock` (phase `recheck`) makes one for every mail of `recheckStock` without
  *   one;
