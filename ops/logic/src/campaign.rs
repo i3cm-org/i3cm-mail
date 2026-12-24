@@ -365,7 +365,7 @@ pub const RELEASE_CHUNK: usize = 50;
 /// ordinary cancelled mails that whoever may delete mails there deletes.
 ///
 /// Then it counts the open mails: every mail of the campaign that is neither frozen nor
-/// cancelled, sent ones too (they may still get reports); while any is left the call is refused
+/// cancelled (nor withdrawn, its send log says), sent ones too (they may still get reports); while any is left the call is refused
 /// with `mail.campaign_in_use`, naming how many (`open`, counted up to 100, `more` when there are
 /// more; `sent` of them sent, `until` the end of their last waiting period, `null` while sent mails
 /// freeze at once). Frozen mails do not hold it (their link ended when they froze), cancelled ones
@@ -402,7 +402,7 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         );
     }
     let w = format!(
-        "campaign = '{mailing}' and queueMailbox = '{mb}' and _frozen = false and (sendStatus.empty() or sendStatus != 'cancelled')"
+        "campaign = '{mailing}' and queueMailbox = '{mb}' and _frozen = false and (sendStatus.empty() or sendStatus != 'cancelled') and not(outcome = 'withdrawn')"
     );
     let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": OPEN_READ }))?;
     let items = page

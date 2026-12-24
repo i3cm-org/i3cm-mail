@@ -482,15 +482,38 @@ pub fn retry_archive(host: &dyn Host, params: &Value) -> Result<Value, String> {
 
 /// `checkModuleOnly` (hook before `create`, `update`, `delete`, `link` and `unlink` of
 /// `mail:ArchiveTask`, `mail:Source` and `mail:Recheck`, `create`, `update`, `delete` of
-/// `mail:CutRecord`, `create`, `update`, `delete` and `link` of `mail:Campaign`, and `create` of the
-/// markers `mail:OwnMailbox` and `mail:SendRight`):
+/// `mail:CutRecord`, `create`, `update`, `delete` and `link` of `mail:Campaign`, `create`, `update`
+/// and `delete` of `mail:SendOrder` and `mail:SendLog`, and `create` of the markers
+/// `mail:OwnMailbox` and `mail:SendRight`): an order to send may be attached by others with
+/// `resendIfUnclear` at most, and detached by others (the rights decide);
 /// only the module writes them, as its carrier
 /// (`mail.module_only`). Placing and removing run no hook: only the carrier holds those rights.
 pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) != Some("before") || host.is_system()? {
         return Ok(json!({}));
     }
+    // attaching an order is sending (the rights decide who may; the hook `placeSendOrder` fills
+    // it in), and the one who places it may ask to send again when an attempt is unclear; detaching
+    // it takes it back (the hook `onSendOrderDetached` records it). Everything else of an order
+    // the module writes
+    if params.get("type").and_then(Value::as_str) == Some(crate::order::SEND_ORDER) {
+        let op = params.get("op");
+        let attach = params.get("on").and_then(Value::as_str) == Some("create")
+            && op.and_then(|o| o.get("op")).and_then(Value::as_str) == Some("attach");
+        let only_own = op
+            .and_then(|o| o.get("types"))
+            .and_then(|t| t.get(crate::order::SEND_ORDER))
+            .and_then(Value::as_object)
+            .is_none_or(|v| v.iter().all(|(k, x)| k == "resendIfUnclear" || x.is_null()));
+        if (attach && only_own) || params.get("on").and_then(Value::as_str) == Some("delete") {
+            return Ok(json!({}));
+        }
+    }
     let hint = match params.get("type").and_then(Value::as_str) {
+        Some("mail:SendOrder") => {
+            "an order to send is placed with send (or attached with resendIfUnclear at most), taken back with withdrawSending, and reported on by the sending drone with beginAttempt and recordAttempt"
+        }
+        Some("mail:SendLog") => "the send log is written by the module as it sends",
         Some("mail:OwnMailbox") => {
             "a marker is never stored: holding create on it is the right to call createOwnMailbox"
         }

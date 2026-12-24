@@ -17,9 +17,12 @@
 //!   `pauseCampaign`, `resumeCampaign`, `cancelCampaign` and `deleteCampaign` steer.
 //! * `archiveJob`, `storeArchivePdf` and `failArchivePdf` hand a mail to the archiving worker and
 //!   store its PDF/A copy as `mail:ArchivePdf`, part of the mail.
-//! * `draft`, `send`, `sendJob` and `sent` prepare a mail for sending, queue it as a finished
-//!   message, hand it to the sending drone and record what the drone reports; the module itself
-//!   never sends.
+//! * `draft` and `send` prepare a mail for sending and place it as a finished message: `send`
+//!   attaches the order `mail:SendOrder`. `order`: `sendJob`, `beginAttempt` and `recordAttempt`
+//!   hand it to the sending drone and record each attempt in the mail's `mail:SendLog`;
+//!   `withdrawSending` and `resolveUnclear` are for people, `upgradeStock` turns what earlier
+//!   versions queued into orders; `sent` still records reports on mails earlier versions queued.
+//!   The module itself never sends.
 //! * `work`: the work rooms of drones and workers, mails in the rooms of their mailboxes, the
 //!   lifecycle hook `setup`, `prepareStock` for what earlier versions stored, and the checks of
 //!   reports. `cancelSend` takes a queued mail out of the queue.
@@ -44,6 +47,7 @@ pub mod guard;
 pub mod import;
 pub mod letterhead;
 pub mod mailbox;
+pub mod order;
 pub mod recheck;
 pub mod rendered;
 pub mod reply;
@@ -74,10 +78,14 @@ pub use mailbox::{
     check_mailbox_room, create_connection_mailbox, create_mailbox, create_own_mailbox,
     link_mailbox_room,
 };
+pub use order::{
+    begin_attempt, check_sending, on_send_order_detached, place_send_order, record_attempt,
+    resolve_unclear, send_job, upgrade_stock, withdraw_sending,
+};
 pub use recheck::{fail_recheck, recheck_job, recheck_mail};
 pub use rendered::{cancel_campaign, send_rendered};
 pub use reply::{reply, reply_subject};
-pub use send::{cancel_send, compose, draft, send, send_job, sent};
+pub use send::{cancel_send, compose, draft, send, sent};
 pub use source::add_source;
 pub use tnef::{add_tnef_parts, check_attachment, fail_tnef, tnef_job};
 pub use window::fill_window;
@@ -355,6 +363,11 @@ pub fn status(id: &str) -> u16 {
         | "mail.cut_stale_round"
         | "mail.recheck_failed"
         | "mail.mailbox_retired"
+        | "mail.stale_attempt"
+        | "mail.failure_open"
+        | "mail.send_started"
+        | "mail.not_unclear"
+        | "mail.already_sent"
         | "dms.channel_paused"
         | "dms.channel_retired" => 409,
         "mail.not_a_mailbox"
@@ -396,7 +409,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.module_only"
         | "mail.cut_incomplete"
         | "mail.cut_too_large"
-        | "mail.part_mismatch" => 422,
+        | "mail.part_mismatch"
+        | "mail.send_log_missing" => 422,
         _ => 400,
     }
 }

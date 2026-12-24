@@ -444,13 +444,12 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
     let parsed = parse::parse(&eml, Some(now))?;
     let mut extra = Map::new();
     extra.insert("folder".into(), json!("Sent"));
-    extra.insert("sendStatus".into(), json!("queued"));
-    extra.insert("queuedAt".into(), json!(stamp(now)));
+    // a mail made here starts as a draft; its order says that it waits for the drone
+    extra.insert("sendStatus".into(), json!("draft"));
     if !bcc.is_empty() {
         extra.insert("bcc".into(), json!(bcc));
     }
     extra.insert("recipients".into(), json!(envelope(&to, &cc, &bcc)));
-    extra.insert("sendAttempts".into(), json!(0));
     extra.insert("prerendered".into(), json!(true));
     if let Some(c) = c.campaign {
         extra.insert("campaign".into(), json!(c));
@@ -863,17 +862,10 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "results": results.into_iter().map(|r| r.unwrap_or(Value::Null)).collect::<Vec<_>>() }),
         );
     }
-    // one order of the carrier for all new mails; a refusal of the kernel fails the call. Waiting
-    // mails of the mailbox take free places of the send window first, then the new mails in order
-    let fill = crate::window::fill(
-        host,
-        &mb,
-        crate::window::size(&mb_attrs),
-        &[],
-        pending.len(),
-        None,
-    )?;
-    let mut ops = fill.promoted;
+    // one order of the carrier for all new mails, each with its order to send it (the kernel's
+    // send window `readyToSend` takes them in turn); a refusal of the kernel fails the call
+    let mut ops: Vec<Value> = Vec::new();
+    let since = stamp(host.now());
     let mut expect = Map::new();
     expect.insert(mb.clone(), json!(version));
     // the mails point to their campaign; the first mails of a mailing from the mailbox create it
@@ -893,17 +885,12 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         _ => None,
     };
-    // the mails of a paused campaign wait outside the window
-    let entering = if state.as_ref().is_some_and(|k| k.paused) {
-        0
-    } else {
-        fill.entering
-    };
+    // the orders of a paused campaign wait outside the window (the filter leaves them out)
     let mut refs = Vec::new();
-    for (k, (n, mut attrs, content, texts)) in pending.into_iter().enumerate() {
+    for (n, mut attrs, content, texts) in pending.into_iter() {
         let r = format!("m{n}");
+        // the campaign operations find the mails of a mailbox by it
         attrs.insert("queueMailbox".into(), json!(mb));
-        attrs.insert("inWindow".into(), json!(k < entering));
         let mid = attrs.get("messageId").cloned().unwrap_or(Value::Null);
         ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: attrs } }));
         ops.push(json!({ "op": "link", "reference": LINK_MAILBOX, "from": r, "to": mb }));
@@ -918,6 +905,15 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         if let Some(t) = &target {
             ops.push(crate::campaign::link_op(&r, t));
         }
+        ops.extend(crate::order::place_ops_with(
+            host,
+            &r,
+            &Value::Null,
+            &mb,
+            &since,
+            campaign.is_some(),
+            false,
+        ));
         refs.push((n, r, mid));
     }
     ops.push(json!({ "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": seq + 1 } } }));
@@ -971,7 +967,11 @@ pub const CANCEL_CHUNK: usize = 50;
 /// cancelled mailing. The first call marks the `mail:Campaign` of the mailing from the mailbox
 /// `cancelled` (created when there is none), in the same order as its first mails; it stays so, and
 /// `sendRendered` queues nothing more into it. Cancelled mails leave the send window; waiting mails
-/// of other campaigns take the places. Mails in the window go first. Returns `{cancelled, more}`.
+/// of other campaigns take the places. Mails in the window go first. Mails placed with an order
+/// (`mail:SendOrder`, since 0.16) come before the queued mails of earlier versions: their orders
+/// are detached with the outcome `withdrawn` in their send logs, 25 per call; a mail whose failure
+/// hangs at the kernel stays (`failing` counts them; the failure list resolves them). Returns
+/// `{cancelled, more}`.
 pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (mb, mb_attrs, room, campaign) = crate::campaign::call_params(host, params)?;
     let dispatcher = crate::campaign::is_dispatcher(host, &campaign)?;
@@ -1001,6 +1001,30 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         if !host.may(&room, crate::send::SEND_RIGHT)? {
             return Err(crate::send::not_sender(&mb));
         }
+    }
+    // the orders of the campaign's mails first (since 0.16): each one's send log gets the outcome
+    // `withdrawn` and the order is detached; a mail whose failure hangs stays for the failure list
+    let c = crate::order::cancel_order_ops(host, &campaign, &mb)?;
+    let (n, failing) = (c.cancelled, c.failing);
+    if n > 0 {
+        let (state_ops, state_version) =
+            crate::campaign::cancel_ops(state.as_ref(), &room, &campaign, &mb);
+        let mut versions = c.versions;
+        if let Some((id, v)) = state_version {
+            versions.insert(id, json!(v));
+        }
+        let mut ops = state_ops;
+        ops.extend(c.ops);
+        if !ops.is_empty() {
+            let order = if versions.is_empty() {
+                Value::Array(ops)
+            } else {
+                json!({ "ops": ops, "expectVersions": versions })
+            };
+            crate::campaign::order_creating(host, &order, state.is_none(), &campaign, &mb)?;
+        }
+        // orders may be left, and mails queued by earlier versions after them: call again
+        return Ok(json!({ "cancelled": n, "failing": failing, "more": true }));
     }
     // the mails the drone may take first (in the window), then the waiting ones
     // (in-window mails leave room for the waiting mails moving into their places)

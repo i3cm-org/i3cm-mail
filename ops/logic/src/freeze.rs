@@ -313,7 +313,7 @@ fn bad(param: &str, description: &str, hint: &str) -> String {
 
 /// Whether the caller manages mailboxes: it may write one of the mailboxes it reads (looking at
 /// up to `MAILBOX_CHECKS` of them).
-fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
+pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
     let mut after: Option<String> = None;
     let mut checks = 0;
     for _ in 0..MAILBOX_PAGES {

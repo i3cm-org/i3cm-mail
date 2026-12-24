@@ -14891,6 +14891,7 @@ fn every_operation_declares_the_carriers_its_code_can_reach() {
         ("import", include_str!("import.rs")),
         ("letterhead", include_str!("letterhead.rs")),
         ("mailbox", include_str!("mailbox.rs")),
+        ("order", include_str!("order.rs")),
         ("recheck", include_str!("recheck.rs")),
         ("rendered", include_str!("rendered.rs")),
         ("reply", include_str!("reply.rs")),

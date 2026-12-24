@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 53] = [
+const OPERATIONS: [&str; 61] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -63,6 +63,14 @@ const OPERATIONS: [&str; 53] = [
     "recheckJob",
     "recheckMail",
     "failRecheck",
+    "beginAttempt",
+    "recordAttempt",
+    "resolveUnclear",
+    "withdrawSending",
+    "upgradeStock",
+    "placeSendOrder",
+    "onSendOrderDetached",
+    "checkSending",
 ];
 
 struct Mail;
@@ -247,6 +255,18 @@ impl Guest for Mail {
             "recheckJob" => mail_logic::recheck_job(&host, &params).map(|v| v.to_string()),
             "recheckMail" => mail_logic::recheck_mail(&host, &params).map(|v| v.to_string()),
             "failRecheck" => mail_logic::fail_recheck(&host, &params).map(|v| v.to_string()),
+            "beginAttempt" => mail_logic::begin_attempt(&host, &params).map(|v| v.to_string()),
+            "recordAttempt" => mail_logic::record_attempt(&host, &params).map(|v| v.to_string()),
+            "resolveUnclear" => mail_logic::resolve_unclear(&host, &params).map(|v| v.to_string()),
+            "withdrawSending" => {
+                mail_logic::withdraw_sending(&host, &params).map(|v| v.to_string())
+            }
+            "upgradeStock" => mail_logic::upgrade_stock(&host, &params).map(|v| v.to_string()),
+            "placeSendOrder" => mail_logic::place_send_order(&host, &params).map(|v| v.to_string()),
+            "onSendOrderDetached" => {
+                mail_logic::on_send_order_detached(&host, &params).map(|v| v.to_string())
+            }
+            "checkSending" => mail_logic::check_sending(&host, &params).map(|v| v.to_string()),
             "checkAttachment" => {
                 mail_logic::check_attachment(&host, &params).map(|v| v.to_string())
             }

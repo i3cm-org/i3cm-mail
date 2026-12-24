@@ -44,7 +44,7 @@ pub(crate) fn fixed(id: &Value, what: &str) -> String {
     error(
         "mail.module_only",
         "a queued mail, or one that waits for its TNEF parts or for being cut, is written only by the module",
-        json!({ "id": id, "attribute": what, "hint": "a queued mail cannot be withdrawn by editing it (take it back with cancelSend); a mail waiting for its TNEF parts or for the cutting drone is frozen when the worker or drone is done" }),
+        json!({ "id": id, "attribute": what, "hint": "a queued mail cannot be withdrawn by editing it (take it back with withdrawSending); a mail waiting for its TNEF parts or for the cutting drone is frozen when the worker or drone is done" }),
     )
 }
 
@@ -66,8 +66,12 @@ fn protected_attrs(a: &Map<String, Value>) -> bool {
 }
 
 fn protected(view: &Value) -> bool {
-    // an uncut mail (its `mail:CutRecord`) changes only through the cutting drone's reports
-    crate::uncut::is_uncut(view) || part(view, MAIL).is_some_and(protected_attrs)
+    // an uncut mail (its `mail:CutRecord`) changes only through the cutting drone's reports; a
+    // mail placed for sending (its `mail:SendOrder`) or sent but not yet frozen is fixed as well
+    crate::uncut::is_uncut(view)
+        || crate::order::has_order(view)
+        || crate::order::outcome(view).as_deref() == Some("sent")
+        || part(view, MAIL).is_some_and(protected_attrs)
 }
 
 /// Whether a mail is protected: itself, or (a nested mail) its top mail, following `carrier`, read
@@ -289,7 +293,10 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 .and_then(|a| a.get("sendStatus"))
                 .and_then(Value::as_str)
                 .map(String::from);
-            if status.as_deref() != Some("draft") {
+            if status.as_deref() != Some("draft")
+                || crate::order::has_order(&view)
+                || crate::order::is_sent(&view)
+            {
                 return Err(error(
                     "mail.not_a_draft",
                     "only a draft can get a letterhead",

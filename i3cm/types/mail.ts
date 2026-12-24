@@ -1,4 +1,4 @@
-import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, autoFreeze, noFreeze, iconWeight, Ref, DateTime, Enum, Int } from "@i3cm/lib";
+import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, autoFreeze, noFreeze, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Channel, Document } from "@i3cm/dms";
 
@@ -248,6 +248,68 @@ export class Mail extends Document {
   /** At a mail stored again from the original of a mail whose re-check found a difference: that
    * mail (which stays as it is, frozen). Written only by the module (`checkMail`). */
   replaces?: Ref<Mail, "replacedBy", "0..1">;
+}
+
+/**
+ * The order to send a mail, attached to it while it waits for the sending drone (since 0.16; mails
+ * queued by earlier versions carry `sendStatus` `queued` instead, until `upgradeStock` turns them
+ * into orders). Attaching it is sending: `send` (and `sendRendered`) attach it as the module's
+ * carrier after their checks; a sender may also attach it directly (only `resendIfUnclear` may be
+ * given), and the module then builds the message and fills in the rest (`placeSendOrder`).
+ * Detaching it takes the mail back (`withdrawSending`); whoever detaches it, the module records
+ * the outcome in the mail's `mail:SendLog`.
+ *
+ * It is work of the sending drone (`@retries(5)`): the drone finds it by the filters `needsSend`
+ * and `readyToSend`, locks it by `write` on this type (profile `smtpSender`) and reports each
+ * attempt to the module (`beginAttempt`, `recordAttempt`); a temporary failure it reports to the
+ * kernel (`fail`), which counts, lets the order wait, and after the fifth attaches
+ * `mail:SendOrderFailure` (failure context `mail:send`). While it hangs the mail is neither
+ * changed nor frozen (`@noFreeze`).
+ * - `since`: when it was placed; with `bulk` the order of the send window of the mailbox (`lane`):
+ *   single mails (`bulk` false) before the mails of a campaign, each by `since`.
+ * - `lane`: the id of the mailbox the mail is sent from.
+ * - `started`: the drone's note that it began an attempt (`beginAttempt`); every report takes it
+ *   off. A drone that finds it without a journal of its own does not know whether the server took
+ *   the mail, and reports `unclear`.
+ * - `resendIfUnclear`: send again without asking when an attempt is unclear (for example a
+ *   newsletter, where a second copy does no harm); set by whoever places the order.
+ * - `unclearAt`: when an attempt was reported unclear and the order waits for a person
+ *   (`resolveUnclear`); such an order is not offered to the drone and holds no place in the window.
+ * Written only by the module (`checkModuleOnly`); the drone holds `write` on it only to lock it.
+ */
+@ns("mail") @requires(Mail) @noFreeze @retries(5) @failureContext("send")
+export class SendOrder {
+  @indexed since?: DateTime;
+  bulk?: boolean;
+  @indexed lane?: string;
+  started?: Struct<{ attempt: Int; at: DateTime }>;
+  resendIfUnclear?: boolean;
+  @indexed unclearAt?: DateTime;
+}
+
+/**
+ * What happened to the sending of a mail (since 0.16), attached to it with its first order and
+ * kept: it freezes with the mail. Written only by the module (`checkModuleOnly`).
+ * - `placedBy`, `placedAt`: who placed the last order, and when (a record, no right).
+ * - `outcome`, `outcomeAt`: the outcome of the last order: `sent`, `failed`, `withdrawn`, or
+ *   `unclear` while a person has to decide; cleared when the mail is placed again. `confirmedBy`:
+ *   who decided that an unclear attempt went out (`resolveUnclear` with `sent`).
+ * - `lastAttempt`: the number of the last attempt reported; numbers run on over every order of
+ *   the mail, and `sendJob` hands out the next one.
+ * - `entries`: one per attempt: its number, time, result (`sent`, `retry`, `failed`, `unclear`,
+ *   `resent` for an unclear attempt sent again at once), the server's answer, the error id, a
+ *   short message, the result of the copy in the sent folder, and the recipients the server
+ *   refused (`rejected`, comma-separated), when it took the mail for the others.
+ */
+@ns("mail") @requires(Mail)
+export class SendLog {
+  placedBy?: string;
+  placedAt?: DateTime;
+  @indexed outcome?: Enum<"sent" | "failed" | "withdrawn" | "unclear">;
+  outcomeAt?: DateTime;
+  confirmedBy?: string;
+  lastAttempt?: Int;
+  entries?: Struct<{ attempt: Int; at: DateTime; result: Enum<"sent" | "retry" | "failed" | "unclear" | "resent">; serverAnswer?: string; errorId?: string; message?: string; sentCopy?: Enum<"ok" | "failed" | "skipped">; rejected?: string }>[];
 }
 
 /**
