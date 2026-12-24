@@ -47,19 +47,20 @@
   `mail.not_campaign_dispatcher`). While paused, the window passes over its waiting mails and
   `readyToSend` offers none of its mails (filter condition over `campaignRef.paused`); `sendJob`
   refuses a mail of a paused campaign (`mail.campaign_paused`, 409, with `retryAfter`: the drone
-  releases its lock and reports the mail `retry`, so it leaves the window) or a cancelled one
+  releases its lock and reports the mail `retry` with `error: "mail.campaign_paused"`, so it leaves the window; such a report counts no attempt and does not escalate the wait) or a cancelled one
   (`mail.campaign_cancelled`: the drone drops it without a report). `readyToSend` offers no mail
   of a cancelled campaign either. Mails of a paused campaign already in the window
   take no place; after a resume they count again, and the window may hold more than `sendWindow`
-  for a while. `pauseCampaign` creates a missing campaign only for the dispatcher or when a mail of
-  the mailing was queued from the mailbox (else `changed: false`). A campaign created at the same
+  for a while. `pauseCampaign` creates a missing campaign only when a mail of the mailing was queued
+  from the mailbox (else `changed: false`), or for the dispatcher at the mailbox the mailing points
+  to (another mailbox: `mail.campaign_not_released`). A campaign created at the same
   moment by another call fails the call with `mail.campaign_busy` (409, retry): the kernel's
   `value.not_unique` of the unique `slot`.
 - New operation `deleteCampaign {mailbox, campaign}`: first releases the cancelled mails of the
   campaign still counted in the send window (`inWindow: false`, 50 per call, `more` while some are
   left), so that they can be deleted; then deletes the campaign once no open (neither frozen nor
   cancelled) mail of it is left, sent ones included; until then `mail.campaign_in_use` (409) with the
-  number of open mails (`open`, read up to 100, `sent` of them sent, `until` the end of their last
+  number of open mails (`open`, read up to 100, `sent` of them sent, `failed` of them failed, `until` the end of their last
   waiting period, `null` for now, and `more`). Rights as for `pauseCampaign`. It reads the mailbox's
   version before the count and is serialised with `sendRendered` through its `queueSeq`.
 - `cancelCampaign` marks the campaign `cancelled` (creating it when there is none) in the order of
@@ -79,8 +80,19 @@
   id and the mailbox), but `readyToSend` does not hold back those already in the window, and
   `deleteCampaign` counts them by `campaign` and `queueMailbox`, not by the link. `sendJob`
   refuses them while the campaign is paused or cancelled: the sending drone must report a mail
-  refused with `mail.campaign_paused` as `retry` (after releasing its lock), and drop one refused
-  with `mail.campaign_cancelled` without a report, else it is offered again and again.
+  refused with `mail.campaign_paused` as `retry` with `error: "mail.campaign_paused"` (after
+  releasing its lock; this counts no attempt), and drop one refused with
+  `mail.campaign_cancelled` without a report, else it is offered again and again.
+- The sending drone's profile `mail-smtp:dispatcher` now reads `mail:Campaign` in `mail` and
+  `mail-private`: `readyToSend` sees a campaign's `paused` and `cancelled` only through it. Update
+  the way module `mail-smtp` together with `mail`.
+- `sendRendered` (and sending a failed mail of a mailing again) refuses a mailing that has no
+  `mailbox` reference or points to another mailbox (`mail.campaign_not_released`): a mailing
+  module that left the reference out sets it to the mailbox it sends from. `pauseCampaign` by the
+  dispatcher creates a campaign only at that mailbox as well (else `mail.campaign_not_released`).
+- `send` and `cancelSend` refuse a mail that belongs to no mailbox (`mail.not_sender` with
+  `mailbox: null`; a failed mail of a mailing sent again: `mail.no_sender`): link such mails to
+  their mailbox first.
 - A mailing module that deleted the cancelled mails of a campaign calls `deleteCampaign` first
   (while `more`): the cancelled mails that were in the send window are protected until it releases
   them.

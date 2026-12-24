@@ -1290,9 +1290,12 @@ fn resend_rendered(
 /// `sent {id, status, error?, smtpResponse?, at?}`: what the sending drone reports. `sent` and
 /// `failed` end the sending, `retry` keeps the mail queued. Written as carrier `system` after the
 /// caller is found to have `write` at the queued mail (profile `dispatcher`). `at` is the time of
-/// sending for `sent` (default now). Every report adds one to `sendAttempts`. `sent` and `failed`
-/// clear `retryAfter`; `sent` also clears `sendError` and `smtpResponse` it does not give. Returns
-/// `{mail, sendStatus, sendAttempts}`.
+/// sending for `sent` (default now). Every report adds one to `sendAttempts`, except a `retry`
+/// with `error: "mail.campaign_paused"` (what `sendJob` answered) while the mail's campaign is
+/// paused: that is no try, so `sendAttempts` stays, `retryAfter` is one minute ahead without
+/// escalating, and `sendError` is not written. `sent` and `failed` clear `retryAfter`; `sent` also
+/// clears `sendError` and `smtpResponse` it does not give. Returns `{mail, sendStatus,
+/// sendAttempts}`.
 pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of the queued mail")?;
     let status = str_param(params, "status");
@@ -1359,11 +1362,25 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         crate::work::Report::Denied => return Err(not_dispatcher()),
     }
+    let mb = refs(&view, "mailbox")
+        .into_iter()
+        .next()
+        .or_else(|| attr_str(attrs, "queueMailbox"));
+    // a mail `sendJob` refused because its campaign is paused was not tried: its retry neither
+    // counts nor escalates the wait (checked against the campaign, not taken from the drone)
+    let paused_retry = status == "retry"
+        && params.get("error").and_then(Value::as_str) == Some("mail.campaign_paused")
+        && match (attr_str(attrs, "campaign"), &mb) {
+            (Some(c), Some(m)) => {
+                crate::campaign::find_campaign(host, &c, m)?.is_some_and(|k| k.paused)
+            }
+            _ => false,
+        };
     let attempts = attrs
         .get("sendAttempts")
         .and_then(Value::as_u64)
         .unwrap_or(0)
-        + 1;
+        + u64::from(!paused_retry);
     let mut a = Map::new();
     a.insert("sendAttempts".into(), json!(attempts));
     match status.as_str() {
@@ -1382,17 +1399,19 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
         // retry: the mail stays queued and leaves `readyToSend` until the wait is over; the wait
         // counts from now, not from `at`, so a wrong clock of the drone cannot park the mail
         _ => {
-            a.insert(
-                "retryAfter".into(),
-                json!(stamp(host.now() + retry_wait(attempts))),
-            );
+            let wait = if paused_retry {
+                retry_wait(1)
+            } else {
+                retry_wait(attempts)
+            };
+            a.insert("retryAfter".into(), json!(stamp(host.now() + wait)));
         }
     }
     if let Some(e) = params
         .get("error")
         .and_then(Value::as_str)
         .map(clean::line)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !paused_retry)
     {
         a.insert("sendError".into(), json!(clean::cut_bytes(&e, 2000)));
     }
@@ -1406,10 +1425,6 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     // every report takes the mail out of the send window; the oldest waiting mails of its mailbox
     // (a retried one among them) take the free places
-    let mb = refs(&view, "mailbox")
-        .into_iter()
-        .next()
-        .or_else(|| attr_str(attrs, "queueMailbox"));
     let mut promoted = Vec::new();
     if let Some(mb) = &mb {
         // every report takes the mail out of the window; a retried one goes to the back of the
@@ -1422,7 +1437,11 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
         // a retried mail takes part as the newest of the queue: after the waiting mails, it takes
         // a place still free (in a quiet mailbox at once) and waits for retryAfter in the filter,
         // as long as fewer than half the window is parked so
-        let retry = usize::from(status == "retry");
+        // a mail of a campaign that does not move on (paused, cancelled) waits outside, as in a
+        // fill, and asks for no place
+        let moves_on = attr_str(attrs, "campaign")
+            .is_none_or(|c| crate::window::campaign_moves_on(host, &c, mb));
+        let retry = usize::from(status == "retry" && moves_on);
         let f = crate::window::fill(
             host,
             mb,
@@ -1431,9 +1450,6 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
             retry,
             None,
         )?;
-        // a mail of a campaign that does not move on (paused, cancelled) waits outside, as in a fill
-        let moves_on = attr_str(attrs, "campaign")
-            .is_none_or(|c| crate::window::campaign_moves_on(host, &c, mb));
         if retry == 1 && f.entering == 1 && f.may_park && moves_on {
             a.insert("inWindow".into(), json!(true));
         }

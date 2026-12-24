@@ -95,7 +95,8 @@ pub fn busy_error(mailing: &str, mailbox: &str) -> String {
 
 /// Whether a kernel error is the refusal of a second campaign of the same slot: the unique index
 /// refuses the write (`value.not_unique`; a `constraint` named, it is the index of `slot`), or a
-/// kernel that checks uniqueness at the end of the order (`integrity.not_unique`).
+/// kernel that checks uniqueness at the end of the order (`integrity.not_unique` naming the
+/// attribute `slot`).
 fn slot_taken(e: &str) -> bool {
     let Ok(v) = serde_json::from_str::<Value>(e) else {
         return false;
@@ -106,7 +107,12 @@ fn slot_taken(e: &str) -> bool {
             .and_then(|p| p.get("constraint"))
             .and_then(Value::as_str)
             .is_none_or(|c| c.is_empty() || c.ends_with("_slot_u")),
-        Some("integrity.not_unique") => true,
+        Some("integrity.not_unique") => {
+            v.get("params")
+                .and_then(|p| p.get("attribute"))
+                .and_then(Value::as_str)
+                == Some("slot")
+        }
         _ => false,
     }
 }
@@ -131,15 +137,15 @@ pub(crate) fn order_creating(
 }
 
 /// `mail.campaign_paused`: the sending drone is handed no mail of a paused campaign. The drone
-/// releases its lock and reports the mail `sent {status: "retry"}`: that sets `retryAfter` and
-/// takes the mail out of the send window, where it waits while the campaign is paused (also a mail
-/// queued before campaigns existed, which `readyToSend` still offers). `retryAfter` names when
-/// that report lets it be offered again.
+/// releases its lock and reports the mail `sent {status: "retry", error: "mail.campaign_paused"}`:
+/// that takes the mail out of the send window, where it waits while the campaign is paused (also a
+/// mail queued before campaigns existed, which `readyToSend` still offers); it counts no attempt
+/// and sets `retryAfter` one minute ahead, which this error names.
 pub fn paused_error(mailing: &str, mailbox: &str, retry_after: &str) -> String {
     error(
         "mail.campaign_paused",
         "the campaign of the mail is paused",
-        json!({ "campaign": mailing, "mailbox": mailbox, "retry": true, "retryAfter": retry_after, "hint": "release the lock and report the mail with sent, status retry: it leaves the send window and waits until the campaign is resumed" }),
+        json!({ "campaign": mailing, "mailbox": mailbox, "retry": true, "retryAfter": retry_after, "hint": "release the lock and report the mail with sent, status retry, error mail.campaign_paused: it leaves the send window and waits until the campaign is resumed" }),
     )
 }
 
@@ -270,8 +276,9 @@ fn may_steer(host: &dyn Host, dispatcher: bool, mailing: &str, room: &str) -> Re
 
 /// `pauseCampaign {mailbox, campaign}`: the campaign of the mailing (`campaign`, its id) from the
 /// mailbox becomes `paused` (created when there is none yet, as for mails queued before
-/// campaigns existed: by the dispatcher, or by a sender when a mail of the mailing was queued from
-/// the mailbox; else nothing changes). Its waiting mails no longer move into the send window, and the sending drone
+/// campaigns existed: when a mail of the mailing was queued from the mailbox, or by the dispatcher
+/// at the mailbox the mailing points to, else `mail.campaign_not_released`; for a sender nothing
+/// changes otherwise). Its waiting mails no longer move into the send window, and the sending drone
 /// is no longer offered its mails (`readyToSend`); nothing else changes. Returns `{campaign,
 /// mailing, mailbox, paused, cancelled, changed}`.
 pub fn pause_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -295,6 +302,41 @@ fn has_mails(host: &dyn Host, mailing: &str, mailbox: &str) -> Result<bool, Stri
         .is_some_and(|l| !l.is_empty()))
 }
 
+/// Whether the mailing (read in the caller's identity) points to the mailbox (`mailbox`), as
+/// `sendRendered` requires of the mailings it queues.
+fn mailing_of_mailbox(host: &dyn Host, mailing: &str, mailbox: &str) -> bool {
+    host.get(mailing).is_ok_and(|v| {
+        crate::freeze::refs(&v, "mailbox")
+            .iter()
+            .any(|m| m == mailbox)
+    })
+}
+
+/// Creates the campaign of a mailing from a mailbox, paused, as the carrier; its id and that it is
+/// not cancelled.
+fn create_paused(
+    host: &dyn Host,
+    room: &str,
+    mailing: &str,
+    mailbox: &str,
+) -> Result<(String, bool), String> {
+    let r = order_creating(
+        host,
+        &json!([create_op("campaign", room, mailing, mailbox, true, false)]),
+        true,
+        mailing,
+        mailbox,
+    )?;
+    let id = r.get("campaign").and_then(Value::as_str).ok_or_else(|| {
+        error(
+            "mail.order_result",
+            "the kernel did not report a created object",
+            json!({ "ref": "campaign", "hint": "report this to the operator of the instance" }),
+        )
+    })?;
+    Ok((id.to_string(), false))
+}
+
 fn set_paused(host: &dyn Host, params: &Value, paused: bool) -> Result<Value, String> {
     let (mb, mb_attrs, room, mailing) = call_params(host, params)?;
     let dispatcher = is_dispatcher(host, &mailing)?;
@@ -316,27 +358,23 @@ fn set_paused(host: &dyn Host, params: &Value, paused: bool) -> Result<Value, St
         }
         // nothing to resume
         None if !paused => return Ok(answer(None, false, false)),
-        // a sender who is not the dispatcher creates no campaign for a mailing with no mail here
-        None if !dispatcher && !has_mails(host, &mailing, &mb)? => {
-            return Ok(answer(None, false, false));
+        // a campaign is created only for a mailing with mails queued here, or by its dispatcher
+        // for its own mailbox (as `sendRendered` queues it): a sender creates none otherwise, and
+        // the dispatcher none for another mailbox
+        None if !has_mails(host, &mailing, &mb)? => {
+            if !dispatcher {
+                return Ok(answer(None, false, false));
+            }
+            if !mailing_of_mailbox(host, &mailing, &mb) {
+                return Err(error(
+                    "mail.campaign_not_released",
+                    "the mailing is not one of this mailbox",
+                    json!({ "campaign": mailing, "mailbox": mb, "hint": "pause the campaign at the mailbox the mailing points to" }),
+                ));
+            }
+            create_paused(host, &room, &mailing, &mb)?
         }
-        None => {
-            let r = order_creating(
-                host,
-                &json!([create_op("campaign", &room, &mailing, &mb, true, false)]),
-                true,
-                &mailing,
-                &mb,
-            )?;
-            let id = r.get("campaign").and_then(Value::as_str).ok_or_else(|| {
-                error(
-                    "mail.order_result",
-                    "the kernel did not report a created object",
-                    json!({ "ref": "campaign", "hint": "report this to the operator of the instance" }),
-                )
-            })?;
-            (id.to_string(), false)
-        }
+        None => create_paused(host, &room, &mailing, &mb)?,
     };
     let mut out = answer(Some(&id), cancelled, true);
     if !paused {
@@ -367,8 +405,8 @@ pub const RELEASE_CHUNK: usize = 50;
 /// Then it counts the open mails: every mail of the campaign that is neither frozen nor
 /// cancelled (nor withdrawn, its send log says), sent ones too (they may still get reports); while any is left the call is refused
 /// with `mail.campaign_in_use`, naming how many (`open`, counted up to 100, `more` when there are
-/// more; `sent` of them sent, `until` the end of their last waiting period, `null` while sent mails
-/// freeze at once). Frozen mails do not hold it (their link ended when they froze), cancelled ones
+/// more; `sent` of them sent, `failed` of them failed (delete them, or send them again), `until`
+/// the end of their last waiting period, `null` while sent mails freeze at once). Frozen mails do not hold it (their link ended when they froze), cancelled ones
 /// neither: their links end with the campaign. Who may: as for `pauseCampaign`. Without a campaign
 /// it answers `{deleted: false}`; else `{deleted: true, campaign, released}`.
 pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -411,16 +449,21 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         .cloned()
         .unwrap_or_default();
     let open = items.len();
-    let sent = items
-        .iter()
-        .filter(|i| {
-            part(i, MAIL)
-                .or_else(|| i.get("attributes").and_then(Value::as_object))
-                .and_then(|a| a.get("sendStatus"))
-                .and_then(Value::as_str)
-                == Some("sent")
-        })
-        .count();
+    // by `sendStatus` of earlier versions, or by the outcome in the send log
+    let with_status = |s: &str| {
+        items
+            .iter()
+            .filter(|i| {
+                part(i, MAIL)
+                    .or_else(|| i.get("attributes").and_then(Value::as_object))
+                    .and_then(|a| a.get("sendStatus"))
+                    .and_then(Value::as_str)
+                    == Some(s)
+                    || crate::order::outcome(i).as_deref() == Some(s)
+            })
+            .count()
+    };
+    let (sent, failed) = (with_status("sent"), with_status("failed"));
     let more = page.get("next").and_then(Value::as_str).is_some();
     if open > 0 {
         // `until`: the end of the last waiting period of the sent ones; sent mails freeze at once
@@ -428,7 +471,7 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         return Err(error(
             "mail.campaign_in_use",
             "open mails of the campaign still point to it",
-            json!({ "campaign": c.id, "mailing": mailing, "mailbox": mb, "open": open, "sent": sent, "until": null, "more": more,
+            json!({ "campaign": c.id, "mailing": mailing, "mailbox": mb, "open": open, "sent": sent, "failed": failed, "until": null, "more": more,
                 "hint": "cancel the campaign or delete the mails not sent, or wait until the sent ones are frozen, then call again" }),
         ));
     }

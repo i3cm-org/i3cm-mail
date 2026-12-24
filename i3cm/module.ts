@@ -157,8 +157,9 @@ export const profiles: ProfileDef[] = [
    */
   { name: "smtpSender",
     selfService: "the sending drone ends the order it reported sent; that it then may no longer lock the mail is intended", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image", "mail:SendLog"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image", "mail:SendLog"], room: "mail-private" },
+    // campaigns too: `readyToSend` sees paused and cancelled ones only through them
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image", "mail:SendLog", "mail:Campaign"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image", "mail:SendLog", "mail:Campaign"], room: "mail-private" },
     { sign: "+", art: ["read", "write"], types: ["mail:SendOrder"], room: "mail" },
     { sign: "+", art: ["read", "write"], types: ["mail:SendOrder"], room: "mail-private" } ] },
   /**
@@ -502,13 +503,14 @@ export const filters: Record<string, FilterDef> = {
  *   `paused` of the campaign (`mail:Campaign`) of the mailing from the mailbox, and change nothing
  *   else (`resumeCampaign` then fills the send window); the caller must be allowed to create mails
  *   at the mailbox's room and be the mailing's dispatcher or hold `create@mail:SendRight` there
- *   (`mail.not_campaign_dispatcher`); `pauseCampaign` creates the campaign when there is none, for the dispatcher or when a mail of
- *   the mailing was queued from the mailbox (a campaign created by another order at the same moment
+ *   (`mail.not_campaign_dispatcher`); `pauseCampaign` creates the campaign when there is none, when a mail of
+ *   the mailing was queued from the mailbox or for the dispatcher at the mailbox the mailing points
+ *   to (else `mail.campaign_not_released`; a campaign created by another order at the same moment
  *   is `mail.campaign_busy`, retry);
  * - `deleteCampaign {mailbox, campaign}` first releases the cancelled mails of the campaign still
  *   counted in the send window (`inWindow: false`, 50 per call, `{deleted: false, released, more}`
  *   while more are left), then deletes the campaign once no open (neither frozen nor cancelled) mail
- *   of it is left, else `mail.campaign_in_use` with the number of open mails (`open`, `sent`,
+ *   of it is left, else `mail.campaign_in_use` with the number of open mails (`open`, `sent`, `failed`,
  *   `until`); rights as for `pauseCampaign`;
  * - `sendRendered` with `campaign` creates the campaign with the first mails and links each mail to
  *   it (`campaignRef`, ended when the mail freezes); it queues nothing into a cancelled campaign
