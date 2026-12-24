@@ -684,6 +684,21 @@ fn sender_mail(host: &dyn Host, id: &str) -> Result<(Value, String), String> {
 /// state}`.
 pub fn withdraw_sending(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of the mail to take back")?;
+    // nothing to take back is told before any question of rights (as for earlier versions)
+    let first = host.get(&id).unwrap_or(Value::Null);
+    if part(&first, MAIL).is_some()
+        && !has_order(&first)
+        && part(&first, MAIL)
+            .and_then(|a| a.get("sendStatus"))
+            .and_then(Value::as_str)
+            != Some("queued")
+    {
+        return Err(error(
+            "mail.not_queued",
+            "the mail is not placed for sending",
+            json!({ "id": id, "state": sending_state(&first), "hint": "nothing to take back" }),
+        ));
+    }
     let (sv, _) = sender_mail(host, &id)?;
     if !has_order(&sv) {
         if part(&sv, MAIL)

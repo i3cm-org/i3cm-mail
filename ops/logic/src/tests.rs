@@ -3646,9 +3646,19 @@ fn send_builds_the_message_and_queues_it() {
     let ops = sys_ops(&h);
     let up = ops.iter().find(|o| o["op"] == "update").unwrap();
     let m = &up["types"][MAIL];
-    assert_eq!(m["sendStatus"], "queued");
+    assert_eq!(m["sendStatus"], "draft", "the order says that it waits");
     assert_eq!(m["folder"], "Sent");
-    assert_eq!(m["queuedAt"], "2026-11-29T18:00:00Z");
+    assert!(m.get("queuedAt").is_none() && m.get("inWindow").is_none());
+    // the order to send it and its send log, in the same order of the carrier
+    let o = attach_of(&ops, "d1", crate::order::SEND_ORDER).unwrap();
+    assert_eq!(
+        o["values"],
+        json!({ "since": "2026-11-29T18:00:00Z", "bulk": false, "lane": "mb1", "resendIfUnclear": false })
+    );
+    let l = attach_of(&ops, "d1", crate::order::SEND_LOG).unwrap();
+    assert_eq!(l["values"]["placedAt"], "2026-11-29T18:00:00Z");
+    assert!(l["values"]["placedBy"].is_string());
+    assert_eq!(h.system_orders.borrow().len(), 1, "one order");
     assert!(
         m.get("sentAt").is_none(),
         "sentAt only when the drone reports"
@@ -3775,6 +3785,32 @@ fn message_text_and_names_are_encoded() {
     );
 }
 
+/// A mail placed for sending as `send` places it: its order (`mail:SendOrder`) and send log.
+fn place(v: &mut Value) {
+    v["parts"][0]["attributes"]["sendStatus"] = json!("draft");
+    let parts = v["parts"].as_array_mut().unwrap();
+    parts.push(json!({ "type": crate::order::SEND_ORDER, "attributes": { "since": "2026-11-29T17:00:00Z", "lane": "mb1", "bulk": false, "resendIfUnclear": false } }));
+    parts.push(json!({ "type": crate::order::SEND_LOG, "attributes": { "placedBy": "acct-person", "placedAt": "2026-11-29T17:00:00Z" } }));
+}
+
+/// The sending drone's view of `d1`, placed for sending (it may lock it).
+fn ordered_host() -> Fake {
+    let mut h = sending_host();
+    h.may = true;
+    let mut v = draft_view("draft");
+    place(&mut v);
+    add_view(&h, "d1", v);
+    h.contents
+        .push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
+    h
+}
+
+/// The attach operation of `t` for `id` among `ops`.
+fn attach_of<'a>(ops: &'a [Value], id: &str, t: &str) -> Option<&'a Value> {
+    ops.iter()
+        .find(|o| o["op"] == "attach" && o["id"] == id && o["type"] == t)
+}
+
 fn queued_host(may: bool) -> Fake {
     let mut h = sending_host();
     h.may = may;
@@ -3879,9 +3915,7 @@ fn sent_checks_status_and_caller() {
 
 #[test]
 fn send_job_hands_the_message_to_the_drone() {
-    let mut h = queued_host(true);
-    h.contents
-        .push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
+    let h = ordered_host();
     let job = send_job(&h, &json!({ "id": "d1" })).unwrap();
     assert_eq!(
         B64.decode(job["eml"].as_str().unwrap()).unwrap(),
@@ -3891,22 +3925,37 @@ fn send_job_hands_the_message_to_the_drone() {
         job["rcpt"],
         json!(["bob@example.com", "carol@example.com", "dave@example.com"])
     );
-    assert_eq!(job["mailbox"], "mb1");
-    assert!(job.get("copy").is_none());
+    assert_eq!(job["attempt"], 1, "the first attempt");
+    assert_eq!(job["mailbox"]["id"], "mb1");
+    assert_eq!(job["mailbox"]["smtpServer"], "smtp.example.org");
+    assert_eq!(job["mailbox"]["sendFrom"], "office@example.org");
+    assert_eq!(job["mailbox"]["rate"], 30);
+    assert_eq!(job["sentCopy"], json!({ "wanted": false, "folder": null }));
+    assert_eq!(job["resendIfUnclear"], false);
+    assert!(job.get("started").is_none());
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["appendSent"] = json!(true);
     assert_eq!(
-        send_job(&h, &json!({ "id": "d1" })).unwrap()["copy"],
-        json!({ "mailbox": "mb1", "append": true })
+        send_job(&h, &json!({ "id": "d1" })).unwrap()["sentCopy"]["wanted"],
+        true
     );
     assert!(
         h.orders.borrow().is_empty() && h.system_orders.borrow().is_empty(),
         "reads only"
     );
-    let d = sending_host();
+    // a draft without an order is not waiting
+    let mut d = sending_host();
+    d.may = true;
     add_view(&d, "d1", draft_view("draft"));
     assert_eq!(
         err_id(&send_job(&d, &json!({ "id": "d1" })).unwrap_err()),
-        "mail.not_queued"
+        "mail.not_waiting"
+    );
+    // a caller without write on the order is no sending drone
+    let mut n = ordered_host();
+    n.deny();
+    assert_eq!(
+        err_id(&send_job(&n, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_dispatcher"
     );
 }
 
@@ -4644,7 +4693,8 @@ fn resend_starts_a_new_sending() {
     send(&h, &json!({ "id": "d1" })).unwrap();
     let ops = sys_ops(&h);
     let m = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][MAIL];
-    assert_eq!(m["sendAttempts"], 0);
+    assert!(m["sendAttempts"].is_null(), "the old counter cleared");
+    assert!(attach_of(&ops, "d1", crate::order::SEND_ORDER).is_some());
     assert!(m["retryAfter"].is_null() && m["sendError"].is_null() && m["smtpResponse"].is_null());
     assert!(
         m.as_object().unwrap().contains_key("retryAfter"),
@@ -4678,7 +4728,8 @@ fn sent_waits_from_now_and_expects_the_version_read() {
 fn send_job_takes_the_envelope_fixed_by_send() {
     let mut h = sending_host();
     h.may = true;
-    let mut v = draft_view("queued");
+    let mut v = draft_view("draft");
+    place(&mut v);
     v["parts"][0]["attributes"]["recipients"] = json!(["bob@example.com"]);
     v["parts"][0]["attributes"]["to"] = json!(["bob@example.com", "eve@example.com"]);
     add_view(&h, "d1", v);
@@ -7416,9 +7467,7 @@ fn an_unusable_letterhead_is_refused() {
 
 #[test]
 fn send_rate_of_the_mailbox() {
-    let mut h = queued_host(true);
-    h.contents
-        .push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
+    let h = ordered_host();
     assert_eq!(
         send_job(&h, &json!({ "id": "d1" })).unwrap()["sendRate"],
         30,
@@ -7505,7 +7554,17 @@ fn send_rendered_queues_one_mail_per_item() {
     let c = create(&ops, "m0");
     assert_eq!(c["room"], "r1");
     let m = &c["types"][MAIL];
-    assert_eq!(m["sendStatus"], "queued");
+    assert_eq!(m["sendStatus"], "draft");
+    assert!(m.get("inWindow").is_none() && m.get("sendAttempts").is_none());
+    assert_eq!(m["queueMailbox"], "mb1");
+    let o = attach_of(&ops, "m0", crate::order::SEND_ORDER).unwrap();
+    assert_eq!(o["values"]["lane"], "mb1");
+    assert_eq!(o["values"]["bulk"], false, "no campaign");
+    assert!(attach_of(&ops, "m0", crate::order::SEND_LOG).is_some());
+    assert!(
+        attach_of(&ops, "m1", crate::order::SEND_ORDER).is_none(),
+        "a refused item gets none"
+    );
     assert_eq!(m["folder"], "Sent");
     assert_eq!(m["prerendered"], true);
     assert_eq!(
@@ -7539,7 +7598,8 @@ fn send_rendered_queues_one_mail_per_item() {
     assert_eq!(parsed.mail.key.as_deref(), m["contentHash"].as_str());
     assert!(text_of(&ops, "m0", TEXT_HTML).is_some() && text_of(&ops, "m0", TEXT_MD).is_some());
     // the drone gets the stored message as it is, without a copy for the sent folder
-    let mut q = queued_host(true);
+    let mut q = ordered_host();
+    q.contents.clear();
     q.views.borrow_mut()[0].1["parts"][0]["attributes"]["appendSent"] = json!(true);
     q.views
         .borrow_mut()
@@ -7553,7 +7613,7 @@ fn send_rendered_queues_one_mail_per_item() {
         B64.decode(job["eml"].as_str().unwrap()).unwrap(),
         text.into_bytes()
     );
-    assert!(job.get("copy").is_none(), "{job}");
+    assert_eq!(job["sentCopy"]["wanted"], false, "{job}");
 }
 
 #[test]
@@ -7774,11 +7834,18 @@ fn a_failed_rendered_mail_is_queued_again_unchanged() {
     assert_eq!(out["messageId"], "i3cm.7@example.org");
     assert_eq!(out["sendStatus"], "queued");
     let ops = h.system_orders.borrow()[0].as_array().unwrap().clone();
-    assert_eq!(ops.len(), 1, "only the state, no new content: {ops:?}");
+    assert_eq!(
+        ops.len(),
+        3,
+        "only the state and the order, no new content: {ops:?}"
+    );
     let a = &ops[0]["types"][MAIL];
-    assert_eq!(a["sendStatus"], "queued");
-    assert_eq!(a["sendAttempts"], 0);
+    assert_eq!(a["sendStatus"], "draft");
+    assert!(a["sendAttempts"].is_null());
     assert_eq!(a["sendError"], Value::Null);
+    let o = attach_of(&ops, "p1", crate::order::SEND_ORDER).unwrap();
+    assert_eq!(o["values"]["bulk"], true, "a mail of a campaign");
+    assert_eq!(o["values"]["lane"], "mb1");
 }
 
 #[test]
@@ -7940,12 +8007,11 @@ fn window_update(h: &Fake, id: &str) -> Option<Value> {
 
 #[test]
 fn a_sent_mail_enters_the_window_while_there_is_a_place() {
-    // default 10: nine in the window, the tenth enters
+    // the window of the queue of earlier versions (`send` places orders since 0.16); default 10: nine in the window, the tenth enters
     let h = sending_host();
     add_view(&h, "d1", plain_draft());
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
-    let out = send(&h, &json!({ "id": "d1" })).unwrap();
-    assert_eq!(out["inWindow"], true);
+    assert!(crate::window::enter(&h, "d1", "mb1", None).unwrap());
     let w = window_update(&h, "d1").unwrap();
     assert_eq!(w, json!({ "inWindow": true, "queueMailbox": "mb1" }));
     assert!(h.queries.borrow().iter().any(|(t, f)| {
@@ -7959,27 +8025,51 @@ fn a_sent_mail_enters_the_window_while_there_is_a_place() {
     let h = sending_host();
     add_view(&h, "d1", plain_draft());
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(10)));
-    let out = send(&h, &json!({ "id": "d1" })).unwrap();
-    assert_eq!(out["inWindow"], false);
-    assert_eq!(out["sendStatus"], "queued");
+    assert!(!crate::window::enter(&h, "d1", "mb1", None).unwrap());
     assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], false);
     // a window of 2 set at the mailbox
     let h = sending_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(2);
     add_view(&h, "d1", plain_draft());
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(2)));
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], false);
+    assert_eq!(crate::window::enter(&h, "d1", "mb1", None).unwrap(), false);
 }
 
 #[test]
-fn send_rendered_fills_the_window_and_lets_the_rest_wait() {
-    let h = rendering_host();
+fn send_and_send_rendered_leave_the_window_of_earlier_versions_alone() {
+    // the kernel's filter `readyToSend` is the send window of orders: nothing is counted or written
+    let h = sending_host();
+    add_view(&h, "d1", plain_draft());
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
-    send_rendered(&h, &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com"), rendered_item("b@example.com")] })).unwrap();
-    let ops = sys_ops(&h);
-    assert_eq!(create(&ops, "m0")["types"][MAIL]["inWindow"], true);
-    assert_eq!(create(&ops, "m1")["types"][MAIL]["inWindow"], false);
+    let out = send(&h, &json!({ "id": "d1" })).unwrap();
+    assert_eq!(out["state"], "waiting");
+    assert!(out.get("inWindow").is_none());
+    let h2 = rendering_host();
+    h2.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
+    send_rendered(&h2, &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com"), rendered_item("b@example.com")] })).unwrap();
+    for f in [&h, &h2] {
+        assert!(
+            !f.queries
+                .borrow()
+                .iter()
+                .any(|(_, q)| q["where"].as_str().is_some_and(|w| w.contains("inWindow"))),
+            "the window is not read"
+        );
+        assert!(
+            sys_ops(f)
+                .iter()
+                .all(|o| o["types"][MAIL].get("inWindow").is_none()),
+            "nor written"
+        );
+    }
+    let ops = sys_ops(&h2);
     assert_eq!(create(&ops, "m1")["types"][MAIL]["queueMailbox"], "mb1");
+    for m in ["m0", "m1"] {
+        assert!(
+            attach_of(&ops, m, crate::order::SEND_ORDER).is_some(),
+            "{m}"
+        );
+    }
 }
 
 #[test]
@@ -8096,27 +8186,7 @@ fn the_oldest_waiting_mails_are_found_beyond_one_page() {
 }
 
 #[test]
-fn queueing_fills_waiting_places_first_and_hooks_repair_the_window() {
-    // a send while places are free and mails wait: the oldest waiting first, then the new mail
-    let h = sending_host();
-    add_view(&h, "d1", plain_draft());
-    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
-    h.found.borrow_mut().push((WAITING.into(), json!([ { "id": "late", "attributes": { "queuedAt": "2026-11-29T10:00:00Z" } }, { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ])));
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], false);
-    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
-    assert!(window_update(&h, "late").is_none());
-    // sendRendered: waiting mails first too
-    let h = rendering_host();
-    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(8)));
-    h.found.borrow_mut().push((
-        WAITING.into(),
-        json!([ { "id": "early", "attributes": { "queuedAt": "2026-11-29T09:00:00Z" } } ]),
-    ));
-    send_rendered(&h, &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com"), rendered_item("b@example.com")] })).unwrap();
-    let ops = sys_ops(&h);
-    assert_eq!(window_update(&h, "early").unwrap()["inWindow"], true);
-    assert_eq!(create(&ops, "m0")["types"][MAIL]["inWindow"], true);
-    assert_eq!(create(&ops, "m1")["types"][MAIL]["inWindow"], false);
+fn hooks_repair_the_window_of_earlier_versions() {
     // a larger window: the hook after the mailbox update fills it
     let h = sending_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(20);
@@ -8181,7 +8251,7 @@ fn one_fill_moves_at_most_ten_mails_in_and_new_mails_stay_behind() {
     h.found
         .borrow_mut()
         .push((WAITING.into(), waiting_mails(30)));
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], false);
+    assert_eq!(crate::window::enter(&h, "d1", "mb1", None).unwrap(), false);
     // with fewer waiting than places, it enters after them
     let h = sending_host();
     h.views.borrow_mut()[0].1["parts"][0]["attributes"]["sendWindow"] = json!(100);
@@ -8190,7 +8260,7 @@ fn one_fill_moves_at_most_ten_mails_in_and_new_mails_stay_behind() {
     h.found
         .borrow_mut()
         .push((WAITING.into(), waiting_mails(5)));
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], true);
+    assert_eq!(crate::window::enter(&h, "d1", "mb1", None).unwrap(), true);
 }
 
 #[test]
@@ -8733,7 +8803,7 @@ fn a_cancelled_mail_is_not_sent_again_and_only_its_sending_is_recorded() {
         .1["parts"][0]["attributes"]["sendStatus"] = json!("cancelled");
     assert_eq!(
         err_id(&send_job(&q, &json!({ "id": "d1" })).unwrap_err()),
-        "mail.not_queued"
+        "mail.not_waiting"
     );
     // only the module cancels
     let mut h = sending_host();
@@ -8786,9 +8856,8 @@ fn at_most_half_the_window_waits_for_a_retry_inside_it() {
     h.found.borrow_mut().push((PARKED.into(), dead(5)));
     h.found.borrow_mut().push((IN_WINDOW.into(), dead(5)));
     h.found.borrow_mut().push((WAITING.into(), json!((0..10).map(|i| json!({ "id": format!("r{i}"), "attributes": { "queuedAt": format!("2026-11-29T09:0{i}:00Z"), "retryAfter": "2026-11-29T19:00:00Z" } })).collect::<Vec<_>>())));
-    assert_eq!(
-        send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"],
-        true,
+    assert!(
+        crate::window::enter(&h, "d1", "mb1", None).unwrap(),
         "a fresh mail still gets in"
     );
     assert!((0..10).all(|i| window_update(&h, &format!("r{i}")).is_none()));
@@ -8796,7 +8865,7 @@ fn at_most_half_the_window_waits_for_a_retry_inside_it() {
     let h = sending_host();
     add_view(&h, "d1", plain_draft());
     h.found.borrow_mut().push((WAITING.into(), json!((0..10).map(|i| json!({ "id": format!("r{i}"), "attributes": { "queuedAt": format!("2026-11-29T09:0{i}:00Z"), "retryAfter": "2026-11-29T19:00:00Z" } })).collect::<Vec<_>>())));
-    send(&h, &json!({ "id": "d1" })).unwrap();
+    crate::window::enter(&h, "d1", "mb1", None).unwrap();
     assert_eq!(
         (0..10)
             .filter(|i| window_update(&h, &format!("r{i}")).is_some())
@@ -9282,11 +9351,7 @@ fn only_the_module_queues_a_mail() {
         h.orders.borrow().is_empty(),
         "nothing written in the caller's identity"
     );
-    assert!(
-        sys_ops(&h)
-            .iter()
-            .any(|o| o["id"] == "d1" && o["types"][MAIL]["sendStatus"] == "queued")
-    );
+    assert!(attach_of(&sys_ops(&h), "d1", crate::order::SEND_ORDER).is_some());
     // a caller who may not write it is told the mail cannot be written (404), nothing is written
     let mut h = sending_host();
     h.deny();
@@ -9337,7 +9402,7 @@ fn stopped_campaigns_at_the_head_never_stall_the_mailbox() {
         .borrow_mut()
         .push((WAITING.into(), json!({ "items": first, "next": "x" })));
     h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], true);
+    assert_eq!(crate::window::enter(&h, "d1", "mb1", None).unwrap(), true);
     let reads = h
         .queries
         .borrow()
@@ -13707,9 +13772,7 @@ fn a_retired_mailbox_sends_nothing_a_paused_one_does() {
             r.err().map(|e| err_id(&e)),
             refused.then(|| "mail.mailbox_retired".to_string())
         );
-        let mut h = queued_host(true);
-        h.contents
-            .push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
+        let h = ordered_host();
         as_channel(&h, Some(state));
         let r = send_job(&h, &json!({ "id": "d1" }));
         assert_eq!(
@@ -14621,21 +14684,20 @@ fn send_job_tells_a_hidden_mailbox_from_a_mail_without_one() {
             self.0.may(id, art)
         }
     }
-    let h = queued_host(true);
-    let hid = Hiding(h);
-    let e = send_job(&hid, &json!({ "id": "d1" })).unwrap_err();
-    assert_eq!(err_id(&e), "mail.not_a_mailbox");
-    let v: Value = serde_json::from_str(&e).unwrap();
-    assert_eq!(v["status"], 404);
-    assert!(e.contains("mb1"), "{e}");
-    // the mail truly has no mailbox
-    let h = queued_host(true);
-    h.views
-        .borrow_mut()
-        .iter_mut()
-        .find(|(i, _)| i == "d1")
-        .unwrap()
-        .1["references"] = json!({});
+    // the drone reads the mail and its mailbox as the carrier: a hidden mailbox does not matter
+    let hid = Hiding(ordered_host());
+    assert_eq!(
+        send_job(&hid, &json!({ "id": "d1" })).unwrap()["mailbox"]["id"],
+        "mb1"
+    );
+    // the mail truly has no mailbox, nor its order a lane
+    let h = ordered_host();
+    {
+        let mut views = h.views.borrow_mut();
+        let v = &mut views.iter_mut().find(|(i, _)| i == "d1").unwrap().1;
+        v["references"] = json!({});
+        v["parts"][1]["attributes"]["lane"] = Value::Null;
+    }
     assert_eq!(
         err_id(&send_job(&Hiding(h), &json!({ "id": "d1" })).unwrap_err()),
         "mail.no_sender"
@@ -15065,17 +15127,21 @@ fn send_rendered_creates_the_campaign_and_links_its_mails() {
         && o["to"] == "camp1"));
     let last = h.system_orders.borrow().last().unwrap().clone();
     assert_eq!(last["expectVersions"], json!({ "mb1": 1, "camp1": 7 }));
-    assert_eq!(create(&ops, "m0")["types"][MAIL]["inWindow"], true);
+    assert_eq!(
+        attach_of(&ops, "m0", crate::order::SEND_ORDER).unwrap()["values"]["bulk"],
+        true,
+        "a mail of a campaign waits behind single mails"
+    );
 
-    // paused: the mails are queued and wait outside the window
+    // paused: the mails are placed; `readyToSend` leaves them out while it is paused
     let h = rendering_host();
     mailing_of(&h, "approved", "acct-person");
     campaign_found(&h, true, false);
     send_rendered(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "items": [keyed_item("row-1", "a@example.com")] })).unwrap();
     let ops = sys_ops(&h);
     let m = &create(&ops, "m0")["types"][MAIL];
-    assert_eq!(m["sendStatus"], "queued");
-    assert_eq!(m["inWindow"], false, "waits while the campaign is paused");
+    assert_eq!(m["sendStatus"], "draft");
+    assert!(attach_of(&ops, "m0", crate::order::SEND_ORDER).is_some());
 
     // cancelled: nothing is queued
     let h = rendering_host();
@@ -15274,10 +15340,11 @@ fn a_cancelled_campaign_stays_cancelled_and_senders_may_go_on() {
         err_id(&send(&s, &json!({ "id": "p1" })).unwrap_err()),
         "mail.campaign_cancelled"
     );
-    // of a paused one it is queued and waits outside the window
+    // of a paused one it is placed; `readyToSend` leaves it out while it is paused
     campaign_found(&s, true, false);
     let out = send(&s, &json!({ "id": "p1" })).unwrap();
-    assert_eq!(out["inWindow"], false);
+    assert_eq!(out["state"], "waiting");
+    assert!(attach_of(&sys_ops(&s), "p1", crate::order::SEND_ORDER).is_some());
 }
 
 #[test]
@@ -15443,7 +15510,7 @@ fn mails_of_a_paused_campaign_take_no_place_in_the_window() {
         .borrow_mut()
         .push((IN_WINDOW.into(), window_of_campaign(10)));
     campaign_found(&h, true, false);
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], true);
+    assert_eq!(crate::window::enter(&h, "d1", "mb1", None).unwrap(), true);
     // not paused: they take their places, and it waits
     let h = sending_host();
     add_view(&h, "d1", plain_draft());
@@ -15451,7 +15518,7 @@ fn mails_of_a_paused_campaign_take_no_place_in_the_window() {
         .borrow_mut()
         .push((IN_WINDOW.into(), window_of_campaign(10)));
     campaign_found(&h, false, false);
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], false);
+    assert_eq!(crate::window::enter(&h, "d1", "mb1", None).unwrap(), false);
     // paused: the window is read again without the campaign's mails
     let h = sending_host();
     add_view(&h, "d1", plain_draft());
@@ -15459,7 +15526,7 @@ fn mails_of_a_paused_campaign_take_no_place_in_the_window() {
         .borrow_mut()
         .push((IN_WINDOW.into(), window_of_campaign(10)));
     campaign_found(&h, true, false);
-    send(&h, &json!({ "id": "d1" })).unwrap();
+    crate::window::enter(&h, "d1", "mb1", None).unwrap();
     let q = h.queries.borrow();
     let pages: Vec<&str> = q
         .iter()
@@ -15525,7 +15592,7 @@ fn paused_campaigns_stacking_in_the_window_are_counted_out_one_after_the_other()
     };
     // two plain mails besides thirty paused ones: places are free
     let h = host(window_in("", 2));
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], true);
+    assert_eq!(crate::window::enter(&h, "d1", "mb1", None).unwrap(), true);
     assert!(
         h.queries
             .borrow()
@@ -15538,7 +15605,7 @@ fn paused_campaigns_stacking_in_the_window_are_counted_out_one_after_the_other()
     );
     // ten plain mails besides them: the window is full
     let h = host(window_in("", 10));
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], false);
+    assert_eq!(crate::window::enter(&h, "d1", "mb1", None).unwrap(), false);
 }
 
 #[test]
@@ -15559,7 +15626,7 @@ fn more_than_ten_paused_campaigns_in_the_window_do_not_stall_single_mails() {
         IN_WINDOW.into(),
         json!(names[..10].iter().map(|c| one(c)).collect::<Vec<_>>()),
     ));
-    assert_eq!(send(&h, &json!({ "id": "d1" })).unwrap()["inWindow"], true);
+    assert_eq!(crate::window::enter(&h, "d1", "mb1", None).unwrap(), true);
     // ten campaigns looked up, no more
     let lookups = h
         .queries
@@ -15585,9 +15652,7 @@ fn send_job_hands_out_no_mail_of_a_paused_or_cancelled_campaign() {
         (true, false, "mail.campaign_paused"),
         (false, true, "mail.campaign_cancelled"),
     ] {
-        let mut h = queued_host(true);
-        h.contents
-            .push(("d1".into(), b"From: office@example.org\r\n\r\nHi".to_vec()));
+        let h = ordered_host();
         h.views
             .borrow_mut()
             .iter_mut()
@@ -15600,13 +15665,9 @@ fn send_job_hands_out_no_mail_of_a_paused_or_cancelled_campaign() {
         let v: Value = serde_json::from_str(&e).unwrap();
         assert_eq!(v["status"], 409);
         if paused {
-            // when a retry report now lets it be offered again: one minute after the first try
-            let after = v["params"]["retryAfter"].as_str().unwrap();
-            assert!(
-                chrono::DateTime::parse_from_rfc3339(after).is_ok(),
-                "{after}"
-            );
-            assert!(v["hint"].as_str().unwrap().contains("retry"));
+            // the kernel counts attempts: the drone releases its lock and reports nothing
+            assert!(v["params"].get("retryAfter").is_none());
+            assert!(v["hint"].as_str().unwrap().contains("report nothing"));
         }
         // running: handed out
         campaign_found(&h, false, false);
@@ -15811,7 +15872,7 @@ fn after_a_cancel_delete_campaign_releases_the_cancelled_mails_and_they_can_be_d
     );
     assert!(
         h.queries.borrow().iter().any(|(_, f)| f["where"]
-            == "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false and (sendStatus.empty() or sendStatus != 'cancelled')"),
+            == "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false and (sendStatus.empty() or sendStatus != 'cancelled') and not(outcome = 'withdrawn')"),
         "the open mails are counted without the cancelled ones"
     );
     // released, the mail can be deleted by whoever may delete mails there
