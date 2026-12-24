@@ -442,6 +442,13 @@ export const filters: Record<string, FilterDef> = {
  *   builds a finished message as `send` does and stores nothing: `{eml, rcpt, from, messageId,
  *   contentHash}`; attachments are `{document}` (an object with content the caller may read) or
  *   upload handles; for modules that send their own letters through the drone;
+ * - `compose {mailbox, original: {ticket, sha256}, to?, cc?, bcc?, campaign?, key?}` builds nothing:
+ *   it stores the finished message unchanged as a mail of the mailbox (only a missing `Date` is
+ *   added; `contentHash` from the stored bytes), read as `import` reads it, written as carrier
+ *   `system` after checking that the caller may create mails in the mailbox's room; `From` must be
+ *   the mailbox's address and `To`/`Cc` the addresses of `to`/`cc`, and a `Bcc` header is refused
+ *   (`mail.header_mismatch`, 409); a `Message-ID` is required; with `campaign` as `sendRendered`;
+ *   it places nothing for sending (the caller attaches `mail:SendOrder` or calls `send`);
  * - `draft {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, answering?, attachments?}` stores a draft
  *   (`sendStatus` `draft`, folder `Drafts`) in the room of the mailbox, its text as `md`, attachments
  *   from upload handles `[{upload, filename?, mediaType}]`; it needs the rights of `importer`;
@@ -469,7 +476,8 @@ export const filters: Record<string, FilterDef> = {
  *   from its files and a remote image is `mail.remote_image`; any other refusal of the builder is
  *   `mail.compose_failed`; `checkLetterhead` (hook) refuses a letterhead whose frame cannot be used
  *   (`mail.bad_letterhead`);
- * - `sendRendered {mailbox, replyTo?, fromName?, headers?, campaign?, attachments?, items}` queues
+ * - `sendRendered {mailbox, replyTo?, fromName?, headers?, campaign?, attachments?, items}` (deprecated:
+ *   replaced by `compose` with `original`) queues
  *   up to 50 mails rendered elsewhere (`items: [{key?, to, cc?, bcc?, subject, parts: {text, html?,
  *   images?}}]`) in the room of the mailbox, one result per item (`{id}`, `{id, existing}` for a
  *   key queued before, or `{error}` for an item that cannot be built); the caller must be allowed

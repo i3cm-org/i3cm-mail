@@ -35,7 +35,7 @@ pub fn retry_wait(attempts: u64) -> chrono::Duration {
 }
 
 const FOLDER_DRAFTS: &str = "Drafts";
-const FOLDER_SENT: &str = "Sent";
+pub(crate) const FOLDER_SENT: &str = "Sent";
 
 pub(crate) fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -1632,8 +1632,12 @@ const MAX_COMPOSE: usize = MAX_ORIGINAL;
 /// a finished message from the mailbox's sender address, built like `send` does, without storing
 /// anything. Attachments are `{document}` (an object with content the caller may read) or
 /// `{upload, filename?, mediaType}` (an upload handle of the caller). Returns
-/// `{eml, rcpt, from, messageId, contentHash}`.
+/// `{eml, rcpt, from, messageId, contentHash}`. With `original` it builds nothing and stores the
+/// finished message given (`original::compose_original`).
 pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    if params.get("original").is_some_and(|o| !o.is_null()) {
+        return crate::original::compose_original(host, params);
+    }
     let mb = str_param(params, "mailbox").ok_or_else(|| {
         bad(
             "mailbox",

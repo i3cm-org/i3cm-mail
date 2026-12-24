@@ -12,6 +12,7 @@
 //!   built in one place (`send::build_message`, on `i3cm_text::compose`): the Markdown text becomes
 //!   a text and an HTML part, optionally framed by a letterhead (`mail:Letterhead`, checked by the
 //!   hook `checkLetterhead`).
+//!   With `original` it builds nothing and stores a finished message unchanged (`original`).
 //! * `sendRendered` queues mails rendered elsewhere (a mailing), one per item, for the sending drone.
 //!   The mails of one mailing from one mailbox share a `mail:Campaign` (`campaign`), which
 //!   `pauseCampaign`, `resumeCampaign`, `cancelCampaign` and `deleteCampaign` steer.
@@ -48,6 +49,7 @@ pub mod import;
 pub mod letterhead;
 pub mod mailbox;
 pub mod order;
+pub mod original;
 pub mod recheck;
 pub mod rendered;
 pub mod reply;
@@ -368,6 +370,7 @@ pub fn status(id: &str) -> u16 {
         | "mail.send_started"
         | "mail.not_unclear"
         | "mail.already_sent"
+        | "mail.header_mismatch"
         | "dms.channel_paused"
         | "dms.channel_retired" => 409,
         "mail.not_a_mailbox"

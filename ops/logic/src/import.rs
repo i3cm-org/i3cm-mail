@@ -1060,7 +1060,7 @@ fn settle(
 /// The operations of an import, followed by taking the attachments and nested mails (parts of the
 /// mail) out of the room they were created in, so they lie only where their mail lies and follow
 /// it when it moves; with `also`, the mail is placed in that room too (its parts follow).
-fn parts_follow(ops: Value, created_in: &str, also: Option<&str>) -> Value {
+pub(crate) fn parts_follow(ops: Value, created_in: &str, also: Option<&str>) -> Value {
     let mut list = match ops {
         Value::Array(a) => a,
         other => return other,

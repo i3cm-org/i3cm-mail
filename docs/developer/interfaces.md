@@ -453,6 +453,14 @@ upload handles.
 
 ## Mailing modules
 
+A mailing module that builds its finished messages itself stores each with `mail:compose` and
+`original` (`{ticket, sha256}` of the uploaded message, the envelope as `to`, `cc`, `bcc`, and
+`campaign` with `key`): mail stores it unchanged (only a missing `Date` is added), checks `From`,
+`To` and `Cc` against the mailbox and the parameters and refuses a `Bcc` header
+(`mail.header_mismatch`), and places nothing for sending; the module then attaches
+`mail:SendOrder` (or calls `mail:send`) as for any draft, and the stored message goes out as it
+is. It replaces `mail:sendRendered`, which stays for now and is deprecated.
+
 A mailing module renders its messages itself and places them with `mail:sendRendered` (each new
 mail gets its `mail:SendOrder`, `bulk`: it waits behind single mails of the mailbox), up to 50
 items per call, in batches of at most 2 MB; on a timeout or kernel error it repeats the same batch

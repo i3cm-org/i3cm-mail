@@ -85,7 +85,25 @@ whole too, which a deposit or an attachment never passes. A drafter who may writ
 | `reply` (reads as system: reads the mail as `system` only to refuse an uncut mail) | `id` (a mail) | reads the mail | `{to, subject, inReplyTo, references, markdown, eml, warnings}`; writes nothing |
 | `forward` (reads as system: reads the mail as `system` only to refuse an uncut mail; the room of the mailbox is read as `system`) | `id` (a mail), `to?`, `cc?`, `bcc?` (at least one), `mailbox?` (default the mail's), `subjectPrefix?` (default `Fwd: `, at most 20 characters), `additionalText?` (`{md}`, `{txt}` or `{html}`), `asAttachment?` (default false) | reads the mail and each attachment forwarded; the rights `draft` needs | `{mail, forwarded}`: a new draft |
 | `compose` (reads as system: the room of the mailbox is read as `system`) | `mailbox`, `to?`, `cc?`, `bcc?` (at least one, at most 100 together), `replyTo?`, `fromName?`, `subject?`, `markdown?`, `inReplyTo?`, `references?`, `attachments?` (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | reads the mailbox (profile `mailboxUser` is enough) and each document | `{eml, rcpt, from, messageId, contentHash}`; stores nothing |
+| `compose` with `original` (as system, serialised per mailbox with `campaign`) | `mailbox`, `original` (`{ticket, sha256}`: the uploaded finished message and the SHA-256 of its bytes), `to?`, `cc?`, `bcc?` (the envelope, at least one, at most 100 together), `campaign?` (id of a mailing), `key?` (required with `campaign`); no parameter that builds a message (`subject`, `markdown`, `attachments`, …: `mail.bad_params`) | reads the mailbox; may create `mail:Mail` in its room (asked at the room, else `mail.not_sender`); its channel is not `retired` (`mail.mailbox_retired`); with `campaign` as for `sendRendered` (`mail.campaign_not_released`, `mail.campaign_cancelled`) | `{mail, messageId, contentHash, attachments, embedded, dateAdded, sendStatus: "draft", state: "draft"}`, or `{mail, messageId, existing: true, sendStatus}` for a key stored before; places nothing for sending |
 
+- `compose` with `original` builds nothing: it stores the finished message as it is, read as
+  `import` reads a message (header data, texts, attachments as `mail:MailAttachment` documents,
+  nested mails), written as the carrier, and marked as a message rendered elsewhere
+  (`prerendered`, folder `Sent`, `sendStatus` `draft`, `recipients` the envelope `to` + `cc` +
+  `bcc`). The original is never altered, with one exception: without a `Date` header it gets one
+  with the time of the call, in front of its header (`dateAdded: true`); `contentHash` is read
+  from the bytes as stored. Checks: the SHA-256 of the upload is `original.sha256`
+  (`mail.bad_params`, `params.found`); at most 16 MiB (`mail.too_large`); a `Message-ID` is
+  required (`mail.bad_params`: set one, a new one each time the original is prepared anew); `From`
+  is the mailbox's sender address, and `To` and `Cc` name the same addresses as the parameters `to`
+  and `cc` (compared as sets, the domain without case); a `Bcc` header must not be in the original
+  at all (Bcc recipients are given only as `bcc`). A mismatch is `mail.header_mismatch` (409) with
+  `{header, expected, got}`. The caller then places the mail for sending as any other: it attaches
+  `mail:SendOrder` (hook `placeSendOrder`) or calls `send`; the stored message goes out
+  unchanged. With `campaign` the mail is a mail of the mailing as with `sendRendered`
+  (`campaign`, `campaignKey`, `campaignSlot`, `campaignRef` to the `mail:Campaign`, created with
+  the first mail).
 - `reply`: recipients are `replyTo` of the mail, else `from`; the subject gets `Re: ` once; the
   body starts with `On <date>, <sender> wrote:`; `From` is the sender address of the mail's mailbox,
   else `unknown@i3cm.invalid` with a warning (`mail.no_sender`, `mail.not_a_mailbox`,
@@ -117,6 +135,9 @@ whole too, which a deposit or an attachment never passes. A drafter who may writ
   recipients again (at most 100), fixes `recipients` as the envelope and queues the mail. A failed
   mail of `sendRendered` is queued again unchanged. Attachments and forwarded objects together:
   at most 50. Message size: at most 16 MiB.
+- `sendRendered` is deprecated: `compose` with `original` replaces it (the mailing module builds
+  the message, mail stores it unchanged and the module attaches the order). It stays unchanged for
+  now.
 - `sendRendered` checks and builds every item first; an item that fails gets `{error}` and is left
   out. All other mails are then created in one order; a refusal of the kernel fails the whole
   call. Item `key`: printable ASCII without quotes, at most 200 characters, required with
@@ -326,6 +347,7 @@ the status groups them.
 | `mail.recheck_failed` | 409 | a job or report for a re-check that failed for good |
 | `mail.deposit_queued` | 409 | `send` of a draft queued for the drafts folder |
 | `mail.content_changed` | 409 | the original changed since the job |
+| `mail.header_mismatch` | 409 | `compose` with `original`: `From`, `To` or `Cc` of the original do not match the mailbox and the parameters, or it has a `Bcc` header; `params` `{header, expected, got}` |
 | `mail.attachment_changed` | 409 | `sendRendered`: an attachment's content or media type is not the `sha256` or `mediaType` given; `params` `{attachment, expected: {sha256, mediaType}, found: {sha256, mediaType}}` |
 | `mail.room_shared` | 409 | another mailbox lies in the room |
 | `mail.deposit_busy` | 409 | the draft has a queued or deposited deposit |

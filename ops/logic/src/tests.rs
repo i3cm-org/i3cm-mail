@@ -14960,6 +14960,7 @@ fn every_operation_declares_the_carriers_its_code_can_reach() {
         ("letterhead", include_str!("letterhead.rs")),
         ("mailbox", include_str!("mailbox.rs")),
         ("order", include_str!("order.rs")),
+        ("original", include_str!("original.rs")),
         ("recheck", include_str!("recheck.rs")),
         ("rendered", include_str!("rendered.rs")),
         ("reply", include_str!("reply.rs")),
@@ -17209,4 +17210,332 @@ fn begin_attempt_notes_the_attempt_in_the_send_log_too() {
         op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG],
         json!({ "begun": { "attempt": 1, "at": "2026-11-29T18:00:00Z" } })
     );
+}
+
+/// A finished message from the mailbox of `sending_host`, with `extra` header lines in front.
+fn finished_eml(extra: &str, date: bool, message_id: bool) -> String {
+    let mut s = String::from(extra);
+    s.push_str("From: Club <office@example.org>\r\nTo: Bob <bob@Example.com>\r\nCc: carol@example.com\r\nSubject: News\r\n");
+    if date {
+        s.push_str("Date: Tue, 1 Dec 2026 10:00:00 +0000\r\n");
+    }
+    if message_id {
+        s.push_str("Message-ID: <n-1@example.org>\r\n");
+    }
+    s.push_str("MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello Bob\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"offer.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQgb2ZmZXI=\r\n--b--\r\n");
+    s
+}
+
+/// A host whose caller may create mails in the mailbox's room, with the original uploaded as
+/// `orig`.
+fn original_host(eml: &[u8]) -> Fake {
+    let h = rendering_host();
+    h.uploads
+        .as_ref()
+        .unwrap()
+        .borrow_mut()
+        .push(("orig".into(), eml.to_vec()));
+    h
+}
+
+fn original_params(eml: &[u8]) -> Value {
+    json!({ "mailbox": "mb1", "original": { "ticket": "orig", "sha256": crate::hash::sha256_hex(eml) },
+        "to": ["bob@example.com"], "cc": ["carol@example.com"] })
+}
+
+fn stored_original(h: &Fake) -> Vec<u8> {
+    let c = sys_ops(h)
+        .into_iter()
+        .find(|o| o["op"] == "content" && o["id"] == "m")
+        .unwrap();
+    h.upload(c["upload"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn compose_with_original_stores_it_unchanged_without_building() {
+    let eml = finished_eml("", true, true);
+    let h = original_host(eml.as_bytes());
+    let mut p = original_params(eml.as_bytes());
+    p["bcc"] = json!(["dave@example.com"]);
+    let out = compose(&h, &p).unwrap();
+    assert_eq!(out["mail"], "id-m");
+    assert_eq!(out["messageId"], "n-1@example.org");
+    assert_eq!(out["dateAdded"], false);
+    assert_eq!(out["state"], "draft");
+    assert_eq!(out["attachments"], json!(["id-m_a1"]));
+    assert!(h.orders.borrow().is_empty(), "written as the carrier");
+    assert_eq!(h.system_orders.borrow().len(), 1, "one order");
+    let ops = sys_ops(&h);
+    let m = &create(&ops, "m")["types"][MAIL];
+    assert_eq!(create(&ops, "m")["room"], "r1");
+    assert_eq!(m["prerendered"], true);
+    assert_eq!(m["sendStatus"], "draft");
+    assert_eq!(m["folder"], "Sent");
+    assert_eq!(m["queueMailbox"], "mb1");
+    assert_eq!(m["messageId"], "n-1@example.org");
+    assert!(m.get("sentAt").is_none());
+    assert_eq!(m["bcc"], json!(["dave@example.com"]));
+    assert_eq!(
+        m["recipients"],
+        json!(["bob@example.com", "carol@example.com", "dave@example.com"]),
+        "the envelope is to, cc and bcc"
+    );
+    assert!(m.get("campaign").is_none());
+    let parsed = crate::parse::parse(eml.as_bytes(), None).unwrap();
+    assert_eq!(m["contentHash"].as_str(), parsed.mail.key.as_deref());
+    assert_eq!(out["contentHash"], m["contentHash"]);
+    // the caller's upload is the content: the original is not touched
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "m")
+        .unwrap();
+    assert_eq!(c["upload"], "orig");
+    assert_eq!(c["mediaType"], "message/rfc822");
+    // the attachment is a document of its own, linked to the mail
+    let a = create(&ops, "m_a1");
+    assert_eq!(a["types"][ATTACHMENT]["title"], "offer.pdf");
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_ATTACHMENT
+        && o["from"] == "m_a1"
+        && o["to"] == "m"));
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_MAILBOX
+        && o["from"] == "m"
+        && o["to"] == "mb1"));
+    assert!(text_of(&ops, "m", TEXT_TXT).is_some_and(|t| t.contains("Hello Bob")));
+    // nothing is placed for sending: the caller attaches the order
+    assert!(attach_of(&ops, "m", crate::order::SEND_ORDER).is_none());
+    assert!(
+        !ops.iter()
+            .any(|o| o["op"] == "create" && o["types"].get(CAMPAIGN).is_some())
+    );
+
+    // parameters that build a message have no place beside an original
+    let mut q = original_params(eml.as_bytes());
+    q["subject"] = json!("Other");
+    let e = compose(&h, &q).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    // the caller must be allowed to create mails in the mailbox's room
+    let mut d = original_host(eml.as_bytes());
+    d.deny();
+    assert_eq!(
+        err_id(&compose(&d, &original_params(eml.as_bytes())).unwrap_err()),
+        "mail.not_sender"
+    );
+    assert!(d.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn compose_with_original_checks_to_and_cc_against_the_header() {
+    let eml = finished_eml("", true, true);
+    // the domain counts without case
+    let h = original_host(eml.as_bytes());
+    let mut p = original_params(eml.as_bytes());
+    p["to"] = json!(["bob@EXAMPLE.COM"]);
+    assert!(compose(&h, &p).is_ok());
+    for (key, value, header) in [
+        ("to", json!(["eve@example.com"]), "To"),
+        ("to", json!(["bob@example.com", "eve@example.com"]), "To"),
+        ("cc", json!([]), "Cc"),
+        ("cc", json!(["carol@example.com", "dave@example.com"]), "Cc"),
+    ] {
+        let h = original_host(eml.as_bytes());
+        let mut p = original_params(eml.as_bytes());
+        p[key] = value.clone();
+        let e = compose(&h, &p).unwrap_err();
+        let v: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(v["error_id"], "mail.header_mismatch", "{value}");
+        assert_eq!(v["status"], 409);
+        assert_eq!(v["params"]["header"], header);
+        assert_eq!(v["params"]["expected"], value);
+        assert!(v["params"]["got"].is_array());
+        assert!(h.system_orders.borrow().is_empty());
+    }
+    // the sender is the mailbox's address
+    let other = eml.replace("office@example.org", "boss@example.org");
+    let h = original_host(other.as_bytes());
+    let e = compose(&h, &original_params(other.as_bytes())).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "mail.header_mismatch");
+    assert_eq!(v["params"]["header"], "From");
+}
+
+#[test]
+fn compose_with_original_refuses_a_bcc_header() {
+    let eml = finished_eml("Bcc: dave@example.com\r\n", true, true);
+    let h = original_host(eml.as_bytes());
+    let mut p = original_params(eml.as_bytes());
+    p["bcc"] = json!(["dave@example.com"]);
+    let e = compose(&h, &p).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "mail.header_mismatch");
+    assert_eq!(v["params"]["header"], "Bcc");
+    assert_eq!(v["params"]["expected"], json!([]));
+    assert!(h.system_orders.borrow().is_empty());
+    // an empty Bcc header is a Bcc header as well
+    let eml = finished_eml("Bcc:\r\n", true, true);
+    let h = original_host(eml.as_bytes());
+    assert_eq!(
+        err_id(&compose(&h, &original_params(eml.as_bytes())).unwrap_err()),
+        "mail.header_mismatch"
+    );
+}
+
+#[test]
+fn compose_with_original_adds_a_missing_date_and_hashes_the_stored_bytes() {
+    let eml = finished_eml("", false, true);
+    let h = original_host(eml.as_bytes());
+    let out = compose(&h, &original_params(eml.as_bytes())).unwrap();
+    assert_eq!(out["dateAdded"], true);
+    let stored = stored_original(&h);
+    let text = String::from_utf8(stored.clone()).unwrap();
+    assert!(
+        text.starts_with("Date: Sun, 29 Nov 2026 18:00:00 +0000\r\n"),
+        "{text}"
+    );
+    assert_eq!(
+        &stored[stored.len() - eml.len()..],
+        eml.as_bytes(),
+        "the rest unchanged"
+    );
+    let ops = sys_ops(&h);
+    let c = ops
+        .iter()
+        .find(|o| o["op"] == "content" && o["id"] == "m")
+        .unwrap();
+    assert_ne!(c["upload"], "orig", "a new upload of the stored bytes");
+    let key = crate::parse::parse(&stored, None).unwrap().mail.key;
+    assert_eq!(
+        create(&ops, "m")["types"][MAIL]["contentHash"].as_str(),
+        key.as_deref()
+    );
+    assert_eq!(out["contentHash"].as_str(), key.as_deref());
+}
+
+#[test]
+fn compose_with_original_needs_a_message_id_and_the_declared_bytes() {
+    let eml = finished_eml("", true, false);
+    let h = original_host(eml.as_bytes());
+    let e = compose(&h, &original_params(eml.as_bytes())).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "mail.bad_params");
+    assert_eq!(v["params"]["param"], "original");
+    assert!(v["params"]["hint"].as_str().unwrap().contains("Message-ID"));
+    assert!(h.system_orders.borrow().is_empty());
+
+    let eml = finished_eml("", true, true);
+    let h = original_host(eml.as_bytes());
+    let mut p = original_params(eml.as_bytes());
+    p["original"]["sha256"] = json!(crate::hash::sha256_hex(b"something else"));
+    let e = compose(&h, &p).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "mail.bad_params");
+    assert_eq!(
+        v["params"]["found"],
+        crate::hash::sha256_hex(eml.as_bytes())
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    for bad in [
+        json!({ "ticket": "orig" }),
+        json!({ "sha256": "ab" }),
+        json!("orig"),
+    ] {
+        let mut p = original_params(eml.as_bytes());
+        p["original"] = bad.clone();
+        assert_eq!(
+            err_id(&compose(&h, &p).unwrap_err()),
+            "mail.bad_params",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn compose_with_original_refuses_an_oversized_original() {
+    let eml = finished_eml("", true, true);
+    // larger than module code may read: the kernel refuses to hand it out
+    let h = original_host(eml.as_bytes());
+    let mut p = original_params(eml.as_bytes());
+    p["original"]["ticket"] = json!("huge");
+    assert_eq!(err_id(&compose(&h, &p).unwrap_err()), "mail.too_large");
+    // handed out, but above the limit
+    let mut big = eml.clone().into_bytes();
+    big.extend(std::iter::repeat_n(b'x', crate::import::MAX_ORIGINAL));
+    let h = original_host(&big);
+    let e = compose(&h, &original_params(&big)).unwrap_err();
+    assert_eq!(err_id(&e), "mail.too_large");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn compose_with_original_in_a_campaign() {
+    let eml = finished_eml("", true, true);
+    let h = original_host(eml.as_bytes());
+    mailing_of(&h, "approved", "acct-person");
+    let mut p = original_params(eml.as_bytes());
+    p["campaign"] = json!("c1");
+    // a mail of a campaign needs its key
+    assert_eq!(err_id(&compose(&h, &p).unwrap_err()), "mail.bad_params");
+    p["key"] = json!("row-1");
+    compose(&h, &p).unwrap();
+    let ops = sys_ops(&h);
+    let m = &create(&ops, "m")["types"][MAIL];
+    assert_eq!(m["campaign"], "c1");
+    assert_eq!(m["campaignKey"], "row-1");
+    assert_eq!(m["campaignSlot"], "c1|row-1");
+    let made = create(&ops, "campaign");
+    assert_eq!(
+        made["types"][CAMPAIGN],
+        json!({ "mailing": "c1", "queueMailbox": "mb1", "slot": "c1|mb1" })
+    );
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_CAMPAIGN
+        && o["from"] == "m"
+        && o["to"] == "campaign"));
+    let last = h.system_orders.borrow().last().unwrap().clone();
+    assert_eq!(last["expectVersions"]["mb1"], 1, "serialised per mailbox");
+    assert!(attach_of(&ops, "m", crate::order::SEND_ORDER).is_none());
+
+    // a campaign there already: linked by id, its version expected
+    let h = original_host(eml.as_bytes());
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, true, false);
+    compose(&h, &p).unwrap();
+    let ops = sys_ops(&h);
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_CAMPAIGN
+        && o["from"] == "m"
+        && o["to"] == "camp1"));
+    let last = h.system_orders.borrow().last().unwrap().clone();
+    assert_eq!(last["expectVersions"]["camp1"], 7);
+
+    // cancelled: nothing is stored
+    let h = original_host(eml.as_bytes());
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, false, true);
+    assert_eq!(
+        err_id(&compose(&h, &p).unwrap_err()),
+        "mail.campaign_cancelled"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+
+    // not released to the caller
+    let h = original_host(eml.as_bytes());
+    mailing_of(&h, "draft", "acct-person");
+    assert_eq!(
+        err_id(&compose(&h, &p).unwrap_err()),
+        "mail.campaign_not_released"
+    );
+
+    // the key stored before: that mail comes back, nothing is written
+    let h = original_host(eml.as_bytes());
+    mailing_of(&h, "approved", "acct-person");
+    h.found.borrow_mut().push((
+        "campaignSlot = 'c1|row-1' and queueMailbox = 'mb1'".into(),
+        json!([ { "id": "m7", "attributes": { "messageId": "n-1@example.org", "sendStatus": "draft" } } ]),
+    ));
+    let out = compose(&h, &p).unwrap();
+    assert_eq!(out["mail"], "m7");
+    assert_eq!(out["existing"], true);
+    assert!(h.system_orders.borrow().is_empty());
 }

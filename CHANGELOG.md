@@ -77,6 +77,21 @@ together with the module.
 - The kernel's failures of orders are resolved in the tenant administrators' failure list. The
   carrier, `reader` and `ownerGrant` read `mail:SendOrderFailure`; while one hangs the order
   stays (`mail.failure_open`), and a late report `sent` is recorded without ending the order.
+- `compose` takes a finished message: with `original` (`{ticket, sha256}` of an upload) it builds
+  nothing and stores the message unchanged as a mail of the mailbox, read as `import` reads it
+  (header data, texts, attachments as documents, nested mails), marked `prerendered`, with
+  `sendStatus` `draft` and no order: the caller attaches `mail:SendOrder` or calls `send`, and the
+  stored message goes out as it is. The envelope is given as `to`, `cc` and `bcc`; `From` must be
+  the mailbox's address and `To`/`Cc` must name the same addresses as `to`/`cc` (the domain
+  without case), and a `Bcc` header in the original is refused: new error
+  `mail.header_mismatch` (409, `{header, expected, got}`). A `Message-ID` is required
+  (`mail.bad_params`); a missing `Date` is the one change mail makes (added at the call, in front
+  of the header, `dateAdded: true`; `contentHash` from the stored bytes). The SHA-256 of the upload
+  must match (`mail.bad_params`), the size at most 16 MiB (`mail.too_large`). With `campaign` and
+  `key` the mail belongs to the mailing as with `sendRendered` (same checks, same campaign, a key
+  stored before comes back with `existing`). Answers `{mail, messageId, contentHash, attachments,
+  embedded, dateAdded, sendStatus: "draft", state: "draft"}`.
+- `sendRendered` is deprecated, replaced by `compose` with `original`; unchanged for now.
 - `mail:SendLog.rejected`: the recipients the server refused at the last attempt, as a list.
 - `cancelCampaign` takes back the orders of the campaign's mails first (send log `withdrawn`,
   order detached, 25 per call; mails whose failure hangs or whose attempt the drone began stay and

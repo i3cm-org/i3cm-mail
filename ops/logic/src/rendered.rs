@@ -325,7 +325,7 @@ fn header_list(
 }
 
 /// The key of an item: required with a campaign, printable ASCII without quotes.
-fn item_key(item: &Value, campaign: Option<&str>) -> Result<Option<String>, String> {
+pub(crate) fn item_key(item: &Value, campaign: Option<&str>) -> Result<Option<String>, String> {
     let hint = "give key as the stable id of the recipient row, for example \"row-17\"";
     match item.get("key") {
         None | Some(Value::Null) if campaign.is_some() => {
@@ -478,7 +478,7 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
 }
 
 /// The slot of an item: campaign and key, looked for among the mails of a room.
-fn slot(campaign: Option<&str>, key: &str) -> String {
+pub(crate) fn slot(campaign: Option<&str>, key: &str) -> String {
     format!("{}|{key}", campaign.unwrap_or_default())
 }
 
@@ -486,7 +486,7 @@ fn slot(campaign: Option<&str>, key: &str) -> String {
 /// sendStatus)`.
 /// `campaignSlot` is looked up per mailbox and room; a mailbox has a room of its own (checked when
 /// it is written), so both are the same set of mails.
-fn existing(
+pub(crate) fn existing(
     host: &dyn Host,
     mailbox: &str,
     room: &str,
