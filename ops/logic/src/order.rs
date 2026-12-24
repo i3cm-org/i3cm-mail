@@ -48,10 +48,11 @@ pub const SEND_WINDOW: usize = 10;
 
 /// Whether a final failure of the server (`recordAttempt` with `failed` and `final`, a 5xx answer)
 /// ends the order in the same call, with the outcome `failed` and without a failure of the kernel.
-/// This is a proposal of the module, pending confirmation by the kernel team (its failure handling
-/// knows no way of a module's own): with `false` such a report is only recorded in the send log,
-/// and the drone reports the failure to the kernel with `final` (it then stands in the failure list
-/// of the administrators until discarded, and the hook `onSendOrderDetached` writes `failed`).
+/// The kernel lets a module detach its own processing type while no failure of it hangs; the drone
+/// then does not report the failure to the kernel. With `false` such a report is only recorded in
+/// the send log, and the drone reports the failure to the kernel with `final` (it then stands in
+/// the failure list of the administrators until discarded, and the hook `onSendOrderDetached`
+/// writes `failed`).
 pub const FINAL_FAILURE_ENDS_ORDER: bool = true;
 
 /// Outcomes that close an order: the send log names one once the order is detached.
@@ -104,6 +105,26 @@ fn entries(view: &Value) -> Vec<Value> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
+}
+
+/// Whether the order of the mail may have failed at the kernel: its last attempt since it was
+/// placed failed (`retry`, `failed`), or one was begun and never reported (an expired lock counts
+/// as a failed attempt). Only then can a detach by others be the kernel discarding the failure.
+pub fn may_have_failed(view: &Value) -> bool {
+    if started(view).is_some() {
+        return true;
+    }
+    let placed = log_of(view).and_then(|l| attr_str(l, "placedAt"));
+    entries(view)
+        .last()
+        .filter(|e| {
+            placed
+                .as_deref()
+                .is_none_or(|p| e.get("at").and_then(Value::as_str).is_some_and(|a| a >= p))
+        })
+        .and_then(|e| e.get("result"))
+        .and_then(Value::as_str)
+        .is_some_and(|r| matches!(r, "retry" | "failed"))
 }
 
 /// The attempt the drone noted as begun (`started.attempt`), if any.
@@ -282,13 +303,24 @@ fn order_expecting(host: &dyn Host, id: &str, view: &Value, ops: Vec<Value>) -> 
     Ok(())
 }
 
-/// The mail a drone reports on: the caller holds `write` on its order (profile `mail-smtp:dispatcher`), and
-/// the mail as the carrier reads it.
+/// The mail a drone reports on: the caller holds `write` on its order (profile
+/// `mail-smtp:dispatcher`), and the mail as the carrier reads it. A mail whose order ended (sent,
+/// or failed for good) no longer carries the right: then the caller's right in the work room
+/// `mail-work/smtp` counts, so that a report repeated after the end is answered (`repeated`, or
+/// `mail.not_waiting`) instead of refused.
 fn drone_mail(host: &dyn Host, id: &str) -> Result<Value, String> {
-    if !host.may(id, MAY_LOCK)? {
-        return Err(not_dispatcher(id));
+    let at_mail = host.may(id, MAY_LOCK)?;
+    if !at_mail {
+        let room = crate::work::room_id(host, crate::work::WORK_SMTP)?;
+        if !host.may(&room, MAY_LOCK)? {
+            return Err(not_dispatcher(id));
+        }
     }
     let sv = host.get_as_system(id).map_err(|_| not_dispatcher(id))?;
+    // with the right only at the work room, an order that still hangs is not the caller's
+    if !at_mail && has_order(&sv) {
+        return Err(not_dispatcher(id));
+    }
     if part(&sv, MAIL).is_none() {
         return Err(error(
             "mail.not_a_mail",
@@ -448,6 +480,24 @@ fn short(params: &Value, key: &str, max: usize) -> Option<String> {
         .map(|s| clean::cut_bytes(&s, max).to_string())
 }
 
+/// The recipients the server refused while it took the mail (`rejected`), for the send log
+/// attribute of the last attempt.
+fn rejected_attr(params: &Value) -> Vec<(&'static str, Value)> {
+    let list: Vec<String> = params
+        .get("rejected")
+        .and_then(Value::as_array)
+        .map(|l| {
+            l.iter()
+                .filter_map(Value::as_str)
+                .map(clean::line)
+                .filter(|s| !s.is_empty())
+                .take(100)
+                .collect()
+        })
+        .unwrap_or_default();
+    vec![("rejected", json!(list))]
+}
+
 /// The send log entry of a report.
 fn entry_of(host: &dyn Host, params: &Value, attempt: i64, result: &str) -> Value {
     let mut e = json!({ "attempt": attempt, "at": stamp(host.now()), "result": result });
@@ -494,10 +544,12 @@ fn sent_ops(
     entry: Option<&Value>,
     confirmed_by: Option<&str>,
     at: &str,
+    more: &[(&str, Value)],
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let extra: Vec<(&str, Value)> = confirmed_by
+    let mut extra: Vec<(&str, Value)> = confirmed_by
         .map(|c| vec![("confirmedBy", json!(c))])
         .unwrap_or_default();
+    extra.extend(more.iter().cloned());
     let mut ops = vec![
         close_log_op(host, id, sv, "sent", entry, &extra),
         json!({ "op": "detach", "id": id, "type": SEND_ORDER }),
@@ -551,9 +603,17 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
                 }
         });
         if same {
-            return Ok(
-                json!({ "mail": id, "attempt": attempt, "result": result, "state": sending_state(&sv), "repeated": true }),
-            );
+            let mut out = json!({ "mail": id, "attempt": attempt, "result": result, "state": sending_state(&sv), "repeated": true });
+            // an unclear attempt sent again: the same answer as the first time
+            let resent = entries(&sv).iter().any(|e| {
+                e.get("attempt").and_then(Value::as_i64) == Some(attempt)
+                    && e.get("result").and_then(Value::as_str) == Some("resent")
+            });
+            if resent {
+                out["resend"] = json!(true);
+                out["attempt"] = json!(attempt + 1);
+            }
+            return Ok(out);
         }
         return Err(stale(&id, attempt, last + 1));
     }
@@ -587,12 +647,33 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
                         .with_timezone(&chrono::Utc),
                 ),
             };
-            let (ops, warnings) = sent_ops(host, &id, &sv, Some(&entry), None, &at)?;
-            out["state"] = json!("sent");
-            if !warnings.is_empty() {
-                out["warnings"] = json!(warnings);
+            if failure_open(&sv) {
+                // a late report while the kernel's failure hangs: the mail went out. Recorded, but
+                // the order stays until the failure is discarded (the module may not end it then),
+                // and the mail is not frozen while it hangs
+                out["state"] = json!("sent");
+                out["warnings"] = json!([ { "error_id": "mail.failure_open", "params": { "id": id, "hint": "discard the failure in the failure list; the send log says sent" } } ]);
+                vec![
+                    close_log_op(host, &id, &sv, "sent", Some(&entry), &rejected_attr(params)),
+                    json!({ "op": "update", "id": id, "types": { MAIL: { "sentAt": at, "sendStatus": null } } }),
+                    clear_started(),
+                ]
+            } else {
+                let (ops, warnings) = sent_ops(
+                    host,
+                    &id,
+                    &sv,
+                    Some(&entry),
+                    None,
+                    &at,
+                    &rejected_attr(params),
+                )?;
+                out["state"] = json!("sent");
+                if !warnings.is_empty() {
+                    out["warnings"] = json!(warnings);
+                }
+                ops
             }
-            ops
         }
         "failed" if fin && FINAL_FAILURE_ENDS_ORDER => {
             let entry = entry_of(host, params, attempt, "failed");
@@ -780,7 +861,7 @@ pub fn resolve_unclear(host: &dyn Host, params: &Value) -> Result<Value, String>
         "sent" => {
             let me = host.me().ok();
             let at = stamp(host.now());
-            let (ops, warnings) = sent_ops(host, &id, &sv, None, me.as_deref(), &at)?;
+            let (ops, warnings) = sent_ops(host, &id, &sv, None, me.as_deref(), &at, &[])?;
             out["state"] = json!("sent");
             if !warnings.is_empty() {
                 out["warnings"] = json!(warnings);
@@ -824,9 +905,9 @@ pub fn place_send_order(host: &dyn Host, params: &Value) -> Result<Value, String
 
 /// `onSendOrderDetached` (hook after `delete` of `mail:SendOrder`, which detaching runs): every
 /// way of ending an order leaves its outcome in the send log. The module's own ways write it
-/// before they detach; for any other (a sender detaching it directly, the kernel when an
-/// administrator discards the order's failure) the hook writes it as the carrier: `failed` when
-/// the last attempt recorded failed (`retry` or `failed`: a discarded failure), else `withdrawn`.
+/// before they detach; nobody else may detach an order (`checkModuleOnly`) but the kernel, when an
+/// administrator discards the order's failure: a detach that arrives without an outcome is that,
+/// and the hook writes `failed` as the carrier (the kernel marks no discard yet).
 pub fn on_send_order_detached(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) != Some("after") {
         return Ok(json!({}));
@@ -846,13 +927,7 @@ pub fn on_send_order_detached(host: &dyn Host, params: &Value) -> Result<Value, 
     if has_order(&sv) || outcome(&sv).is_some_and(|o| CLOSED.contains(&o.as_str())) {
         return Ok(json!({}));
     }
-    let failed = entries(&sv)
-        .last()
-        .and_then(|e| e.get("result"))
-        .and_then(Value::as_str)
-        .is_some_and(|r| matches!(r, "retry" | "failed"));
-    let o = if failed { "failed" } else { "withdrawn" };
-    host.order_as_system(&json!([close_log_op(host, id, &sv, o, None, &[])]))?;
+    host.order_as_system(&json!([close_log_op(host, id, &sv, "failed", None, &[])]))?;
     Ok(json!({}))
 }
 
@@ -961,8 +1036,56 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 )
             })?,
     };
-    let mut filter = json!({ "where": "_frozen = false and sendStatus in ('queued', 'failed', 'cancelled')", "limit": limit });
-    if let Some(a) = str_param(params, "after") {
+    let (done, passed, next) = upgrade_page(
+        host,
+        STOCK_ALL,
+        limit,
+        str_param(params, "after").as_deref(),
+    )?;
+    Ok(json!({ "done": done, "passed": passed, "next": next }))
+}
+
+/// Every open mail of the queue of earlier versions.
+const STOCK_ALL: &str = "_frozen = false and sendStatus in ('queued', 'failed', 'cancelled')";
+/// The mails of the queue of earlier versions no drone can hold: failed ones, and queued or
+/// cancelled ones outside the send window (a drone of an earlier version locks only mails in it,
+/// and a locked mail would fail the order).
+const STOCK_UNHELD: &str = "_frozen = false and (sendStatus = 'failed' or (sendStatus in ('queued', 'cancelled') and inWindow = false))";
+
+/// `upgradeSending` (lifecycle hook `upgrade`, as the carrier): turns the queue of earlier versions
+/// into orders as `upgradeStock` does, a page of 50 per section, but only the mails no drone can
+/// hold (`STOCK_UNHELD`); the mails in the send window of earlier versions are left for
+/// `upgradeStock` once the sending drone of the earlier version is stopped. Answers `{upgraded,
+/// more, state}` with `more` only when the page turned at least one mail and another page follows
+/// (the kernel calls it again at once with `state`); else `{upgraded, pendingStock}`, where
+/// `pendingStock` tells that mails are left for `upgradeStock`.
+pub fn upgrade_sending(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let after = params
+        .get("state")
+        .and_then(|s| s.get("after"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    let (done, _, next) = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, after.as_deref())?;
+    if done > 0
+        && let Some(n) = next.as_str()
+    {
+        return Ok(json!({ "upgraded": done, "more": true, "state": { "after": n } }));
+    }
+    let left = host.query_as_system(MAIL, &json!({ "where": STOCK_ALL, "limit": 1 }))?;
+    let pending = !crate::import::items(&left).0.is_empty();
+    Ok(json!({ "upgraded": done, "pendingStock": pending }))
+}
+
+/// One page of the queue of earlier versions turned into orders and send logs (`where` selects
+/// the mails): `(done, passed, next)`.
+fn upgrade_page(
+    host: &dyn Host,
+    where_: &str,
+    limit: usize,
+    after: Option<&str>,
+) -> Result<(usize, usize, Value), String> {
+    let mut filter = json!({ "where": where_, "limit": limit });
+    if let Some(a) = after {
         filter["after"] = json!(a);
     }
     let page = host.query_as_system(MAIL, &filter)?;
@@ -1047,7 +1170,7 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     }
     let next = page.get("next").cloned().unwrap_or(Value::Null);
-    Ok(json!({ "done": done, "passed": passed, "next": next }))
+    Ok((done, passed, next))
 }
 
 /// The orders of a campaign's mails from a mailbox that `cancelCampaign` takes back per call (two
@@ -1062,33 +1185,40 @@ pub(crate) struct CancelOrders {
     pub versions: Map<String, Value>,
     /// mails taken back
     pub cancelled: usize,
-    /// mails left out because their failure hangs (they stay for the failure list)
+    /// mails left out because their failure hangs (they stay for the failure list), up to 100
     pub failing: usize,
+    /// mails left out because the drone began an attempt (its report decides), up to 100
+    pub started: usize,
 }
 
-/// The orders of a campaign's mails that `cancelCampaign` takes back in one call. The query finds
-/// the mails of the mailing queued from the mailbox (`queueMailbox`) that carry an order.
+/// How many orders of the campaign's mails a condition finds, read up to 100.
+fn count_orders(host: &dyn Host, base: &str, cond: &str) -> Result<usize, String> {
+    let page = host.query_as_system(
+        SEND_ORDER,
+        &json!({ "where": format!("{base} and {cond}"), "limit": 100 }),
+    )?;
+    Ok(crate::import::items(&page).0.len())
+}
+
+/// The orders of a campaign's mails that `cancelCampaign` takes back in one call: the mails of the
+/// mailing queued from the mailbox (`queueMailbox`) whose order neither failed (its failure hangs:
+/// the failure list resolves it) nor has an attempt begun (the drone's report decides); those are
+/// counted, not taken back, and do not stop the call.
 pub(crate) fn cancel_order_ops(
     host: &dyn Host,
     mailing: &str,
     mailbox: &str,
 ) -> Result<CancelOrders, String> {
-    let w = format!("campaign = '{mailing}' and queueMailbox = '{mailbox}' and since.exists()");
-    let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": CANCEL_ORDERS }))?;
-    let (mut ops, mut versions, mut n, mut failing) = (vec![], Map::new(), 0, 0);
-    for i in page
-        .get("items")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-    {
+    let base = format!("campaign = '{mailing}' and queueMailbox = '{mailbox}'");
+    let page = host.query_as_system(
+        SEND_ORDER,
+        &json!({ "where": format!("{base} and failedAt.empty() and started.empty()"), "limit": CANCEL_ORDERS }),
+    )?;
+    let (mut ops, mut versions, mut n) = (vec![], Map::new(), 0);
+    for i in crate::import::items(&page).0 {
         let Some(id) = i.get("id").and_then(Value::as_str) else {
             continue;
         };
-        if failure_open(&i) {
-            failing += 1;
-            continue;
-        }
         if let Some(v) = i.get("_version").and_then(Value::as_i64) {
             versions.insert(id.to_string(), json!(v));
         }
@@ -1104,6 +1234,7 @@ pub(crate) fn cancel_order_ops(
         ops,
         versions,
         cancelled: n,
-        failing,
+        failing: count_orders(host, &base, "failedAt.exists()")?,
+        started: count_orders(host, &base, "failedAt.empty() and started.exists()")?,
     })
 }

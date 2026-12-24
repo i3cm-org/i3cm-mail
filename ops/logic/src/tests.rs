@@ -8288,7 +8288,10 @@ fn a_cancel_call_writes_at_most_fifty_objects() {
         .borrow_mut()
         .push((WAITING.into(), waiting_mails(3)));
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
-    assert_eq!(out, json!({ "cancelled": 46, "more": true }));
+    assert_eq!(
+        out,
+        json!({ "cancelled": 46, "failing": 0, "started": 0, "more": true })
+    );
     let ops = sys_ops(&h);
     assert_eq!(ops.len(), 50, "the campaign, 46 cancelled, 3 moved in");
     assert!(
@@ -8644,7 +8647,7 @@ fn cancel_campaign_cancels_the_queued_mails_in_chunks() {
     mailing_of(&h, "draft", "acct-person");
     assert_eq!(
         cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
-        json!({ "cancelled": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
     );
     // nothing queued: the campaign alone is created, cancelled
     let so = sys_ops(&h);
@@ -8696,7 +8699,10 @@ fn cancel_campaign_cancels_the_queued_mails_in_chunks() {
         json!({ "id": "c2", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "approved" } } ] }),
     );
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
-    assert_eq!(out, json!({ "cancelled": 2, "more": true }));
+    assert_eq!(
+        out,
+        json!({ "cancelled": 2, "failing": 0, "started": 0, "more": true })
+    );
     let orders = h.system_orders.borrow().clone();
     let last = orders.last().unwrap();
     assert_eq!(
@@ -9181,7 +9187,7 @@ fn senders_of_the_mailbox_stop_the_mails_of_a_cancelled_mailing() {
     mailing_of(&h, "cancelled", "acct-other");
     assert_eq!(
         cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
-        json!({ "cancelled": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
     );
     // still only with the right to send from the mailbox
     let mut g = sending_host();
@@ -9205,7 +9211,7 @@ fn senders_of_the_mailbox_stop_the_mails_of_a_cancelled_mailing() {
     mailing_of(&d, "approved", "acct-person");
     assert_eq!(
         cancel_campaign(&d, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
-        json!({ "cancelled": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
     );
 }
 
@@ -9216,7 +9222,7 @@ fn a_cancelled_mailing_the_carrier_cannot_read_is_read_as_the_caller() {
     mailing_of(&h, "cancelled", "acct-other");
     assert_eq!(
         cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
-        json!({ "cancelled": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
     );
     mailing_of(&h, "paused", "acct-other");
     assert_eq!(
@@ -15309,7 +15315,7 @@ fn a_cancelled_campaign_stays_cancelled_and_senders_may_go_on() {
     campaign_found(&h, false, true);
     assert_eq!(
         cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
-        json!({ "cancelled": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
     );
     assert!(
         h.system_orders.borrow().is_empty(),
@@ -16101,6 +16107,11 @@ fn record_attempt_sent_ends_the_order_and_settles_the_mail() {
     assert_eq!(log["outcome"], "sent");
     assert_eq!(log["lastAttempt"], 1);
     assert_eq!(
+        log["rejected"],
+        json!(["eve@example.com", "mallory@example.com"]),
+        "the refused recipients of the last attempt"
+    );
+    assert_eq!(
         log["entries"],
         json!([ { "attempt": 1, "at": "2026-11-29T18:00:00Z", "result": "sent", "serverAnswer": "250 2.0.0 Ok: queued as ABC",
             "sentCopy": "ok", "rejected": "eve@example.com, mallory@example.com" } ])
@@ -16467,41 +16478,39 @@ fn an_order_attached_directly_is_filled_in_as_send_does() {
 #[test]
 fn an_order_detached_by_others_leaves_its_outcome() {
     let hook = json!({ "phase": "after", "on": "delete", "type": crate::order::SEND_ORDER, "id": "d1", "op": { "op": "detach", "id": "d1", "type": crate::order::SEND_ORDER } });
-    // the kernel discarded the failure after the last attempt: failed
-    let h = ordered_host();
-    drop_part(&h, 1);
-    set_d1(
-        &h,
-        1,
-        "entries",
+    // a detach without an outcome is the kernel discarding the order's failure: failed, whatever
+    // the last attempt was
+    for last in [
         json!([ { "attempt": 5, "at": "2026-11-29T17:00:00Z", "result": "retry" } ]),
-    );
-    on_send_order_detached(&h, &hook).unwrap();
-    let ops = sys_ops(&h);
-    assert_eq!(
-        op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG]["outcome"],
-        "failed"
-    );
-    // a sender detached it before any attempt: withdrawn
-    let h = ordered_host();
-    drop_part(&h, 1);
-    on_send_order_detached(&h, &hook).unwrap();
-    assert_eq!(
-        op_of(&sys_ops(&h), "update", crate::order::SEND_LOG).unwrap()["types"]
-            [crate::order::SEND_LOG]["outcome"],
-        "withdrawn"
-    );
-    // the module's own ways wrote it already; an order still there, or another phase: nothing
-    let h = ordered_host();
-    drop_part(&h, 1);
-    set_d1(&h, 1, "outcome", json!("sent"));
-    on_send_order_detached(&h, &hook).unwrap();
+        json!([]),
+    ] {
+        let h = ordered_host();
+        drop_part(&h, 1);
+        set_d1(&h, 1, "entries", last.clone());
+        on_send_order_detached(&h, &hook).unwrap();
+        let ops = sys_ops(&h);
+        assert_eq!(
+            op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG]
+                ["outcome"],
+            "failed",
+            "{last}"
+        );
+    }
+    // the module's own ways wrote it already: nothing; an order still there, or another phase:
+    // nothing
+    for o in ["withdrawn", "sent", "failed"] {
+        let h = ordered_host();
+        drop_part(&h, 1);
+        set_d1(&h, 1, "outcome", json!(o));
+        on_send_order_detached(&h, &hook).unwrap();
+        assert!(h.system_orders.borrow().is_empty(), "{o}");
+    }
     let h2 = ordered_host();
     on_send_order_detached(&h2, &hook).unwrap();
     let mut before = hook.clone();
     before["phase"] = json!("before");
     on_send_order_detached(&h2, &before).unwrap();
-    assert!(h.system_orders.borrow().is_empty() && h2.system_orders.borrow().is_empty());
+    assert!(h2.system_orders.borrow().is_empty());
 }
 
 #[test]
@@ -16557,7 +16566,7 @@ fn only_the_module_writes_orders_and_send_logs() {
     let h = sending_host();
     let p = |on: &str, t: &str, op: Value| json!({ "phase": "before", "on": on, "type": t, "id": "d1", "op": op });
     let so = crate::order::SEND_ORDER;
-    // a sender attaches an order with resendIfUnclear at most, and detaches it
+    // a sender attaches an order with resendIfUnclear at most
     check_module_only(
         &h,
         &p(
@@ -16576,15 +16585,41 @@ fn only_the_module_writes_orders_and_send_logs() {
         ),
     )
     .unwrap();
-    check_module_only(
-        &h,
-        &p(
-            "delete",
-            so,
-            json!({ "op": "detach", "id": "d1", "type": so }),
-        ),
-    )
-    .unwrap();
+    // nobody but the module detaches it: withdrawSending
+    let o = ordered_host();
+    let detach = p(
+        "delete",
+        so,
+        json!({ "op": "detach", "id": "d1", "type": so }),
+    );
+    let e = check_module_only(&o, &detach).unwrap_err();
+    assert_eq!(err_id(&e), "mail.module_only");
+    assert!(e.contains("withdrawSending"), "{e}");
+    // unless it may be the kernel discarding its failure: an attempt failed, or one was begun
+    set_d1(
+        &o,
+        2,
+        "entries",
+        json!([ { "attempt": 5, "at": "2026-11-29T17:30:00Z", "result": "retry" } ]),
+    );
+    check_module_only(&o, &detach).unwrap();
+    let o = ordered_host();
+    set_d1(
+        &o,
+        1,
+        "started",
+        json!({ "attempt": 1, "at": "2026-11-29T17:30:00Z" }),
+    );
+    check_module_only(&o, &detach).unwrap();
+    // an attempt that failed before the order was placed does not count
+    let o = ordered_host();
+    set_d1(
+        &o,
+        2,
+        "entries",
+        json!([ { "attempt": 1, "at": "2026-11-28T17:30:00Z", "result": "failed" } ]),
+    );
+    assert!(check_module_only(&o, &detach).is_err());
     for bad in [
         p(
             "create",
@@ -16744,37 +16779,55 @@ fn cancel_campaign_takes_back_the_orders_of_its_mails_first() {
     let h = rendering_host();
     mailing_of(&h, "approved", "acct-person");
     campaign_found(&h, false, false);
-    h.found.borrow_mut().insert(
-        0,
-        (
-            "since.exists()".into(),
-            json!([ { "id": "o1", "_version": 2 }, { "id": "o2", "_version": 4, "parts": [ { "type": crate::order::SEND_FAILURE, "attributes": {} } ] } ]),
-        ),
-    );
+    {
+        let mut f = h.found.borrow_mut();
+        f.insert(0, ("started.exists()".into(), json!([ { "id": "o3" } ])));
+        f.insert(0, ("failedAt.exists()".into(), json!([ { "id": "o2" } ])));
+        f.insert(
+            0,
+            (
+                "failedAt.empty() and started.empty()".into(),
+                json!([ { "id": "o1", "_version": 2 } ]),
+            ),
+        );
+    }
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
-    assert_eq!(out, json!({ "cancelled": 1, "failing": 1, "more": true }));
+    assert_eq!(
+        out,
+        json!({ "cancelled": 1, "failing": 1, "started": 1, "more": true })
+    );
     let order = h.system_orders.borrow().last().unwrap().clone();
     assert_eq!(order["expectVersions"]["o1"], 2);
-    assert!(order["expectVersions"].get("o2").is_none());
     let ops = order["ops"].as_array().unwrap();
     assert!(ops.iter().any(|o| o["op"] == "update"
         && o["id"] == "o1"
         && o["types"][crate::order::SEND_LOG]["outcome"] == "withdrawn"));
     assert!(ops.iter().any(|o| o["op"] == "detach" && o["id"] == "o1"));
-    assert!(!ops.iter().any(|o| o["id"] == "o2"), "its failure hangs");
+    assert!(
+        !ops.iter().any(|o| o["id"] == "o2" || o["id"] == "o3"),
+        "a failing order and a begun attempt stay"
+    );
     assert!(
         ops.iter().any(|o| o["types"]
             .get(CAMPAIGN)
             .is_some_and(|c| c["cancelled"] == true)),
         "the campaign is cancelled with them: {ops:?}"
     );
-    assert!(
-        h.queries
-            .borrow()
-            .iter()
-            .any(|(_, f)| f["where"]
-                == "campaign = 'c1' and queueMailbox = 'mb1' and since.exists()")
-    );
+    // found on mail:SendOrder, without failing orders and begun attempts, so that these never
+    // stop the call
+    assert!(h.queries.borrow().iter().any(|(t, f)| t == "system:mail:SendOrder"
+        && f["where"]
+            == "campaign = 'c1' and queueMailbox = 'mb1' and failedAt.empty() and started.empty()"));
+    // nothing left to take back: the final answer still names what stays
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, false, true);
+    h.found
+        .borrow_mut()
+        .insert(0, ("failedAt.exists()".into(), json!([ { "id": "o2" } ])));
+    let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
+    assert_eq!(out["failing"], 1);
+    assert_eq!(out["more"], false);
 }
 
 #[test]
@@ -16798,6 +16851,24 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
         assert!(m.contains(f), "{f}");
     }
     assert_eq!(crate::order::SEND_WINDOW, 10, "the n of readyToSend");
+    // the carrier reads the kernel's failure (else it never sees one hang), and so do readers
+    assert!(m.contains(
+        "{ sign: \"+\", art: [\"read\"], types: [\"mail:SendOrderFailure\"], room: \"mail\" },"
+    ));
+    assert!(m.contains("{ sign: \"+\", art: [\"read\"], types: [\"mail:SendOrderFailure\"], room: \"mail-private\" },"));
+    assert!(m.contains(
+        "\"mail:SendOrder\", \"mail:SendLog\", \"mail:SendOrderFailure\"], room: \"mail\" },"
+    ));
+    assert_eq!(
+        m.matches("\"mail:CutRecord\", \"mail:SendOrder\", \"mail:SendLog\"")
+            .count(),
+        2,
+        "the carrier may freeze while the order is still on the mail"
+    );
+    assert!(m.contains(
+        "{ sign: \"+\", art: [\"create\"], types: [\"mail:SendOrder\"], room: \"mail\" }"
+    ));
+    assert!(m.contains("{ on: \"upgrade\", op: \"upgradeSending\" }"));
     for op in [
         "beginAttempt",
         "recordAttempt",
@@ -16810,4 +16881,222 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
             "{op}"
         );
     }
+}
+
+#[test]
+fn a_failure_the_carrier_cannot_see_is_no_failure_and_one_it_sees_holds_the_order() {
+    // the carrier's view decides: without the failure part the order is taken back
+    let h = ordered_host();
+    withdraw_sending(&h, &json!({ "id": "d1" })).unwrap();
+    // with it (the carrier reads mail:SendOrderFailure) it stays, and the state says so
+    let h = ordered_host();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": crate::order::SEND_FAILURE, "attributes": { "attempts": 5 } }));
+    assert_eq!(
+        err_id(&withdraw_sending(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.failure_open"
+    );
+    assert_eq!(
+        crate::order::sending_state(&h.get_as_system("d1").unwrap()).as_deref(),
+        Some("failing")
+    );
+    // a late report sent while it hangs: recorded, the order stays, nothing frozen
+    let out = record_attempt(&h, &json!({ "id": "d1", "attempt": 1, "result": "sent" })).unwrap();
+    assert_eq!(out["state"], "sent");
+    assert_eq!(out["warnings"][0]["error_id"], "mail.failure_open");
+    let ops = sys_ops(&h);
+    assert_eq!(
+        op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG]["outcome"],
+        "sent"
+    );
+    assert!(
+        !ops.iter()
+            .any(|o| o["op"] == "detach" || o["op"] == "freeze"),
+        "{ops:?}"
+    );
+}
+
+#[test]
+fn a_report_repeated_after_the_order_ended_is_answered() {
+    // the order ended with the report sent: the drone's right at the mail went with it, its right
+    // in the work room counts
+    let mut h = ordered_host();
+    h.deny();
+    h.grants
+        .push((ROOM_SMTP.into(), crate::order::MAY_LOCK.into(), true));
+    drop_part(&h, 1);
+    set_d1(&h, 1, "lastAttempt", json!(1));
+    set_d1(&h, 1, "outcome", json!("sent"));
+    set_d1(
+        &h,
+        1,
+        "entries",
+        json!([ { "attempt": 1, "at": "2026-11-29T18:00:00Z", "result": "sent" } ]),
+    );
+    let out = record_attempt(&h, &json!({ "id": "d1", "attempt": 1, "result": "sent" })).unwrap();
+    assert_eq!(out["repeated"], true);
+    // failed for good: the same
+    set_d1(&h, 1, "outcome", json!("failed"));
+    set_d1(
+        &h,
+        1,
+        "entries",
+        json!([ { "attempt": 1, "at": "2026-11-29T18:00:00Z", "result": "failed" } ]),
+    );
+    assert_eq!(
+        record_attempt(
+            &h,
+            &json!({ "id": "d1", "attempt": 1, "result": "failed", "final": true })
+        )
+        .unwrap()["repeated"],
+        true
+    );
+    // a new attempt on it: nothing waits
+    assert_eq!(
+        err_id(
+            &record_attempt(&h, &json!({ "id": "d1", "attempt": 2, "result": "sent" }))
+                .unwrap_err()
+        ),
+        "mail.not_waiting"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // an order that still hangs needs the right at the mail
+    let mut h = ordered_host();
+    h.deny();
+    h.grants
+        .push((ROOM_SMTP.into(), crate::order::MAY_LOCK.into(), true));
+    assert_eq!(
+        err_id(
+            &record_attempt(&h, &json!({ "id": "d1", "attempt": 1, "result": "sent" }))
+                .unwrap_err()
+        ),
+        "mail.not_dispatcher"
+    );
+    // without the right in the work room either: not the sending drone
+    let mut h = ordered_host();
+    h.deny();
+    drop_part(&h, 1);
+    assert_eq!(
+        err_id(
+            &record_attempt(&h, &json!({ "id": "d1", "attempt": 1, "result": "sent" }))
+                .unwrap_err()
+        ),
+        "mail.not_dispatcher"
+    );
+}
+
+#[test]
+fn a_repeated_unclear_report_sends_again_as_the_first_time() {
+    let h = ordered_host();
+    set_d1(&h, 1, "resendIfUnclear", json!(true));
+    set_d1(&h, 2, "lastAttempt", json!(1));
+    set_d1(
+        &h,
+        2,
+        "entries",
+        json!([ { "attempt": 1, "at": "2026-11-29T18:00:00Z", "result": "resent" } ]),
+    );
+    let out = record_attempt(
+        &h,
+        &json!({ "id": "d1", "attempt": 1, "result": "unclear" }),
+    )
+    .unwrap();
+    assert_eq!(out["repeated"], true);
+    assert_eq!(out["resend"], true);
+    assert_eq!(out["attempt"], 2);
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn the_smtp_work_room_keeps_a_mail_another_of_its_filters_holds() {
+    let h = rooms_host();
+    let hook = |on: &str, filter: &str| json!({ "on": on, "filter": filter, "id": "q1" });
+    // a mail of an earlier queue that got an order: leaving reportable, it stays for sendWork
+    let mut v = mail_in("q1", &["rA", ROOM_SMTP], Some("mbA"), Some("draft"));
+    v["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": crate::order::SEND_ORDER, "attributes": { "lane": "mbA" } }));
+    add_view(&h, "q1", v);
+    place_work(&h, &hook("leave", "@mail:reportable")).unwrap();
+    assert!(h.system_orders.borrow().is_empty());
+    // the order ended: out
+    h.views.borrow_mut().last_mut().unwrap().1["parts"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    place_work(&h, &hook("leave", "@mail:sendWork")).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "remove", "id": "q1", "room": ROOM_SMTP }])
+    );
+    // a mail queued by an earlier version in the window, leaving sendWork: stays for reportable
+    let h = rooms_host();
+    add_view(
+        &h,
+        "q1",
+        mail_in("q1", &["rA", ROOM_SMTP], Some("mbA"), Some("queued")),
+    );
+    place_work(&h, &hook("leave", "@mail:sendWork")).unwrap();
+    assert!(h.system_orders.borrow().is_empty());
+    place_work(&h, &hook("enter", "@mail:sendWork")).unwrap();
+    assert!(h.system_orders.borrow().is_empty(), "lies there already");
+}
+
+#[test]
+fn the_upgrade_hook_turns_the_unheld_queue_page_by_page() {
+    let h = sending_host();
+    let mail = |id: &str, a: Value| json!({ "id": id, "parts": [ { "type": MAIL, "attributes": a } ], "references": { "mailbox": ["mb1"] } });
+    add_view(
+        &h,
+        "w1",
+        mail(
+            "w1",
+            json!({ "sendStatus": "queued", "inWindow": false, "queuedAt": "2026-11-28T10:00:00Z" }),
+        ),
+    );
+    add_view(&h, "f1", mail("f1", json!({ "sendStatus": "failed" })));
+    h.found.borrow_mut().push((
+        "inWindow = false".into(),
+        json!({ "items": [ { "id": "w1" }, { "id": "f1" } ], "next": "f1" }),
+    ));
+    let out = upgrade_sending(&h, &json!({})).unwrap();
+    assert_eq!(
+        out,
+        json!({ "upgraded": 2, "more": true, "state": { "after": "f1" } })
+    );
+    assert!(attach_of(&sys_ops(&h), "w1", crate::order::SEND_ORDER).is_some());
+    // only the mails no drone can hold
+    assert!(h.queries.borrow().iter().any(|(_, f)| f["where"]
+        == "_frozen = false and (sendStatus = 'failed' or (sendStatus in ('queued', 'cancelled') and inWindow = false))"
+        && f["limit"] == 50));
+    // the next section goes on after the state; a page without progress ends it
+    let h2 = sending_host();
+    h2.found.borrow_mut().push((
+        "inWindow = false".into(),
+        json!({ "items": [], "next": null }),
+    ));
+    h2.found.borrow_mut().push((
+        "sendStatus in ('queued', 'failed', 'cancelled')".into(),
+        json!([ { "id": "q9" } ]),
+    ));
+    let out = upgrade_sending(&h2, &json!({ "state": { "after": "f1" }, "section": 1 })).unwrap();
+    assert_eq!(out, json!({ "upgraded": 0, "pendingStock": true }));
+    assert!(h2.queries.borrow().iter().any(|(_, f)| f["after"] == "f1"));
+    // a page that turned nothing but has a next: no more either (never more without progress)
+    let h3 = sending_host();
+    add_view(&h3, "z1", mail("z1", json!({ "sendStatus": "draft" })));
+    h3.found.borrow_mut().push((
+        "inWindow = false".into(),
+        json!({ "items": [ { "id": "z1" } ], "next": "z1" }),
+    ));
+    let out = upgrade_sending(&h3, &json!({})).unwrap();
+    assert!(out.get("more").is_none(), "{out}");
 }

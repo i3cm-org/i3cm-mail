@@ -273,6 +273,24 @@ fn work_room_of(host: &dyn Host, filter: &str, view: &Value) -> Option<&'static 
     }
 }
 
+/// Whether an object leaving `filter` still matches another filter of the same work room, so that
+/// it stays there: `mail-work/smtp` holds the mails with an order (`sendWork`) and the mails queued
+/// by earlier versions the drone may report on (`reportable`).
+fn held_by_another(filter: &str, view: &Value) -> bool {
+    match filter {
+        "reportable" => crate::order::order_of(view)
+            .is_some_and(|o| o.get("lane").is_some_and(|l| !l.is_null())),
+        "sendWork" => {
+            let a = crate::import::part(view, MAIL);
+            let status = a.and_then(|a| a.get("sendStatus")).and_then(Value::as_str);
+            let in_window =
+                a.and_then(|a| a.get("inWindow")).and_then(Value::as_bool) != Some(false);
+            matches!(status, Some("queued") | Some("cancelled")) && in_window
+        }
+        _ => false,
+    }
+}
+
 /// `placeWork` (filter hook, `enter` and `leave`): see the module documentation.
 pub fn place_work(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let Some(id) = params.get("id").and_then(Value::as_str) else {
@@ -297,7 +315,9 @@ pub fn place_work(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let lies = lies_in(&view, &rid);
     let op = match params.get("on").and_then(Value::as_str) {
         Some("enter") if !lies => json!({ "op": "place", "id": id, "room": rid }),
-        Some("leave") if lies => json!({ "op": "remove", "id": id, "room": rid }),
+        Some("leave") if lies && !held_by_another(filter, &view) => {
+            json!({ "op": "remove", "id": id, "room": rid })
+        }
         _ => return Ok(json!({})),
     };
     host.order_as_system(&json!([op]))?;

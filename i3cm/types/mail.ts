@@ -265,8 +265,9 @@ export class Mail extends Document {
  * into orders). Attaching it is sending: `send` (and `sendRendered`) attach it as the module's
  * carrier after their checks; a sender may also attach it directly (only `resendIfUnclear` may be
  * given), and the module then builds the message and fills in the rest (`placeSendOrder`).
- * Detaching it takes the mail back (`withdrawSending`); whoever detaches it, the module records
- * the outcome in the mail's `mail:SendLog`.
+ * Only the module detaches it (`withdrawSending` takes the mail back; `checkModuleOnly` refuses
+ * others), and the kernel when an administrator discards its failure in the failure list: the
+ * module then records the outcome `failed` in the mail's `mail:SendLog`.
  *
  * It is work of the sending drone (`@retries(5)`): the drone finds it by the filters `needsSend`
  * and `readyToSend`, locks it by `write` on this type (profile `mail-smtp:dispatcher`) and reports each
@@ -318,6 +319,8 @@ export class SendLog {
   outcomeAt?: DateTime;
   confirmedBy?: string;
   lastAttempt?: Int;
+  /** The recipients the server refused at the last attempt that it took the mail at. */
+  rejected?: string[];
   entries?: Struct<{ attempt: Int; at: DateTime; result: Enum<"sent" | "retry" | "failed" | "unclear" | "resent">; serverAnswer?: string; errorId?: string; message?: string; sentCopy?: Enum<"ok" | "failed" | "skipped">; rejected?: string }>[];
 }
 

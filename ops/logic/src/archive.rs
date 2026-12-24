@@ -485,7 +485,8 @@ pub fn retry_archive(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// `mail:CutRecord`, `create`, `update`, `delete` and `link` of `mail:Campaign`, `create`, `update`
 /// and `delete` of `mail:SendOrder` and `mail:SendLog`, and `create` of the markers
 /// `mail:OwnMailbox` and `mail:SendRight`): an order to send may be attached by others with
-/// `resendIfUnclear` at most, and detached by others (the rights decide);
+/// `resendIfUnclear` at most, and is detached by the module only (`withdrawSending`; the kernel
+/// discarding its failure is let through);
 /// only the module writes them, as its carrier
 /// (`mail.module_only`). Placing and removing run no hook: only the carrier holds those rights.
 pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -493,20 +494,38 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
         return Ok(json!({}));
     }
     // attaching an order is sending (the rights decide who may; the hook `placeSendOrder` fills
-    // it in), and the one who places it may ask to send again when an attempt is unclear; detaching
-    // it takes it back (the hook `onSendOrderDetached` records it). Everything else of an order
-    // the module writes
+    // it in), and the one who places it may ask to send again when an attempt is unclear.
+    // Detaching it is the module's (`withdrawSending`), except for the kernel discarding the
+    // order's failure, which runs this hook too and carries no mark of its own yet: a detach is let
+    // through when the order may have failed at the kernel (an attempt failed or was begun and
+    // never reported), and the hook `onSendOrderDetached` then records `failed`. Everything else
+    // of an order the module writes
     if params.get("type").and_then(Value::as_str) == Some(crate::order::SEND_ORDER) {
         let op = params.get("op");
-        let attach = params.get("on").and_then(Value::as_str) == Some("create")
+        let on = params.get("on").and_then(Value::as_str);
+        let attach = on == Some("create")
             && op.and_then(|o| o.get("op")).and_then(Value::as_str) == Some("attach");
         let only_own = op
             .and_then(|o| o.get("types"))
             .and_then(|t| t.get(crate::order::SEND_ORDER))
             .and_then(Value::as_object)
             .is_none_or(|v| v.iter().all(|(k, x)| k == "resendIfUnclear" || x.is_null()));
-        if (attach && only_own) || params.get("on").and_then(Value::as_str) == Some("delete") {
+        if attach && only_own {
             return Ok(json!({}));
+        }
+        if on == Some("delete") {
+            let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
+            if host
+                .get_as_system(id)
+                .is_ok_and(|v| crate::order::may_have_failed(&v))
+            {
+                return Ok(json!({}));
+            }
+            return Err(error(
+                "mail.module_only",
+                "an order to send is taken back by the module only",
+                json!({ "type": crate::order::SEND_ORDER, "id": id, "hint": "take it back with withdrawSending; a failed order is resolved in the failure list" }),
+            ));
         }
     }
     let hint = match params.get("type").and_then(Value::as_str) {

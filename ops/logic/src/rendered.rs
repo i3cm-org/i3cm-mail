@@ -970,8 +970,9 @@ pub const CANCEL_CHUNK: usize = 50;
 /// of other campaigns take the places. Mails in the window go first. Mails placed with an order
 /// (`mail:SendOrder`, since 0.16) come before the queued mails of earlier versions: their orders
 /// are detached with the outcome `withdrawn` in their send logs, 25 per call; a mail whose failure
-/// hangs at the kernel stays (`failing` counts them; the failure list resolves them). Returns
-/// `{cancelled, more}`.
+/// hangs at the kernel stays (`failing` counts them, up to 100; the failure list resolves them),
+/// and so does one whose attempt the drone began (`started`: its report decides). Returns
+/// `{cancelled, failing, started, more}`.
 pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (mb, mb_attrs, room, campaign) = crate::campaign::call_params(host, params)?;
     let dispatcher = crate::campaign::is_dispatcher(host, &campaign)?;
@@ -1005,7 +1006,7 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     // the orders of the campaign's mails first (since 0.16): each one's send log gets the outcome
     // `withdrawn` and the order is detached; a mail whose failure hangs stays for the failure list
     let c = crate::order::cancel_order_ops(host, &campaign, &mb)?;
-    let (n, failing) = (c.cancelled, c.failing);
+    let (n, failing, started) = (c.cancelled, c.failing, c.started);
     if n > 0 {
         let (state_ops, state_version) =
             crate::campaign::cancel_ops(state.as_ref(), &room, &campaign, &mb);
@@ -1024,7 +1025,7 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
             crate::campaign::order_creating(host, &order, state.is_none(), &campaign, &mb)?;
         }
         // orders may be left, and mails queued by earlier versions after them: call again
-        return Ok(json!({ "cancelled": n, "failing": failing, "more": true }));
+        return Ok(json!({ "cancelled": n, "failing": failing, "started": started, "more": true }));
     }
     // the mails the drone may take first (in the window), then the waiting ones
     // (in-window mails leave room for the waiting mails moving into their places)
@@ -1077,7 +1078,7 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
                 )?,
             };
         }
-        return Ok(json!({ "cancelled": 0, "more": more }));
+        return Ok(json!({ "cancelled": 0, "failing": failing, "started": started, "more": more }));
     }
     // the cancelled mails free their places (whatever the store still says); waiting mails of other
     // campaigns, or of none, take them
@@ -1120,5 +1121,5 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         json!({ "ops": ops, "expectVersions": versions })
     };
     crate::campaign::order_creating(host, &order, state.is_none(), &campaign, &mb)?;
-    Ok(json!({ "cancelled": ids.len(), "more": more }))
+    Ok(json!({ "cancelled": ids.len(), "failing": failing, "started": started, "more": more }))
 }

@@ -32,7 +32,7 @@ export const profiles: ProfileDef[] = [
   /** Reads mailboxes, mails, attachments, deposits and archive PDFs below the room it is assigned
    * at. Assigned at the room of a mailbox, it reads that mailbox and what lies in its room. */
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure"], room: "mail" },
     // loose parts of attachments (page images, unpacked parts) are documents and images of `dms`
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail" } ] },
   /** For importers: reads and creates mails; changes and deletes nothing. */
@@ -67,12 +67,12 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" } ] },
   /** Sends what a drafter writes: `send`, `withdrawSending` (`cancelSend`), `resolveUnclear` and
    * `sendRendered` without a mailing ask for `create@mail:SendRight` at the room of the mailbox.
-   * Attaching `mail:SendOrder` to a draft is sending too, detaching it takes the mail back (the
-   * module fills in and records both). Assigned at the room of a mailbox, it sends from that
-   * mailbox only. */
+   * Attaching `mail:SendOrder` to a draft is sending too (the module fills it in); the mail is
+   * taken back with `withdrawSending`, never by detaching the order. Assigned at the room of a
+   * mailbox, it sends from that mailbox only. */
   { name: "sender", includes: ["mail:drafter"], rights: [
     { sign: "+", art: ["create"], types: ["mail:SendRight"], room: "mail" },
-    { sign: "+", art: ["create", "delete"], types: ["mail:SendOrder"], room: "mail" } ] },
+    { sign: "+", art: ["create"], types: ["mail:SendOrder"], room: "mail" } ] },
   /** Kept so that existing assignments keep working: the rights of `sender`, none of its own.
    * Assign `drafter` or `sender` instead. */
   { name: "clerk", includes: ["mail:sender"], rights: [] },
@@ -165,13 +165,18 @@ export const profiles: ProfileDef[] = [
     // PDFs of earlier versions); the module writes no text at a frozen mail, so it holds no derive.
     // `mail:CutRecord` too: the last cut report asks whether it may freeze the mail while the
     // record is still on it (the kernel asks on every type the object carries); the same order
-    // removes the record before the freeze, so no record is ever frozen
-    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:CutRecord", "mail:SendLog", "dms:Document", "dms:Image"], room: "mail" },
-    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:CutRecord", "mail:SendLog", "dms:Document", "dms:Image"], room: "mail-private" },
+    // removes the record before the freeze, so no record is ever frozen. `mail:SendOrder` likewise:
+    // the report `sent` asks while the order is still on the mail and detaches it before the freeze
+    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:CutRecord", "mail:SendOrder", "mail:SendLog", "dms:Document", "dms:Image"], room: "mail" },
+    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:CutRecord", "mail:SendOrder", "mail:SendLog", "dms:Document", "dms:Image"], room: "mail-private" },
     // orders to send and send logs: placed by `send` and `sendRendered`, written with the drone's
     // reports, detached when the order ends (the log stays and freezes with the mail)
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:SendOrder", "mail:SendLog"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:SendOrder", "mail:SendLog"], room: "mail-private" },
+    // the kernel's failure of an order: read only, to know that it hangs (written by the kernel,
+    // resolved in the tenant administrators' failure list)
+    { sign: "+", art: ["read"], types: ["mail:SendOrderFailure"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:SendOrderFailure"], room: "mail-private" },
     // archive tasks and the sources of mails
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail-private" },
@@ -263,7 +268,7 @@ export const profiles: ProfileDef[] = [
   { name: "ownerGrant",
     selfService: "only the carrier owner holds this profile; createOwnMailbox hands on reader and importer at the room of the caller's own mailbox, to the caller", rights: [
     { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "mail-private" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure", "dms:Image"], room: "mail-private" },
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" } ] },
 ];
 
@@ -684,6 +689,8 @@ export const operations: OperationDef[] = [
   { name: "resolveUnclear", impersonates: ["system"] },
   // turns the queue of earlier versions into orders, for a caller who manages mailboxes
   { name: "upgradeStock", impersonates: ["system"] },
+  // the same as lifecycle hook, for the mails no drone can hold, page by page
+  { name: "upgradeSending", impersonates: ["system"], hookOnly: true },
   // fills in an order a sender attached directly, as send does
   { name: "placeSendOrder", impersonates: ["system"], hookOnly: true },
   // records the outcome of an order detached by others (a sender, the kernel discarding a failure)
@@ -805,6 +812,7 @@ export const hooks: HookDef[] = [
   // a new tenant, and a new version of the module in a tenant
   { on: "activate", op: "setup" },
   { on: "upgrade", op: "setup" },
+  { on: "upgrade", op: "upgradeSending" },
   // a letterhead must be able to frame a mail
   { type: "mail:Letterhead", on: "create", phase: "before", op: "checkLetterhead" },
   { type: "mail:Letterhead", on: "update", phase: "before", op: "checkLetterhead" },
@@ -834,9 +842,9 @@ export const hooks: HookDef[] = [
   { type: "mail:Deposit", on: "update", phase: "before", op: "checkDeposit" },
   { type: "mail:Deposit", on: "link", end: "mail", phase: "commit", op: "checkDeposit" },
   { type: "mail:Deposit", on: "unlink", end: "mail", phase: "commit", op: "checkDeposit" },
-  // orders to send: attached by the module (or by a sender, then filled in), written only by the
-  // module, detached by the module or others (then the outcome is recorded); send logs only by
-  // the module
+  // orders to send: attached by the module (or by a sender, then filled in), written and detached
+  // only by the module (the kernel discarding a failure detaches too: the outcome is recorded);
+  // send logs only by the module
   { type: "mail:SendOrder", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:SendOrder", on: "update", phase: "before", op: "checkModuleOnly" },
   { type: "mail:SendOrder", on: "delete", phase: "before", op: "checkModuleOnly" },

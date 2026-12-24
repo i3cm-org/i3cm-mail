@@ -80,7 +80,7 @@ pub use mailbox::{
 };
 pub use order::{
     begin_attempt, check_sending, on_send_order_detached, place_send_order, record_attempt,
-    resolve_unclear, send_job, upgrade_stock, withdraw_sending,
+    resolve_unclear, send_job, upgrade_sending, upgrade_stock, withdraw_sending,
 };
 pub use recheck::{fail_recheck, recheck_job, recheck_mail};
 pub use rendered::{cancel_campaign, send_rendered};
