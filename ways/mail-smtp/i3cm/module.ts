@@ -18,6 +18,9 @@ export const profiles: ProfileDef[] = [
    * `create@mail:Report` at the mail, then writes as the carrier of `mail`). The message comes from
    * `sendJob`, from the mail's own content. A direct change of a queued mail is refused
    * (`mail.module_only`). Assign it without a room, so that each right acts at the room it names.
+   * The drone's settings (text `base:settings` of its account, not part of this package) name
+   * `retryIds: ["mail.campaign_paused"]` and `closedIds: ["mail.campaign_cancelled"]`, so that it
+   * reports a mail of a paused campaign as `retry` and drops one of a cancelled campaign.
    */
   { name: "dispatcher",
     selfService: "the sending drone ends the queue entry of a mail it sent; that it then may no longer write the mail is intended", rights: [

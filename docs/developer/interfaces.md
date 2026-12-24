@@ -387,11 +387,17 @@ again.
 
 The sending drone and `sendJob`:
 
-- `mail.campaign_paused` (a mail of a paused campaign): the drone releases its lock and reports the mail `sent {status: "retry", error: "mail.campaign_paused"}`, which takes it out of the send window without counting an attempt (`sendAttempts` stays, `retryAfter` one minute ahead without escalating, as `params.retryAfter` names); it waits outside the window until the campaign is resumed. Mails queued before
+- `mail.campaign_paused` (a mail of a paused campaign): the drone releases its lock and reports the mail `sent {status: "retry", errorId: "mail.campaign_paused"}` (or an `error` that starts with that id), which takes it out of the send window without counting an attempt (`sendAttempts` stays, `retryAfter` one minute ahead without escalating, as `params.retryAfter` names); it waits outside the window until the campaign is resumed. Mails queued before
   0.16 have no `campaignRef`, so `readyToSend` still offers them; the retry report keeps them from
   being offered again and again.
 - `mail.campaign_cancelled` (a queued mail of a cancelled campaign that `cancelCampaign` has not
   reached yet): the drone drops the mail without a report; it stays for `cancelCampaign` to take out.
+
+The job drone does this from its settings (the text `base:settings` of its account): `{"retryIds": ["mail.campaign_paused"], "closedIds": ["mail.campaign_cancelled"]}`.
+Without `retryIds` it reports the refusal of `sendJob` as `failed`. With it, it reports
+`{status: "retry", errorId: "mail.campaign_paused", description, error: "mail.campaign_paused: …"}`;
+`sent` recognises the id in `errorId`, or at the start of `error`, and ignores `description` and
+`hint`.
 
 After a cancel, the mailing module calls `cancelCampaign` and then `deleteCampaign` while `more`,
 and deletes the cancelled mails (those outside the send window at once, the others once

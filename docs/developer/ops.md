@@ -134,7 +134,7 @@ whole too, which a deposit or an attachment never passes. A drafter who may writ
   them), so other mails still enter; after a resume they count again and the window may hold more
   than `sendWindow` for a while. Of at most ten campaigns per fill: the mails of further held-back
   campaigns count. `readyToSend` offers no mail of a cancelled campaign either. `sendJob` refuses a
-  mail of a paused campaign (`mail.campaign_paused`; the drone releases its lock and reports the mail `sent {status: "retry", error: "mail.campaign_paused"}`, which takes it out of the send window without counting an attempt (`sendAttempts` stays, `retryAfter` one minute ahead without escalating, as `params.retryAfter` names); it waits outside the window until the campaign is resumed) or of a cancelled one
+  mail of a paused campaign (`mail.campaign_paused`; the drone releases its lock and reports the mail `sent {status: "retry", errorId: "mail.campaign_paused"}` (or an `error` that starts with that id), which takes it out of the send window without counting an attempt (`sendAttempts` stays, `retryAfter` one minute ahead without escalating, as `params.retryAfter` names); it waits outside the window until the campaign is resumed) or of a cancelled one
   (`mail.campaign_cancelled`; the drone drops the mail without a report; it stays for `cancelCampaign` to take out), also for mails queued before 0.16,
   which have no `campaignRef` and which `readyToSend` therefore still offers. `pauseCampaign` creates a
   missing campaign only when a mail of the mailing was queued from the mailbox, or for the
@@ -155,7 +155,7 @@ whole too, which a deposit or an attachment never passes. A drafter who may writ
 - `deleteCampaign` reads the mailbox's version before it counts the open mails, so a
   `sendRendered` in between makes the delete fail with `version.changed`.
 - `sent`: `retry` keeps the mail queued and sets `retryAfter` 1, 5, 15, then 60 minutes ahead (a
-  `retry` with `error: "mail.campaign_paused"` while the mail's campaign is paused counts no
+  `retry` with `errorId: "mail.campaign_paused"` (or an `error` starting with it) while the mail's campaign is paused counts no
   attempt, waits one minute and writes no `sendError`; a retried mail of a campaign that holds
   back asks for no place in the window);
   `sent` sets `sentAt` and removes the letterhead reference and, when it freezes the mail, the link
@@ -328,7 +328,7 @@ the status groups them.
 | `mail.campaign_not_released` | 409 | the mailing is not approved, does not name the caller, is a mailing of another mailbox, or cannot be read |
 | `mail.campaign_cancelled` | 409 | `sendRendered` into a cancelled campaign, or `send` of a failed mail of one; `sendJob` for a queued mail of one (the drone drops it without a report) |
 | `mail.campaign_in_use` | 409 | `deleteCampaign` while open (neither frozen nor cancelled) mails of the campaign are left (sent ones until they are frozen); `params.open`, `params.sent`, `params.failed`, `params.until` (end of the last waiting period; `null` while sent mails freeze at once), `params.more` |
-| `mail.campaign_paused` | 409 | `sendJob` for a mail of a paused campaign; the drone releases its lock and reports the mail `retry` with `error: "mail.campaign_paused"` (it leaves the window, no attempt counted); `params.retryAfter` |
+| `mail.campaign_paused` | 409 | `sendJob` for a mail of a paused campaign; the drone releases its lock and reports the mail `retry` with `errorId: "mail.campaign_paused"` (or an `error` starting with it) (it leaves the window, no attempt counted); `params.retryAfter` |
 | `mail.campaign_busy` | 409 | the campaign was created by another call at the same moment; call again |
 | `mail.not_a_mailbox` | 404 | no mailbox the caller can read |
 | `mail.not_a_mail` | 404 | no mail the caller can read (or, for `send` and deposits, may write) |

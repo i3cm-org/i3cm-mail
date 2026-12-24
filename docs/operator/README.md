@@ -83,6 +83,11 @@ profiles without a room**, so that each right acts at the room it names (reading
 | Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`) | `mail:needsArchivePdf`, `mail:readyToArchive` (archive tasks, `mail:ArchiveTask`) |
 | TNEF worker (`tnef`) | `mail:tnefReader` (`mail`) | `mail:needsTnef`, `mail:readyForTnef` |
 
+The sending drone (job mode, executor `smtp`) also needs these free settings, the text
+`base:settings` of its account: `{"retryIds": ["mail.campaign_paused"], "closedIds": ["mail.campaign_cancelled"]}`. With them it reports a mail of a paused campaign as
+`retry` (it waits outside the send window, no attempt counted) and drops a mail of a cancelled
+campaign without a report; without them it reports both as `failed`.
+
 An importer that should also read the mails it stores gets `mail:importer` at the room it works in
 instead of `mail:fetcher`.
 

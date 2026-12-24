@@ -137,7 +137,7 @@ pub(crate) fn order_creating(
 }
 
 /// `mail.campaign_paused`: the sending drone is handed no mail of a paused campaign. The drone
-/// releases its lock and reports the mail `sent {status: "retry", error: "mail.campaign_paused"}`:
+/// releases its lock and reports the mail `sent {status: "retry", errorId: "mail.campaign_paused"}` (or an `error` that starts with that id):
 /// that takes the mail out of the send window, where it waits while the campaign is paused (also a
 /// mail queued before campaigns existed, which `readyToSend` still offers); it counts no attempt
 /// and sets `retryAfter` one minute ahead, which this error names.
@@ -145,7 +145,7 @@ pub fn paused_error(mailing: &str, mailbox: &str, retry_after: &str) -> String {
     error(
         "mail.campaign_paused",
         "the campaign of the mail is paused",
-        json!({ "campaign": mailing, "mailbox": mailbox, "retry": true, "retryAfter": retry_after, "hint": "release the lock and report the mail with sent, status retry, error mail.campaign_paused: it leaves the send window and waits until the campaign is resumed" }),
+        json!({ "campaign": mailing, "mailbox": mailbox, "retry": true, "retryAfter": retry_after, "hint": "release the lock and report the mail with sent, status retry, errorId mail.campaign_paused: it leaves the send window and waits until the campaign is resumed" }),
     )
 }
 
