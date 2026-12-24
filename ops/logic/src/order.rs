@@ -623,7 +623,7 @@ fn at_param(host: &dyn Host, params: &Value) -> Result<String, String> {
 /// (each report takes `started` off):
 /// * `sent`: the outcome `sent` (`rejected` names recipients the server refused while it took
 ///   the mail for the others), the order detached, `sentAt` (`at`, else now), and the mail settled
-///   as sent (archive task, frozen);
+///   as sent (letterhead unlinked, archive order; frozen later by the schedule);
 /// * `retry`: only the entry; the drone then reports the failed attempt to the kernel (`fail`);
 /// * `failed` with `final`: the outcome `failed` and the order detached in the same call, without
 ///   a failure of the kernel (`FINAL_FAILURE_ENDS_ORDER`); the mail stays open and can be sent
@@ -986,7 +986,7 @@ pub fn place_send_order(host: &dyn Host, params: &Value) -> Result<Value, String
 /// order's failure. For such a detach the hook writes, as the carrier: the outcome `failed` when
 /// none is closed, with an `unclear` entry when an attempt was begun (`begun` of the send log) and
 /// never reported; and when a late report said `sent` while the failure hung, it settles the mail
-/// as sent (archive task, frozen), which it could not be while the order hung.
+/// as sent (its archive order), which it could not be while the order hung.
 pub fn on_send_order_detached(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) != Some("after") {
         return Ok(json!({}));

@@ -35,7 +35,7 @@ const TNEF_TYPES: [&str; 3] = [
 /// and, where it has none of the name, those of its document part (`title`, `documentDate`).
 fn attachment(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), String> {
     let view = host.get(id)?;
-    let mut attrs = part(&view, ATTACHMENT).cloned().ok_or_else(|| error("mail.not_tnef", "the object is not an attachment of a mail", json!({ "id": id, "hint": "give the id of a mail:MailAttachment taken from the filter readyForTnef" })))?;
+    let mut attrs = part(&view, ATTACHMENT).cloned().ok_or_else(|| error("mail.not_tnef", "the object is not an attachment of a mail", json!({ "id": id, "hint": "give the id of a mail:MailAttachment taken from the filter readyToTnef" })))?;
     if let Some(doc) = part(&view, DOCUMENT) {
         for (k, v) in doc {
             attrs.entry(k.clone()).or_insert_with(|| v.clone());
@@ -247,7 +247,7 @@ pub fn tnef_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         bad(
             "id",
             "id (the TNEF attachment) is required",
-            "give the id of an attachment from readyForTnef",
+            "give the id of an attachment from readyToTnef",
         )
     })?;
     let (view, attrs) = attachment(host, &id)?;
@@ -255,7 +255,7 @@ pub fn tnef_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Err(error(
             "mail.not_tnef",
             "the attachment is not TNEF",
-            json!({ "id": id, "mediaType": media(&view), "hint": "give an attachment taken from the filter readyForTnef" }),
+            json!({ "id": id, "mediaType": media(&view), "hint": "give an attachment taken from the filter readyToTnef" }),
         ));
     }
     if !waits(&host.get_as_system(&id).unwrap_or_else(|_| view.clone())) {

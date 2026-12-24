@@ -645,14 +645,16 @@ pub fn attach_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Stri
 }
 
 /// `checkModuleOnly` (hook before `create`, `update`, `delete`, `link` and `unlink` of
-/// `mail:ArchiveTask`, `mail:Source` and `mail:Recheck`, `create`, `update`, `delete` of
-/// `mail:CutRecord`, `create`, `update`, `delete` and `link` of `mail:Campaign`, `create`, `update`
-/// and `delete` of `mail:SendOrder` and `mail:SendLog`, and `create` of the markers
-/// `mail:OwnMailbox` and `mail:SendRight`): an order to send may be attached by others with
-/// `resendIfUnclear` at most, and is detached by the module only (`withdrawSending`; the kernel
-/// discarding its failure, in the kernel's own identity, is let through);
-/// only the module writes them, as its carrier
-/// (`mail.module_only`). Placing and removing run no hook: only the carrier holds those rights.
+/// `mail:ArchiveTask`, `mail:Source`, `mail:Recheck` and `mail:DeliveryEvent`, `create`, `update`,
+/// `delete` of `mail:CutRecord`, `mail:Imported`, `mail:TnefOrder`, `mail:ArchiveOrder` and
+/// `mail:RecheckOrder`, `update` and `content` of `mail:ArchivePdf`, `create`, `update`, `delete`
+/// and `link` of `mail:Campaign`, `create`, `update` and `delete` of `mail:SendOrder` and
+/// `mail:SendLog`, and `create` of the markers `mail:OwnMailbox`, `mail:SendRight` and
+/// `mail:CampaignWrite`): only the module writes them, as its carrier (`mail.module_only`). An
+/// order to send may be attached by others with `resendIfUnclear` at most and is detached by the
+/// module only (`withdrawSending`); the kernel, in its own identity, writes the processing types
+/// (discarding a failure detaches an order) and is let through. Placing and removing run no hook:
+/// only the carrier holds those rights.
 pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) != Some("before") || host.is_system()? {
         return Ok(json!({}));

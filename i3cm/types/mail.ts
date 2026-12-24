@@ -408,15 +408,18 @@ export class DeliveryEvent {
  * Work on an uncut mail, attached to it while the cutting drone has to cut it: a mail the module
  * could not read or cut itself (larger than module code reads, beyond its limits, or unreadable)
  * is stored with only its original and this part, and the drone finds it by the filters
- * `needsCut` and `readyToCut` on this type. With the drone's last report the module detaches it,
- * settles the mail and freezes it. Written only by the module (`checkModuleOnly`); the drone holds
+ * `needsCut` and `readyToCut` on this type. With the drone's last report the module detaches it and
+ * settles the mail (its TNEF orders, else its archive order); the mail freezes later, by the
+ * schedule `freezeReady`. Failed attempts the drone reports to the kernel (`fail`), which counts
+ * them; discarding the failure marks the mail `incomplete` (`mail:Imported`). Written only by the module (`checkModuleOnly`); the drone holds
  * `write` on it only to lock the mail.
  * - `cutRound`: from 1; a restart or `retryCut` counts it up. `cutGroups`: groups reported in this
  *   round; `cutKey`: the idempotency key of the last one; `cutTotals`: as JSON text the totals of
  *   group 1 (`{parts, nested, groups}`) the last report is checked against, with what was stored.
- * - `cutTries`, `cutRetryAfter`, `cutError`: failed tries (`failCut`), when the drone may try
- *   again, and the last error; `cutStatus` is `failed` after the last try or a final failure;
- *   `cutRestarts`: restarts without a finished cut.
+ * - `cutTries`, `cutRetryAfter`, `cutError`, `cutStatus`: the try counting of earlier versions,
+ *   no longer written (the kernel counts); `cutStatus` `failed` of earlier versions still holds a
+ *   mail back until `retryCut`. `cutRestarts`: restarts without a finished cut (`failCut` with
+ *   `restart`).
  * - `cutReceivedGiven`: whether the importer gave `receivedAt`; when not (`false`), the mail holds
  *   the time of its import and the cut replaces it by the date the drone reads. A record without
  *   it (stored by earlier versions) counts as given when the mail has `receivedAt`.
@@ -440,17 +443,17 @@ export class CutRecord {
 /**
  * The one-time re-check of a mail stored from a stripped copy (the original without the bodies of
  * its large parts, which earlier importers sent with the large parts uploaded separately): the
- * cutting drone reads the real original once and reports whether it gives what was stored. A
- * frozen mail takes no new part, so the re-check is an object of its own beside the mail: it
- * points to the mail (`mail`; the link is held here, so the frozen mail is not written), lies in
- * the mail's rooms and is never frozen. `import` makes one for each mail it reads from a stripped
- * copy, `prepareStock` (phase `recheck`) for those earlier versions stored.
+ * cutting drone reads the real original once and reports whether it gives what was stored. An open
+ * mail carries the order `mail:RecheckOrder` instead; a frozen mail takes no new part, so its
+ * re-check is an object of its own beside the mail: it points to the mail (`mail`; the link is
+ * held here, so the frozen mail is not written), lies in the mail's rooms and is never frozen.
+ * `prepareStock` (phase `recheck`) or the first `recheckJob` on the frozen mail makes it.
  * - `status`: `open` while it waits for the drone (filters `needsRecheck`, `readyToRecheck`),
  *   `matches` or `differs` after its report (`checkedAt`), `failed` after the last try.
  * - `replacement`: on a difference, the new mail stored from the same original, uncut, for the
  *   cutting drone; it `replaces` the old one.
- * - `tries`, `retryAfter`, `error`: failed tries (`failRecheck`), when the drone may try again,
- *   and the last error; `lastKey`: the idempotency key of the last report.
+ * - `tries`, `retryAfter`, `error`: the try counting of earlier versions, no longer written (failed
+ *   attempts go to the kernel, `fail`); `lastKey`: the idempotency key of the last report.
  * Written only by the module (`checkModuleOnly`); the drone holds `write` on it only to lock it.
  */
 @ns("mail") @noFreeze @retries(3) @failureContext("inbox")
@@ -484,11 +487,12 @@ export class MailAttachment extends Document {
   tnefStatus?: Enum<"ok" | "partial" | "skipped">;
   /** When the unpacking worker last stored parts (`addTnefParts`). */
   tnefAt?: DateTime;
-  /** Failed tries of the unpacking worker; at 3 the attachment leaves `needsTnef`. */
+  /** Failed tries of the unpacking worker in earlier versions; no longer written (the kernel counts
+   * the attempts on `mail:TnefOrder`). */
   tnefTries?: Int;
   /** The last error the unpacking worker reported; cleared when parts are stored. */
   tnefError?: string;
-  /** After a `retry` report: the earliest time of the next try (filter `readyForTnef`). */
+  /** Earlier versions: the earliest time of the next try; no longer written. */
   tnefRetryAfter?: DateTime;
   /** The sha256 of the TNEF content the parts were unpacked from. */
   tnefFromSha256?: string;
