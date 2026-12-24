@@ -459,7 +459,14 @@ A mailing module that builds its finished messages itself stores each with `mail
 `To` and `Cc` against the mailbox and the parameters and refuses a `Bcc` header
 (`mail.header_mismatch`), and places nothing for sending; the module then attaches
 `mail:SendOrder` (or calls `mail:send`) as for any draft, and the stored message goes out as it
-is. It replaces `mail:sendRendered`, which stays for now and is deprecated.
+is. It replaces `mail:sendRendered`, which stays for now and is deprecated. With `campaign` the
+mail gets neither an archive PDF nor a copy in the IMAP sent folder unless `archive` or
+`sentCopy` say so. Addresses are compared without case; the first `From` address counts; the
+headers that name sender, recipients, date or id must occur once.
+
+mail stores no mail without content: `compose` without `original` and without `subject`,
+`markdown` or `attachments` is `mail.bad_params`. Placeholder rows (recipients not yet rendered)
+are kept by the mailing module itself; mail learns of a recipient only with its finished message.
 
 A mailing module renders its messages itself and places them with `mail:sendRendered` (each new
 mail gets its `mail:SendOrder`, `bulk`: it waits behind single mails of the mailbox), up to 50

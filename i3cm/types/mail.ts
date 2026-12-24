@@ -243,6 +243,14 @@ export class Mail extends Document {
   /** Set by `sendRendered`: the stored message is sent as it is, never rebuilt from `md`. Written
    * only by the module. */
   prerendered?: boolean;
+  /** Whether the mail gets an archive PDF once it freezes. Set by `compose` with a finished
+   * original (with a campaign false unless given); missing at other mails, where a mail rendered
+   * elsewhere gets none and every other mail with its original gets one. */
+  archive?: boolean;
+  /** Whether the sending drone puts a copy into the IMAP sent folder (with the mailbox's
+   * `appendSent`). Set by `compose` with a finished original (with a campaign false unless given,
+   * else as `appendSent`); missing at other mails, where a mail rendered elsewhere gets none. */
+  sentCopy?: boolean;
   /** A mail queued by an earlier version is in the send window of its mailbox (`true`) or waits
    * for a place (`false`); missing at mails queued before the window, which count as in it. Orders
    * have the kernel's window (`readyToSend`) instead. Written only by the module. */

@@ -427,7 +427,12 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .filter(|r| *r >= 1)
         .unwrap_or(crate::send::DEFAULT_SEND_RATE);
     let rendered = attrs.get("prerendered").and_then(Value::as_bool) == Some(true);
-    let wanted = mb_attrs.get("appendSent").and_then(Value::as_bool) == Some(true) && !rendered;
+    // `sentCopy` of the mail decides where it is set (a finished original given to `compose`)
+    let copy = attrs
+        .get("sentCopy")
+        .and_then(Value::as_bool)
+        .unwrap_or(!rendered);
+    let wanted = mb_attrs.get("appendSent").and_then(Value::as_bool) == Some(true) && copy;
     let mut out = json!({
         "attempt": last_attempt(&sv) + 1,
         "eml": B64.encode(&eml),

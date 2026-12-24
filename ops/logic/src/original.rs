@@ -8,6 +8,10 @@
 //! header gets one at the time of the call, put in front of its header; `contentHash` and the key
 //! are read from the bytes as stored. The envelope is given as `to`, `cc` and `bcc`: `To` and `Cc`
 //! of the original must name the same addresses, and a `Bcc` header must not be in it at all.
+//! Addresses are compared without case (local part and domain); `From` is the first address of
+//! the `From` header. A header that names sender, recipients, date or id must occur once.
+//!
+//! The mail gets no folder: it is not sent yet. The paths that record it sent set `Sent`.
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
@@ -16,8 +20,7 @@ use crate::import::part;
 use crate::import::{MAX_ORIGINAL, Placement, import_ops, parts_follow};
 use crate::rendered::{check_campaign, existing, item_key, literal_ok, slot};
 use crate::send::{
-    FOLDER_SENT, MAX_RECIPIENTS, addresses, bad, envelope, mailbox, no_sender, sender_of,
-    str_param, too_large,
+    MAX_RECIPIENTS, addresses, bad, envelope, mailbox, no_sender, sender_of, str_param, too_large,
 };
 use crate::{Host, MAIL, MAILBOX, error, parse};
 
@@ -69,17 +72,25 @@ fn with_date(raw: &[u8], now: DateTime<Utc>) -> Vec<u8> {
     out
 }
 
-/// An address as compared with a header: the domain without case, the local part as written.
+/// An address as compared with a header: local part and domain without case.
 fn norm(a: &str) -> String {
-    match a.rsplit_once('@') {
-        Some((l, d)) => format!("{l}@{}", d.to_ascii_lowercase()),
-        None => a.to_string(),
-    }
+    a.trim().to_lowercase()
 }
+
+/// Headers that must occur at most once, as named in errors.
+const SINGLE: [(&str, &str); 7] = [
+    ("from", "From"),
+    ("sender", "Sender"),
+    ("to", "To"),
+    ("cc", "Cc"),
+    ("bcc", "Bcc"),
+    ("date", "Date"),
+    ("message-id", "Message-ID"),
+];
 
 /// The addresses of a list as a set, for comparing.
 fn set(list: &[String]) -> Vec<String> {
-    let mut s: Vec<String> = list.iter().map(|a| norm(a.trim())).collect();
+    let mut s: Vec<String> = list.iter().map(|a| norm(a)).collect();
     s.sort();
     s.dedup();
     s
@@ -107,8 +118,7 @@ fn original_param(params: &Value) -> Result<(String, String), String> {
             )
         })?;
     let handle = o
-        .get("upload")
-        .or_else(|| o.get("ticket"))
+        .get("ticket")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
@@ -133,16 +143,52 @@ fn original_param(params: &Value) -> Result<(String, String), String> {
     Ok((handle.to_string(), sha.to_ascii_lowercase()))
 }
 
-/// `compose {mailbox, original: {ticket, sha256}, to?, cc?, bcc?, campaign?, key?}`: stores a
+/// A flag of the call (`archive`, `sentCopy`): a boolean or left out.
+fn flag(params: &Value, key: &str) -> Result<Option<bool>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(bad(
+            key,
+            &format!("{key} must be true or false"),
+            "leave it out for the default",
+        )),
+    }
+}
+
+/// The mail of the mailbox's room with this Message-ID, stored before (read as the carrier).
+fn stored_with_id(host: &dyn Host, room: &str, message_id: &str) -> Result<Option<String>, String> {
+    if !literal_ok(message_id) {
+        return Ok(None);
+    }
+    let w = format!("messageId = '{message_id}'");
+    let found = host.query_as_system(MAIL, &json!({ "where": w, "limit": 10 }))?;
+    Ok(found
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|i| crate::work::rooms_of(i).is_empty() || crate::work::lies_in(i, room))
+        })
+        .and_then(|i| i.get("id").and_then(Value::as_str))
+        .map(String::from))
+}
+
+/// `compose {mailbox, original: {ticket, sha256}, to?, cc?, bcc?, campaign?, key?, archive?,
+/// sentCopy?}`: stores a
 /// finished message as a mail of the mailbox, unchanged (only a missing `Date` is added), in the
 /// room of the mailbox, as the carrier, after checking that the caller may create mails there
 /// (`mail.not_sender`). The mail is ready to be sent like a mail of `sendRendered`
-/// (`prerendered`, `sendStatus` `draft`, folder `Sent`, `recipients` the envelope `to`+`cc`+`bcc`);
+/// (`prerendered`, `sendStatus` `draft`, no folder, `recipients` the envelope `to`+`cc`+`bcc`,
+/// `archive` and `sentCopy` as given: with `campaign` both default to false, without it `archive`
+/// to true and `sentCopy` to the mailbox's `appendSent`);
 /// nothing is placed for sending: the caller attaches `mail:SendOrder` or calls `send`. With
 /// `campaign` (the id of a mailing) the same holds as for `sendRendered`: the mailing is released
 /// to the caller for this mailbox, `key` is required, the mail points to the campaign (created with
 /// its first mail), a cancelled campaign takes nothing, and a key stored before comes back with
-/// `existing`. Returns `{mail, messageId, contentHash, attachments, embedded, dateAdded,
+/// `existing`. Without a key a mail of the room with the same Message-ID is `mail.duplicate`.
+/// Returns `{mail, messageId, contentHash, attachments, embedded, dateAdded,
 /// sendStatus: "draft", state: "draft"}`.
 pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(p) = BUILD_PARAMS
@@ -184,7 +230,19 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
             ));
         }
     };
+    if campaign.is_none() && params.get("key").is_some_and(|k| !k.is_null()) {
+        return Err(bad(
+            "key",
+            "key belongs to a campaign",
+            "give key only with campaign, or leave it out",
+        ));
+    }
     let key = item_key(params, campaign.as_deref())?;
+    let in_campaign = campaign.is_some();
+    let archive = flag(params, "archive")?.unwrap_or(!in_campaign);
+    let sent_copy = flag(params, "sentCopy")?.unwrap_or(
+        !in_campaign && mb_attrs.get("appendSent").and_then(Value::as_bool) == Some(true),
+    );
     let mut state = None;
     if let Some(c) = &campaign {
         check_campaign(host, c, &mb)?;
@@ -216,16 +274,18 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
     // a key of the campaign stored before: that mail comes back, nothing is read or written
     let slot_id = key.as_deref().map(|k| slot(campaign.as_deref(), k));
     if let Some(sl) = &slot_id
-        && let Some((id, mid, status)) = existing(host, &mb, &room, sl)?
+        && let Some((id, mid, status, hash)) = existing(host, &mb, &room, sl)?
     {
-        return Ok(json!({ "mail": id, "messageId": mid, "existing": true, "sendStatus": status }));
+        return Ok(
+            json!({ "mail": id, "messageId": mid, "contentHash": hash, "existing": true, "sendStatus": status }),
+        );
     }
     let raw = host.upload(&handle).map_err(too_large)?;
     let too_big = |size: usize| {
         error(
             "mail.too_large",
             "the original is larger than module code can read",
-            json!({ "limit": MAX_ORIGINAL, "size": size, "hint": "send large files as links" }),
+            json!({ "limit": MAX_ORIGINAL, "size": size, "hint": "send large files as links; a Date header (about 40 bytes) is added to an original without one" }),
         )
     };
     if raw.len() > MAX_ORIGINAL {
@@ -240,6 +300,16 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
         ));
     }
     let names = header_names(&raw);
+    for (n, shown) in SINGLE {
+        let count = names.iter().filter(|x| *x == n).count();
+        if count > 1 {
+            return Err(error(
+                "mail.header_mismatch",
+                "a header of the original occurs more than once",
+                json!({ "header": shown, "count": count, "hint": "the header occurs more than once: give it once" }),
+            ));
+        }
+    }
     let now = host.now();
     let date_added = !names.iter().any(|n| n == "date");
     let raw = if date_added {
@@ -252,6 +322,13 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
     }
     let parsed = parse::parse(&raw, Some(now))?;
     let h = &parsed.mail.header;
+    if !date_added && h.sent_at.is_none() {
+        return Err(bad(
+            "original",
+            "the Date header of the original cannot be read",
+            "give a valid Date (RFC 5322) or none: mail then adds one",
+        ));
+    }
     if h.message_id.is_none() {
         return Err(bad(
             "original",
@@ -275,13 +352,24 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
         }
     }
     let message_id = h.message_id.clone();
+    // without a key the Message-ID tells a mail stored before (as `import` refuses a duplicate)
+    if key.is_none()
+        && let Some(m) = &message_id
+        && let Some(existing) = stored_with_id(host, &room, m)?
+    {
+        return Err(error(
+            "mail.duplicate",
+            "a mail with this Message-ID is stored in this mailbox already",
+            json!({ "existing": existing, "messageId": m, "hint": "nothing to do: the mail is there already; a new message needs a new Message-ID" }),
+        ));
+    }
 
     // stored as an import stores it, as the carrier; the caller's upload is the content when the
     // original is unchanged
     let placement = Placement {
         room: &room,
         mailbox: Some(&mb),
-        folder: Some(FOLDER_SENT),
+        folder: None,
         flags: &[],
         filename: "mail.eml",
         original_upload: (!date_added).then_some(handle.as_str()),
@@ -293,6 +381,8 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
     // a mail made here starts as a draft; an order says that it waits for the drone
     extra.insert("sendStatus".into(), json!("draft"));
     extra.insert("prerendered".into(), json!(true));
+    extra.insert("archive".into(), json!(archive));
+    extra.insert("sentCopy".into(), json!(sent_copy));
     extra.insert("recipients".into(), json!(envelope(&to, &cc, &bcc)));
     if !bcc.is_empty() {
         extra.insert("bcc".into(), json!(bcc));

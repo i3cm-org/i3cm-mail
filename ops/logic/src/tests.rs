@@ -17270,7 +17270,9 @@ fn compose_with_original_stores_it_unchanged_without_building() {
     assert_eq!(create(&ops, "m")["room"], "r1");
     assert_eq!(m["prerendered"], true);
     assert_eq!(m["sendStatus"], "draft");
-    assert_eq!(m["folder"], "Sent");
+    assert!(m.get("folder").is_none(), "not sent yet: no folder");
+    assert_eq!(m["archive"], true, "without campaign: archived");
+    assert_eq!(m["sentCopy"], false, "as the mailbox's appendSent");
     assert_eq!(m["queueMailbox"], "mb1");
     assert_eq!(m["messageId"], "n-1@example.org");
     assert!(m.get("sentAt").is_none());
@@ -17538,4 +17540,210 @@ fn compose_with_original_in_a_campaign() {
     assert_eq!(out["mail"], "m7");
     assert_eq!(out["existing"], true);
     assert!(h.system_orders.borrow().is_empty());
+}
+
+fn header_error(e: &str) -> Value {
+    let v: Value = serde_json::from_str(e).unwrap();
+    assert_eq!(v["error_id"], "mail.header_mismatch", "{v}");
+    assert_eq!(v["status"], 409);
+    v
+}
+
+#[test]
+fn compose_with_original_refuses_headers_that_occur_twice() {
+    for (extra, header) in [
+        ("To: eve@example.com\r\n", "To"),
+        ("From: office@example.org\r\n", "From"),
+        ("Message-ID: <n-2@example.org>\r\n", "Message-ID"),
+    ] {
+        let eml = finished_eml(extra, true, true);
+        let h = original_host(eml.as_bytes());
+        let v = header_error(&compose(&h, &original_params(eml.as_bytes())).unwrap_err());
+        assert_eq!(v["params"]["header"], header);
+        assert_eq!(v["params"]["count"], 2);
+        assert!(
+            v["params"]["hint"]
+                .as_str()
+                .unwrap()
+                .contains("more than once")
+        );
+        assert!(h.system_orders.borrow().is_empty());
+    }
+}
+
+#[test]
+fn compose_with_original_compares_addresses_without_case() {
+    // folded To with display names (one with a comma); local parts without case
+    let eml = finished_eml("", true, true).replace(
+        "To: Bob <bob@Example.com>\r\n",
+        "To: \"Smith, Bob\" <BOB@Example.com>,\r\n Ann <ann@example.com>\r\n",
+    );
+    let h = original_host(eml.as_bytes());
+    let mut p = original_params(eml.as_bytes());
+    p["to"] = json!(["ann@example.com", "bob@example.COM"]);
+    compose(&h, &p).unwrap();
+    // a group in To counts with its members
+    let eml = finished_eml("", true, true).replace(
+        "To: Bob <bob@Example.com>\r\n",
+        "To: Team: Bob <bob@example.com>, ann@example.com;\r\n",
+    );
+    let h = original_host(eml.as_bytes());
+    let mut p = original_params(eml.as_bytes());
+    p["to"] = json!(["bob@example.com", "ann@example.com"]);
+    compose(&h, &p).unwrap();
+    p["to"] = json!(["bob@example.com"]);
+    let h = original_host(eml.as_bytes());
+    assert_eq!(
+        header_error(&compose(&h, &p).unwrap_err())["params"]["header"],
+        "To"
+    );
+    // From: the first address, without case
+    let eml = finished_eml("", true, true).replace("office@example.org", "Office@Example.ORG");
+    let h = original_host(eml.as_bytes());
+    compose(&h, &original_params(eml.as_bytes())).unwrap();
+}
+
+#[test]
+fn compose_with_original_adds_the_date_in_the_line_ending_of_the_original() {
+    let eml = finished_eml("", false, true).replace("\r\n", "\n");
+    let h = original_host(eml.as_bytes());
+    let out = compose(&h, &original_params(eml.as_bytes())).unwrap();
+    assert_eq!(out["dateAdded"], true);
+    let stored = String::from_utf8(stored_original(&h)).unwrap();
+    assert!(
+        stored.starts_with("Date: Sun, 29 Nov 2026 18:00:00 +0000\nFrom:"),
+        "{stored}"
+    );
+    assert!(!stored.contains('\r'));
+    // a Date that cannot be read is refused, not replaced
+    let eml = finished_eml("Date: someday\r\n", false, true);
+    let h = original_host(eml.as_bytes());
+    let e = compose(&h, &original_params(eml.as_bytes())).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    assert!(e.contains("valid Date"));
+}
+
+#[test]
+fn compose_with_original_checks_mailbox_key_and_duplicates() {
+    let eml = finished_eml("", true, true);
+    // a retired mailbox stores nothing
+    let h = original_host(eml.as_bytes());
+    h.views.borrow_mut()[0].1["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": crate::channel::CHANNEL, "attributes": { "state": "retired" } }));
+    assert_eq!(
+        err_id(&compose(&h, &original_params(eml.as_bytes())).unwrap_err()),
+        "mail.mailbox_retired"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // a key without a campaign
+    let h = original_host(eml.as_bytes());
+    let mut p = original_params(eml.as_bytes());
+    p["key"] = json!("row-1");
+    assert_eq!(err_id(&compose(&h, &p).unwrap_err()), "mail.bad_params");
+    // the alias upload is not taken
+    let mut p = original_params(eml.as_bytes());
+    p["original"] = json!({ "upload": "orig", "sha256": crate::hash::sha256_hex(eml.as_bytes()) });
+    assert_eq!(err_id(&compose(&h, &p).unwrap_err()), "mail.bad_params");
+    // without a key the same Message-ID in the mailbox's room is a duplicate
+    let h = original_host(eml.as_bytes());
+    h.found.borrow_mut().push((
+        "messageId = 'n-1@example.org'".into(),
+        json!([ { "id": "m5", "rooms": ["r1"] } ]),
+    ));
+    let e = compose(&h, &original_params(eml.as_bytes())).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "mail.duplicate");
+    assert_eq!(v["params"]["existing"], "m5");
+    assert!(h.system_orders.borrow().is_empty());
+    // in another room it is none
+    let h = original_host(eml.as_bytes());
+    h.found.borrow_mut().push((
+        "messageId = 'n-1@example.org'".into(),
+        json!([ { "id": "m5", "rooms": ["r9"] } ]),
+    ));
+    compose(&h, &original_params(eml.as_bytes())).unwrap();
+}
+
+#[test]
+fn compose_with_original_takes_archive_and_sent_copy() {
+    let eml = finished_eml("", true, true);
+    // with a campaign both default to false
+    let h = original_host(eml.as_bytes());
+    mailing_of(&h, "approved", "acct-person");
+    let mut p = original_params(eml.as_bytes());
+    p["campaign"] = json!("c1");
+    p["key"] = json!("row-1");
+    compose(&h, &p).unwrap();
+    let m = &create(&sys_ops(&h), "m")["types"][MAIL].clone();
+    assert_eq!(
+        (m["archive"].clone(), m["sentCopy"].clone()),
+        (json!(false), json!(false))
+    );
+    // as given
+    let h = original_host(eml.as_bytes());
+    mailing_of(&h, "approved", "acct-person");
+    p["archive"] = json!(true);
+    p["sentCopy"] = json!(true);
+    compose(&h, &p).unwrap();
+    let m = &create(&sys_ops(&h), "m")["types"][MAIL].clone();
+    assert_eq!(
+        (m["archive"].clone(), m["sentCopy"].clone()),
+        (json!(true), json!(true))
+    );
+    // without a campaign: sentCopy as the mailbox's appendSent
+    let h = original_host(eml.as_bytes());
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["appendSent"] = json!(true);
+    compose(&h, &original_params(eml.as_bytes())).unwrap();
+    assert_eq!(create(&sys_ops(&h), "m")["types"][MAIL]["sentCopy"], true);
+    let mut q = original_params(eml.as_bytes());
+    q["archive"] = json!("no");
+    assert_eq!(err_id(&compose(&h, &q).unwrap_err()), "mail.bad_params");
+    // the flags decide: archive task and copy for the sent folder
+    let view = |archive: bool| json!({ "id": "x", "content": { "sha256": "ab" }, "parts": [ { "type": MAIL, "attributes": { "contentHash": "mailv2:x", "prerendered": true, "archive": archive } } ] });
+    assert!(crate::freeze::needs_task(&view(true), false));
+    assert!(!crate::freeze::needs_task(&view(false), false));
+    let mut q = ordered_host();
+    q.views.borrow_mut()[0].1["parts"][0]["attributes"]["appendSent"] = json!(true);
+    {
+        let mut v = q.views.borrow_mut();
+        let d = &mut v.iter_mut().find(|(i, _)| i == "d1").unwrap().1["parts"][0]["attributes"];
+        d["prerendered"] = json!(true);
+        d["sentCopy"] = json!(true);
+    }
+    q.contents.clear();
+    q.contents.push(("d1".into(), eml.clone().into_bytes()));
+    assert_eq!(
+        send_job(&q, &json!({ "id": "d1" })).unwrap()["sentCopy"]["wanted"],
+        true
+    );
+}
+
+#[test]
+fn compose_without_original_needs_content() {
+    let h = sending_host();
+    let e = compose(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"] })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty());
+}
+
+#[test]
+fn a_mail_without_folder_lies_in_sent_once_it_is_sent() {
+    let h = ordered_host();
+    let (ops, _) = crate::send::settle_sent_ops(&h, "d1").unwrap();
+    assert!(
+        ops.iter().any(|o| o["op"] == "update"
+            && o["id"] == "d1"
+            && o["types"][MAIL]["folder"] == "Sent")
+    );
+    let h = ordered_host();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["folder"] = json!("Sent");
+    let (ops, _) = crate::send::settle_sent_ops(&h, "d1").unwrap();
+    assert!(!ops.iter().any(|o| o["types"][MAIL].get("folder").is_some()));
 }

@@ -442,12 +442,14 @@ export const filters: Record<string, FilterDef> = {
  *   builds a finished message as `send` does and stores nothing: `{eml, rcpt, from, messageId,
  *   contentHash}`; attachments are `{document}` (an object with content the caller may read) or
  *   upload handles; for modules that send their own letters through the drone;
- * - `compose {mailbox, original: {ticket, sha256}, to?, cc?, bcc?, campaign?, key?}` builds nothing:
+ * - `compose {mailbox, original: {ticket, sha256}, to?, cc?, bcc?, campaign?, key?, archive?, sentCopy?}` builds nothing:
  *   it stores the finished message unchanged as a mail of the mailbox (only a missing `Date` is
  *   added; `contentHash` from the stored bytes), read as `import` reads it, written as carrier
  *   `system` after checking that the caller may create mails in the mailbox's room; `From` must be
- *   the mailbox's address and `To`/`Cc` the addresses of `to`/`cc`, and a `Bcc` header is refused
- *   (`mail.header_mismatch`, 409); a `Message-ID` is required; with `campaign` as `sendRendered`;
+ *   the mailbox's address (its first address) and `To`/`Cc` the addresses of `to`/`cc` (without
+ *   case), a `Bcc` header and headers of sender, recipients, date or id that occur twice are refused
+ *   (`mail.header_mismatch`, 409); a `Message-ID` is required, a same one in the room is
+ *   `mail.duplicate`; with `campaign` as `sendRendered`; no folder until it is sent;
  *   it places nothing for sending (the caller attaches `mail:SendOrder` or calls `send`);
  * - `draft {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, answering?, attachments?}` stores a draft
  *   (`sendStatus` `draft`, folder `Drafts`) in the room of the mailbox, its text as `md`, attachments

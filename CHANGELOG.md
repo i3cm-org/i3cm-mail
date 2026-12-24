@@ -90,7 +90,20 @@ together with the module.
   must match (`mail.bad_params`), the size at most 16 MiB (`mail.too_large`). With `campaign` and
   `key` the mail belongs to the mailing as with `sendRendered` (same checks, same campaign, a key
   stored before comes back with `existing`). Answers `{mail, messageId, contentHash, attachments,
-  embedded, dateAdded, sendStatus: "draft", state: "draft"}`.
+  embedded, dateAdded, sendStatus: "draft", state: "draft"}`. Addresses are compared without
+  case (local part and domain); the first `From` address counts; `From`, `Sender`, `To`, `Cc`,
+  `Bcc`, `Date` and `Message-ID` may occur once (`mail.header_mismatch` with `{header, count}`); an
+  unreadable `Date` is `mail.bad_params`; `key` without `campaign` is `mail.bad_params`; without a
+  key a mail of the mailbox's room with the same Message-ID is `mail.duplicate`; a key stored
+  before answers with its `contentHash`. The mail gets no folder until it is sent.
+- New attributes `archive` and `sentCopy` of `mail:Mail`, set by `compose` with `original` (with
+  `campaign` both default to false, without it `archive` to true and `sentCopy` to the mailbox's
+  `appendSent`): they decide the archive PDF at freezing and the copy in the IMAP sent folder;
+  missing at other mails, which keep their earlier rule.
+- A mail without a folder is put into `Sent` when it is recorded sent; `send` of a mail rendered
+  elsewhere leaves an empty folder empty.
+- `compose` without `original` and without `subject`, `markdown` or `attachments` is
+  `mail.bad_params`: mail stores and builds no mail without content.
 - `sendRendered` is deprecated, replaced by `compose` with `original`; unchanged for now.
 - `mail:SendLog.rejected`: the recipients the server refused at the last attempt, as a list.
 - `cancelCampaign` takes back the orders of the campaign's mails first (send log `withdrawn`,

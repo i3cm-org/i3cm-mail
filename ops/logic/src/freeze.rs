@@ -145,7 +145,7 @@ pub fn room_of_mail(host: &dyn Host, view: &Value) -> Option<String> {
 }
 
 /// Whether a top mail gets an archive task when it freezes: it has its original (`contentHash`
-/// and content), is not a mail of a mailing (`prerendered`), has no task, and has no archive PDF,
+/// and content), is not a mail of a mailing (`prerendered`; its `archive` decides where it is set), has no task, and has no archive PDF,
 /// or only one stored by an earlier version (`archivePdf`) while it `waited` for TNEF parts the
 /// old PDF does not know.
 pub fn needs_task(view: &Value, waited: bool) -> bool {
@@ -160,8 +160,13 @@ pub fn needs_task(view: &Value, waited: bool) -> bool {
     let original =
         (hash(MAIL) || hash(DOCUMENT)) && view.get("content").is_some_and(Value::is_object);
     let prerendered = a.get("prerendered").and_then(Value::as_bool) == Some(true);
+    // `archive` of the mail decides where it is set (a finished original given to `compose`)
+    let archive = a
+        .get("archive")
+        .and_then(Value::as_bool)
+        .unwrap_or(!prerendered);
     original
-        && !prerendered
+        && archive
         && refs(view, "carrier").is_empty()
         && refs(view, "archiveTask").is_empty()
         && refs(view, "archiveCopies").is_empty()

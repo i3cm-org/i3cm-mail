@@ -1265,7 +1265,10 @@ fn resend_rendered(
     let now = host.now();
     let mut a = Map::new();
     a.insert("sendStatus".into(), json!("draft"));
-    a.insert("folder".into(), json!(FOLDER_SENT));
+    // a mail without a folder (a finished original given to `compose`) gets `Sent` once it is sent
+    if attr_str(attrs, "folder").is_some() {
+        a.insert("folder".into(), json!(FOLDER_SENT));
+    }
     // the mails of a mailing keep `queueMailbox`: the campaign operations find them by it
     for k in OLD_QUEUE.iter().filter(|k| **k != "queueMailbox") {
         if attrs.contains_key(*k) {
@@ -1506,6 +1509,12 @@ pub(crate) fn settle_sent_ops(
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
     let mut list = vec![];
     let sv = host.get_as_system(id)?;
+    // a mail stored without a folder (a finished original given to `compose`) lies in `Sent` now
+    if part(&sv, MAIL).is_some_and(|a| attr_str(a, "folder").is_none()) {
+        list.push(
+            json!({ "op": "update", "id": id, "types": { MAIL: { "folder": FOLDER_SENT } } }),
+        );
+    }
     if !refs(&sv, "letterhead").is_empty() {
         list.push(
             json!({ "op": "unlink", "id": id, "end": "letterhead", "reference": LINK_LETTERHEAD }),
@@ -1664,6 +1673,17 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "mail.bad_params",
             "too many recipients",
             json!({ "param": "to", "limit": MAX_RECIPIENTS, "hint": "send one message per recipient" }),
+        ));
+    }
+    // a message needs content: mail stores and builds no mail without it
+    if ["subject", "markdown", "attachments"]
+        .iter()
+        .all(|k| params.get(*k).is_none_or(Value::is_null))
+    {
+        return Err(bad(
+            "original",
+            "give the finished original or the content to build",
+            "give original, or subject, markdown or attachments",
         ));
     }
     let subject = params

@@ -84,21 +84,29 @@ whole too, which a deposit or an attachment never passes. A drafter who may writ
 | `draft` (reads as system: the room of the mailbox is read as `system`) | `mailbox`, `to?`, `cc?`, `bcc?` (plain addresses, at least one, at most 100 together), `replyTo?`, `fromName?`, `subject?`, `markdown?`, `answering?` (id of the mail answered), `attachments?` (`[{upload, filename?, mediaType}]`, at most 50) | reads the mailbox; the rights of `importer` | `{mail, attachments}`: a draft in the mailbox room, folder `Drafts` |
 | `reply` (reads as system: reads the mail as `system` only to refuse an uncut mail) | `id` (a mail) | reads the mail | `{to, subject, inReplyTo, references, markdown, eml, warnings}`; writes nothing |
 | `forward` (reads as system: reads the mail as `system` only to refuse an uncut mail; the room of the mailbox is read as `system`) | `id` (a mail), `to?`, `cc?`, `bcc?` (at least one), `mailbox?` (default the mail's), `subjectPrefix?` (default `Fwd: `, at most 20 characters), `additionalText?` (`{md}`, `{txt}` or `{html}`), `asAttachment?` (default false) | reads the mail and each attachment forwarded; the rights `draft` needs | `{mail, forwarded}`: a new draft |
-| `compose` (reads as system: the room of the mailbox is read as `system`) | `mailbox`, `to?`, `cc?`, `bcc?` (at least one, at most 100 together), `replyTo?`, `fromName?`, `subject?`, `markdown?`, `inReplyTo?`, `references?`, `attachments?` (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | reads the mailbox (profile `mailboxUser` is enough) and each document | `{eml, rcpt, from, messageId, contentHash}`; stores nothing |
-| `compose` with `original` (as system, serialised per mailbox with `campaign`) | `mailbox`, `original` (`{ticket, sha256}`: the uploaded finished message and the SHA-256 of its bytes), `to?`, `cc?`, `bcc?` (the envelope, at least one, at most 100 together), `campaign?` (id of a mailing), `key?` (required with `campaign`); no parameter that builds a message (`subject`, `markdown`, `attachments`, …: `mail.bad_params`) | reads the mailbox; may create `mail:Mail` in its room (asked at the room, else `mail.not_sender`); its channel is not `retired` (`mail.mailbox_retired`); with `campaign` as for `sendRendered` (`mail.campaign_not_released`, `mail.campaign_cancelled`) | `{mail, messageId, contentHash, attachments, embedded, dateAdded, sendStatus: "draft", state: "draft"}`, or `{mail, messageId, existing: true, sendStatus}` for a key stored before; places nothing for sending |
+| `compose` (reads as system: the room of the mailbox is read as `system`) | `mailbox`, `to?`, `cc?`, `bcc?` (at least one, at most 100 together), `replyTo?`, `fromName?`, `subject?`, `markdown?`, `inReplyTo?`, `references?`, `attachments?` (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | reads the mailbox (profile `mailboxUser` is enough) and each document | `{eml, rcpt, from, messageId, contentHash}`; stores nothing; without `subject`, `markdown` and `attachments` it builds nothing (`mail.bad_params`: give `original` or content) |
+| `compose` with `original` (as system, serialised per mailbox with `campaign`) | `mailbox`, `original` (`{ticket, sha256}`: the uploaded finished message and the SHA-256 of its bytes), `to?`, `cc?`, `bcc?` (the envelope, at least one, at most 100 together), `campaign?` (id of a mailing), `key?` (required with `campaign`, refused without it), `archive?` and `sentCopy?` (booleans; with `campaign` both default to false, without it `archive` to true and `sentCopy` to the mailbox's `appendSent`); no parameter that builds a message (`subject`, `markdown`, `attachments`, …: `mail.bad_params`) | reads the mailbox; may create `mail:Mail` in its room (asked at the room, else `mail.not_sender`); its channel is not `retired` (`mail.mailbox_retired`); with `campaign` as for `sendRendered` (`mail.campaign_not_released`, `mail.campaign_cancelled`) | `{mail, messageId, contentHash, attachments, embedded, dateAdded, sendStatus: "draft", state: "draft"}`, or `{mail, messageId, contentHash, existing: true, sendStatus}` for a key stored before; without a key a mail of the mailbox's room with the same Message-ID is `mail.duplicate` (`params.existing`); places nothing for sending |
 
 - `compose` with `original` builds nothing: it stores the finished message as it is, read as
   `import` reads a message (header data, texts, attachments as `mail:MailAttachment` documents,
   nested mails), written as the carrier, and marked as a message rendered elsewhere
-  (`prerendered`, folder `Sent`, `sendStatus` `draft`, `recipients` the envelope `to` + `cc` +
-  `bcc`). The original is never altered, with one exception: without a `Date` header it gets one
+  (`prerendered`, `sendStatus` `draft`, `recipients` the envelope `to` + `cc` + `bcc`, `archive`
+  and `sentCopy` as given or by default). It gets no folder, as it is not sent yet; the paths that
+  record a mail sent (`recordAttempt`, `resolveUnclear`, a late report while a failure hung) set
+  `Sent` on a mail without a folder, and placing it with `send` leaves the folder empty.
+  `archive` decides whether it gets an archive PDF when it freezes, `sentCopy` whether the drone
+  copies it into the IMAP sent folder (only with the mailbox's `appendSent`). The original is never altered, with one exception: without a `Date` header it gets one
   with the time of the call, in front of its header (`dateAdded: true`); `contentHash` is read
   from the bytes as stored. Checks: the SHA-256 of the upload is `original.sha256`
-  (`mail.bad_params`, `params.found`); at most 16 MiB (`mail.too_large`); a `Message-ID` is
-  required (`mail.bad_params`: set one, a new one each time the original is prepared anew); `From`
-  is the mailbox's sender address, and `To` and `Cc` name the same addresses as the parameters `to`
-  and `cc` (compared as sets, the domain without case); a `Bcc` header must not be in the original
-  at all (Bcc recipients are given only as `bcc`). A mismatch is `mail.header_mismatch` (409) with
+  (`mail.bad_params`, `params.found`); at most 16 MiB including a `Date` header mail may add
+  (`mail.too_large`); a `Date` that is there must be readable (`mail.bad_params`: give a valid
+  `Date` or none); a `Message-ID` is required (`mail.bad_params`: set one, a new one each time the
+  original is prepared anew); `From`, `Sender`, `To`, `Cc`, `Bcc`, `Date` and `Message-ID` occur
+  at most once (`mail.header_mismatch` with `{header, count}`); the first `From` address is the
+  mailbox's sender address, and `To` and `Cc` name the same addresses as the parameters `to` and
+  `cc` (compared as sets; every address compared without case, local part and domain, display
+  names and groups resolved to their addresses); a `Bcc` header must not be in the original at
+  all (Bcc recipients are given only as `bcc`). A mismatch is `mail.header_mismatch` (409) with
   `{header, expected, got}`. The caller then places the mail for sending as any other: it attaches
   `mail:SendOrder` (hook `placeSendOrder`) or calls `send`; the stored message goes out
   unchanged. With `campaign` the mail is a mail of the mailing as with `sendRendered`
@@ -347,7 +355,7 @@ the status groups them.
 | `mail.recheck_failed` | 409 | a job or report for a re-check that failed for good |
 | `mail.deposit_queued` | 409 | `send` of a draft queued for the drafts folder |
 | `mail.content_changed` | 409 | the original changed since the job |
-| `mail.header_mismatch` | 409 | `compose` with `original`: `From`, `To` or `Cc` of the original do not match the mailbox and the parameters, or it has a `Bcc` header; `params` `{header, expected, got}` |
+| `mail.header_mismatch` | 409 | `compose` with `original`: the first `From` address, `To` or `Cc` of the original do not match the mailbox and the parameters, or it has a `Bcc` header (`params` `{header, expected, got}`); or one of `From`, `Sender`, `To`, `Cc`, `Bcc`, `Date`, `Message-ID` occurs more than once (`params` `{header, count}`) |
 | `mail.attachment_changed` | 409 | `sendRendered`: an attachment's content or media type is not the `sha256` or `mediaType` given; `params` `{attachment, expected: {sha256, mediaType}, found: {sha256, mediaType}}` |
 | `mail.room_shared` | 409 | another mailbox lies in the room |
 | `mail.deposit_busy` | 409 | the draft has a queued or deposited deposit |

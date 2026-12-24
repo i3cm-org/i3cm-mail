@@ -483,7 +483,7 @@ pub(crate) fn slot(campaign: Option<&str>, key: &str) -> String {
 }
 
 /// The mail with this slot queued from the mailbox before, read as the carrier: `(id, messageId,
-/// sendStatus)`.
+/// sendStatus, contentHash)`.
 /// `campaignSlot` is looked up per mailbox and room; a mailbox has a room of its own (checked when
 /// it is written), so both are the same set of mails.
 pub(crate) fn existing(
@@ -491,7 +491,7 @@ pub(crate) fn existing(
     mailbox: &str,
     room: &str,
     slot: &str,
-) -> Result<Option<(String, Value, Value)>, String> {
+) -> Result<Option<(String, Value, Value, Value)>, String> {
     if !literal_ok(mailbox) {
         return Ok(None);
     }
@@ -509,7 +509,12 @@ pub(crate) fn existing(
             let id = i.get("id").and_then(Value::as_str)?.to_string();
             let a = part(i, MAIL).or_else(|| i.get("attributes").and_then(Value::as_object));
             let get = |k: &str| a.and_then(|a| a.get(k)).cloned().unwrap_or(Value::Null);
-            Some((id, get("messageId"), get("sendStatus")))
+            // `contentHash` belongs to the document part, as the kernel's view shows it
+            let hash = Some(get("contentHash"))
+                .filter(|h| !h.is_null())
+                .or_else(|| part(i, crate::DOCUMENT).and_then(|d| d.get("contentHash").cloned()))
+                .unwrap_or(Value::Null);
+            Some((id, get("messageId"), get("sendStatus"), hash))
         }))
 }
 
@@ -841,7 +846,7 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 );
                 continue;
             }
-            if let Some((id, mid, status)) = existing(host, &mb, &room, &sl)? {
+            if let Some((id, mid, status, _)) = existing(host, &mb, &room, &sl)? {
                 results[n] = Some(
                     json!({ "id": id, "messageId": mid, "existing": true, "sendStatus": status }),
                 );
