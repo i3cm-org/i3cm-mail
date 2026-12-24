@@ -22,6 +22,10 @@ export const profiles: ProfileDef[] = [
    * mail's own content. A direct change of the order or the mail is refused (`mail.module_only`).
    * Mails queued by earlier versions it reports on with `sent` (`create@mail:Report` at the mail).
    * Assign it without a room, so that each right acts at the room it names.
+   * The drone's settings (text `base:settings` of its account, not part of this package) name
+   * `closedIds: ["mail.campaign_cancelled"]`, so that it drops a mail of a cancelled campaign; a
+   * mail of a paused campaign it releases without a report (for mails queued by earlier versions
+   * reported with `sent`, `retryIds: ["mail.campaign_paused"]` reports it as `retry`).
    */
   { name: "dispatcher",
     selfService: "the sending drone ends the order of a mail it sent; that it then may no longer lock the mail is intended", rights: [

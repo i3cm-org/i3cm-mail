@@ -15931,6 +15931,29 @@ fn a_retry_for_a_paused_campaign_counts_no_attempt_and_asks_for_no_place() {
         "{wait}"
     );
     assert_eq!(window_update(&h, "n1").unwrap()["inWindow"], true);
+    // the job drone's report: `errorId`, `description` and `error` as "<id>: <text>"
+    let drone = json!({ "id": "d1", "status": "retry", "errorId": "mail.campaign_paused",
+        "description": "the campaign of the mail is paused",
+        "error": "mail.campaign_paused: the campaign of the mail is paused",
+        "hint": "release the lock and report the mail" });
+    let only_error = json!({ "id": "d1", "status": "retry",
+        "error": "mail.campaign_paused: the campaign of the mail is paused" });
+    let only_id = json!({ "id": "d1", "status": "retry", "errorId": "mail.campaign_paused" });
+    for r in [&drone, &only_error, &only_id] {
+        let h = queued_host(true);
+        paused_mail(&h);
+        campaign_found(&h, true, false);
+        assert_eq!(sent(&h, r).unwrap()["sendAttempts"], 1, "{r}");
+        let m = window_update(&h, "d1").unwrap();
+        assert!(m.get("sendError").is_none(), "{r}");
+        assert_eq!(m["inWindow"], false);
+    }
+    // another refusal is an ordinary retry
+    let h = queued_host(true);
+    paused_mail(&h);
+    campaign_found(&h, true, false);
+    let out = sent(&h, &json!({ "id": "d1", "status": "retry", "errorId": "send.transient", "error": "send.transient: 451" })).unwrap();
+    assert_eq!(out["sendAttempts"], 2);
     // the same error id while the campaign runs again: an ordinary retry
     let h = queued_host(true);
     paused_mail(&h);
@@ -15976,6 +15999,11 @@ fn the_dispatcher_pauses_a_new_campaign_only_at_the_mailbox_of_its_mailing() {
 #[test]
 fn the_sending_drone_reads_the_campaigns_its_filter_follows() {
     let way = include_str!("../../../ways/mail-smtp/i3cm/module.ts");
+    // and its settings are documented for the operator
+    let operator = include_str!("../../../docs/operator/README.md");
+    assert!(operator.contains(
+        r#"`{"retryIds": ["mail.campaign_paused"], "closedIds": ["mail.campaign_cancelled"]}`"#
+    ));
     for room in ["mail", "mail-private"] {
         assert!(
             way.contains(&format!(

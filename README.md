@@ -361,7 +361,7 @@ back, the module itself never connects to a server.
   sets `sentAt` (`at`, the time of sending, default now), `failed` ends the sending (a new `send` builds a new message
   with a new `Message-ID` and queues it again), `retry` keeps it queued and sets `retryAfter` (1, 5, 15, then 60 minutes after the report as the
   module receives it, not after `at`, by the number of reports), so it leaves `readyToSend` until then. Every report adds one to
-  `sendAttempts` (except a `retry` with `error: "mail.campaign_paused"` while the campaign is paused,
+  `sendAttempts` (except a `retry` with `errorId: "mail.campaign_paused"` (or an `error` starting with it) while the campaign is paused,
   which is no try: one minute, nothing counted, no `sendError`) and may set `sendError` and `smtpResponse` (one line, at most 2000 bytes); values
   of earlier reports stay until a report gives new ones, except that `sent` and `failed` clear `retryAfter` and `sent`
   clears a `sendError` and `smtpResponse` it does not give. The report is written by the carrier
@@ -524,7 +524,7 @@ failures.
   dispatcher at the mailbox the mailing points to (another mailbox: `mail.campaign_not_released`);
   else it answers `changed: false`. While paused, its waiting mails stay out of
   the send window, the drone's `readyToSend` offers none of its mails, and `sendJob` refuses them
-  (`mail.campaign_paused`, 409; the drone releases its lock and reports the mail `sent {status: "retry", error: "mail.campaign_paused"}`, which takes it out of the send window without counting an attempt (`sendAttempts` stays, `retryAfter` one minute ahead without escalating, as `params.retryAfter` names); it waits outside the window until the campaign is resumed; this also holds for mails queued before 0.16, which `readyToSend` still offers). A queued mail of a cancelled campaign is not offered either; `sendJob` refuses it with `mail.campaign_cancelled` and the drone drops the mail without a report; it stays for `cancelCampaign` to take out. Mails already in the window take no place while it is paused (they are not offered), so other mails still enter; after `resumeCampaign` they count again, and the window may hold more than `sendWindow` mails until enough of them are sent. `resumeCampaign`
+  (`mail.campaign_paused`, 409; the drone releases its lock and reports the mail `sent {status: "retry", errorId: "mail.campaign_paused"}` (or an `error` that starts with that id), which takes it out of the send window without counting an attempt (`sendAttempts` stays, `retryAfter` one minute ahead without escalating, as `params.retryAfter` names); it waits outside the window until the campaign is resumed; this also holds for mails queued before 0.16, which `readyToSend` still offers). A queued mail of a cancelled campaign is not offered either; `sendJob` refuses it with `mail.campaign_cancelled` and the drone drops the mail without a report; it stays for `cancelCampaign` to take out. Mails already in the window take no place while it is paused (they are not offered), so other mails still enter; after `resumeCampaign` they count again, and the window may hold more than `sendWindow` mails until enough of them are sent. `resumeCampaign`
   fills the window at once. A campaign created at the same moment by another call fails the call
   with `mail.campaign_busy` (409): call again.
 - `deleteCampaign {mailbox, campaign}` first releases the cancelled mails of the campaign that

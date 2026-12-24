@@ -115,7 +115,7 @@ together with the module.
   `mail.not_campaign_dispatcher`). While paused, the window passes over its waiting mails and
   `readyToSend` offers none of its mails (filter condition over `campaignRef.paused`); `sendJob`
   refuses a mail of a paused campaign (`mail.campaign_paused`, 409, with `retryAfter`: the drone
-  releases its lock and reports the mail `retry` with `error: "mail.campaign_paused"`, so it leaves the window; such a report counts no attempt and does not escalate the wait) or a cancelled one
+  releases its lock and reports the mail `retry` with `errorId: "mail.campaign_paused"` (or an `error` starting with it), so it leaves the window; such a report counts no attempt and does not escalate the wait) or a cancelled one
   (`mail.campaign_cancelled`: the drone drops it without a report). `readyToSend` offers no mail
   of a cancelled campaign either. Mails of a paused campaign already in the window
   take no place; after a resume they count again, and the window may hold more than `sendWindow`
@@ -157,9 +157,12 @@ together with the module.
   id and the mailbox), but `readyToSend` does not hold back those already in the window, and
   `deleteCampaign` counts them by `campaign` and `queueMailbox`, not by the link. `sendJob`
   refuses them while the campaign is paused or cancelled: the sending drone must report a mail
-  refused with `mail.campaign_paused` as `retry` with `error: "mail.campaign_paused"` (after
-  releasing its lock; this counts no attempt), and drop one refused with
-  `mail.campaign_cancelled` without a report, else it is offered again and again.
+  refused with `mail.campaign_paused` as `retry` with `errorId: "mail.campaign_paused"` (or an
+  `error` starting with it; after releasing its lock; this counts no attempt), and drop one
+  refused with `mail.campaign_cancelled` without a report, else it is offered again and again.
+  For the job drone: add `"retryIds": ["mail.campaign_paused"]` and
+  `"closedIds": ["mail.campaign_cancelled"]` to its settings (the text `base:settings` of its
+  account); without `retryIds` it reports the refusal as `failed`.
 - The sending drone's profile `mail-smtp:dispatcher` now reads `mail:Campaign` in `mail` and
   `mail-private`: `readyToSend` sees a campaign's `paused` and `cancelled` only through it. Update
   the way module `mail-smtp` together with `mail`.

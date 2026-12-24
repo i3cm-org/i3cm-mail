@@ -1287,12 +1287,15 @@ fn resend_rendered(
     )
 }
 
-/// `sent {id, status, error?, smtpResponse?, at?}`: what the sending drone reports. `sent` and
+/// The refusal of `sendJob` for a mail of a paused campaign, as the drone reports it back.
+const PAUSED_ID: &str = "mail.campaign_paused";
+
+/// `sent {id, status, error?, errorId?, smtpResponse?, at?}`: what the sending drone reports. `sent` and
 /// `failed` end the sending, `retry` keeps the mail queued. Written as carrier `system` after the
 /// caller is found to have `write` at the queued mail (profile `dispatcher`). `at` is the time of
 /// sending for `sent` (default now). Every report adds one to `sendAttempts`, except a `retry`
-/// with `error: "mail.campaign_paused"` (what `sendJob` answered) while the mail's campaign is
-/// paused: that is no try, so `sendAttempts` stays, `retryAfter` is one minute ahead without
+/// with `errorId: "mail.campaign_paused"` (what `sendJob` answered; or an `error` starting with
+/// it) while the mail's campaign is paused: that is no try, so `sendAttempts` stays, `retryAfter` is one minute ahead without
 /// escalating, and `sendError` is not written. `sent` and `failed` clear `retryAfter`; `sent` also
 /// clears `sendError` and `smtpResponse` it does not give. Returns `{mail, sendStatus,
 /// sendAttempts}`.
@@ -1368,8 +1371,14 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .or_else(|| attr_str(attrs, "queueMailbox"));
     // a mail `sendJob` refused because its campaign is paused was not tried: its retry neither
     // counts nor escalates the wait (checked against the campaign, not taken from the drone)
+    // the drone names the refusal in `errorId` and starts `error` with it ("<id>: <text>")
+    let paused_id = params.get("errorId").and_then(Value::as_str) == Some(PAUSED_ID)
+        || params
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|e| e.trim_start().starts_with(PAUSED_ID));
     let paused_retry = status == "retry"
-        && params.get("error").and_then(Value::as_str) == Some("mail.campaign_paused")
+        && paused_id
         && match (attr_str(attrs, "campaign"), &mb) {
             (Some(c), Some(m)) => {
                 crate::campaign::find_campaign(host, &c, m)?.is_some_and(|k| k.paused)
