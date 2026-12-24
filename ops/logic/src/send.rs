@@ -1514,9 +1514,11 @@ pub(crate) fn settle_sent_ops(
             crate::inbox::ARCHIVE_ORDER,
         ));
     }
-    // the report is recorded either way; a mail the carrier may not freeze stays open for good
+    // the report is recorded either way; a mail the carrier may not freeze stays open for good.
+    // Asked on the mail's own type: the order still attached here (never frozen) is detached in
+    // the same order, so asking on the whole object would always answer no
     let mut warnings = vec![];
-    if !host.may_as_system(id, "freeze")? {
+    if !host.may_as_system(id, crate::freeze::FREEZE_MAIL)? {
         warnings.push(crate::freeze::freeze_warning(id));
     }
     Ok((list, warnings))

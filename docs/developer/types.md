@@ -383,6 +383,7 @@ and `reader` read `mail:SendOrderFailure`).
 | `bulk?` | `boolean` | a mail of a mailing: it waits behind the single mails of its mailbox |
 | `lane?` | `string`, indexed | the id of the mailbox it is sent from |
 | `started?` | `Struct<{attempt: Int; at: DateTime}>` | the drone began that attempt (`beginAttempt`); every report takes it off |
+| `startedAt?` | `DateTime` (indexed) | `started.at` as a plain value for filters (a Struct attribute is no filter path), written and taken off with `started` |
 | `resendIfUnclear?` | `boolean` | an unclear attempt is sent again without asking, once per order |
 | `resentAt?` | `DateTime` | when this order sent again after an unclear attempt; a second unclear attempt waits for a person |
 | `unclearAt?` | `DateTime`, indexed | the last attempt was unclear: it waits for a person (`resolveUnclear`) |

@@ -298,6 +298,9 @@ export class SendOrder {
   bulk?: boolean;
   @indexed lane?: string;
   started?: Struct<{ attempt: Int; at: DateTime }>;
+  /** `started.at` as a plain value, for filters (a Struct attribute is no filter path); written
+   * and taken off with `started`. */
+  @indexed startedAt?: DateTime;
   resendIfUnclear?: boolean;
   /** When this order sent again at once after an unclear attempt (`resendIfUnclear`): it does so
    * only once; a second unclear attempt waits for a person. */

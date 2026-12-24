@@ -200,6 +200,7 @@ pub(crate) fn place_ops_with(
     if has_order(view) {
         let mut o = order.clone();
         o["started"] = Value::Null;
+        o["startedAt"] = Value::Null;
         o["unclearAt"] = Value::Null;
         ops.push(json!({ "op": "update", "id": id, "types": { SEND_ORDER: o } }));
     } else {
@@ -504,7 +505,7 @@ pub fn begin_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> {
         &id,
         &sv,
         vec![
-            json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": s } } }),
+            json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": s, "startedAt": s["at"] } } }),
             log_op,
         ],
     )?;
@@ -737,8 +738,7 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
         && order_of(&sv)
             .and_then(|o| o.get("resentAt"))
             .is_none_or(Value::is_null);
-    let clear_started =
-        || json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null } } });
+    let clear_started = || json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "startedAt": null } } });
     let mut out = json!({ "mail": id, "attempt": attempt, "result": result });
     let ops = match result.as_str() {
         "sent" => {
@@ -791,7 +791,7 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
             out["attempt"] = json!(attempt + 1);
             vec![
                 json!({ "op": "update", "id": id, "types": { SEND_LOG: log } }),
-                json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "resentAt": stamp(host.now()) } } }),
+                json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "startedAt": null, "resentAt": stamp(host.now()) } } }),
             ]
         }
         // the attempt ended before the mail was handed over (no data sent: the login, the
@@ -827,7 +827,7 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
             out["state"] = json!("unclear");
             vec![
                 close_log_op(host, &id, &sv, "unclear", Some(&entry), &[]),
-                json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "unclearAt": stamp(host.now()) } } }),
+                json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "startedAt": null, "unclearAt": stamp(host.now()) } } }),
             ]
         }
         // retry, and failed without final (or while final failures go over the kernel): the
@@ -1390,7 +1390,7 @@ pub(crate) fn cancel_order_ops(
     let base = format!("campaign = '{mailing}' and queueMailbox = '{mailbox}'");
     let page = host.query_as_system(
         SEND_ORDER,
-        &json!({ "where": format!("{base} and failedAt.empty() and started.empty()"), "limit": CANCEL_ORDERS }),
+        &json!({ "where": format!("{base} and failedAt.empty() and startedAt.empty()"), "limit": CANCEL_ORDERS }),
     )?;
     let (mut ops, mut versions, mut n) = (vec![], Map::new(), 0);
     for i in crate::import::items(&page).0 {
@@ -1413,6 +1413,6 @@ pub(crate) fn cancel_order_ops(
         versions,
         cancelled: n,
         failing: count_orders(host, &base, "failedAt.exists()")?,
-        started: count_orders(host, &base, "failedAt.empty() and started.exists()")?,
+        started: count_orders(host, &base, "failedAt.empty() and startedAt.exists()")?,
     })
 }

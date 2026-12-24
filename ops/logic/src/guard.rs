@@ -94,6 +94,30 @@ pub(crate) enum Guard {
     Held,
 }
 
+/// Whether a failure of processing work is being resolved: the kernel, in its own identity (the
+/// nil account), writes the failure part (`<Type>Failure`: `resolution`, `resolvedAt`,
+/// `resolvedBy`) and detaches it, and on a discard the work too. Failure types are the kernel's
+/// alone (`failure.kernel_only` for everyone else), so every guard lets these writes through.
+pub(crate) fn kernel_resolves(host: &dyn Host, params: &Value) -> bool {
+    if !crate::order::is_kernel(host) {
+        return false;
+    }
+    let op = params.get("op");
+    match op.and_then(|o| o.get("op")).and_then(Value::as_str) {
+        Some("detach") => true,
+        Some("update") => op
+            .and_then(|o| o.get("types"))
+            .and_then(Value::as_object)
+            .is_some_and(|t| !t.is_empty() && t.keys().all(|k| is_failure_type(k))),
+        _ => false,
+    }
+}
+
+/// A failure type the kernel generates for a processing type (`<Type>Failure`), or the base type.
+pub(crate) fn is_failure_type(t: &str) -> bool {
+    t == "base:Failure" || t.ends_with("Failure")
+}
+
 /// The marker of the mailing module's carrier at a mail of a campaign.
 pub const CAMPAIGN_WRITE: &str = "create@mail:CampaignWrite";
 
@@ -156,6 +180,9 @@ pub(crate) fn foreign_change(params: &Value, own: &str) -> Option<String> {
         .as_object()?
         .iter()
         .filter(|(t, _)| t.as_str() != own)
+        // failure parts are written by the kernel alone (it resolves a failure): no change of the
+        // mail's data
+        .filter(|(t, _)| !is_failure_type(t))
         .filter_map(|(_, a)| a.as_object())
         .flat_map(|a| a.keys())
         .find(|k| k.as_str() != "contentHash")
@@ -180,6 +207,9 @@ pub(crate) fn attachment_update_free(params: &Value) -> bool {
 }
 
 pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    if kernel_resolves(host, params) {
+        return Ok(json!({}));
+    }
     let id = params.get("id").cloned().unwrap_or(Value::Null);
     match params.get("phase").and_then(Value::as_str) {
         Some("before") => {

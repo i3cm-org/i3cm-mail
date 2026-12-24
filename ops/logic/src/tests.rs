@@ -305,10 +305,33 @@ impl Fake {
                     let Some(path) = room.as_str().and_then(module_room_path) else {
                         continue;
                     };
-                    if !self.is_mailbox(id) {
-                        continue;
+                    // as the kernel: place and remove on every explicit type of the object (a
+                    // mailbox also carries its channel part; supertype parts are implied)
+                    let mut types: Vec<String> = self
+                        .views
+                        .borrow()
+                        .iter()
+                        .filter(|(i, _)| i == id)
+                        .flat_map(|(_, v)| {
+                            v["parts"]
+                                .as_array()
+                                .cloned()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter_map(|p| p["type"].as_str().map(str::to_string))
+                        })
+                        // and the types the same order attaches to it
+                        .chain(
+                            list.iter()
+                                .filter(|o| o["op"] == "attach" && o["id"] == id)
+                                .filter_map(|o| o["type"].as_str().map(str::to_string)),
+                        )
+                        .filter(|t| t != DOCUMENT)
+                        .collect();
+                    if self.is_mailbox(id) {
+                        types.extend([MAILBOX.to_string(), crate::channel::CHANNEL.to_string()]);
                     }
-                    for t in [MAILBOX, crate::channel::CHANNEL] {
+                    for t in types.iter().map(String::as_str) {
                         if !keeper_holds(art, t, path) {
                             return Err(error(
                                 "rights.denied",
@@ -442,6 +465,8 @@ impl Fake {
 /// As the kernel: a query of module code follows no reference (`query.path_not_allowed`), unless its
 /// `where` is one named filter alone, which the catalog declares.
 fn no_reference_path(filter: &Value) {
+    // the Struct attributes of the module's types, which the kernel's filters do not reach
+    const STRUCTS: [&str; 4] = ["started", "begun", "entries", "events"];
     const ENDS: [&str; 27] = [
         "archiveCopies",
         "archivePdf",
@@ -496,6 +521,11 @@ fn no_reference_path(filter: &Value) {
             assert!(
                 !(c == '.' && ENDS.contains(&word.as_str())),
                 "query.path_not_allowed: {w}"
+            );
+            // as the kernel: a Struct attribute is no path of the filter language
+            assert!(
+                !STRUCTS.contains(&word.as_str()),
+                "path.unknown_step: {word} in {w}"
             );
             word.clear();
         }
@@ -10443,7 +10473,7 @@ fn keeper_places_the_channel_part_wherever_it_places_a_mailbox() {
     };
     let mut mirrored = vec![];
     for (arts, types, room) in &keeper {
-        if !types.iter().any(|t| t == MAILBOX) || moving(arts).is_empty() {
+        if !types.iter().any(|t| t == MAILBOX || t == "*") || moving(arts).is_empty() {
             continue;
         }
         if room == "root" {
@@ -10459,7 +10489,13 @@ fn keeper_places_the_channel_part_wherever_it_places_a_mailbox() {
     }
     assert_eq!(
         mirrored,
-        ["mail", "mail-private", "mail-work/imap-proposal"]
+        [
+            "mail",
+            "mail-private",
+            "mail-work/smtp",
+            "mail-work/imap-proposal",
+            "mail-work/tnef"
+        ]
     );
     // at the root room (rooms below connections) the channel part stands beside the mailbox too
     for a in ["place", "remove"] {
@@ -13153,7 +13189,9 @@ fn catalog_rights(profile: &str) -> Vec<(String, String, String)> {
 /// Whether the profile holds `art` on `type_` at `room` in one of its rights.
 fn holds(rights: &[(String, String, String)], art: &str, type_: &str, room: &str) -> bool {
     rights.iter().any(|(a, t, r)| {
-        r == room && a.contains(&format!("\"{art}\"")) && t.contains(&format!("\"{type_}\""))
+        r == room
+            && a.contains(&format!("\"{art}\""))
+            && (t.contains(&format!("\"{type_}\"")) || t.contains("\"*\""))
     })
 }
 
@@ -15825,7 +15863,7 @@ fn begin_attempt_notes_the_attempt_handed_out() {
     let ops = sys_ops(&h);
     assert_eq!(
         op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"][crate::order::SEND_ORDER],
-        json!({ "started": { "attempt": 1, "at": "2026-11-29T18:00:00Z" } })
+        json!({ "started": { "attempt": 1, "at": "2026-11-29T18:00:00Z" }, "startedAt": "2026-11-29T18:00:00Z" })
     );
     assert!(h.orders.borrow().is_empty(), "as the carrier");
     // another number than the next attempt is stale
@@ -15991,7 +16029,7 @@ fn record_attempt_retry_and_failed_leave_the_counting_to_the_kernel() {
         assert_eq!(
             op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"]
                 [crate::order::SEND_ORDER],
-            json!({ "started": null })
+            json!({ "started": null, "startedAt": null })
         );
         assert!(!ops.iter().any(|o| o["op"] == "detach"));
     }
@@ -16048,7 +16086,7 @@ fn an_unclear_attempt_is_sent_again_or_waits_for_a_person() {
     assert_eq!(log["outcome"], "unclear");
     assert_eq!(
         op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"][crate::order::SEND_ORDER],
-        json!({ "started": null, "unclearAt": "2026-11-29T18:00:00Z" })
+        json!({ "started": null, "startedAt": null, "unclearAt": "2026-11-29T18:00:00Z" })
     );
     assert!(!ops.iter().any(|o| o["op"] == "detach"), "the order stays");
     // asked to: sent again at once under the next number
@@ -16560,12 +16598,12 @@ fn cancel_campaign_takes_back_the_orders_of_its_mails_first() {
     campaign_found(&h, false, false);
     {
         let mut f = h.found.borrow_mut();
-        f.insert(0, ("started.exists()".into(), json!([ { "id": "o3" } ])));
+        f.insert(0, ("startedAt.exists()".into(), json!([ { "id": "o3" } ])));
         f.insert(0, ("failedAt.exists()".into(), json!([ { "id": "o2" } ])));
         f.insert(
             0,
             (
-                "failedAt.empty() and started.empty()".into(),
+                "failedAt.empty() and startedAt.empty()".into(),
                 json!([ { "id": "o1", "_version": 2 } ]),
             ),
         );
@@ -16596,7 +16634,7 @@ fn cancel_campaign_takes_back_the_orders_of_its_mails_first() {
     // stop the call
     assert!(h.queries.borrow().iter().any(|(t, f)| t == "system:mail:SendOrder"
         && f["where"]
-            == "campaign = 'c1' and queueMailbox = 'mb1' and failedAt.empty() and started.empty()"));
+            == "campaign = 'c1' and queueMailbox = 'mb1' and failedAt.empty() and startedAt.empty()"));
     // nothing left to take back: the final answer still names what stays
     let h = rendering_host();
     mailing_of(&h, "approved", "acct-person");
@@ -18116,7 +18154,7 @@ fn an_order_sends_again_at_once_only_once() {
     let ops = sys_ops(&h);
     assert_eq!(
         op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"][crate::order::SEND_ORDER],
-        json!({ "started": null, "resentAt": "2026-11-29T18:00:00Z" })
+        json!({ "started": null, "startedAt": null, "resentAt": "2026-11-29T18:00:00Z" })
     );
     // a second unclear attempt of the same order waits for a person
     let g = ordered_host();
@@ -18171,7 +18209,7 @@ fn an_attempt_that_never_handed_the_mail_over_is_not_counted() {
     assert!(log.get("outcome").is_none());
     assert_eq!(
         op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"][crate::order::SEND_ORDER],
-        json!({ "started": null })
+        json!({ "started": null, "startedAt": null })
     );
     assert!(!ops.iter().any(|o| o["op"] == "detach"), "the order waits");
     // only for errors before the mail was handed over
@@ -18319,5 +18357,158 @@ fn send_job_tells_whether_the_order_still_sends_again_at_once() {
     assert_eq!(
         send_job(&h, &json!({ "id": "d1" })).unwrap()["resendIfUnclear"],
         false
+    );
+}
+
+#[test]
+fn keeper_moves_mails_and_attachments_with_every_part() {
+    // the kernel checks place and remove on each explicit type of the object
+    let mail_parts = [
+        MAIL,
+        crate::order::SEND_ORDER,
+        crate::order::SEND_LOG,
+        "mail:Imported",
+        "mail:ArchiveOrder",
+        "mail:RecheckOrder",
+        "mail:CutRecord",
+        "mail:SendOrderFailure",
+        "mail:ArchiveOrderFailure",
+        "mail:RecheckOrderFailure",
+        "mail:CutRecordFailure",
+    ];
+    for room in ["mail", "mail-private", "mail-work/smtp", "root"] {
+        for t in mail_parts {
+            for a in ["place", "remove"] {
+                assert!(keeper_holds(a, t, room), "keeper may not {a} {t} in {room}");
+            }
+        }
+    }
+    for t in [ATTACHMENT, "mail:TnefOrder", "mail:TnefOrderFailure"] {
+        for a in ["place", "remove"] {
+            assert!(keeper_holds(a, t, "mail-work/tnef"), "{a} {t}");
+        }
+    }
+    // a drafter moves a mail with its parts in the module room
+    let drafter = profile_rights("drafter");
+    for t in &mail_parts[..7] {
+        for a in ["place", "remove"] {
+            assert!(
+                drafter.iter().any(|(arts, types, room)| room == "mail"
+                    && arts.iter().any(|x| x == a)
+                    && types.iter().any(|x| x == t || x == "*")),
+                "drafter {a} {t}"
+            );
+        }
+    }
+    // the Fake kernel refuses a placement short of one type, also one attached in the same order
+    let mut h = ordered_host();
+    h.system = true;
+    let err = h
+        .check_order(
+            &json!([
+                { "op": "attach", "id": "d1", "type": "other:Part", "values": {} },
+                { "op": "place", "id": "d1", "room": ROOM_ARCHIVE }
+            ]),
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(err_id(&err), "rights.denied");
+    h.check_order(
+        &json!([ { "op": "place", "id": "d1", "room": ROOM_SMTP } ]),
+        true,
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_kernel_resolves_a_failed_order_through_every_hook() {
+    use crate::archive::check_module_only;
+    let so = crate::order::SEND_ORDER;
+    let failure = "mail:SendOrderFailure";
+    let resolved = |r: &str| json!({ "op": "update", "id": "d1", "types": { failure: { "resolution": r, "resolvedAt": "2026-11-29T18:00:00Z", "resolvedBy": "acct-admin" } } });
+    let hook = |phase: &str, on: &str, t: &str, op: Value| json!({ "phase": phase, "on": on, "type": t, "id": "d1", "op": op });
+    for resolution in ["discarded", "retried"] {
+        let mut h = ordered_host();
+        h.me = crate::order::KERNEL_ACCOUNT.into();
+        // op 0: the failure part is written; the hooks of the mail and of the order run
+        let up = resolved(resolution);
+        check_mail(&h, &hook("before", "update", MAIL, up.clone())).unwrap();
+        crate::forward::check_forwarded(&h, &hook("before", "update", MAIL, up.clone())).unwrap();
+        check_module_only(&h, &hook("before", "update", so, up.clone())).unwrap();
+        // the failure detached, and on a discard the order
+        let off = json!({ "op": "detach", "id": "d1", "type": failure });
+        check_mail(&h, &hook("before", "update", MAIL, off.clone())).unwrap();
+        check_module_only(&h, &hook("before", "delete", so, off)).unwrap();
+        if resolution == "discarded" {
+            let off = json!({ "op": "detach", "id": "d1", "type": so });
+            check_module_only(&h, &hook("before", "delete", so, off.clone())).unwrap();
+            crate::order::on_send_order_detached(&h, &hook("after", "delete", so, off)).unwrap();
+        }
+        // anyone else writing the order's parts is refused as before
+        h.me = "acct-admin".into();
+        assert_eq!(
+            err_id(
+                &check_module_only(&h, &hook("before", "update", so, resolved(resolution)))
+                    .unwrap_err()
+            ),
+            "mail.module_only"
+        );
+        // and the kernel changing the mail's own data is no resolution
+        h.me = crate::order::KERNEL_ACCOUNT.into();
+        assert!(!crate::guard::kernel_resolves(
+            &h,
+            &hook(
+                "before",
+                "update",
+                MAIL,
+                json!({ "op": "update", "id": "d1", "types": { MAIL: { "subject": "x" }, failure: {} } })
+            )
+        ));
+    }
+    // an attachment's TNEF order alike
+    let mut h = open_mails_host();
+    h.me = crate::order::KERNEL_ACCOUNT.into();
+    let up = json!({ "op": "update", "id": "a1", "types": { "mail:TnefOrderFailure": { "resolution": "retried" } } });
+    check_attachment(
+        &h,
+        &json!({ "phase": "before", "on": "update", "id": "a1", "op": up }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_sent_mail_freezes_once_its_bounce_wait_is_over() {
+    // the report: no warning while the order (never frozen) still hangs at the mail
+    let h = ordered_host();
+    let out = record_attempt(
+        &h,
+        &json!({ "id": "d1", "attempt": 1, "result": "sent", "at": "2026-11-29T18:05:00Z" }),
+    )
+    .unwrap();
+    assert_eq!(out["state"], "sent");
+    assert!(out.get("warnings").is_none(), "{out}");
+    // the order went with the report; the bounce wait is over: the schedule freezes the mail
+    let mut h = ordered_host();
+    h.system = true;
+    set_d1(&h, 2, "outcome", json!("sent"));
+    set_d1(&h, 2, "bounceUntil", json!("2026-11-01T00:00:00Z"));
+    drop_part(&h, 1);
+    set_view(
+        &h,
+        "d1",
+        &["content"],
+        json!({ "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }),
+    );
+    set_view(&h, "d1", &["references", "archivePdf"], json!(["p-d1"]));
+    h.found.borrow_mut().push((
+        "@readyToFreeze".into(),
+        json!({ "items": [ { "id": "d1" } ], "next": null }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert!(
+        sys_ops(&h)
+            .iter()
+            .any(|o| o["op"] == "freeze" && o["id"] == "d1")
     );
 }

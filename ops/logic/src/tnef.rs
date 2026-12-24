@@ -710,6 +710,9 @@ const TNEF_FIELDS: [&str; 8] = [
 ///   (`mail.tnef_fields`). So the worker cannot add foreign parts to a TNEF attachment's list or
 ///   take its parts away.
 pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    if crate::guard::kernel_resolves(host, params) {
+        return Ok(json!({}));
+    }
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
             "id",

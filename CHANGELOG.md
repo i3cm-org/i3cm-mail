@@ -259,6 +259,19 @@ together with the module.
   under the same number replace the entry and count `repeats`. `sendJob` answers
   `resendIfUnclear: false` once the order has sent again. The `deleteCampaign` probe answers
   `deletable: false` while `more` is set.
+- The module's carrier places and removes mails and attachments in its rooms with all their parts
+  (the kernel checks every explicit type of the object): `keeper` holds `place` and `remove` on
+  every type in `mail`, `mail-private`, `mail-work/smtp` and `mail-work/tnef`, and on every part
+  type of a mail at the root room; `drafter` moves a mail with its parts. Without it, `send`,
+  `sendRendered` and the report `sent` failed with `rights.denied`.
+- The kernel resolving a failure (discard or retry) writes the failure part first: `checkMail`,
+  `checkAttachment` and `checkModuleOnly` let that and its detaches through in the kernel's own
+  identity.
+- A sent mail no longer warns `mail.cannot_freeze` while its order is still attached in the
+  report's order (the right is asked on `mail:Mail`); it freezes through `freezeReady` once its
+  bounce wait is over.
+- `cancelCampaign` and `deleteCampaign` filter on the new attribute `startedAt` of
+  `mail:SendOrder` instead of the Struct `started`, which the kernel's filters do not reach.
 - Results that count refusals (`freezeReady`, `upgradeStock`, `convertStock`) are the record:
   the lines the module writes to its standard error need not be collected by the kernel.
 - `upgradeStock` and `convertStock` also turn the inbox and archive work of earlier versions into

@@ -205,8 +205,10 @@ content) is refused as well. Missing files are checked when a mail is built.
 `mail:SendOrder`: others may attach it with `resendIfUnclear` at most (the rights decide who:
 `create` on `mail:SendOrder`, profile `sender`); every other write is the module's, detaching too
 (`mail.module_only`, hint `withdrawSending`). The kernel discarding the order's failure runs this
-hook as well and marks no discard yet: a detach in the kernel's own identity (the nil account) is
-let through. That identity means "the kernel writes", not only a discard: its cleanup when a module
+hook as well and marks no discard yet: in the kernel's own identity (the nil account) the write of
+the failure part (`resolution`, `resolvedAt`, `resolvedBy`, the first operation of both a discard
+and a retry) and every detach are let through, by this hook, `checkMail` and `checkAttachment`
+alike. That identity means "the kernel writes", not only a discard: its cleanup when a module
 is deactivated or removed runs without an account too. Every account with an id is refused,
 administrators included. `mail:SendLog`: only the module.
 
