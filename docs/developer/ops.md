@@ -347,8 +347,9 @@ marker.
   the room `createMailbox` made with it, or a new room below `mail`, moved there with `from` the
   room it lay in, never a work room; then adopted as channels),
   `channel` (mailboxes without `dms:Channel`, filter `withoutChannel`, become channels of `dms`
-  through `dms:adoptChannel` with their room and ingest rooms; those without a room are skipped
-  and counted), `mailboxes` (mailboxes the depositing drone reaches into
+  through `dms:adoptChannel` with their room and ingest rooms; connection mailboxes adopted by
+  earlier versions with two ingest rooms get `mail-private` alone, by the same call; those without
+  a room are skipped and counted), `mailboxes` (mailboxes the depositing drone reaches into
   `mail-work/imap-proposal`), `rooms` (mails into the room of their mailbox and out of `mail`; those
   of connection mailboxes into their room and `mail-private`; at most 50 mails per call; the
   loose `dms` objects of their attachments follow them, see interfaces), `smtp` (mails in

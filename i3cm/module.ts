@@ -419,10 +419,12 @@ export const filters: Record<string, FilterDef> = {
   withoutRoom: { type: "mail:Mailbox", where: "room.empty()" },
   /**
    * Mailboxes not yet channels of `dms` (no `dms:Channel`, so no `kind`, an attribute of the
-   * required host type): `withoutChannel` for the phase `channel` of `prepareStock`,
-   * `channelToAdopt` (those with a room) for the answer of the lifecycle hook `setup`.
+   * required host type), and mailboxes of mailbox connections adopted by earlier versions with two
+   * ingest rooms (the connection's room and `mail-private`; now only `mail-private`):
+   * `withoutChannel` for the phase `channel` of `prepareStock`, `channelToAdopt` (those without a
+   * channel, with a room) for the answer of the lifecycle hook `setup`.
    */
-  withoutChannel: { type: "mail:Mailbox", where: "kind.empty()" },
+  withoutChannel: { type: "mail:Mailbox", where: "kind.empty() or (connection.exists() and ingestRooms.count() > 1)" },
   channelToAdopt: { type: "mail:Mailbox", where: "kind.empty() and room.exists()" },
   roomToGive: { type: "mail:Mailbox", where: "room.empty() and connection.empty()" },
   inMailbox: { type: "mail:Mail", where: "mailbox.exists()" },

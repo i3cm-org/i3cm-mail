@@ -41,8 +41,8 @@ address.
 A mailbox is an inbound channel of `dms`: `@requires(dms:Channel)`, one object carrying both. The
 module creates the channel part with the mailbox (`name` the same, `kind` `mailbox`, `state`
 `active`) and lets `dms` adopt it (`dms:adoptChannel`: `channelRoom` the mailbox's room,
-`ingestTypes` `mail:Mail` and `mail:MailAttachment`, `ingestRooms` the mailbox's room and, for a
-mailbox of a mailbox connection, `mail-private`). `channelReaders` stays empty (a `Ref[]`, 0..n):
+`ingestTypes` `mail:Mail` and `mail:MailAttachment`, `ingestRooms` the mailbox's room, or for a
+mailbox of a mailbox connection only `mail-private`, where its mails are created). `channelReaders` stays empty (a `Ref[]`, 0..n):
 the mailbox's own `readers` and `room` are kept apart from the channel's ends. At a mailbox, the
 names `name` and `description` read the mailbox's own (they hide the channel's; `typecat` warns
 `name.shadows_host`); the other channel attributes (`kind`, `state`, ...) can be named at the
@@ -446,8 +446,8 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |
 | `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `prepareStock` |
 | `roomToGive` | `mail:Mailbox` | mailboxes without a room and without a connection; `setup` asks whether one is left |
-| `withoutChannel` | `mail:Mailbox` | mailboxes not yet channels of `dms` (`kind.empty()`, an attribute of the host type); phase `channel` of `prepareStock` |
-| `channelToAdopt` | `mail:Mailbox` | `withoutChannel` with a room; `setup` reports them (`pendingChannels`) |
+| `withoutChannel` | `mail:Mailbox` | mailboxes not yet channels of `dms` (`kind.empty()`, an attribute of the host type), and connection mailboxes adopted with more than one ingest room by earlier versions (`connection.exists() and ingestRooms.count() > 1`); phase `channel` of `prepareStock` |
+| `channelToAdopt` | `mail:Mailbox` | mailboxes not yet channels, with a room; `setup` reports them (`pendingChannels`) |
 | `inMailbox` | `mail:Mail` | mails linked to a mailbox; the module's own paging in `prepareStock` |
 | `localFolder` | `mail:Mail` | open received mails under a localized or prefixed drafts or trash folder, in the spellings it names (lower case, capitalized, upper case; prefix `INBOX`, `Inbox` or `inbox`); the module's own paging in `prepareStock` (phase `folders`). `freezeStock` leaves such mails open in any spelling |
 | `needsCut` | `mail:CutRecord` | uncut mails without a hanging failure, not failed under an earlier version |

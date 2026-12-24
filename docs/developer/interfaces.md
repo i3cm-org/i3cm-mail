@@ -102,8 +102,13 @@ from two workers on the same folder); it imports one message after the other per
 divides the messages between its workers.
 
 A fetcher assigned without a room reaches the mailboxes of mailbox connections through its right
-in `mail-private`. An `importer` acts at `mail` when assigned without a room; to import into a
-connection mailbox it must be assigned at that mailbox's room.
+in `mail-private`: the mails of such a mailbox are created in `mail-private` and placed in the
+mailbox's room by the module, so the channel of a connection mailbox names only `mail-private` as
+its ingest room (`dms:mayIngest` asks for the right to create mails and attachments in every
+ingest room), and the fetcher needs no right in the connection's room. An `importer` acts at `mail`
+when assigned without a room; to import into a connection mailbox it needs the right to create
+mails and attachments in `mail-private` (as the fetcher has it). Channels adopted by earlier
+versions with both rooms are set to `mail-private` alone by the phase `channel` of `prepareStock`.
 
 ### What an importer does with each answer of `import`
 

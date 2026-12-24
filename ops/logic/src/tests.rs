@@ -11567,6 +11567,55 @@ fn create_rights_at_a_connection_mailbox_count_in_its_room_or_mail_private() {
     assert!(crate::work::may_create_at_mailbox(&h, "mb1", "create@mail:Mail").unwrap());
 }
 
+/// A fetcher holds its rights in `mail-private`, none in the connection's room: it imports into a
+/// connection mailbox, whose mails are created in `mail-private`.
+#[test]
+fn a_fetcher_with_rights_only_in_mail_private_imports_into_a_connection_mailbox() {
+    let h = fixed_room(
+        Fake::with_uploads(&[]),
+        &[
+            (ROOM_PRIVATE, "create@mail:Mail"),
+            (ROOM_PRIVATE, "create@mail:MailAttachment"),
+        ],
+    );
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "rP", "rooms": ["rP", ROOM_PRIVATE], "parts": [ { "type": MAILBOX, "attributes": { "name": "p", "server": "postzugang", "account": "p@example.org", "access": "davmail", "connection": "conn1" } } ], "references": { "room": ["rP"] } });
+    import_eml(&h, PLAIN).unwrap();
+    assert_eq!(create(&sys_ops(&h), "m")["room"], ROOM_PRIVATE);
+    // the channel of such a mailbox names mail-private alone
+    assert_eq!(
+        crate::channel::ingest_rooms(&h, "rP", true).unwrap(),
+        vec![ROOM_PRIVATE.to_string()]
+    );
+    assert_eq!(
+        crate::channel::ingest_rooms(&h, "r1", false).unwrap(),
+        vec!["r1".to_string()]
+    );
+}
+
+/// A connection mailbox adopted by an earlier version with two ingest rooms is set to
+/// `mail-private` alone by the phase `channel` of `prepareStock` (filter `withoutChannel`), once.
+#[test]
+fn the_upgrade_sets_the_ingest_rooms_of_a_connection_mailbox_to_mail_private() {
+    let m = include_str!("../../../i3cm/module.ts");
+    assert!(m.contains("withoutChannel: { type: \"mail:Mailbox\", where: \"kind.empty() or (connection.exists() and ingestRooms.count() > 1)\" }"));
+    let mut h = admin_host();
+    h.offers = true;
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "rP", "rooms": ["rP", ROOM_PRIVATE], "parts": [
+        { "type": MAILBOX, "attributes": { "name": "p", "server": "postzugang", "account": "p@example.org", "access": "davmail", "connection": "conn1" } },
+        { "type": crate::channel::CHANNEL, "attributes": { "name": "p", "kind": "mailbox", "state": "active", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["rP", ROOM_PRIVATE] } } ],
+        "references": { "room": ["rP"], "channelRoom": ["rP"] } });
+    assert!(crate::channel::ensure(&h, "mb1", "rP").unwrap());
+    assert_eq!(
+        adopt_calls(&h),
+        vec![
+            json!({ "id": "mb1", "kind": "mailbox", "name": "p", "room": "rP", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": [ROOM_PRIVATE] })
+        ]
+    );
+    // a repeat finds the lists fitting: no second call
+    assert!(!crate::channel::ensure(&h, "mb1", "rP").unwrap());
+    assert_eq!(adopt_calls(&h).len(), 1);
+}
+
 #[test]
 fn add_source_records_a_further_source_once() {
     let mut h = rooms_host();
@@ -13502,7 +13551,7 @@ fn a_connection_mailbox_is_adopted_with_its_room_and_mail_private() {
     assert_eq!(
         adopt_calls(&h),
         vec![
-            json!({ "id": "id-mb", "kind": "mailbox", "name": "pia@example.org", "room": "id-r", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["id-r", ROOM_PRIVATE] })
+            json!({ "id": "id-mb", "kind": "mailbox", "name": "pia@example.org", "room": "id-r", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": [ROOM_PRIVATE] })
         ]
     );
 }

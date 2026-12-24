@@ -220,9 +220,11 @@ pub(crate) fn mailbox_home(host: &dyn Host, id: &str, view: &Value) -> Option<St
 /// beside the mailbox, in every room it lies in of its own, the work rooms included, where no
 /// person holds rights. The room is the one the mailbox points to (`room`, read as the carrier),
 /// else the room it lies in apart from the work rooms (the module room its mails would go to); the
-/// rooms are those `import` creates in (`channel::ingest_rooms`): that room, and `mail-private` for
-/// a mailbox of a mailbox connection, whose room lies below the connection's room, outside the
-/// module's rooms. The caller may create when it may at any of them. A mailbox the carrier cannot
+/// rooms are that room, and `mail-private` for a mailbox of a mailbox connection, whose room lies
+/// below the connection's room, outside the module's rooms (its mails are created in `mail-private`
+/// and placed in its room; its channel names `mail-private` alone, see `channel::ingest_rooms`).
+/// The caller may create when it may at any of them: a fetcher holds its rights in `mail-private`
+/// only, the sender of a person's own mailbox may hold the marker at its room. A mailbox the carrier cannot
 /// read, or that lies in no such room, gives `false`. Asked at a room, `may` answers as an order
 /// creating there would, also when the caller cannot read the room.
 pub fn may_create_at_mailbox(host: &dyn Host, mailbox: &str, art: &str) -> Result<bool, String> {
@@ -232,8 +234,13 @@ pub fn may_create_at_mailbox(host: &dyn Host, mailbox: &str, art: &str) -> Resul
     let Some(room) = home_room(host, &view) else {
         return Ok(false);
     };
-    let rooms = crate::channel::ingest_rooms(host, &room, crate::channel::of_connection(&view))
-        .unwrap_or_else(|_| vec![room.clone()]);
+    let mut rooms = vec![room.clone()];
+    if crate::channel::of_connection(&view)
+        && let Ok(private) = room_id(host, PRIVATE_ROOM)
+        && private != room
+    {
+        rooms.push(private);
+    }
     for r in rooms {
         if host.may(&r, art)? {
             return Ok(true);

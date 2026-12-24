@@ -62,16 +62,15 @@ pub(crate) fn of_connection(view: &Value) -> bool {
 }
 
 /// The rooms `import` creates mails and attachments in for a mailbox with room `room`: that room,
-/// and `mail-private` for a mailbox of a mailbox connection.
+/// or only `mail-private` for a mailbox of a mailbox connection (its mails are created there and
+/// placed in the mailbox's room by the carrier). `dms` lets deliver only who may create in every
+/// room named, and an importer of a connection (`mail:fetcher`) holds its rights in `mail-private`,
+/// not in the connection's room.
 pub fn ingest_rooms(host: &dyn Host, room: &str, connection: bool) -> Result<Vec<String>, String> {
-    let mut rooms = vec![room.to_string()];
     if connection {
-        let private = crate::work::room_id(host, crate::work::PRIVATE_ROOM)?;
-        if private != room {
-            rooms.push(private);
-        }
+        return Ok(vec![crate::work::room_id(host, crate::work::PRIVATE_ROOM)?]);
     }
-    Ok(rooms)
+    Ok(vec![room.to_string()])
 }
 
 /// Calls `dms:adoptChannel` as the carrier for mailbox `id` (name `name`) in room `room`, with the

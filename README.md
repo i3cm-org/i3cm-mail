@@ -199,8 +199,9 @@ as the module's carrier with its channel part (`name` the mailbox's name, `kind`
 operation, once the mailbox lies in its own room, call `dms:adoptChannel` as the carrier with
 `{id, kind: "mailbox", name, room, ingestTypes: ["mail:Mail", "mail:MailAttachment"],
 ingestRooms}`; `dms` links the channel's room and sets the lists. `ingestRooms` are the rooms
-`import` creates mails in: the mailbox's room, and for a mailbox of a mailbox connection also
-`mail-private`. Wherever the room of a mailbox changes (`linkMailboxRoom`, the phase
+`import` creates mails in: the mailbox's room, or for a mailbox of a mailbox connection only
+`mail-private` (its mails are placed in the mailbox's room afterwards; a fetcher holds its rights
+in `mail-private`, not in the connection's room). Wherever the room of a mailbox changes (`linkMailboxRoom`, the phase
 `mailboxRooms` of `prepareStock`, a taken-over connection mailbox) the module calls it again,
 unless the lists fit already. The channel's readers (`channelReaders`) stay empty: who reads a
 mailbox comes from `mail:reader` at its room, and its `readers` stay the module's own. The mailbox's

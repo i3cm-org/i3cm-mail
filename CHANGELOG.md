@@ -328,6 +328,11 @@ together with the module.
   `cancelCampaign` and `deleteCampaign` (also with `probe`) without being the mailing's dispatcher
   and whatever the mailing's status, so that it can retire old mailings on its upgrade.
   `pauseCampaign` and `resumeCampaign` are unchanged.
+- The channel of a mailbox of a mailbox connection names only `mail-private` as its ingest room
+  (its mails are created there): a fetcher, which holds its rights in `mail-private`, imports
+  into such a mailbox without a right in the connection's room. Channels adopted by earlier
+  versions with both rooms are set again by the phase `channel` of `prepareStock` (filter
+  `withoutChannel`).
 
 ### Upgrading to 0.16.0
 
