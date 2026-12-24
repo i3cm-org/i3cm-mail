@@ -353,6 +353,18 @@ fn addresses(list: Option<AddressList<'_>>) -> Vec<String> {
     out
 }
 
+/// The addresses of the `From` and of the `Sender` header of a message's top level, for a caller
+/// that holds a message to one sender (empty lists for a message that cannot be read).
+pub fn originators(raw: &[u8]) -> (Vec<String>, Vec<String>) {
+    match MessageParser::default().parse(raw) {
+        Some(m) => {
+            let root = m.root();
+            (addresses(root.from()), addresses(root.sender()))
+        }
+        None => (vec![], vec![]),
+    }
+}
+
 fn first_mailbox(list: Option<AddressList<'_>>) -> Option<(Option<String>, Option<String>)> {
     let m = list?.first()?;
     Some((clean::opt_line(m.address()), clean::opt_line(m.name())))

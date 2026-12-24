@@ -18853,6 +18853,23 @@ fn an_attempt_that_never_handed_the_mail_over_is_not_counted() {
     assert_eq!(log["entries"][0]["errorId"], "setup.connect");
     assert_eq!(log["entries"][0]["attempt"], 2);
     assert_eq!(log["lastAttempt"], 2);
+    // after 20 repeats the drone reports the attempt to the kernel instead
+    let k = ordered_host();
+    set_d1(&k, 2, "lastAttempt", json!(1));
+    set_d1(
+        &k,
+        2,
+        "entries",
+        json!([ { "attempt": 1, "at": "2026-11-29T17:00:00Z", "result": "not_sent", "errorId": "setup.login", "repeats": crate::order::NOT_SENT_REPEATS } ]),
+    );
+    let e = record_attempt(
+        &k,
+        &json!({ "id": "d1", "attempt": 2, "result": "not_sent", "errorId": "setup.login" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "mail.report_to_kernel");
+    assert_eq!(err_status(&e), 409);
+    assert!(k.system_orders.borrow().is_empty());
 }
 
 #[test]
@@ -19057,6 +19074,34 @@ fn compose_with_original_checks_to_and_cc_against_the_header() {
     let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!(v["error_id"], "mail.header_mismatch");
     assert_eq!(v["params"]["header"], "From");
+}
+
+/// A finished message names exactly one author, the mailbox's sender, and a `Sender` header only
+/// with the same address.
+#[test]
+fn compose_with_original_holds_from_and_sender_to_the_mailbox() {
+    let header = |e: &str| -> String {
+        serde_json::from_str::<Value>(e).unwrap()["params"]["header"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let two = finished_eml("", true, true).replace(
+        "From: Club <office@example.org>",
+        "From: Club <office@example.org>, Other <other@example.org>",
+    );
+    let h = original_host(two.as_bytes());
+    let e = compose(&h, &original_params(two.as_bytes())).unwrap_err();
+    assert_eq!(err_id(&e), "mail.header_mismatch");
+    assert_eq!(header(&e), "From");
+    let other = finished_eml("Sender: other@example.org\r\n", true, true);
+    let h = original_host(other.as_bytes());
+    let e = compose(&h, &original_params(other.as_bytes())).unwrap_err();
+    assert_eq!(header(&e), "Sender");
+    assert!(h.system_orders.borrow().is_empty());
+    let same = finished_eml("Sender: Office@Example.org\r\n", true, true);
+    let h = original_host(same.as_bytes());
+    compose(&h, &original_params(same.as_bytes())).unwrap();
 }
 
 #[test]

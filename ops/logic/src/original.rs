@@ -8,8 +8,9 @@
 //! header gets one at the time of the call, put in front of its header; `contentHash` and the key
 //! are read from the bytes as stored. The envelope is given as `to`, `cc` and `bcc`: `To` and `Cc`
 //! of the original must name the same addresses, and a `Bcc` header must not be in it at all.
-//! Addresses are compared without case (local part and domain); `From` is the first address of
-//! the `From` header. A header that names sender, recipients, date or id must occur once.
+//! Addresses are compared without case (local part and domain); `From` names exactly one address,
+//! the mailbox's sender, and a `Sender` header, if there is one, names the same. A header that
+//! names sender, recipients, date or id must occur once.
 //!
 //! The mail gets no folder: it is not sent yet. The paths that record it sent set `Sent`.
 
@@ -364,12 +365,13 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
     if names.iter().any(|n| n == "bcc") {
         return Err(mismatch("Bcc", &[], &h.bcc));
     }
-    if !h.from.as_deref().is_some_and(|f| norm(f) == norm(&from)) {
-        return Err(mismatch(
-            "From",
-            std::slice::from_ref(&from),
-            &h.from.iter().cloned().collect::<Vec<_>>(),
-        ));
+    // exactly one author, the mailbox's sender; a `Sender` header, if any, names the same
+    let (authors, senders) = parse::originators(&raw);
+    if authors.len() != 1 || norm(&authors[0]) != norm(&from) {
+        return Err(mismatch("From", std::slice::from_ref(&from), &authors));
+    }
+    if !senders.is_empty() && (senders.len() != 1 || norm(&senders[0]) != norm(&from)) {
+        return Err(mismatch("Sender", std::slice::from_ref(&from), &senders));
     }
     for (name, given, header) in [("To", &to, &h.to), ("Cc", &cc, &h.cc)] {
         if set(given) != set(header) {

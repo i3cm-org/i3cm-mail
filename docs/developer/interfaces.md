@@ -216,7 +216,10 @@ only by the module's operations below, as the carrier:
      off and leaves the order waiting; the number is used up (`sendJob` hands out the next one),
      but the attempt is not counted: do not report it to the kernel, release the lock and take the mail again after a
      pause of the drone's own (a lasting setup error, a wrong password, keeps recurring until it
-     is fixed). An `errorId` of another kind is `mail.bad_params`.
+     is fixed). After 20 repeats in a row a further `not_sent` is refused with
+     `mail.report_to_kernel` (409): report that attempt as `retry` and to the kernel (`fail`), which
+     counts it, so a lasting setup error ends in the failure list. An `errorId` of another kind is
+     `mail.bad_params`.
 6. A report under another number than the one the order waits for is `mail.stale_attempt` (409):
    ask `sendJob` again. The same report again answers as the first time (`repeated: true`).
    `mail.not_waiting` means the mail carries no order (taken back, or reported already).

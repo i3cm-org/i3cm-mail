@@ -626,6 +626,10 @@ fn at_param(host: &dyn Host, params: &Value) -> Result<String, String> {
     })
 }
 
+/// Reports `not_sent` in a row after the first that `recordAttempt` takes (`repeats`); the next is
+/// `mail.report_to_kernel`.
+pub const NOT_SENT_REPEATS: i64 = 20;
+
 /// `recordAttempt {id, attempt, result, serverAnswer?, errorId?, message?, final?, sentCopy?,
 /// rejected?, at?}`: the drone's report of one attempt, recorded in the send log as the carrier
 /// (each report takes `started` off):
@@ -811,6 +815,16 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
             match list.last() {
                 Some(l) if l.get("result").and_then(Value::as_str) == Some("not_sent") => {
                     let n = l.get("repeats").and_then(Value::as_i64).unwrap_or(0) + 1;
+                    // a setup error that keeps recurring is a failed attempt after all: the
+                    // kernel counts it, so the order ends in the failure list instead of waiting
+                    // for ever
+                    if n > NOT_SENT_REPEATS {
+                        return Err(error(
+                            "mail.report_to_kernel",
+                            "the attempt ended before the mail was handed over too often in a row",
+                            json!({ "id": id, "attempt": attempt, "repeats": n - 1, "hint": "report the attempt as retry and report the failure to the kernel (fail on mail:SendOrder); fix the setup error (login, connection) of the mailbox" }),
+                        ));
+                    }
                     entry["repeats"] = json!(n);
                     *list.last_mut().unwrap() = entry;
                 }
