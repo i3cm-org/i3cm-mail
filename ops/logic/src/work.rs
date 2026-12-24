@@ -951,7 +951,9 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     skipped += 1;
                     continue;
                 };
-                if part(&view, crate::channel::CHANNEL).is_none()
+                // asked before every call that would adopt or set the lists again (a refused
+                // call aborts the whole run); a channel whose lists fit is not called at all
+                if !crate::channel::adopted(host, &view, &room)?
                     && let Some(reason) = crate::channel::adopt_refusal(host, id, &view, &room)?
                 {
                     failed += 1;

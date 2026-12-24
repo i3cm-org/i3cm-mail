@@ -13885,6 +13885,26 @@ fn prepare_stock_makes_mailboxes_channels_and_skips_those_without_a_room() {
     assert_eq!(out["skipped"], 1);
     assert_eq!(out["next"], "mailboxes:");
     assert!(adopt_calls(&d).is_empty());
+    // a channel whose lists are set again is asked for first, too: one dms would refuse (no
+    // longer in its room) is reported, not called
+    let mut c = Fake::with_uploads(&[]);
+    c.offers = true;
+    c.may = true;
+    add_view(
+        &c,
+        "mbC",
+        json!({ "id": "mbC", "rooms": [ROOM_PRIVATE], "parts": [
+            { "type": MAILBOX, "attributes": { "name": "C", "server": "s", "account": "c", "connection": "conn1" } },
+            { "type": crate::channel::CHANNEL, "attributes": { "name": "C", "kind": "mailbox", "state": "active", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["rC", ROOM_PRIVATE] } } ],
+            "references": { "room": ["rC"], "channelRoom": ["rC"] } }),
+    );
+    c.found.borrow_mut().push((
+        "@withoutChannel".into(),
+        json!({ "items": [ { "id": "mbC" } ], "next": null }),
+    ));
+    let out = prepare_stock(&c, &json!({ "after": "channel:" })).unwrap();
+    assert_eq!(out["failed"], 1, "{out}");
+    assert!(adopt_calls(&c).is_empty());
 }
 
 #[test]
