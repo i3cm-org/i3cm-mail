@@ -1005,6 +1005,20 @@ pub fn resolve_unclear(host: &dyn Host, params: &Value) -> Result<Value, String>
             json!({ "id": id, "state": sending_state(&sv), "hint": "only an order whose attempt was reported unclear waits for this decision" }),
         ));
     }
+    // a cancelled campaign sends nothing more: its unclear mail is counted as sent or taken back
+    if how == "resend" {
+        let m = part(&sv, MAIL);
+        let field = |k: &str| m.and_then(|a| attr_str(a, k));
+        if let (Some(c), Some(mb)) = (field("campaign"), field("queueMailbox"))
+            && crate::campaign::find_campaign(host, &c, &mb)?.is_some_and(|k| k.cancelled)
+        {
+            return Err(error(
+                "mail.campaign_cancelled",
+                "the campaign is cancelled: its mails are not sent again",
+                json!({ "id": id, "campaign": c, "mailbox": mb, "hint": "decide with as: sent (the mail went out) or as: withdraw" }),
+            ));
+        }
+    }
     let mut out = json!({ "mail": id });
     let ops = match how.as_str() {
         "resend" => {

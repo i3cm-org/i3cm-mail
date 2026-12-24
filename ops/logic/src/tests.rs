@@ -16387,6 +16387,22 @@ fn resolve_unclear_resends_counts_as_sent_or_withdraws() {
         "withdrawn"
     );
     assert!(ops.iter().any(|o| o["op"] == "detach"));
+    // a mail of a cancelled campaign is not sent again: sent or withdraw
+    let h = unclear();
+    set_d1(&h, 0, "campaign", json!("c1"));
+    set_d1(&h, 0, "queueMailbox", json!("mb1"));
+    h.found.borrow_mut().insert(
+        0,
+        (
+            "slot = 'c1|mb1'".into(),
+            json!([ { "id": "camp1", "attributes": { "mailing": "c1", "cancelled": true } } ]),
+        ),
+    );
+    let e = resolve_unclear(&h, &json!({ "id": "d1", "as": "resend" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.campaign_cancelled");
+    assert!(e.contains("withdraw"));
+    assert!(h.system_orders.borrow().is_empty());
+    resolve_unclear(&h, &json!({ "id": "d1", "as": "withdraw" })).unwrap();
     // only an unclear order, only with a known decision, only for a sender
     let h = ordered_host();
     assert_eq!(
@@ -17789,10 +17805,11 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     ));
     let out = freeze_ready(&f, &json!({})).unwrap();
     assert_eq!(out["failed"], 1, "{out}");
-    assert_eq!(
-        out["firstFailure"],
-        json!({ "mail": "r1m", "error": "rights.denied", "at": "r1m" })
-    );
+    assert_eq!(out["firstFailure"]["mail"], "r1m");
+    assert_eq!(out["firstFailure"]["error"], "mail.would_be_refused");
+    assert_eq!(out["firstFailure"]["at"], "r1m");
+    // the first right the kernel would refuse (here the archive order the mail gets first)
+    assert_eq!(out["firstFailure"]["art"], "create@mail:ArchiveOrder");
     assert!(
         !f.system_orders
             .borrow()
@@ -18370,6 +18387,100 @@ fn scope_names_every_local_name_of_an_order_apart_and_maps_the_answer_back() {
     assert_eq!(scope(&plain, "t").0, plain);
     assert_eq!(scope(&ops, "").0, ops);
     assert_ne!(crate::scope::fresh_tag(), crate::scope::fresh_tag());
+    // only fields that name objects are scoped
+    let o = scope(
+        &json!([
+            { "op": "create", "ref": "a", "room": "r1", "types": {}, "sameRoomsAs": { "of": "a", "fallback": "r1" } },
+            { "op": "create", "ref": "b", "room": "r1", "types": {}, "sameWholeAs": "a", "reference": "a", "upload": "a" },
+            { "op": "freeze", "id": "b", "note": "b" }
+        ]),
+        "t",
+    )
+    .0;
+    assert_eq!(
+        o[0]["sameRoomsAs"],
+        json!({ "of": "a~t", "fallback": "r1" })
+    );
+    assert_eq!(o[1]["sameWholeAs"], "a~t");
+    assert_eq!(o[1]["reference"], "a", "not a name field");
+    assert_eq!(o[1]["upload"], "a");
+    assert_eq!(o[2]["id"], "b~t");
+    assert_eq!(o[2]["note"], "b");
+    // a refusal of the kernel names the local names as the code gave them
+    let names = vec!["m".to_string()];
+    let e = crate::scope::write_scoped(
+        &json!([ { "op": "create", "ref": "m", "room": "r1", "types": {} } ]),
+        |o| {
+            let r = o[0]["ref"].as_str().unwrap().to_string();
+            assert!(r.starts_with("m~"));
+            Err(error(
+                "order.duplicate_ref",
+                "local reference used twice",
+                json!({ "ref": r }),
+            ))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        serde_json::from_str::<Value>(&e).unwrap()["params"]["ref"],
+        "m"
+    );
+    assert_eq!(crate::scope::unscope_error("x~t y", &names, "t"), "x y");
+}
+
+/// Before writing an item, the carrier is asked for the right each operation needs.
+#[test]
+fn refused_by_carrier_asks_the_right_each_operation_needs() {
+    let arts = |op: Value| -> Vec<String> {
+        let h = Fake::new();
+        h.refuse_ids.borrow_mut().push("x".into());
+        crate::freeze::refused_by_carrier(&h, &[op])
+            .unwrap()
+            .map(|(_, a)| a)
+            .into_iter()
+            .collect()
+    };
+    assert_eq!(
+        arts(json!({ "op": "remove", "id": "x", "room": "r" })),
+        vec!["remove"]
+    );
+    assert_eq!(
+        arts(json!({ "op": "detach", "id": "x", "type": "mail:SendOrder" })),
+        vec!["delete@mail:SendOrder"]
+    );
+    assert_eq!(
+        arts(json!({ "op": "update", "id": "x", "types": { MAIL: {} } })),
+        vec![format!("write@{MAIL}")]
+    );
+    assert_eq!(
+        arts(json!({ "op": "link", "reference": "mail:Mail.mailbox", "from": "x", "to": "y" })),
+        vec!["write@mail:Mail"]
+    );
+    assert!(
+        arts(json!({ "op": "link", "reference": "mail:Mail.mailbox", "from": "y", "to": "x" }))
+            .is_empty(),
+        "a lookup end is not written"
+    );
+    assert_eq!(
+        arts(json!({ "op": "unlink", "id": "x", "end": "room", "reference": "mail:Mailbox.room" })),
+        vec!["write@mail:Mailbox"]
+    );
+    assert_eq!(arts(json!({ "op": "content", "id": "x" })), vec!["write"]);
+    assert_eq!(arts(json!({ "op": "freeze", "id": "x" })), vec!["freeze"]);
+    // what the same order creates is not asked
+    let h = Fake::new();
+    h.refuse_ids.borrow_mut().push("x".into());
+    assert!(
+        crate::freeze::refused_by_carrier(
+            &h,
+            &[
+                json!({ "op": "create", "ref": "x", "room": "r", "types": {} }),
+                json!({ "op": "content", "id": "x" })
+            ]
+        )
+        .unwrap()
+        .is_none()
+    );
 }
 
 #[test]

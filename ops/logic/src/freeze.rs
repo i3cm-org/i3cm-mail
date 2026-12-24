@@ -153,83 +153,81 @@ pub fn freeze_op(mail: &str) -> Value {
 }
 
 /// The first object of `ops` (the order of one item) that the carrier may not write as the order
-/// would, asked before writing (`may_as_system`): a refused order aborts the whole request, also
-/// when the module goes on after it (kernel 0.13), so a run over many items asks first and passes
-/// over an item that would be refused. Asked: `delete` for a delete, `write@<type>` for each type
-/// of an update, `create@<type>` for an attach and for a create (at its room), `freeze` for a
-/// freeze, on the whole object and on each of its attachments and nested mails (the whole is frozen
-/// with them). Objects the same order creates are not asked. A lock another holds cannot be asked
-/// for and still aborts the request (`lock.held`); the caller calls again later.
-pub(crate) fn refused_by_carrier(host: &dyn Host, ops: &[Value]) -> Result<Option<String>, String> {
+/// would, with the right that failed (`(id, art)`), asked before writing (`may_as_system`): a
+/// refused order aborts the whole request, also when the module goes on after it (kernel 0.13), so
+/// a run over many items asks first and passes over an item that would be refused. Asked per op:
+/// `delete` for a delete; `write@<type>` for each type an update gives; `create@<type>` for an
+/// attach (on the object) and for a create (at its room, per type); `delete@<type>` for a detach;
+/// `remove` for a remove or a move; `freeze` for a freeze (the kernel asks it for the whole with
+/// its parts); for a link `write@<holder type>` on the end that holds the reference (`from`; the
+/// other end, a lookup, needs only read, which the module has where it found the object); for an
+/// unlink by end `write@<holder type>` on `id`; any other op on an existing object asks `write`
+/// (all its types), to be safe. Objects the same order creates are not asked. A lock another holds
+/// cannot be asked for and still aborts the request (`lock.held`); the caller calls again later.
+pub(crate) fn refused_by_carrier(
+    host: &dyn Host,
+    ops: &[Value],
+) -> Result<Option<(String, String)>, String> {
     let created: Vec<&str> = ops
         .iter()
         .filter(|o| o["op"] == "create")
         .filter_map(|o| o["ref"].as_str())
         .collect();
+    let types_of = |op: &Value, art: &str| -> Vec<String> {
+        op["types"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(t, _)| format!("{art}@{t}"))
+            .collect()
+    };
+    // `ns:Type.end` names the reference by its holder type
+    let holder = |op: &Value| -> String {
+        op["reference"]
+            .as_str()
+            .and_then(|r| r.rsplit_once('.'))
+            .map(|(t, _)| format!("write@{t}"))
+            .unwrap_or_else(|| "write".into())
+    };
+    let one = |op: &Value, art: &str| -> Vec<String> {
+        op["type"]
+            .as_str()
+            .map(|t| format!("{art}@{t}"))
+            .into_iter()
+            .collect()
+    };
     for op in ops {
         let at = |k: &str| op[k].as_str().filter(|i| !created.contains(i));
         let (id, arts): (Option<&str>, Vec<String>) = match op["op"].as_str() {
             Some("delete") => (at("id"), vec!["delete".into()]),
-            Some("update") => (
-                at("id"),
-                op["types"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .map(|(t, _)| format!("write@{t}"))
-                    .collect(),
-            ),
-            Some("attach") => (
-                at("id"),
-                op["type"]
-                    .as_str()
-                    .map(|t| format!("create@{t}"))
-                    .into_iter()
-                    .collect(),
-            ),
-            Some("create") => (
-                at("room"),
-                op["types"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .map(|(t, _)| format!("create@{t}"))
-                    .collect(),
-            ),
-            Some("freeze") => {
-                if let Some(id) = at("id")
-                    && !may_freeze_whole(host, id)?
-                {
-                    return Ok(Some(id.to_string()));
-                }
-                (None, vec![])
-            }
-            _ => (None, vec![]),
+            Some("update") => (at("id"), types_of(op, "write")),
+            Some("attach") => (at("id"), one(op, "create")),
+            Some("detach") => (at("id"), one(op, "delete")),
+            Some("create") => (at("room"), types_of(op, "create")),
+            Some("remove" | "move") => (at("id"), vec!["remove".into()]),
+            Some("freeze") => (at("id"), vec!["freeze".into()]),
+            Some("link") => (at("from"), vec![holder(op)]),
+            // an unlink by link id names no object; by end it ends a link the object holds
+            Some("unlink") if op.get("end").is_some() => (at("id"), vec![holder(op)]),
+            Some("unlink") => (None, vec![]),
+            _ => (at("id"), vec!["write".into()]),
         };
         let Some(id) = id else {
             continue;
         };
         for a in arts {
             if !host.may_as_system(id, &a)? {
-                return Ok(Some(id.to_string()));
+                return Ok(Some((id.to_string(), a)));
             }
         }
     }
     Ok(None)
 }
 
-/// Whether the carrier may freeze `id` as a whole (`freeze`: no type that never freezes hangs at
-/// it, every type may be frozen there), and each of its attachments and nested mails.
-pub(crate) fn may_freeze_whole(host: &dyn Host, id: &str) -> Result<bool, String> {
-    if !host.may_as_system(id, "freeze")? {
-        return Ok(false);
-    }
-    for (a, _) in attachments_of(host, id)? {
-        if !host.may_as_system(&a, "freeze")? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+/// The refusal a run logs for an item it passed over because the kernel would refuse it
+/// (`refused_by_carrier`): neutral, as no order was written.
+pub(crate) fn would_be_refused(mail: &str, at: &str, art: &str) -> Value {
+    json!({ "mail": mail, "error": "mail.would_be_refused", "at": at, "art": art })
 }
 
 /// The refusal of `import` into a room where the carrier may not freeze.

@@ -281,11 +281,13 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
                 Ready::Freeze(ops) => (ops, true),
             };
             // asked first: a refused order would abort the whole run
-            if let Some(r) = crate::freeze::refused_by_carrier(host, &ops)? {
+            if let Some((at, art)) = crate::freeze::refused_by_carrier(host, &ops)? {
                 failed += 1;
-                eprintln!("mail: freezeReady may not settle mail {id} (refused at {r})");
+                eprintln!(
+                    "mail: freezeReady passed over mail {id} (the kernel would refuse {art} at {at})"
+                );
                 if first.is_none() {
-                    first = Some(json!({ "mail": id, "error": "rights.denied", "at": r }));
+                    first = Some(crate::freeze::would_be_refused(id, &at, &art));
                 }
                 continue;
             }
@@ -595,11 +597,18 @@ pub fn upgrade_inbox(
         let r = match ops {
             Ok(ops) if ops.is_empty() => return Ok(()),
             Ok(ops) => match crate::freeze::refused_by_carrier(host, &ops)? {
-                Some(at) => Err(error(
-                    "rights.denied",
-                    "the carrier may not write this item",
-                    json!({ "id": at }),
-                )),
+                Some((at, art)) => {
+                    failed += 1;
+                    eprintln!(
+                        "mail: the upgrade passed over {id} (the kernel would refuse {art} at {at})"
+                    );
+                    if first.is_none() {
+                        first = Some(
+                            json!({ "id": id, "error": "mail.would_be_refused", "at": at, "art": art }),
+                        );
+                    }
+                    return Ok(());
+                }
                 None => {
                     host.order_as_system(&Value::Array(ops))?;
                     Ok(())

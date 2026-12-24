@@ -356,6 +356,13 @@ together with the module.
 - The phase `channel` of `prepareStock` asks before setting the lists of an existing channel again,
   as before adopting a new one. `cancelCampaign` and `deleteCampaign` open to the mailing module's
   carrier only for a mailing it can read.
+- Before writing an item, runs over many items ask for the right every operation of its order needs
+  (also remove, detach, link, unlink; `write` for any other), and report an item passed over as
+  `mail.would_be_refused` with the object (`at`) and the right (`art`) instead of `rights.denied`.
+  Only the fields of an order that name objects are scoped, and kernel refusals name the local
+  names as the module gave them.
+- `resolveUnclear` with `as: resend` refuses a mail of a cancelled campaign
+  (`mail.campaign_cancelled`: decide `sent` or `withdraw`).
 - `mail.no_content` carries `params.final: true`; `recheckJob` no longer hands out `tries` (the
   kernel counts them).
 

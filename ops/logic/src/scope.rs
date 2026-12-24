@@ -13,16 +13,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
 
-/// Fields of an operation that hold values, not ids or local names: left as they are.
-const VALUE_FIELDS: [&str; 7] = [
-    "types",
-    "values",
-    "content",
-    "base64",
-    "textType",
-    "mediaType",
-    "filename",
+/// Fields of an operation that name objects, where a local name of the order may stand (as a
+/// string, or a list of them): only these are scoped, every other field is left as it is.
+const NAME_FIELDS: [&str; 8] = [
+    "ref",
+    "id",
+    "from",
+    "to",
+    "target",
+    "room",
+    "sameWholeAs",
+    "sameRoomsAs",
 ];
+
+/// Fields of `sameRoomsAs` (when it is an object) that name objects.
+const SAME_ROOMS_FIELDS: [&str; 2] = ["of", "fallback"];
 
 /// A suffix no other order of the request uses: random (from the host's random source, which the
 /// standard library's hash keys draw on), with a counter of this instance for two orders drawn at
@@ -84,25 +89,32 @@ fn scope_op(op: &Value, names: &[String], tag: &str) -> Value {
     };
     let mut out = Map::new();
     for (k, v) in m {
-        let v = if VALUE_FIELDS.contains(&k.as_str()) {
-            v.clone()
-        } else {
-            scope_value(v, names, tag)
+        let v = match (k.as_str(), v) {
+            ("sameRoomsAs", Value::Object(o)) => Value::Object(
+                o.iter()
+                    .map(|(f, x)| {
+                        let x = if SAME_ROOMS_FIELDS.contains(&f.as_str()) {
+                            scope_name(x, names, tag)
+                        } else {
+                            x.clone()
+                        };
+                        (f.clone(), x)
+                    })
+                    .collect(),
+            ),
+            (k, v) if NAME_FIELDS.contains(&k) => scope_name(v, names, tag),
+            _ => v.clone(),
         };
         out.insert(k.clone(), v);
     }
     Value::Object(out)
 }
 
-fn scope_value(v: &Value, names: &[String], tag: &str) -> Value {
+/// A name field: a string, or a list of strings, scoped where it is a local name of the order.
+fn scope_name(v: &Value, names: &[String], tag: &str) -> Value {
     match v {
         Value::String(s) if names.iter().any(|n| n == s) => Value::String(scoped(s, tag)),
-        Value::Array(a) => Value::Array(a.iter().map(|x| scope_value(x, names, tag)).collect()),
-        Value::Object(o) => Value::Object(
-            o.iter()
-                .map(|(k, x)| (k.clone(), scope_value(x, names, tag)))
-                .collect(),
-        ),
+        Value::Array(a) => Value::Array(a.iter().map(|x| scope_name(x, names, tag)).collect()),
         other => other.clone(),
     }
 }
@@ -131,5 +143,17 @@ pub fn write_scoped(
 ) -> Result<Value, String> {
     let tag = fresh_tag();
     let (scoped_ops, names) = scope(ops, &tag);
-    Ok(unscope(write(&scoped_ops)?, &names, &tag))
+    match write(&scoped_ops) {
+        Ok(answer) => Ok(unscope(answer, &names, &tag)),
+        Err(e) => Err(unscope_error(&e, &names, &tag)),
+    }
+}
+
+/// A refusal of the kernel to an order scoped by `tag`, with the local names in it (its params,
+/// its message) back as the code named them, so that callers and logs see the names they gave.
+pub fn unscope_error(error: &str, names: &[String], tag: &str) -> String {
+    if tag.is_empty() || names.is_empty() {
+        return error.to_string();
+    }
+    error.replace(&format!("~{tag}"), "")
 }
