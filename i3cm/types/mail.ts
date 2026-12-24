@@ -364,18 +364,6 @@ export class Imported {
 }
 
 /**
- * The order to unpack a TNEF attachment (`winmail.dat`), attached to the attachment of a received
- * mail when it is imported or cut. The unpacking worker finds it by the filters `needsTnef` and
- * `readyToTnef`, locks it by `write` on this type (profile `tnefReader`), takes the job
- * (`tnefJob`), and stores the parts (`addTnefParts`), which detaches it; failed attempts it
- * reports to the kernel (`fail`). `since`: when it was attached. Written only by the module.
- */
-@ns("mail") @requires(MailAttachment) @noFreeze @retries(3) @failureContext("inbox")
-export class TnefOrder {
-  @indexed since?: DateTime;
-}
-
-/**
  * The order to make the archive PDF of an open mail, attached when a received mail is complete
  * (imported, cut, unpacked) and when a mail is reported sent, if its `archive` is not `false`. The
  * archiving worker finds it by `needsArchivePdf` and `readyToArchive`, locks it by `write` on this
@@ -509,6 +497,18 @@ export class MailAttachment extends Document {
   /** For a part unpacked from a TNEF attachment: how deep it lies (1 for a part of a TNEF attachment
    * of the mail, 2 for a part of such a part). A TNEF part at depth 2 is not unpacked again. */
   tnefDepth?: Int;
+}
+
+/**
+ * The order to unpack a TNEF attachment (`winmail.dat`), attached to the attachment of a received
+ * mail when it is imported or cut. The unpacking worker finds it by the filters `needsTnef` and
+ * `readyToTnef`, locks it by `write` on this type (profile `tnefReader`), takes the job
+ * (`tnefJob`), and stores the parts (`addTnefParts`), which detaches it; failed attempts it
+ * reports to the kernel (`fail`). `since`: when it was attached. Written only by the module.
+ */
+@ns("mail") @requires(MailAttachment) @noFreeze @retries(3) @failureContext("inbox")
+export class TnefOrder {
+  @indexed since?: DateTime;
 }
 
 /**
