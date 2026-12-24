@@ -417,7 +417,7 @@ the status groups them.
 | `mail.not_confirmed` | 409 | `deposit` before `confirmDeposit` |
 | `mail.not_deposit_queued` | 409 | a deposit report for a deposit that is not queued |
 | `mail.connection_not_ready` | 409 | the mailbox connection is not connected |
-| `mail.campaign_not_released` | 409 | the mailing is not approved, does not name the caller, is a mailing of another mailbox, or cannot be read |
+| `mail.campaign_not_released` | 409 | the mailing has a `status` other than `approved` (without `status` no approval is asked; `compose` with `original` never asks it), does not name the caller, is a mailing of another mailbox, or cannot be read |
 | `mail.campaign_cancelled` | 409 | `sendRendered` into a cancelled campaign, or `send` of a failed mail of one; `sendJob` for a queued mail of one (the drone drops it without a report) |
 | `mail.campaign_in_use` | 409 | `deleteCampaign` while open (neither frozen nor cancelled) mails of the campaign are left (sent ones until they are frozen); `params.open`, `params.sent`, `params.failed`, `params.until` (end of the last waiting period; still always `null`, although sent mails now wait for bounces before they freeze), `params.more` |
 | `mail.campaign_paused` | 409 | `sendJob` for a mail of a paused campaign; the drone releases its lock and reports nothing (no attempt counted). For a mail queued by an earlier version: `sent` with `retry` and `errorId: "mail.campaign_paused"` (or an `error` starting with it) (it leaves the window, no attempt counted), `params.retryAfter` |

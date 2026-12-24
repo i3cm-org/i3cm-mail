@@ -106,8 +106,17 @@ fn not_released(campaign: &str) -> String {
     )
 }
 
+/// Whether a mailing's `status` lets its mails be sent: `approved`, or no `status` at all (mailing
+/// modules from 0.4 keep none and check the approval themselves when they attach the order).
+pub(crate) fn status_approves(mailing: &serde_json::Map<String, Value>) -> bool {
+    match mailing.get("status") {
+        None | Some(Value::Null) => true,
+        Some(s) => s.as_str() == Some("approved"),
+    }
+}
+
 /// A campaign may be sent by the caller from `mailbox`: the mailing, read in the caller's identity,
-/// has `status` `approved`, names the caller's account in the string attribute `dispatcher` and
+/// has `status` `approved` (or no `status`), names the caller's account in the string attribute `dispatcher` and
 /// points to `mailbox` through its reference `mailbox`. Anything else, also a mailing the caller
 /// cannot read, one of another mailbox or a missing mailing module, is
 /// `mail.campaign_not_released`.
@@ -127,7 +136,9 @@ pub(crate) fn check_mailing(
     let view = host.get(campaign).map_err(|_| not_released(campaign))?;
     let a = part(&view, MAILING).ok_or_else(|| not_released(campaign))?;
     let me = host.me()?;
-    let approved = !approved || a.get("status").and_then(Value::as_str) == Some("approved");
+    // only a mailing that keeps a `status` (mailing modules up to 0.3) is asked for its approval;
+    // without one the mailing module checks the approval itself when it attaches the order
+    let approved = !approved || status_approves(a);
     let dispatcher = a.get("dispatcher").and_then(Value::as_str);
     if !approved || dispatcher != Some(me.as_str()) {
         return Err(not_released(campaign));

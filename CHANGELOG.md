@@ -107,6 +107,11 @@ together with the module.
 - A mail without a folder is put into `Sent` when it is recorded sent; `send` of a mail rendered
   elsewhere leaves an empty folder empty.
 - `sendRendered` is deprecated, replaced by `compose` with `original`; unchanged for now.
+- A mailing without `status` (mailing modules from 0.4) is asked no approval: `sendRendered`,
+  `send` of a mail of a mailing (also through an order attached directly) and the send window
+  require `approved` only of a mailing that has a `status`; the mailing module checks the approval
+  in its own hook when it attaches `mail:SendOrder`. Dispatcher, mailbox, cancelled and retired
+  checks and the marker of sending stay.
 - `mail:SendLog.rejected`: the recipients the server refused at the last attempt, as a list.
 - `cancelCampaign` takes back the orders of the campaign's mails first (send log `withdrawn`,
   order detached, 25 per call; mails whose failure hangs or whose attempt the drone began stay and

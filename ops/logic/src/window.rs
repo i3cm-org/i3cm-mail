@@ -334,7 +334,7 @@ pub fn parked(host: &dyn Host, mailbox: &str, max: usize) -> Result<Vec<String>,
 
 /// Whether the mails of a campaign (the id of its mailing) from a mailbox may move into the window.
 /// Its `mail:Campaign` holds them back while it is `paused` or `cancelled`. Its mailing is read as
-/// the carrier as well: a mailing read that is not `approved` (or an object without a mailing part)
+/// the carrier as well: a mailing read whose `status` is there and not `approved` (or an object without a mailing part)
 /// holds its waiting mails back; a read that fails (no right, or no such object) does not, so a
 /// carrier that cannot read mailings never stops the window.
 pub(crate) fn campaign_moves_on(host: &dyn Host, campaign: &str, mailbox: &str) -> bool {
@@ -343,12 +343,7 @@ pub(crate) fn campaign_moves_on(host: &dyn Host, campaign: &str, mailbox: &str) 
         return false;
     }
     match host.get_as_system(campaign) {
-        Ok(v) => {
-            part(&v, crate::rendered::MAILING)
-                .and_then(|a| a.get("status"))
-                .and_then(Value::as_str)
-                == Some("approved")
-        }
+        Ok(v) => part(&v, crate::rendered::MAILING).is_some_and(crate::rendered::status_approves),
         Err(_) => true,
     }
 }

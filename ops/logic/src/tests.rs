@@ -18788,3 +18788,88 @@ fn a_mail_without_folder_lies_in_sent_once_it_is_sent() {
     let (ops, _) = crate::send::settle_sent_ops(&h, "d1").unwrap();
     assert!(!ops.iter().any(|o| o["types"][MAIL].get("folder").is_some()));
 }
+
+#[test]
+fn the_send_path_asks_for_the_approval_only_of_a_mailing_with_a_status() {
+    let prepared = |status: Option<&str>| {
+        let mut h = sending_host();
+        h.grants.push(("p1".into(), "write@mail:Mail".into(), true));
+        h.grants
+            .push(("p1".into(), "write@dms:Document".into(), true));
+        add_view(
+            &h,
+            "p1",
+            json!({ "id": "p1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "prerendered": true, "campaign": "c1", "campaignKey": "row-1", "messageId": "n-1@example.org", "contentHash": "mailv2:abc", "archive": false, "sentCopy": false } } ],
+            "content": { "filename": "mail.eml", "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
+        );
+        let mut a = json!({ "dispatcher": "acct-person" });
+        if let Some(s) = status {
+            a["status"] = json!(s);
+        }
+        add_view(
+            &h,
+            "c1",
+            json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": a } ], "references": { "mailbox": ["mb1"] } }),
+        );
+        h
+    };
+    // no status (mailing modules from 0.4): the order is accepted
+    let h = prepared(None);
+    assert_eq!(
+        send(&h, &json!({ "id": "p1" })).unwrap()["state"],
+        "waiting"
+    );
+    assert!(attach_of(&sys_ops(&h), "p1", crate::order::SEND_ORDER).is_some());
+    // a status other than approved: refused
+    let h = prepared(Some("draft"));
+    assert_eq!(
+        err_id(&send(&h, &json!({ "id": "p1" })).unwrap_err()),
+        "mail.campaign_not_released"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // approved: accepted
+    let h = prepared(Some("approved"));
+    assert_eq!(
+        send(&h, &json!({ "id": "p1" })).unwrap()["state"],
+        "waiting"
+    );
+    // another dispatcher stays refused without a status
+    let h = prepared(None);
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "c1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["dispatcher"] = json!("acct-other");
+    assert_eq!(
+        err_id(&send(&h, &json!({ "id": "p1" })).unwrap_err()),
+        "mail.campaign_not_released"
+    );
+    // the same rule in sendRendered
+    let h = rendering_host();
+    add_view(
+        &h,
+        "c1",
+        json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "dispatcher": "acct-person" } } ], "references": { "mailbox": ["mb1"] } }),
+    );
+    let mut item = rendered_item("a@example.com");
+    item["key"] = json!("row-1");
+    let out = send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "items": [item.clone()] }),
+    )
+    .unwrap();
+    assert!(out["results"][0]["id"].is_string(), "{out}");
+    let h = rendering_host();
+    mailing_of(&h, "draft", "acct-person");
+    assert_eq!(
+        err_id(
+            &send_rendered(
+                &h,
+                &json!({ "mailbox": "mb1", "campaign": "c1", "items": [item] })
+            )
+            .unwrap_err()
+        ),
+        "mail.campaign_not_released"
+    );
+}

@@ -534,7 +534,7 @@ export const filters: Record<string, FilterDef> = {
  *   key queued before, or `{error}` for an item that cannot be built); the caller must be allowed
  *   to create mails in the mailbox's room, the mails are written as carrier `system` in one order
  *   (a refusal of the kernel fails the call); with `campaign` the mailing (read in the caller's
- *   identity) must be approved with the caller as its dispatcher and point to the mailbox of the call
+ *   identity) must be approved (when it has a `status`) with the caller as its dispatcher and point to the mailbox of the call
  *   (`mail.campaign_not_released`); without `campaign` the caller must also hold
  *   `create@mail:SendRight` at the mailbox's room (profile `sender`, `mail.not_sender`);
  * - `checkMail` (hook): `archive`, `sentCopy`, `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and
@@ -571,7 +571,7 @@ export const filters: Record<string, FilterDef> = {
  *   `cancelCampaign` marks the campaign `cancelled`, after which senders of the mailbox may go on
  *   cancelling its mails as for a cancelled mailing;
  * - waiting mails of a campaign move into the send window only while its campaign is neither
- *   paused nor cancelled and its mailing is `approved`;
+ *   paused nor cancelled and its mailing is `approved` (or has no `status`);
  * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
  *   mailbox take the free places;
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`

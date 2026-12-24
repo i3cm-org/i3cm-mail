@@ -547,7 +547,8 @@ failures.
 - With `campaign` (the id of a mailing) the mailing is read in the caller's identity. The contract
   with the mailing module: an object of type `massmail:Mailing` with the string attribute `status`
   and the string attribute `dispatcher` holding the account id of the account that sends it, and a
-  reference `mailbox` to the mailbox it is sent from. It must be `approved`, name the caller's
+  reference `mailbox` to the mailbox it is sent from. It must be `approved` (a mailing without `status`, of
+  mailing modules from 0.4, is asked no approval: the mailing module checks it itself), name the caller's
   account and point to the mailbox of the call, else nothing is sent and the call fails with
   `mail.campaign_not_released`, also when the caller cannot read it or no mailing module is
   installed. Each mail then records the id in `campaign` and the item's key in `campaignKey`, and
@@ -1217,7 +1218,7 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 `mail.compose_failed` (the builder refused the message; its text is the `description`),
 `mail.remote_image` (a remote image in a mail with a letterhead), `mail.bad_letterhead`,
 `mail.bad_send_rate`, `mail.bad_send_window`, `mail.bad_bounce_wait`, `mail.too_many_items` (more than 50 items, or more than 2 097 152 bytes, for `sendRendered`), `mail.item_too_large` (one item of `sendRendered` larger than 2 097 152 bytes),
-`mail.campaign_not_released` (the mailing is not approved, does not name the caller as its
+`mail.campaign_not_released` (the mailing has a `status` other than approved, does not name the caller as its
 dispatcher, is a mailing of another mailbox, or cannot be read), `mail.campaign_cancelled` (`sendRendered`
 into a cancelled campaign, `send` of a failed mail of one, or `sendJob` for a queued mail of one), `mail.campaign_paused` (`sendJob` for a mail of a paused campaign; report it `retry` with this error id), `mail.campaign_busy` (a campaign created at the same moment by another call; call again), `mail.campaign_in_use` (`deleteCampaign`
 while open mails of the campaign are left), `mail.not_sender` (the caller of `send`, `cancelSend`, `sendRendered` without a campaign, or
