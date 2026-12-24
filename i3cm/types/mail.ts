@@ -305,6 +305,9 @@ export class SendOrder {
   bulk?: boolean;
   @indexed lane?: string;
   started?: Struct<{ attempt: Int; at: DateTime }>;
+  /** `started.at` as a plain value, for filters (a Struct attribute is no filter path); written
+   * and taken off with `started`. */
+  @indexed startedAt?: DateTime;
   resendIfUnclear?: boolean;
   /** When this order sent again at once after an unclear attempt (`resendIfUnclear`): it does so
    * only once; a second unclear attempt waits for a person. */
@@ -323,7 +326,8 @@ export class SendOrder {
  *   the mail, and `sendJob` hands out the next one.
  * - `entries`: one per attempt: its number, time, result (`sent`, `retry`, `failed`, `unclear`,
  *   `resent` for an unclear attempt sent again at once, `not_sent` for an attempt that ended
- *   before the mail was handed over, which the kernel does not count), the server's answer, the error id, a
+ *   before the mail was handed over, which the kernel does not count; a further one replaces a
+ *   `not_sent` entry before it and counts `repeats`), the server's answer, the error id, a
  *   short message, the result of the copy in the sent folder, and the recipients the server
  *   refused (`rejected`, comma-separated), when it took the mail for the others.
  */
@@ -340,7 +344,7 @@ export class SendLog {
   begun?: Struct<{ attempt: Int; at: DateTime }>;
   /** The recipients the server refused at the last attempt that it took the mail at. */
   rejected?: string[];
-  entries?: Struct<{ attempt: Int; at: DateTime; result: Enum<"sent" | "retry" | "failed" | "unclear" | "resent" | "not_sent">; serverAnswer?: string; errorId?: string; message?: string; sentCopy?: Enum<"ok" | "failed" | "skipped">; rejected?: string }>[];
+  entries?: Struct<{ attempt: Int; at: DateTime; result: Enum<"sent" | "retry" | "failed" | "unclear" | "resent" | "not_sent">; serverAnswer?: string; errorId?: string; message?: string; sentCopy?: Enum<"ok" | "failed" | "skipped">; rejected?: string; repeats?: Int }>[];
   /** Set when the mail is reported sent: until then the mail waits for bounces (`bounceWait` of
    * its mailbox); the log is closed and the mail may freeze after it. */
   @indexed bounceUntil?: DateTime;

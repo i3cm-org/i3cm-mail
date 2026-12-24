@@ -60,6 +60,8 @@ export const profiles: ProfileDef[] = [
   { name: "drafter", includes: ["mail:importer"],
     selfService: "drafters read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
     { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
+    // a draft moves with its parts: the kernel checks place and remove on each explicit type
+    { sign: "+", art: ["place", "remove"], types: ["mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure"], room: "mail" },
     // the archive PDF comes from the worker: a drafter has no right of its own to create or write it,
     // only to delete it and to move it with its mail (the write right on a mail still reaches its
     // archive PDF through @inheritsRights)
@@ -110,8 +112,8 @@ export const profiles: ProfileDef[] = [
    * by the marker `mail:DeliveryReport`). Include it in the reporter's profile, without a room.
    */
   { name: "deliveryReporter", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "dms:Document"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "dms:Document"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:Mail"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mail"], room: "mail-private" },
     { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail" },
     { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail-private" } ] },
   /** Writes letterheads and their files (`checkLetterhead` checks each frame, and refuses SVG files). */
@@ -248,12 +250,14 @@ export const profiles: ProfileDef[] = [
     // follows its mailbox (imported attachments and nested mails leave the room they were made in
     // and follow their mail); objects with work lie in a work room too. A mailbox carries its
     // `dms:Channel` part, and the kernel checks place and remove on every explicit type of the
-    // object: wherever a mailbox is placed or removed, `dms:Channel` is named beside it
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:MailAttachment"], room: "mail" },
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:MailAttachment"], room: "mail-private" },
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mail"], room: "mail-work/smtp" },
+    // object: a mailbox carries `dms:Channel`, a mail its orders, send log and the parts of other
+    // modules, an attachment its TNEF order. In the module's rooms of mails and attachments the
+    // right is on every type; the module places and removes only its own objects there
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail" },
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-private" },
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/smtp" },
     { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Deposit"], room: "mail-work/imap-proposal" },
-    { sign: "+", art: ["place", "remove"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/tnef" },
     { sign: "+", art: ["place", "remove"], types: ["mail:ArchiveTask"], room: "mail-work/archive" },
     // the work on an uncut mail: attached at its import, detached with the drone's last report
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:CutRecord"], room: "mail" },
@@ -278,8 +282,9 @@ export const profiles: ProfileDef[] = [
     // a profile can name no room of a module the module does not require (the connection's
     // module), so the root room is the narrowest scope. The module places, removes and moves only
     // objects that carry `mail:Mailbox` (`only_mailbox`), never a channel of `dms` alone; the
-    // channel's own room (`channelRoom`) only `dms:adoptChannel` changes
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail"], room: "root" } ] },
+    // channel's own room (`channelRoom`) only `dms:adoptChannel` changes. A mail that follows its
+    // mailbox carries its parts along: every part type of a mail is named, its failure types too
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:SendOrder", "mail:SendLog", "mail:Imported", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:CutRecord", "mail:SendOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure"], room: "root" } ] },
   /**
    * Only for the carrier `owner`: hands on `mail:reader` and `mail:importer` at the room of a
    * person's own mailbox to that person (`createOwnMailbox`, an operation only a person starts).

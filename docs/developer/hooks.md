@@ -205,8 +205,10 @@ content) is refused as well. Missing files are checked when a mail is built.
 `mail:SendOrder`: others may attach it with `resendIfUnclear` at most (the rights decide who:
 `create` on `mail:SendOrder`, profile `sender`); every other write is the module's, detaching too
 (`mail.module_only`, hint `withdrawSending`). The kernel discarding the order's failure runs this
-hook as well and marks no discard yet: a detach in the kernel's own identity (the nil account) is
-let through. That identity means "the kernel writes", not only a discard: its cleanup when a module
+hook as well and marks no discard yet: in the kernel's own identity (the nil account) the write of
+the failure part (`resolution`, `resolvedAt`, `resolvedBy`, the first operation of both a discard
+and a retry) and every detach are let through, by this hook, `checkMail` and `checkAttachment`
+alike. That identity means "the kernel writes", not only a discard: its cleanup when a module
 is deactivated or removed runs without an account too. Every account with an id is refused,
 administrators included. `mail:SendLog`: only the module.
 
@@ -253,8 +255,9 @@ time budget is spent, so that mails the kernel keeps refusing do not hold back t
 them. A mail whose work is not done yet (an order to send or archive, a TNEF attachment with its
 order, an uncut mail, a re-check order) is passed over; a mail whose archive PDF is wanted and
 not made gets its `mail:ArchiveOrder` instead of the freeze. Answers `{frozen, archiveOrders,
-failed, firstFailure, more}`; a mail the kernel refuses counts in `failed`, is written to the
-module's log and is tried again next time.
+failed, firstFailure, more}`; a mail the kernel refuses counts in `failed` (with the first one in
+`firstFailure`) and is tried again next time. The module also writes a line to its standard
+error, which the kernel need not collect: rely on the result fields.
 
 ## `onOrderDetached`
 

@@ -383,6 +383,7 @@ and `reader` read `mail:SendOrderFailure`).
 | `bulk?` | `boolean` | a mail of a mailing: it waits behind the single mails of its mailbox |
 | `lane?` | `string`, indexed | the id of the mailbox it is sent from |
 | `started?` | `Struct<{attempt: Int; at: DateTime}>` | the drone began that attempt (`beginAttempt`); every report takes it off |
+| `startedAt?` | `DateTime` (indexed) | `started.at` as a plain value for filters (a Struct attribute is no filter path), written and taken off with `started` |
 | `resendIfUnclear?` | `boolean` | an unclear attempt is sent again without asking, once per order |
 | `resentAt?` | `DateTime` | when this order sent again after an unclear attempt; a second unclear attempt waits for a person |
 | `unclearAt?` | `DateTime`, indexed | the last attempt was unclear: it waits for a person (`resolveUnclear`) |
@@ -403,7 +404,7 @@ the mail is ready to freeze.
 | `lastAttempt?` | `Int` | the number of the last attempt, over all orders of the mail |
 | `begun?` | `Struct<{attempt: Int; at: DateTime}>` | the attempt the drone last noted as begun (`beginAttempt`); later than `lastAttempt` while unreported |
 | `rejected?` | `string[]` | the recipients the server refused at the last attempt that took the mail |
-| `entries?` | list of `Struct<{attempt, at, result, serverAnswer?, errorId?, message?, sentCopy?, rejected?}>` | one per report; `result` `sent`, `retry`, `failed`, `unclear`, `resent` or `not_sent` (an attempt that ended before the mail was handed over; not counted); `rejected` the refused recipients, comma-separated |
+| `entries?` | list of `Struct<{attempt, at, result, serverAnswer?, errorId?, message?, sentCopy?, rejected?, repeats?}>` | one per report; `result` `sent`, `retry`, `failed`, `unclear`, `resent` or `not_sent` (an attempt that ended before the mail was handed over; its number used up, no kernel failure; a further one replaces a `not_sent` entry before it and counts `repeats`); `rejected` the refused recipients, comma-separated |
 | `bounceUntil?` | `DateTime`, indexed | set when the mail is reported sent: now plus `bounceWait` of its mailbox |
 | `bouncedAll?` | `boolean`, indexed | every envelope recipient bounced: the log closes before `bounceUntil` |
 | `lastBounceAt?` | `DateTime`, indexed | the last bounce recorded while the mail is open |

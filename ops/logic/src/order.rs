@@ -200,6 +200,7 @@ pub(crate) fn place_ops_with(
     if has_order(view) {
         let mut o = order.clone();
         o["started"] = Value::Null;
+        o["startedAt"] = Value::Null;
         o["unclearAt"] = Value::Null;
         ops.push(json!({ "op": "update", "id": id, "types": { SEND_ORDER: o } }));
     } else {
@@ -464,7 +465,9 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "rate": rate,
         },
         "sentCopy": { "wanted": wanted, "folder": null },
-        "resendIfUnclear": order.get("resendIfUnclear").and_then(Value::as_bool) == Some(true),
+        // what the order will do with an unclear attempt: send again at once only once
+        "resendIfUnclear": order.get("resendIfUnclear").and_then(Value::as_bool) == Some(true)
+            && order.get("resentAt").is_none_or(Value::is_null),
         "sendRate": rate,
     });
     if let Some(s) = order.get("started").filter(|s| s.is_object()) {
@@ -507,7 +510,7 @@ pub fn begin_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> {
         &id,
         &sv,
         vec![
-            json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": s } } }),
+            json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": s, "startedAt": s["at"] } } }),
             log_op,
         ],
     )?;
@@ -634,8 +637,10 @@ fn at_param(host: &dyn Host, params: &Value) -> Result<String, String> {
 ///   a failure of the kernel (`FINAL_FAILURE_ENDS_ORDER`); the mail stays open and can be sent
 ///   again; without `final` as `retry`;
 /// * `not_sent` (with `errorId` `setup.*`, for example `setup.login`): the attempt ended before
-///   the mail was handed over; the entry `not_sent`, `started` and the send log's `begun` taken
-///   off, no failure of the kernel (the drone does not report it with `fail`); the order waits;
+///   the mail was handed over; the entry `not_sent` (it replaces a `not_sent` entry before it and
+///   counts `repeats`), `started` and the send log's `begun` taken off, the number used up
+///   (`lastAttempt`), no failure of the kernel (the drone does not report it with `fail`); the
+///   order waits;
 /// * `unclear`: with `resendIfUnclear` the entry `resent` and the next attempt at once (`{resend:
 ///   true, attempt}`: the drone sends again under that number), once per order (`resentAt` at the
 ///   order): a second unclear attempt of the same order waits for a person; else the outcome
@@ -738,8 +743,7 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
         && order_of(&sv)
             .and_then(|o| o.get("resentAt"))
             .is_none_or(Value::is_null);
-    let clear_started =
-        || json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null } } });
+    let clear_started = || json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "startedAt": null } } });
     let mut out = json!({ "mail": id, "attempt": attempt, "result": result });
     let ops = match result.as_str() {
         "sent" => {
@@ -792,16 +796,28 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
             out["attempt"] = json!(attempt + 1);
             vec![
                 json!({ "op": "update", "id": id, "types": { SEND_LOG: log } }),
-                json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "resentAt": stamp(host.now()) } } }),
+                json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "startedAt": null, "resentAt": stamp(host.now()) } } }),
             ]
         }
         // the attempt ended before the mail was handed over (no data sent: the login, the
         // connection): recorded, not counted by the kernel; the order waits, and the attempt the
         // drone noted as begun is taken off
         "not_sent" => {
-            let entry = entry_of(host, params, attempt, "not_sent");
+            // the number is used up (`lastAttempt` moves on), but no kernel failure counts it; a
+            // run of such reports is one entry (the newest, with `repeats`)
+            let mut entry = entry_of(host, params, attempt, "not_sent");
+            let mut list = entries(&sv);
+            match list.last() {
+                Some(l) if l.get("result").and_then(Value::as_str) == Some("not_sent") => {
+                    let n = l.get("repeats").and_then(Value::as_i64).unwrap_or(0) + 1;
+                    entry["repeats"] = json!(n);
+                    *list.last_mut().unwrap() = entry;
+                }
+                _ => list.push(entry),
+            }
             let mut log = Map::new();
-            add_entry(&mut log, &sv, &entry);
+            log.insert("entries".into(), Value::Array(list));
+            log.insert("lastAttempt".into(), json!(attempt));
             log.insert("begun".into(), Value::Null);
             out["state"] = json!("waiting");
             vec![
@@ -814,7 +830,7 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
             out["state"] = json!("unclear");
             vec![
                 close_log_op(host, &id, &sv, "unclear", Some(&entry), &[]),
-                json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "unclearAt": stamp(host.now()) } } }),
+                json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "startedAt": null, "unclearAt": stamp(host.now()) } } }),
             ]
         }
         // retry, and failed without final (or while final failures go over the kernel): the
@@ -1197,7 +1213,8 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         limit,
         str_param(params, "after").as_deref(),
     )?;
-    let inbox = crate::inbox::upgrade_inbox(host, true)?;
+    let inbox =
+        crate::inbox::upgrade_inbox(host, true, str_param(params, "inboxAfter").as_deref())?;
     Ok(json!({ "done": done, "passed": passed, "next": next, "inbox": inbox }))
 }
 
@@ -1236,7 +1253,7 @@ pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> 
         ));
     }
     let (done, passed, _) = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None)?;
-    let inbox = crate::inbox::upgrade_inbox(host, false)?;
+    let inbox = crate::inbox::upgrade_inbox(host, false, None)?;
     Ok(json!({ "done": done, "passed": passed, "inbox": inbox }))
 }
 
@@ -1376,7 +1393,7 @@ pub(crate) fn cancel_order_ops(
     let base = format!("campaign = '{mailing}' and queueMailbox = '{mailbox}'");
     let page = host.query_as_system(
         SEND_ORDER,
-        &json!({ "where": format!("{base} and failedAt.empty() and started.empty()"), "limit": CANCEL_ORDERS }),
+        &json!({ "where": format!("{base} and failedAt.empty() and startedAt.empty()"), "limit": CANCEL_ORDERS }),
     )?;
     let (mut ops, mut versions, mut n) = (vec![], Map::new(), 0);
     for i in crate::import::items(&page).0 {
@@ -1399,6 +1416,6 @@ pub(crate) fn cancel_order_ops(
         versions,
         cancelled: n,
         failing: count_orders(host, &base, "failedAt.exists()")?,
-        started: count_orders(host, &base, "failedAt.empty() and started.exists()")?,
+        started: count_orders(host, &base, "failedAt.empty() and startedAt.exists()")?,
     })
 }

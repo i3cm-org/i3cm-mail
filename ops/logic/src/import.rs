@@ -1074,7 +1074,7 @@ pub(crate) fn settle(host: &dyn Host, params: &Value, s: &Settle<'_>) -> Result<
     let brought = crate::archive::brought_pdf(params)?;
     // a mail that will freeze must lie where the carrier may freeze it, or it would stay open for
     // good: refused, which aborts the whole import (nothing stays stored)
-    if !host.may_as_system(s.mail, "freeze")? {
+    if !host.may_as_system(s.mail, crate::freeze::FREEZE_MAIL)? {
         return Err(crate::freeze::cannot_freeze(s.mail));
     }
     let mut ops = vec![crate::inbox::imported_op(

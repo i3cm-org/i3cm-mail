@@ -16,6 +16,10 @@ use crate::import::part;
 use crate::work;
 use crate::{Host, MAIL, MAILBOX, error};
 
+/// The right the carrier needs to freeze a mail, asked on its own type: asking `freeze` on the
+/// whole object would also answer no for the orders (`@noFreeze`) still attached to it, which
+/// are detached before the freeze.
+pub const FREEZE_MAIL: &str = "freeze@mail:Mail";
 /// The value of `waitsFor` while a mail waits for the TNEF worker.
 pub const WAITS_TNEF: &str = "tnef";
 /// How many levels `top_mail` climbs and `attachments_of` descends.
@@ -388,6 +392,13 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             not_writable += 1;
             continue;
         }
+        // a mail in a room the carrier may not freeze in is skipped, not the whole page (asked
+        // on the mail's type: the order types still attached never freeze)
+        if !host.may_as_system(id, crate::freeze::FREEZE_MAIL)? {
+            skipped += 1;
+            cannot += 1;
+            continue;
+        }
         // a mail whose work hangs (its send or archive order, a TNEF attachment, its re-check)
         // waits for it; one whose archive PDF is wanted and not made gets its archive order
         // instead of the freeze
@@ -403,12 +414,6 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             }
             crate::inbox::Ready::Freeze(f) => f,
         };
-        // a mail in a room the carrier may not freeze in is skipped, not the whole page
-        if !host.may_as_system(id, "freeze")? {
-            skipped += 1;
-            cannot += 1;
-            continue;
-        }
         for d in refs(&sv, "deposit") {
             let Ok(dv) = host.get_as_system(&d) else {
                 continue;
@@ -519,7 +524,7 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
         }
         if !rights.contains_key(&set) {
             let may = host.may(id, &format!("write@{MAIL}"))? && host.get(id).is_ok();
-            let freezes = host.may_as_system(id, "freeze")?;
+            let freezes = host.may_as_system(id, FREEZE_MAIL)?;
             rights.insert(set.clone(), json!([may, freezes]));
         }
         let (may, freezes) = (

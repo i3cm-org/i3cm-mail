@@ -874,7 +874,8 @@ freeze last, once their work is done:
   either received or sent with a closed send log (`bounceUntil` passed or missing, or every
   envelope recipient bounced). It pages on past mails the kernel refuses until 50 are frozen, the
   filter ends or its time budget is spent, and answers `{frozen, archiveOrders, failed,
-  firstFailure, more}`; refusals are also written to the module's log. A mail whose archive PDF is
+  firstFailure, more}`; rely on these fields (lines the module writes to its standard error need
+  not be collected). A mail whose archive PDF is
   wanted and not made is not frozen: it gets its archive order (`archiveOrders`). The letterhead
   and campaign links end in the same order.
 - Until it freezes, a received or sent mail, and every unsent mail of a campaign, is protected:

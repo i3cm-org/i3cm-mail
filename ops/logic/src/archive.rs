@@ -659,6 +659,10 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
     if params.get("phase").and_then(Value::as_str) != Some("before") || host.is_system()? {
         return Ok(json!({}));
     }
+    // the kernel resolving a failure writes the failure part and detaches it (and the work)
+    if crate::guard::kernel_resolves(host, params) {
+        return Ok(json!({}));
+    }
     // attaching an order is sending (the rights decide who may; the hook `placeSendOrder` fills
     // it in), and the one who places it may ask to send again when an attempt is unclear.
     // Detaching it is the module's (`withdrawSending`) and the kernel's: the kernel discards an

@@ -290,10 +290,30 @@ together with the module.
   `resendIfUnclear` an order sends again at once only once (`resentAt` at the order); a second
   unclear attempt waits for a person. New result `not_sent` (with `errorId` `setup.*`): the
   attempt ended before the mail was handed over; recorded, `started` and `begun` taken off, not
-  counted, no kernel failure, the order waits.
+  counted by the kernel (the number is used up), the order waits; a further `not_sent` replaces
+  a `not_sent` entry before it and counts `repeats`. `sendJob` answers
+  `resendIfUnclear: false` once the order has sent again. The `deleteCampaign` probe answers
+  `deletable: false` while `more` is set.
+- The module's carrier places and removes mails and attachments in its rooms with all their parts
+  (the kernel checks every explicit type of the object): `keeper` holds `place` and `remove` on
+  every type in `mail`, `mail-private`, `mail-work/smtp` and `mail-work/tnef`, and on every part
+  type of a mail at the root room; `drafter` moves a draft with its order and send log. Without it, `send`,
+  `sendRendered` and the report `sent` failed with `rights.denied`.
+- The kernel resolving a failure (discard or retry) writes the failure part first: `checkMail`,
+  `checkAttachment` and `checkModuleOnly` let that and its detaches through in the kernel's own
+  identity.
+- A sent mail no longer warns `mail.cannot_freeze` while its order is still attached in the
+  report's order (the right is asked on `mail:Mail`); it freezes through `freezeReady` once its
+  bounce wait is over.
+- `cancelCampaign` and `deleteCampaign` filter on the new attribute `startedAt` of
+  `mail:SendOrder` instead of the Struct `started`, which the kernel's filters do not reach.
+- Results that count refusals (`freezeReady`, `upgradeStock`, `convertStock`) are the record:
+  the lines the module writes to its standard error need not be collected by the kernel.
 - `upgradeStock` and `convertStock` also turn the inbox and archive work of earlier versions into
   orders (answer key `inbox: {archiveTasks, tnef, imported, failed, firstFailure, failedCuts,
-  more}`, in pages of 20 under a time budget, past items the kernel refuses). Open received mails
+  more, next}`, in pages of 20 under a time budget, past items the kernel refuses or whose work
+  cannot be read; `upgradeStock` goes on from `inboxAfter`, the `inbox.next` of its previous
+  answer). Open received mails
   without `mail:Imported` are handled by `upgradeStock` only. An archive task whose frozen mail
   has an archive PDF is only deleted; one whose mail's room cannot be told stays (`failed`).
   `failedCuts` counts uncut mails an earlier version gave up (`retryCut` opens them again).
@@ -309,6 +329,9 @@ together with the module.
   sending drone of the earlier version and then call `upgradeStock` while `next` is set**; until
   then they stay in the old queue (`readyToSendStock`) and only a drone of the earlier version
   sends them.
+- After the upgrade the kernel's sync report may list `requiresUnmet` for `mail:Mailbox`: mailboxes
+  of earlier versions carry no `dms:Channel` yet. It clears once `prepareStock` has run its phase
+  `channel` (as before, run `prepareStock` while `next` is set).
 - A module that read `sendStatus` `queued`, `sent` or `failed` of new mails reads the filters
   `needsSend`, `sent` and `sendFailed` or the send log instead.
 
