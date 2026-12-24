@@ -30,6 +30,7 @@ reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 | `connection?` | `string`, unique, indexed | id of a mailbox connection; set only by `createConnectionMailbox` |
 | `sendRate?` | `Int` | mails per minute the sending drone sends, 1 to 600, default 30 |
 | `sendWindow?` | `Int` | how many queued mails the drone sees at once, 1 to 1000, default 10 |
+| `bounceWait?` | `Int` | days a sent mail waits for bounces before it freezes, 1 to 365, default 30 (`mail.bad_bounce_wait` otherwise); read when the mail is reported sent |
 | `readers` | `Ref<base:Carrier>[]` (other end `readableMailboxes`) | accounts and groups meant to read the mailbox; a record only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room. Empty at a mailbox of a mailbox connection |
 | `room?` | `Ref<base:Room, "roomMailbox", "0..1">` | the room of the mailbox; set by the module |
 | `queueSeq?` | `Int` | counted up by `sendRendered` in every order that queues mails into the mailbox, so that calls into one mailbox are serialised; written only by the module (`checkMailboxRoom`, `mail.module_only`) |
@@ -56,8 +57,21 @@ since work rooms hold mails of several mailboxes: `import` refuses a second mail
 `contentHash` in the mailbox's room (`mail.duplicate`), but two imports of the same mail at the
 same moment are not caught. `sendRendered` queues a `campaignSlot` once per mailbox; its calls into
 one mailbox are serialised through the mailbox's `queueSeq`. Attachments and nested mails are parts
-of their mail and lie where it lies. A received or sent mail is frozen with its parts (see
-[architecture.md](../architecture.md#freezing)); only its derived texts stay writable.
+of their mail and lie where it lies.
+
+Mails freeze last. The schedule `freezeReady` (filter `readyToFreeze`) freezes a received mail
+(one carrying `mail:Imported`) once no work and no failure hangs at it or its parts
+(`mail:CutRecord`, `mail:TnefOrder`, `mail:ArchiveOrder`, `mail:RecheckOrder`, failures of other
+modules too), and a sent mail once its send log is closed (the wait for bounces, `bounceWait` of
+its mailbox, is over, or every envelope recipient bounced) and its archive PDF is made or not
+wanted. Until then a received or sent mail, and every mail of a campaign, is protected: only the
+module changes its header data, content, message texts, attachments, nested mails, links and
+`archive` (`checkMail`, `checkAttachment`, `mail.module_only`); its folder, its flags and the
+attachable types of other modules stay free. The carrier of the mailing module (`create` on the
+marker `mail:CampaignWrite` at the mail) still changes an unsent campaign mail, and anyone who may
+delete it may delete it. Never frozen: drafts, mails whose sending failed, and received mails
+delivered in `Trash` or `Drafts`. Mails frozen by earlier versions stay frozen; at a frozen mail
+the kernel refuses writes (`object.frozen`).
 
 Inherited from `dms:Document` and used by the module: `title` (the subject, or "(no subject)"),
 `sender` (display name, else the address), `documentDate`, `contentHash`, `duplicateOf`,
@@ -85,8 +99,8 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `retryAfter?` | `DateTime` | after a `retry` report; module only |
 | `sendAttempts?` | `Int` | reports of the drone so far |
 | `sendError?`, `smtpResponse?` | `string` | last error; the server's answer |
-| `waitsFor?` | `Enum<"tnef">`, indexed | the mail waits for the TNEF worker before it freezes; module only |
-| `archivePdfAt?`, `archiveTries?: Int`, `archiveError?`, `archiveRetryAfter?` | | state of the archiving work of earlier versions; no longer written |
+| `waitsFor?` | `Enum<"tnef">`, indexed | written by earlier versions (a mail waiting for the TNEF worker); `upgradeStock` and `convertStock` clear it and attach `mail:TnefOrder` instead |
+| `archive?` | `boolean` | whether an archive PDF is made before the mail freezes; missing counts as `true`; `false` at mails of `sendRendered`, from `import` with `archive: false`, and when an administrator discards the failure of its archive order; module only while the mail is protected |
 | `forwarded?` | `string[]` | at a draft from `forward`: ids of objects sent along as files |
 | `letterhead?` | `Ref<Letterhead, "mails">` | only at a draft; removed once the mail is sent |
 | `letterheadName?` | `string` | name of the letterhead the message was built in |
@@ -99,8 +113,11 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `queueMailbox?` | `string`, indexed | the mailbox a queued mail waits in; module only |
 
 Other ends: `attachments` (`mail:MailAttachment`), `embedded` (nested mails), `archivePdf` (an
-archive PDF of an earlier version), `archiveCopies` (archive PDFs, `source`), `archiveTask`,
-`sources`, `deposit`.
+archive PDF of an earlier version), `archiveCopies` (archive PDFs, `source`), `archiveTask` (earlier
+versions), `sources`, `deposit`, `deliveryEvents` (`mail:DeliveryEvent`).
+
+The attributes `archivePdfAt`, `archiveTries`, `archiveError` and `archiveRetryAfter` of earlier
+versions are dropped: the kernel counts the archive work now (`mail:ArchiveOrder`).
 
 ## `mail:MailAttachment` extends `dms:Document`
 
@@ -115,37 +132,90 @@ An attachment or inline part: content with its file name, texts, `concerns`. Par
 | `fromTnef?` | `Ref<MailAttachment, "tnefParts">` | for a part unpacked from a TNEF attachment |
 | `tnefDepth?` | `Int` | 1 or 2; depth 2 is not unpacked again |
 | `tnefStatus?` | `Enum<"ok" \| "partial" \| "skipped">` | at a TNEF attachment |
-| `tnefAt?`, `tnefTries?`, `tnefError?`, `tnefRetryAfter?`, `tnefFromSha256?`, `tnefNote?` | | state of the unpacking work |
+| `tnefAt?`, `tnefFromSha256?`, `tnefNote?` | | when it was unpacked, from which original, the worker's note |
+| `tnefTries?`, `tnefError?`, `tnefRetryAfter?` | | try counting of earlier versions; cleared by `upgradeStock` (the kernel counts the attempts of `mail:TnefOrder`) |
 
 ## `mail:ArchivePdf`
 
-The archive copy of a mail as one PDF/A file (content `application/pdf`). Not a `dms:Document`.
-Frozen as it is made (`@autoFreeze`). A new one points to its mail through `source`, lies in the
-room of the mail and takes no rights from it; one stored by an earlier version is a part of its
-mail (`mail`, `@partOf @inheritsRights`) and freezes with it. Exactly one of the two is set (hook
-`checkArchivePdf`, `mail.bad_archive_ref`).
+The archive copy of a mail as one PDF/A file (content `application/pdf`). Not a `dms:Document`. A
+new one points to its mail through `source`, lies in the room of the mail and takes no rights from
+it; the module freezes it with its PDF. One stored by an earlier version is a part of its mail
+(`mail`, `@partOf @inheritsRights`) and froze with it. Exactly one of the two is set (hook
+`checkArchivePdf`, `mail.bad_archive_ref`). A processing type: `@retries(3)`, failure context
+`archive`.
+
+An open one (`state` `open`, no PDF yet) is the archive work for a mail frozen before its PDF was
+made (`needsArchiveStock`): `archiveJob` on a frozen mail without any archive PDF makes it, and
+`upgradeStock` makes it from an archive task of an earlier version. `storeArchivePdf` gives it its
+PDF, sets `done` and freezes it.
 
 | Attribute | Type | Meaning |
 |---|---|---|
 | `source?` | `Ref<Mail, "archiveCopies">` | the mail it was made from |
 | `mail?` | `Ref<Mail, "archivePdf", "0..1">` | earlier versions only |
+| `state?` | `Enum<"open" \| "done">`, indexed | `open` while the PDF is still to make; missing at PDFs made with their content |
 | `tool?`, `toolVersion?`, `pdfA?` | `string` | as the worker reports them (`pdfA`: level, for example `2b`) |
 | `pages?` | `Int` | |
 | `fromSha256?` | `string` | hash of the original it was made from |
 | `warnings?` | `string[]` | what could not be shown |
 
-## `mail:ArchiveTask`
+## `mail:ArchiveTask` (earlier versions)
 
-The archive PDF still to make for a mail. Plain (no document, no part), written only by the module
-(hook `checkModuleOnly`). It lies in the room of its mail and, while `open`, in `mail-work/archive`.
+The archive PDF still to make for a mail, as earlier versions recorded it. No longer created:
+`upgradeStock` and `convertStock` turn each task into an open `mail:ArchivePdf` (frozen mail) or a
+`mail:ArchiveOrder` (open mail) and delete it. Written only by the module (`checkModuleOnly`).
+Attributes: `source?` (`Ref<Mail, "archiveTask", "0..1">`), `status` (`open` or `failed`),
+`tries?`, `error?`, `retryAfter?`.
+
+## `mail:Imported`
+
+Where a received mail was first found (`@requires(Mail)`), attached when it is imported or cut;
+open mails of earlier versions get it from `upgradeStock` (`importedVia` `stock`), frozen ones
+never. It freezes with the mail. Written only by the module (`checkModuleOnly`).
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `source?` | `Ref<Mail, "archiveTask", "0..1">` | the mail |
-| `status` | `Enum<"open" \| "failed">`, indexed | `failed` after the last try, until `retryArchive` |
-| `tries?` | `Int` | failed tries reported |
-| `error?` | `string` | the last error |
-| `retryAfter?` | `DateTime` | after a `retry` report |
+| `importedVia?` | `string` | `import`, `imap`, `client` (the `origin` of `import`) or `stock` |
+| `importedAccount?` | `string` | the mailbox account |
+| `importedPath?` | `string` | the folder or file name |
+| `importedAt?` | `DateTime`, indexed | when |
+| `incomplete?` | `boolean`, indexed | an administrator discarded the failure of the inbox work on the mail; it freezes as it is |
+| `incompleteReason?` | `string` | `cut`, `tnef` or `recheck` |
+
+## The orders of the inbox and the archive
+
+Processing types: the kernel counts failed attempts (`@retries(3)`), lets an order wait between
+them and, after the last, attaches its failure (`<Type>Failure`), which administrators resolve in
+the failure list. The drone or worker locks an order by `write` on its type and reports failures
+to the kernel (`fail`), not to the module. All are `@noFreeze` (a mail carrying one is not ready to
+freeze), each has `since?: DateTime` (indexed, when it was attached), and all are written only by
+the module.
+
+| Type | At | Failure context | Attached | Detached |
+|---|---|---|---|---|
+| `mail:TnefOrder` | a TNEF attachment of a received mail | `inbox` | at import or cut, and for TNEF parts unpacked from one | `addTnefParts` `ok` or `skipped` |
+| `mail:ArchiveOrder` | an open mail | `archive` | when a received mail is complete (imported, cut, unpacked, re-checked) and when a mail is reported sent, unless `archive` is `false` | `storeArchivePdf`, `attachArchivePdf` |
+| `mail:RecheckOrder` | an open mail stored from a stripped copy | `inbox` | at import, by `prepareStock` | `recheckMail` |
+
+`mail:RecheckOrder` also keeps `recheckKey?` (the idempotency key of the last report).
+`mail:CutRecord` is a processing type the same way (`@retries(3)`, failure context `inbox`).
+
+When an administrator discards a failure, the kernel detaches the order; the hook
+`onOrderDetached` then marks the mail `incomplete` (inbox orders) and attaches its archive order,
+or, for an archive order, sets `archive` of the mail to `false`. The mail then freezes as it is.
+
+## `mail:DeliveryEvent`
+
+A bounce or complaint for a sent mail that came after the mail froze (before, it is an entry of
+the send log). `@noFreeze`; it points to the mail (the frozen mail is not written) and lies in the
+room of the mail. Written only by the module (`recordDeliveryEvent`).
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `mail?` | `Ref<Mail, "deliveryEvents">` | |
+| `kind` | `Enum<"bounce" \| "complaint">`, indexed | |
+| `at` | `DateTime` | |
+| `recipient?`, `source?`, `report?` | `string` | the recipient, where it came from (`dsn` or the reporting module), the object reporting it |
 
 ## `mail:Source`
 
@@ -204,6 +274,12 @@ An empty marker type (one optional attribute `note`); nobody creates objects of 
 refuses it). The profile `mailboxUser` holds `create` on it at the module room `mail`, and
 `createOwnMailbox` asks for that right there.
 
+## `mail:CampaignWrite`
+
+An empty marker type (one optional attribute `note`); nobody creates objects of it (`checkModuleOnly`
+refuses it). Whoever holds `create` on it at the room of a mail of a campaign (the mailing
+module's carrier) may still change that mail before it is sent (`checkMail`, `checkAttachment`).
+
 ## `mail:SendRight`
 
 An empty marker type (one optional attribute `note`); nobody creates objects of it (`checkModuleOnly`
@@ -216,8 +292,9 @@ the room of the mailbox (for a mailbox of a mailbox connection, there or in `mai
 
 A part type of `mail:Mail` (`@requires(Mail)`): the cutting drone's work on an uncut mail. Attached
 when the mail is stored uncut, detached by the drone's last report; written only by the module
-(`checkModuleOnly`). The cutting drone holds `write` on it only to lock the mail, and no write on the
-mail.
+(`checkModuleOnly`). A processing type (`@retries(3)`, failure context `inbox`): the drone reports
+failed attempts to the kernel (`fail`). The cutting drone holds `write` on it only to lock the
+mail, and no write on the mail.
 
 | Attribute | Type | Meaning |
 |---|---|---|
@@ -225,10 +302,8 @@ mail.
 | `cutGroups?` | `Int` | groups reported in this round |
 | `cutKey?` | `string` | the idempotency key of the last group |
 | `cutTotals?` | `string` | the totals of group 1 as JSON (`{parts, nested, groups}`) |
-| `cutTries?` | `Int`, indexed | failed tries (`failCut`) |
-| `cutRetryAfter?` | `DateTime`, indexed | when the drone may try again |
-| `cutError?` | `string` | the last error |
-| `cutStatus?` | `Enum<"failed">`, indexed | `failed` after the last try or a final failure |
+| `cutTries?`, `cutRetryAfter?`, `cutError?` | | try counting of earlier versions; no longer written |
+| `cutStatus?` | `Enum<"failed">`, indexed | a cut that failed under an earlier version; it waits for `retryCut` |
 | `cutRestarts?` | `Int` | restarts without a finished cut |
 | `cutReceivedGiven?` | `boolean` | whether the importer gave `receivedAt`; `false`: the mail holds the time of its import until the cut replaces it by the date read. Missing (records of earlier versions): given when the mail has `receivedAt` |
 
@@ -241,18 +316,18 @@ takes no new part, so the re-check is an object of its own beside the mail (`@no
 `@requires`): it points to the mail through `mail` (the link is held by the re-check, so the
 frozen mail is not written) and lies in the mail's rooms (for a mail of a mailbox connection in
 `mail-private` and the mailbox's room). `import` makes one for each mail it reads from a stripped
-copy; `prepareStock` (phase `recheck`) for the mails earlier versions stored that way. Written only
+copy of a frozen mail; open mails get `mail:RecheckOrder` instead. `recheckJob` on a frozen mail
+without one makes it, `prepareStock` (phase `recheck`) does so for the frozen mails earlier
+versions stored that way. A processing type (`@retries(3)`, failure context `inbox`). Written only
 by the module (`checkModuleOnly`); the cutting drone holds `write` on it only to lock it.
 
 | Attribute | Type | Meaning |
 |---|---|---|
 | `mail?` | `Ref<Mail, "recheck", "0..1">` | the mail re-checked; at most one re-check per mail |
-| `status` | `Enum<"open" \| "matches" \| "differs" \| "failed">`, indexed | `open` until the drone's report; `failed` after the last try |
+| `status` | `Enum<"open" \| "matches" \| "differs" \| "failed">`, indexed | `open` until the drone's report; `failed` written by earlier versions |
 | `checkedAt?` | `DateTime` | when the drone's report was taken |
 | `replacement?` | `Ref<Mail, "replacementFor", "0..1">` | on `differs`: the new mail stored from the same original |
-| `tries?` | `Int`, indexed | failed tries (`failRecheck`) |
-| `retryAfter?` | `DateTime`, indexed | when the drone may try again |
-| `error?` | `string` | the last error |
+| `tries?`, `retryAfter?`, `error?` | | try counting of earlier versions; no longer written |
 | `lastKey?` | `string` | the idempotency key of the last report |
 
 ## `mail:Campaign`
@@ -305,7 +380,9 @@ and `reader` read `mail:SendOrderFailure`).
 ## `mail:SendLog`
 
 What happened to the sending of a mail (`@requires(Mail)`): attached with its first order, kept
-when the order ends, frozen with the mail. Written only by the module.
+when the order ends, frozen with the mail. Written only by the module. A sent mail waits for
+bounces until `bounceUntil`; then (or once every envelope recipient bounced) the log is closed and
+the mail is ready to freeze.
 
 | Attribute | Type | Meaning |
 |---|---|---|
@@ -317,6 +394,10 @@ when the order ends, frozen with the mail. Written only by the module.
 | `begun?` | `Struct<{attempt: Int; at: DateTime}>` | the attempt the drone last noted as begun (`beginAttempt`); later than `lastAttempt` while unreported |
 | `rejected?` | `string[]` | the recipients the server refused at the last attempt that took the mail |
 | `entries?` | list of `Struct<{attempt, at, result, serverAnswer?, errorId?, message?, sentCopy?, rejected?}>` | one per report; `result` `sent`, `retry`, `failed`, `unclear` or `resent`; `rejected` the refused recipients, comma-separated |
+| `bounceUntil?` | `DateTime`, indexed | set when the mail is reported sent: now plus `bounceWait` of its mailbox |
+| `bouncedAll?` | `boolean`, indexed | every envelope recipient bounced: the log closes before `bounceUntil` |
+| `lastBounceAt?` | `DateTime`, indexed | the last bounce recorded while the mail is open |
+| `events?` | list of `Struct<{kind, at, recipient?, source?, report?}>` | bounces and complaints reported while the mail is open (`recordDeliveryEvent`); after the freeze they are `mail:DeliveryEvent` objects |
 
 ## Filters
 
@@ -336,12 +417,17 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `queuedStock` | `mail:Mail` | queued by an earlier version and in the send window (or queued before the window existed) |
 | `reportable` | `mail:Mail` | `queuedStock`, or cancelled while in the window; work room `mail-work/smtp` |
 | `readyToSendStock` | `mail:Mail` | `queuedStock`, no `retryAfter` ahead, campaign neither paused nor cancelled (poll) |
-| `needsArchivePdf` | `mail:ArchiveTask` | `status = 'open'`; work room `mail-work/archive` |
-| `readyToArchive` | `mail:ArchiveTask` | `needsArchivePdf` and no `retryAfter` ahead (poll) |
-| `needsTnef` | `mail:MailAttachment` | TNEF by media type or as `winmail.dat`; not done; fewer than 3 tries; depth below 2 |
-| `tnefOpen` | `mail:MailAttachment` | `needsTnef` at a received mail (put into `mail-work/tnef` by `import`, `prepareStock` and `freezeStock` while the mail waits) |
-| `waitingForTnef` | `mail:Mail` | `waitsFor = 'tnef'` |
-| `readyForTnef` | `mail:MailAttachment` | `tnefOpen` and no `tnefRetryAfter` ahead (poll) |
+| `needsArchivePdf` | `mail:ArchiveOrder` | placed orders without a hanging failure (events) |
+| `readyToArchive` | `mail:ArchiveOrder` | placed orders; the worker locks by it (the kernel leaves out failed and waiting ones) |
+| `needsArchiveStock` | `mail:ArchivePdf` | open archive PDFs of frozen mails (`state = 'open'`) without a failure; the worker locks at the PDF |
+| `needsTnef` | `mail:TnefOrder` | placed orders without a hanging failure (events) |
+| `readyToTnef` | `mail:TnefOrder` | placed orders; the worker locks by it |
+| `tnefStock` | `mail:Mail` | open mails an earlier version let wait for the TNEF worker (`waitsFor = 'tnef'`); for `upgradeStock` |
+| `importedStock` | `mail:Mail` | open received top mails of earlier versions without `mail:Imported`; for `upgradeStock` |
+| `imported` | `mail:Mail` | received mails (`mail:Imported`, or frozen by an earlier version without sending state) |
+| `created` | `mail:Mail` | all others but the sent ones (drafts, mails placed for sending or whose sending failed) |
+| `bounced` | `mail:Mail` | a bounce in the send log (`lastBounceAt`) or a `mail:DeliveryEvent` of kind `bounce` |
+| `readyToFreeze` | `mail:Mail` | top mails with their original, not frozen, nothing holding them open (`_freezable`), not in `Trash` or `Drafts`, and received, or sent with a closed send log (or sent by an earlier version); taken by `freezeReady` and `freezeStock` |
 | `needsDeposit` | `mail:Deposit` | `depositStatus = 'queued'`; work room of its `way` |
 | `readyToDeposit` | `mail:Deposit` | `needsDeposit` and no `retryAfter` ahead (poll) |
 | `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |
@@ -351,14 +437,15 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `channelToAdopt` | `mail:Mailbox` | `withoutChannel` with a room; `setup` reports them (`pendingChannels`) |
 | `inMailbox` | `mail:Mail` | mails linked to a mailbox; the module's own paging in `prepareStock` |
 | `localFolder` | `mail:Mail` | open received mails under a localized or prefixed drafts or trash folder, in the spellings it names (lower case, capitalized, upper case; prefix `INBOX`, `Inbox` or `inbox`); the module's own paging in `prepareStock` (phase `folders`). `freezeStock` leaves such mails open in any spelling |
-| `needsCut` | `mail:CutRecord` | uncut mails the drone still tries: not failed, fewer than 3 tries |
-| `readyToCut` | `mail:CutRecord` | `needsCut` and no `cutRetryAfter` ahead (poll); the drone locks by it |
+| `needsCut` | `mail:CutRecord` | uncut mails without a hanging failure, not failed under an earlier version |
+| `readyToCut` | `mail:CutRecord` | uncut mails not failed under an earlier version; the drone locks by it |
 | `waitingForCut` | `mail:CutRecord` | all uncut mails, failed ones too |
-| `needsRecheck` | `mail:Recheck` | open re-checks with fewer than 3 failed tries |
-| `readyToRecheck` | `mail:Recheck` | `needsRecheck` and no `retryAfter` ahead (poll); the drone locks by it |
+| `needsRecheck` | `mail:RecheckOrder` | open mails to re-check without a hanging failure |
+| `readyToRecheck` | `mail:RecheckOrder` | placed re-check orders; the drone locks by it |
+| `needsRecheckStock` | `mail:Recheck` | open re-checks of frozen mails without a failure; the drone locks at the re-check |
 | `recheckDiffers` | `mail:Recheck` | re-checks whose original gave something else (each with its `replacement`) |
 | `recheckStock` | `mail:Mail` | top mails with an original over 16 MiB that are cut, not sent and no replacement: the mails earlier versions may have stored from a stripped copy (an importer used one only for such an original); the module's own paging in `prepareStock` (phase `recheck`), which skips those with a re-check |
-| `stockToFreeze` | `mail:Mail` | top mails with content and key, not frozen, not waiting, not uncut, received or sent; the module's own paging in `freezeStock` |
+| `stockToFreeze` | `mail:Mail` | what `freezeStock` took before 0.16; kept in the catalog, no longer used |
 
 The lists of a delivery way (its deposits, mailboxes without a drafts folder) belong to its way
 module.
@@ -375,7 +462,7 @@ All four views list mails that are not nested in another mail.
 | `folders` | folder, then day of receipt |
 
 A mail node shows `sender`, `from`, `subject`, `received`, `folder`, `attachmentCount` and
-`waitsFor` (`tnef` while the mail waits for the TNEF worker); the state of a cut is not shown
+`waitsFor` (set only at mails of earlier versions not yet upgraded); the state of a cut is not shown
 there (a path at `mail:Mail` cannot name attributes of the part type `mail:CutRecord`), the
 filter `waitingForCut` over `mail:CutRecord` shows it; the files
 `mail.eml` (the original), `mail.md` (shows `md`, else the plain text; writing it writes `md`),

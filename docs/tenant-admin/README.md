@@ -8,7 +8,8 @@ and the profiles of people, agents, drones and workers. Profiles are assigned wi
 
 The module is mandatory: it is active in every tenant from the start, together with `base` and
 `dms`. Activation creates the module rooms (`mail`, `mail-private` and the work rooms
-`mail-work/smtp`, `mail-work/imap-proposal`, `mail-work/tnef`, `mail-work/archive`), the profiles
+`mail-work/smtp`, `mail-work/imap-proposal`, and `mail-work/tnef` and `mail-work/archive`, which
+only earlier versions filled), the profiles
 below and the carrier `system`, and runs the lifecycle hook `setup`, which does no work over the stock (`prepareStock` gives
 mailboxes without a room one).
 
@@ -31,24 +32,31 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 
 | Profile | For | What it allows |
 |---|---|---|
-| `mail:reader` | people and agents who read mail; the readers of a mailbox (at its room) | reads mailboxes, mails, attachments (with their loose `dms` documents and images), deposits, archive PDFs and the origins of mails (`mail:Source`) |
+| `mail:reader` | people and agents who read mail; the readers of a mailbox (at its room) | reads mailboxes, mails, attachments (with their loose `dms` documents and images), deposits, archive PDFs, the origins of mails (`mail:Source`, `mail:Imported`), the orders to send, unpack, archive, cut and re-check with their send logs and failures, and delivery events |
 | `mail:importer` | importers that also read | `reader`, and creates mails and attachments; changes nothing |
-| `mail:drafter` | people and agents who work with mail but do not send | `importer`, and writes, moves and deletes mails and attachments (drafts among them); deletes and moves archive PDFs; deletes deposits (cancels them); reads archive tasks and letterheads; may put drafts into the drafts folder, but not `send`. Frozen mails, attachments and archive PDFs it can no longer change or delete |
+| `mail:drafter` | people and agents who work with mail but do not send | `importer`, and writes, moves and deletes mails and attachments (drafts among them); deletes and moves archive PDFs; deletes deposits (cancels them); reads letterheads (and archive tasks of earlier versions); may put drafts into the drafts folder, but not `send`. Received and sent mails it cannot change beyond folder and flags until they freeze, nor delete; frozen mails, attachments and archive PDFs it can no longer change or delete |
 | `mail:sender` | people and agents who send mail | `drafter`, and sends from the mailboxes below the room it is assigned at (`send`, `cancelSend`, `sendRendered` without a mailing): it may create the marker `mail:SendRight` there |
 | `mail:clerk` | existing assignments only (deprecated) | the same as `sender`; kept so that existing assignments keep working. Assign `drafter` or `sender` instead |
-| `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part) and names their readers; reads archive tasks; `createMailbox`, `linkMailboxRoom`, `retryArchive`, `retryCut`, `freezeStock`, `prepareStock` |
+| `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part) and names their readers (and `bounceWait`, how long sent mails wait for bounces); reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
 | `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes and letterheads (`compose`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
 | `mail:letterheadEditor` | whoever designs letterheads | writes letterheads and their files |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
 | `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes and campaigns; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
 | `mail-imap-proposal:depositor` | the depositing drone only (way module `mail-imap-proposal`) | reads mailboxes; reads and writes the deposits in `mail-work/imap-proposal` and reports on them; reads no mails |
-| `mail:archiver` | the archiving worker only | reads mails, archive PDFs and archive tasks; locks (writes) and reports on the archive tasks in `mail-work/archive` |
-| `mail:tnefReader` | the TNEF worker only | reads mails and attachments; locks (writes) and reports on the attachments in `mail-work/tnef` |
+| `mail:archiver` | the archiving worker only | reads mails, attachments and archive PDFs in `mail` and `mail-private`; locks (writes) the archive orders (`mail:ArchiveOrder`) and the open archive PDFs of mails frozen before, and reports on them |
+| `mail:tnefReader` | the TNEF worker only | reads mails and attachments in `mail` and `mail-private`; locks (writes) the orders to unpack TNEF attachments (`mail:TnefOrder`) and reports on them |
+| `mail:cutter` | the cutting drone only | reads mails and attachments in `mail` and `mail-private`; locks (writes) the uncut mails (`mail:CutRecord`) and the re-checks (`mail:RecheckOrder`, `mail:Recheck`) and reports on them |
 
-Assign the drone and worker profiles (the last five) **without a room**: each of their rights then
-acts at the room it names (reading in `mail` and `mail-private`, writing in the program's work
-room). A drone or worker reports only on objects in its work room, through the marker type
-`mail:Report` that only its profile may create there; a drafter or sender cannot report in its place.
+Assign the drone and worker profiles (the last six) **without a room**: each of their rights then
+acts at the room it names (reading in `mail` and `mail-private`, writing the program's order types
+there, or in its work room for the sending and depositing drones). A program reports only on work
+it may lock (its order types, or for the depositing drone the marker type `mail:Report` in its work
+room); a drafter or sender cannot report in its place. Failed attempts the programs report to the
+kernel (see Failures).
+
+A mailing module whose carrier changes or deletes unsent campaign mails holds `create` on the
+marker `mail:CampaignWrite` at the rooms of those mails (its own profile names it); without it
+such a mail is written only by the module.
 
 `keeper` belongs to the module's carrier `system`, `ownerGrant` to its carrier `owner`; do not assign them. `owner` hands on only `mail:reader` and `mail:importer`, only below `mail-private` at the room of a person's own mailbox and only to that person, in `createOwnMailbox`, which only a person starts (not an agent or drone). Those assignments carry `origin` `module:mail`; ending one takes the person's access to that mailbox, and calling `createOwnMailbox` again gives it back.
 
@@ -135,7 +143,54 @@ goes, an optional text frame, and its files (`mail:LetterheadFile`: images, styl
 named as the frame uses them; no SVG; nothing loaded from the web). A draft links one through
 `letterhead`; deleting a letterhead unlinks the drafts that use it.
 
+## Failures
+
+The work on a mail is an order the kernel counts: sending (`mail:SendOrder`, 5 attempts), and
+unpacking TNEF, archiving, cutting and re-checking (`mail:TnefOrder`, `mail:ArchiveOrder`,
+`mail:CutRecord`, `mail:RecheckOrder`, `mail:Recheck`, an open `mail:ArchivePdf`; 3 attempts each).
+The programs report failed attempts to the kernel, which lets the order wait between attempts and,
+after the last, attaches a failure. Failures stand in the kernel's failure list of the tenant
+administrators; resolve them there, not in the module:
+
+- Let the kernel offer the order again once the cause is fixed (for example a worker that was
+  down, a server that refused).
+- Discard the failure to give the work up: the order is detached and the mail freezes as it is.
+  A discarded TNEF, cut or re-check failure marks the mail `incomplete` in `mail:Imported`
+  (`incompleteReason`) and goes on to its archive PDF; a discarded archive failure sets `archive`
+  of the mail to `false`, so it freezes without an archive PDF. A discarded send failure ends the
+  order with the outcome `failed`.
+
+While a failure hangs, the mail stays open and is not frozen. The filter `sendFailing` lists the
+orders to send whose failure hangs.
+
+## Freezing
+
+Received and sent mails are records: once frozen, nobody, the tenant administrator included, can
+change or delete them, their attachments or nested mails; only derived texts are still written.
+Mails freeze last, once their work is done: the schedule `freezeReady` (every 10 minutes) freezes
+a received mail when its unpacking, cut, re-check and archive PDF are done (or their failures
+discarded), and a sent mail when it has waited for bounces (`bounceWait` of its mailbox, 1 to 365
+days, default 30; set it on the mailbox, profile `mailboxAdmin`) and its archive PDF is made.
+Until then a received or sent mail is protected: only its folder and flags, and the types other
+modules attach to it, can be changed, and it cannot be deleted. Drafts, mails whose sending
+failed, and mails delivered into `Trash` or `Drafts` never freeze. Mails frozen by earlier
+versions stay frozen.
+
+## After an upgrade to module 0.16
+
+- Let the schedule `convertStock` turn the work of earlier versions into orders (a page every 10
+  minutes), or call `upgradeStock` until `inbox.more` is false and `next` is `null`: archive
+  tasks become archive work of their mails and are deleted, mails waiting for TNEF get orders,
+  open received mails get `mail:Imported`. Ask the operator to stop and update the archiving
+  worker, the TNEF worker and the cutting drone first.
+- `retryArchive` and `failTnef` are gone: a stuck archive PDF or TNEF attachment is a failure in
+  the kernel's failure list (see Failures). Assign the cutting drone `mail:cutter` without a room.
+- Sent mails now wait `bounceWait` days (default 30) before they freeze.
+
 ## After an upgrade from module 0.12
+
+Earlier versions; parts of it changed again in module 0.16 (see above).
+
 
 Module 0.13 (kernel 0.12) replaces the profiles with conditions:
 
@@ -164,16 +219,16 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 # {"phase": "folders", "done": 3, "skipped": 0, "next": "mailboxRooms:"}
 ```
 
-A queued mail is fixed as a whole for everyone but the module, and keeps its mailbox; take it back
-with `cancelSend {id}` (it becomes `failed`).
+A mail placed for sending is fixed as a whole for everyone but the module, and keeps its mailbox;
+take it back with `withdrawSending {id}` (or `cancelSend {id}`).
 
-**Freezing.** From module 0.13 received mails are final once imported and sent mails once the
-drone reports them sent (frozen): nobody, the tenant administrator included, can change or delete
-them, their attachments or nested mails; only derived texts are still written. Mails delivered into
-`Trash` or `Drafts` stay open. Freeze the mails stored before with `freezeStock`, after
-`prepareStock` is through: count first, then call it until `next` is `null`. `count: true`
-counts a whole stock fast (200 mails per call by default, at most 500; per set of rooms, which
-names the mailbox's room; without deposits; mails waiting for TNEF parts count as `frozen`); `dryRun: true` does each mail as a run would, without writing.
+**Freezing the stock.** Module 0.13 to 0.15 froze received mails at import and sent mails when the
+drone reported them sent; since 0.16 they freeze last (see Freezing). To freeze the mails stored
+before that are ready, call `freezeStock` after `prepareStock` is through, or let `freezeReady`
+do it: count first, then call it until `next` is `null`. `count: true` counts a whole stock fast
+(200 mails per call by default, at most 500; per set of rooms, which names the mailbox's room;
+without deposits); `dryRun: true` does each mail as a run would, without writing; mails with work
+left count in `waiting`.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -186,8 +241,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 
 It deletes deposit previews of those mails and marks queued deposits `failed`. When a call runs
 into the kernel's time limit, call it again with the same `after` and a smaller `limit`. A mailbox
-with frozen mails can no longer be deleted. An archive task whose tries are over (`failed`) is
-opened again with `retryArchive {id}` (the task or its mail).
+with frozen mails can no longer be deleted.
 
 `freezeStock` cannot be undone: a frozen mail is never unfrozen. Note before running it: mails in
 `Junk` freeze too and can then no longer be deleted (spam handling is planned); objects that mails
@@ -199,19 +253,9 @@ letterhead loses that link, so the letterhead stays deletable; `skipped` counts 
 them must run it as well) and mails in rooms where the module may not freeze
 (`skippedFor` says which).
 
-**A mail waiting for TNEF** (`waitsFor: "tnef"`, filter `mail:waitingForTnef`) stays open and is
-written only by the module until the TNEF worker reports on its last TNEF attachment. There is no
-deadline: a worker that never reports leaves the mail waiting. The way out is to give up on the
-attachment by hand. Only the TNEF worker's account holds the marker in `mail-work/tnef`, so the
-call needs that account's token: ask whoever runs the worker, stop the worker first, and send
-`mail:failTnef {id: <the TNEF attachment>, status: "failed"}` with it:
-
-```sh
-curl -s -H "Authorization: Bearer $TNEF_WORKER_TOKEN" -H 'Content-Type: application/json' \
-  -X POST $SERVER/v1/modules/mail/ops/failTnef -d '{"id": "<attachment id>", "status": "failed"}'
-```
-
-The mail then freezes without the unpacked parts; start the worker again afterwards.
+A mail whose work failed for good stays open until its failure is resolved in the kernel's
+failure list (see Failures). Under earlier versions a mail waiting for TNEF could only be released
+with `failTnef` by the TNEF worker's account; that operation is removed.
 
 ## Planned
 

@@ -33,13 +33,16 @@ get one from `prepareStock`). The module rooms lie directly below the root room;
 |---|---|
 | `mail` | the mailbox rooms (one per mailbox below it), and every mail, attachment, deposit and archive PDF of the mailboxes below it (those of connection mailboxes lie in `mail-private` and their own room) |
 | `mail-private` | the mailboxes of mailbox connections and their mails; no profile of a person names it |
-| `mail-work/smtp` | mails the sending drone may report on (in addition to their mailbox room) |
+| `mail-work/smtp` | mails with an order to send, and mails queued by earlier versions the sending drone may report on (in addition to their mailbox room) |
 | `mail-work/imap-proposal` | queued deposits, and mailboxes the depositing drone reaches |
-| `mail-work/tnef` | TNEF attachments of received mails waiting for the TNEF worker |
-| `mail-work/archive` | open archive tasks (`mail:ArchiveTask`) of mails waiting for their archive PDF |
+| `mail-work/tnef` | no longer used (earlier versions: TNEF attachments waiting for the TNEF worker; they leave with `upgradeStock`) |
+| `mail-work/archive` | no longer used (earlier versions: open archive tasks; `upgradeStock` turns them into archive work) |
 
-An object lies in several rooms: a mail in its mailbox room, and, while a drone or worker has work
-on it, in that program's work room as well; attachments lie where their mail lies. The carrier's
+An object lies in several rooms: a mail in its mailbox room, and, while the sending or depositing
+drone has work on it, in that program's work room as well; attachments lie where their mail lies.
+The archiving worker, the TNEF worker and the cutting drone need no work room: their work is an
+order on the object (`mail:ArchiveOrder`, `mail:TnefOrder`, `mail:CutRecord`, `mail:RecheckOrder`,
+or an open `mail:ArchivePdf` or `mail:Recheck` of a mail frozen before). The carrier's
 rights reach the root room, so activation reports them `red`: it reads rooms, mailboxes and
 accounts and groups (`base:Carrier`) there, creates (but never writes) rooms, places and removes
 `mail:Mailbox`, `dms:Channel` and `mail:Mail`, and places `mail:Recheck` there, because the rooms
@@ -73,15 +76,17 @@ environment of the drone, never in the tenant.
 
 Profiles carry no conditions: every right names a fixed room. **Assign the drone and worker
 profiles without a room**, so that each right acts at the room it names (reading in `mail` and
-`mail-private`, writing in the program's work room).
+`mail-private`, writing the program's order types there or, for the sending and depositing drones,
+in the program's work room).
 
 | Program | Profile (module) | Filters |
 |---|---|---|
 | Fetching drone | `mail:fetcher` (`mail`; reads mailboxes only, stores mails with `mail:import`) | none (calls `mail:import`); its way module `mail-imap` brings no profile yet |
 | Sending drone | `mail-smtp:dispatcher` (`mail-smtp`, not yet packaged) | `mail:needsSend`, `mail:readyToSend` |
 | Depositing drone | `mail-imap-proposal:depositor` (`mail-imap-proposal`, not in this repository) | `mail:needsDeposit`, `mail:readyToDeposit`, and the filters of its way module |
-| Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`) | `mail:needsArchivePdf`, `mail:readyToArchive` (archive tasks, `mail:ArchiveTask`) |
-| TNEF worker (`tnef`) | `mail:tnefReader` (`mail`) | `mail:needsTnef`, `mail:readyForTnef` |
+| Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`; reads and writes `mail:ArchiveOrder` and `mail:ArchivePdf`) | `mail:needsArchivePdf`, `mail:readyToArchive` (on `mail:ArchiveOrder`), `mail:needsArchiveStock` (open archive PDFs of mails frozen before) |
+| TNEF worker (`tnef`) | `mail:tnefReader` (`mail`; reads and writes `mail:TnefOrder`) | `mail:needsTnef`, `mail:readyToTnef` (on `mail:TnefOrder`) |
+| Cutting drone (`mail-cut`, `mail-recheck`) | `mail:cutter` (`mail`; reads and writes `mail:CutRecord`, `mail:RecheckOrder` and `mail:Recheck`) | `mail:needsCut`, `mail:readyToCut`, `mail:needsRecheck`, `mail:readyToRecheck`, `mail:needsRecheckStock` |
 
 The sending drone (job mode, executor `smtp`) also needs these free settings, the text
 `base:settings` of its account: `{"retryIds": ["mail.campaign_paused"], "closedIds": ["mail.campaign_cancelled"]}`. With them it reports a mail of a paused campaign as
@@ -91,14 +96,20 @@ campaign without a report; without them it reports both as `failed`.
 An importer that should also read the mails it stores gets `mail:importer` at the room it works in
 instead of `mail:fetcher`.
 
-A drone or worker may report only on an object that lies in its work room (`mail.not_waiting`
-otherwise) and only while it may create the marker type `mail:Report` in that work room, which its
-profile allows there only. A drafter or sender who may write the same object holds no such right,
-so it cannot report in a program's place. Give the drone and worker profiles only to their
-programs all the same: within its work room a program's write right is a plain one.
+A drone or worker reports on an order only while it may write the order's type at the object,
+which its profile allows (`mail.not_archiver`, `mail.not_tnef_worker`, `mail.not_cutter`,
+`mail.not_dispatcher` otherwise). The depositing drone, and a sending drone of an earlier version
+reporting on mails queued before 0.16, report only on an object that lies in their work room and
+while they may create the marker type `mail:Report` there. A drafter or sender who may write the
+same object holds neither right, so it cannot report in a program's place. Give the drone and worker
+profiles only to their programs all the same.
 
-The write right of the sending drone, the archiving worker and the TNEF worker in their work rooms
-serves the write lock they take objects by; the module records their reports as its carrier.
+The write right serves the write lock the programs take their work by; the module records their
+reports as its carrier. Failed attempts the programs report to the kernel (`POST
+/v1/objects/{id}/fail` on the order's type), not to the module: the kernel counts them, lets the
+order wait between them and, after the last, attaches a failure, which the tenant administrators
+resolve in the kernel's failure list (see the
+[tenant administration guide](../tenant-admin/README.md#failures)).
 
 If `storeArchivePdf` answers `mail.kernel_too_old`, the kernel does not let the carrier assign the
 worker's upload (kernel 0.12 does): run the module on kernel 0.12; the worker stops archiving until
@@ -116,6 +127,7 @@ environment.
 | Fetching | `credentialRef?` |
 | Sending | `smtpServer?` (`host:port`), `smtpSecurity?` (`tls`, `starttls`), `smtpAccount?` (default `account`), `smtpCredentialRef?` (default `credentialRef`), `sendFrom?` (sender address when the login is not one), `appendSent?` (store sent mails in the IMAP sent folder) |
 | Pace | `sendRate?` (mails per minute, 1 to 600, default 30), `sendWindow?` (queued mails the drone sees at once, 1 to 1000, default 10) |
+| Freezing | `bounceWait?` (days a sent mail waits for bounces before it freezes, 1 to 365, default 30) |
 | Depositing drafts | `access?` (`imap-password` default, `imap-oauth`, `graph`, `davmail`), `draftsFolder?` (instead of the server's `\Drafts`); `draftsFolderName`, `draftsUidValidity`, `draftsResolvedAt` are recorded by the drone (clear `draftsFolderName` to let it look again) |
 | Connection | `connection` (set only by `createConnectionMailbox`) |
 | Readers | `readers` (accounts and groups meant to read the mailbox; recorded only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room; empty at a mailbox of a mailbox connection) |
@@ -134,10 +146,38 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 | Attachments per draft, `compose` or send | 50 |
 | `sendRendered` | 50 items and 2 097 152 bytes per call |
 | Mailboxes per tenant for the room check | 5000 |
-| Worker tries (archive, TNEF) | 3 |
+| Attempts of the archive, TNEF, cut and re-check work (counted by the kernel) | 3 |
+| Attempts of an order to send (counted by the kernel) | 5 |
+| Mails frozen per run of `freezeReady` (every 10 minutes) | 50 |
 | Deposit reports | 8; confirmation valid 7 days |
 
+## Upgrading to module 0.16: mails freeze last
+
+Received and sent mails are no longer frozen at import or when the drone reports them sent: the
+schedule `freezeReady` (every 10 minutes, as the carrier) freezes them once their work is done. The
+inbox and archive work are orders the kernel counts, like sending.
+
+- Stop the archiving worker, the TNEF worker and the cutting drone before the upgrade, and update
+  them together with the module: they take their work from the filters in the table above, lock
+  the orders by their right to write them, and report failed attempts to the kernel. The module
+  operations `failTnef`, `failArchivePdf`, `failRecheck` and `retryArchive` are removed; `failCut`
+  takes only `restart`.
+- The upgrade itself writes nothing over the stock. The schedule `convertStock` turns the work of
+  earlier versions into orders, a page every 10 minutes: archive tasks become open archive PDFs of
+  their frozen mails (or archive orders of open ones) and are deleted; mails waiting for TNEF get
+  a `mail:TnefOrder` at each TNEF attachment and leave `mail-work/tnef`; open received mails get
+  `mail:Imported`. A mailbox administrator may speed this up with `mail:upgradeStock` until
+  `inbox.more` is false (and `next` is `null` for the send queue).
+- Sent mails now wait for bounces before they freeze (`bounceWait` of their mailbox, default 30
+  days).
+- The mail attributes `archivePdfAt`, `archiveTries`, `archiveError` and `archiveRetryAfter` are
+  dropped.
+- A mailing module whose carrier changes or deletes unsent campaign mails needs `create` on the
+  marker `mail:CampaignWrite` at the rooms of those mails.
+
 ## Upgrading from module 0.12 (kernel 0.11.x)
+
+Earlier versions; parts of it are changed again by module 0.16 (see above).
 
 The move to kernel 0.12 is one cut: module 0.12 was built for kernel 0.11.x, module 0.13 for
 kernel 0.12. Note the profile assignments of drones, workers and mailbox readers before the cut.
@@ -161,20 +201,18 @@ After it:
 - workers of `dms` that make texts of mails and attachments reach them as far as their profile
   reaches the rooms the mails lie in (`mail`, and `mail-private` for mailboxes of connections);
   they write the derived texts of frozen attachments with their own profiles;
-- the archiving worker now takes archive tasks (`mail:ArchiveTask`) from `needsArchivePdf` and
-  `readyToArchive`, and its job operations take the task or the mail as `id`: update the worker
-  with the module;
+- the archiving worker took archive tasks (`mail:ArchiveTask`) from `needsArchivePdf` and
+  `readyToArchive` (module 0.13 to 0.15; replaced by archive orders in 0.16);
 - after `prepareStock`, let the tenant administrator call `mail:freezeStock` until it answers
-  `next: null` (with `dryRun: true` first to count): it freezes the mails stored before. Mails are
-  frozen at once; page images and unpacked archive parts of frozen attachments depend on a later
-  `dms`.
+  `next: null` (with `dryRun: true` first to count): it freezes the mails stored before that are
+  ready to freeze.
 
 `send` now refuses a mailbox without `smtpServer` (`mail.no_smtp`), and `createMailbox` a parent
 outside `mail` (`mail.bad_parent`).
 
-### Breaking: archiving worker
+### Breaking: archiving worker (module 0.13, earlier versions)
 
-The archiving worker's contract changes with module 0.13:
+The archiving worker's contract changed with module 0.13 (and again with 0.16, see above):
 - `needsArchivePdf` and `readyToArchive` list `mail:ArchiveTask` objects, not `mail:Mail`. The
   worker locks the task and reports with `expectVersions` on the task.
 - `archiveJob` answers `archiveTask` as well; `inputs[].object` is still the mail.
@@ -182,8 +220,8 @@ The archiving worker's contract changes with module 0.13:
   mail and deletes the task. On a mail that is not frozen it gives `mail.not_frozen`.
 - The profile `archiver` writes archive tasks in `mail-work/archive`, no longer mails.
 
-Steps: stop the worker before the upgrade; update it; start it again after `prepareStock` and
-`freezeStock` have run. Mails stored before get archive tasks only through `freezeStock`.
+Steps then: stop the worker before the upgrade; update it; start it again after `prepareStock`
+and `freezeStock` have run.
 
 ### Freezing
 
@@ -197,19 +235,11 @@ letterhead loses that link, so the letterhead stays deletable; `skipped` counts 
 them must run it as well) and mails in rooms where the module may not freeze
 (`skippedFor` says which).
 
-**A mail waiting for TNEF** (`waitsFor: "tnef"`, filter `mail:waitingForTnef`) stays open and is
-written only by the module until the TNEF worker reports on its last TNEF attachment. There is no
-deadline: a worker that never reports leaves the mail waiting. The way out is to give up on the
-attachment by hand. Only the TNEF worker's account holds the marker in `mail-work/tnef`, so the
-call needs that account's token: ask whoever runs the worker, stop the worker first, and send
-`mail:failTnef {id: <the TNEF attachment>, status: "failed"}` with it:
-
-```sh
-curl -s -H "Authorization: Bearer $TNEF_WORKER_TOKEN" -H 'Content-Type: application/json' \
-  -X POST $SERVER/v1/modules/mail/ops/failTnef -d '{"id": "<attachment id>", "status": "failed"}'
-```
-
-The mail then freezes without the unpacked parts; start the worker again afterwards.
+Mails with work left are not frozen: `freezeStock` counts them in `waiting`. A mail whose work
+fails for good stays open until the tenant administrators resolve the failure in the kernel's
+failure list; discarding it lets the mail freeze as it is (without the unpacked TNEF parts or the
+archive PDF). Under earlier versions a mail waiting for TNEF could only be released with
+`failTnef` by the TNEF worker's account; that operation is removed.
 
 ## Planned
 
