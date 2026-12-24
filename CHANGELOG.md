@@ -9,9 +9,18 @@
   that room only). Nobody creates objects of the marker (`checkModuleOnly`).
 - `send` and `cancelSend` ask, besides their earlier checks, for `create@mail:SendRight` at the room
   of the mailbox (for a mailbox of a mailbox connection, there or in `mail-private`); without it
-  they answer `mail.not_sender` (404), whose hint names the profile `sender`. `sendRendered` asks
-  the same when it is called without `campaign`; with a campaign the approved mailing names who
-  sends it, and the call needs nothing new.
+  they answer `mail.not_sender` (404), whose hint names the profile `sender`. This holds for
+  mails of a mailing too: sending a failed one again and taking a queued one back need `sender`.
+  `cancelSend` reads the mailbox as the carrier when the caller cannot see it, and refuses a mail
+  of no mailbox. `sendRendered` asks for the marker at the room of the mailbox (only there) when
+  it is called without `campaign`; with a campaign the approved mailing names who sends it, and
+  the call needs no right to send.
+- `sendRendered` with a `campaign` also checks that the mailing points to the mailbox of the call
+  (its reference `mailbox`), else `mail.campaign_not_released`: the dispatcher of an approved
+  mailing could queue mails from any other mailbox it may create mails in. A failed mail of a
+  mailing is sent again only if its mailing still points to its mailbox.
+- `checkModuleOnly` names in its hint what a refused marker (`mail:OwnMailbox`, `mail:SendRight`)
+  stands for.
 - `clerk` stays, deprecated: it includes `sender` and has no rights of its own, so existing
   assignments keep working. Assign `drafter` or `sender` instead.
 - The hints of `mail.not_sender` for creating mails in a mailbox's room (`sendRendered`,

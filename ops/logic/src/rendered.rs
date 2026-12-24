@@ -102,21 +102,29 @@ fn not_released(campaign: &str) -> String {
     error(
         "mail.campaign_not_released",
         "the campaign is not released for you to send",
-        json!({ "campaign": campaign, "hint": "send only an approved mailing whose dispatcher you are" }),
+        json!({ "campaign": campaign, "hint": "send only an approved mailing whose dispatcher you are, from its own mailbox" }),
     )
 }
 
-/// A campaign may be sent by the caller: the mailing, read in the caller's identity, has `status`
-/// `approved` and names the caller's account in the string attribute `dispatcher`. Anything else,
-/// also a mailing the caller cannot read or a missing mailing module, is
+/// A campaign may be sent by the caller from `mailbox`: the mailing, read in the caller's identity,
+/// has `status` `approved`, names the caller's account in the string attribute `dispatcher` and
+/// points to `mailbox` through its reference `mailbox`. Anything else, also a mailing the caller
+/// cannot read, one of another mailbox or a missing mailing module, is
 /// `mail.campaign_not_released`.
-pub(crate) fn check_campaign(host: &dyn Host, campaign: &str) -> Result<(), String> {
+pub(crate) fn check_campaign(host: &dyn Host, campaign: &str, mailbox: &str) -> Result<(), String> {
     let view = host.get(campaign).map_err(|_| not_released(campaign))?;
     let a = part(&view, MAILING).ok_or_else(|| not_released(campaign))?;
     let me = host.me()?;
     let approved = a.get("status").and_then(Value::as_str) == Some("approved");
     let dispatcher = a.get("dispatcher").and_then(Value::as_str);
     if !approved || dispatcher != Some(me.as_str()) {
+        return Err(not_released(campaign));
+    }
+    // the approval holds for the mailing's own mailbox only
+    if !crate::freeze::refs(&view, "mailbox")
+        .iter()
+        .any(|m| m == mailbox)
+    {
         return Err(not_released(campaign));
     }
     Ok(())
@@ -570,7 +578,8 @@ fn attachment_entry(entry: &Value) -> Result<(String, Expected), String> {
 /// documents the caller reads, or `{document, sha256?, mediaType?}`: a content that differs from
 /// what is given is `mail.attachment_changed`, and the call writes nothing) go with every item.
 /// `fromName` with control characters is refused (`mail.bad_params`), not cleaned. With `campaign` (the id of a mailing) the
-/// mailing must be approved with the caller as its dispatcher (`mail.campaign_not_released`), each
+/// mailing must be approved with the caller as its dispatcher and point to this mailbox
+/// (`mail.campaign_not_released`), each
 /// item needs a `key`, and each mail records both. Without `campaign` the caller must also hold
 /// the marker of sending at the room (`create@mail:SendRight`, profile `sender`, else
 /// `mail.not_sender`), as for `send`. Returns `{results}`, one per item in order:
@@ -646,7 +655,7 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     };
     if let Some(c) = &campaign {
-        check_campaign(host, c)?;
+        check_campaign(host, c, &mb)?;
     } else if !host.may(&room, crate::send::SEND_RIGHT)? {
         // without a mailing, whose approval names who sends it, the caller sends as `send` does
         return Err(crate::send::not_sender(&mb));

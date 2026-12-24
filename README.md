@@ -127,7 +127,11 @@ right to send (`send`, `cancelSend`, `sendRendered` without a mailing), given by
 as `sender`; assign `drafter` or `sender` instead. Nothing changes for an existing assignment of
 `clerk`. An account that sent with rights of its own (create on `mail:Mail` and write on the draft,
 not through `clerk`) now needs `sender`. A mailing module that hands over approved mailings with
-`sendRendered` and a `campaign` needs nothing new.
+`sendRendered` and a `campaign` needs no right to send, but the mailing must point to the mailbox
+of the call through its reference `mailbox` (else `mail.campaign_not_released`). Sending a failed
+mail of a mailing again (`send`) and taking a queued one back (`cancelSend`) are sending: they need
+`sender`, also for the mailing's dispatcher. `cancelSend` of a mail whose mailbox the caller
+cannot see reads the mailbox as the carrier, and refuses a mail of no mailbox (`mail.not_sender`).
 
 ## Types
 
@@ -498,8 +502,9 @@ failures.
   uploads.
 - With `campaign` (the id of a mailing) the mailing is read in the caller's identity. The contract
   with the mailing module: an object of type `massmail:Mailing` with the string attribute `status`
-  and the string attribute `dispatcher` holding the account id of the account that sends it. It must
-  be `approved` and name the caller's account, else nothing is sent and the call fails with
+  and the string attribute `dispatcher` holding the account id of the account that sends it, and a
+  reference `mailbox` to the mailbox it is sent from. It must be `approved`, name the caller's
+  account and point to the mailbox of the call, else nothing is sent and the call fails with
   `mail.campaign_not_released`, also when the caller cannot read it or no mailing module is
   installed. Each mail then records the id in `campaign` and the item's key in `campaignKey`.
 - `cancelCampaign {mailbox, campaign}` stops a campaign: its mails from the mailbox that are still

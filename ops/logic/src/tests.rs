@@ -7663,7 +7663,7 @@ fn send_rendered_limits_items_and_checks_the_campaign() {
     .unwrap_err();
     assert_eq!(err_id(&e), "mail.campaign_not_released");
     assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
-    let mailing = |status: &str, dispatcher: Value| json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": status, "dispatcher": dispatcher } } ] });
+    let mailing = |status: &str, dispatcher: Value| json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": status, "dispatcher": dispatcher } } ], "references": { "mailbox": ["mb1"] } });
     for m in [
         mailing("draft", json!("acct-person")),
         mailing("approved", json!("acct-other")),
@@ -7768,7 +7768,7 @@ fn a_failed_rendered_mail_is_queued_again_unchanged() {
     add_view(
         &h,
         "c1",
-        json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "approved", "dispatcher": "acct-person" } } ] }),
+        json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "approved", "dispatcher": "acct-person" } } ], "references": { "mailbox": ["mb1"] } }),
     );
     let out = send(&h, &json!({ "id": "p1" })).unwrap();
     assert_eq!(out["messageId"], "i3cm.7@example.org");
@@ -8548,7 +8548,7 @@ fn mailing_of(h: &Fake, status: &str, dispatcher: &str) {
     add_view(
         h,
         "c1",
-        json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": status, "dispatcher": dispatcher } } ] }),
+        json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": status, "dispatcher": dispatcher } } ], "references": { "mailbox": ["mb1"] } }),
     );
 }
 
@@ -9818,6 +9818,176 @@ fn a_sender_sends_and_takes_back() {
 }
 
 #[test]
+fn a_campaign_is_sent_only_from_the_mailing_s_mailbox() {
+    // the dispatcher of an approved mailing of another mailbox sends nothing from this one, also
+    // not without the marker of sending
+    let h = drafter_host();
+    mailing_of(&h, "approved", "acct-person");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "c1")
+        .unwrap()
+        .1["references"] = json!({ "mailbox": ["mb2"] });
+    let mut keyed = rendered_item("bob@example.com");
+    keyed["key"] = json!("row-1");
+    let p = json!({ "mailbox": "mb1", "campaign": "c1", "items": [keyed] });
+    assert_eq!(
+        err_id(&send_rendered(&h, &p).unwrap_err()),
+        "mail.campaign_not_released"
+    );
+    // a mailing that names no mailbox the caller sees: the same
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "c1")
+        .unwrap()
+        .1["references"] = json!({});
+    assert_eq!(
+        err_id(&send_rendered(&h, &p).unwrap_err()),
+        "mail.campaign_not_released"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // its own mailbox: queued
+    mailing_of(&h, "approved", "acct-person");
+    assert!(send_rendered(&h, &p).unwrap()["results"][0]["id"].is_string());
+}
+
+#[test]
+fn a_drafter_neither_sends_again_nor_takes_back_a_mail_of_a_campaign() {
+    // a failed mail of sendRendered is queued again by `send`, which needs the profile sender
+    let h = drafter_host();
+    mailing_of(&h, "approved", "acct-person");
+    let mailing_mail = |status: &str| {
+        json!({ "id": "d1", "room": "r1",
+        "parts": [ { "type": MAIL, "attributes": { "subject": "News", "to": ["bob@example.com"], "sendStatus": status, "prerendered": true, "campaign": "c1", "campaignKey": "row-1" } } ],
+        "references": { "mailbox": ["mb1"] } })
+    };
+    add_view(&h, "d1", mailing_mail("failed"));
+    assert_eq!(
+        err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_sender"
+    );
+    let h = drafter_host();
+    add_view(&h, "d1", mailing_mail("queued"));
+    assert_eq!(
+        err_id(&cancel_send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_sender"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+/// The caller's view of `d1` names no mailbox (the kernel hides a reference whose target the
+/// caller cannot read); the carrier sees it.
+struct MailboxHidden(Fake);
+impl Host for MailboxHidden {
+    fn get(&self, id: &str) -> Result<Value, String> {
+        let mut v = self.0.get(id)?;
+        if id == "d1" {
+            v["references"] = json!({});
+        }
+        Ok(v)
+    }
+    fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+        self.0.query(t, f)
+    }
+    fn order(&self, o: &Value) -> Result<Value, String> {
+        self.0.order(o)
+    }
+    fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+        self.0.order_as_system(o)
+    }
+    fn get_as_system(&self, id: &str) -> Result<Value, String> {
+        self.0.get_as_system(id)
+    }
+    fn query_as_system(&self, t: &str, f: &Value) -> Result<Value, String> {
+        self.0.query_as_system(t, f)
+    }
+    fn may(&self, i: &str, a: &str) -> Result<bool, String> {
+        self.0.may(i, a)
+    }
+    fn now(&self) -> chrono::DateTime<Utc> {
+        self.0.now()
+    }
+}
+
+#[test]
+fn cancel_send_finds_a_hidden_mailbox_as_the_carrier() {
+    // a drafter who cannot see the mailbox is still refused
+    let mut h = queued_host(true);
+    h.grants
+        .push(("r1".into(), "create@mail:SendRight".into(), false));
+    let hid = MailboxHidden(h);
+    assert_eq!(
+        err_id(&cancel_send(&hid, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_sender"
+    );
+    assert!(hid.0.system_orders.borrow().is_empty());
+    // a sender takes it back
+    let hid = MailboxHidden(queued_host(true));
+    assert_eq!(
+        cancel_send(&hid, &json!({ "id": "d1" })).unwrap()["sendStatus"],
+        "failed"
+    );
+    // a mail of no mailbox, not even for the carrier: nobody but the module takes it back
+    let h = queued_host(true);
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["references"] = json!({});
+    let e = cancel_send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_sender");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn a_connection_mailbox_sends_with_the_marker_in_mail_private() {
+    // its mails lie in its room and in mail-private: the marker in either counts
+    let connection = |h: &Fake| {
+        h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1", "smtpServer": "smtp.example.org" } } ] });
+    };
+    let at_private = |mut h: Fake| {
+        connection(&h);
+        h.grants
+            .push(("r1".into(), "create@mail:SendRight".into(), false));
+        h.room_grants
+            .push((ROOM_PRIVATE.into(), "create@mail:SendRight".into()));
+        h
+    };
+    let h = at_private(sending_host());
+    add_view(&h, "d1", plain_draft());
+    assert_eq!(
+        send(&h, &json!({ "id": "d1" })).unwrap()["sendStatus"],
+        "queued"
+    );
+    let h = at_private(queued_host(true));
+    assert_eq!(
+        cancel_send(&h, &json!({ "id": "d1" })).unwrap()["sendStatus"],
+        "failed"
+    );
+    // in neither: refused
+    let mut h = sending_host();
+    connection(&h);
+    h.grants
+        .push(("r1".into(), "create@mail:SendRight".into(), false));
+    add_view(&h, "d1", plain_draft());
+    assert_eq!(
+        err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_sender"
+    );
+    let mut h = queued_host(true);
+    connection(&h);
+    h.grants
+        .push(("r1".into(), "create@mail:SendRight".into(), false));
+    assert_eq!(
+        err_id(&cancel_send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_sender"
+    );
+}
+
+#[test]
 fn the_deprecated_clerk_still_sends() {
     // clerk includes sender: the profile grants the marker of sending
     let includes = |name: &str| {
@@ -9843,13 +10013,6 @@ fn the_deprecated_clerk_still_sends() {
             .iter()
             .any(|(_, types, _)| types.iter().any(|t| t == "mail:SendRight")),
         "a drafter does not send"
-    );
-    // and a caller holding it (the rights of sender) sends as before
-    let h = sending_host();
-    add_view(&h, "d1", plain_draft());
-    assert_eq!(
-        send(&h, &json!({ "id": "d1" })).unwrap()["sendStatus"],
-        "queued"
     );
 }
 

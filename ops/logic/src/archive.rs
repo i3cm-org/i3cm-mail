@@ -489,10 +489,21 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
     if params.get("phase").and_then(Value::as_str) != Some("before") || host.is_system()? {
         return Ok(json!({}));
     }
+    let hint = match params.get("type").and_then(Value::as_str) {
+        Some("mail:OwnMailbox") => {
+            "a marker is never stored: holding create on it is the right to call createOwnMailbox"
+        }
+        Some("mail:SendRight") => {
+            "a marker is never stored: holding create on it at the room of a mailbox is the right to send from it"
+        }
+        _ => {
+            "archive tasks change through the archiving worker's reports and retryArchive; sources through addSource; cut records through the cutting drone's reports and retryCut; re-checks through the cutting drone's reports"
+        }
+    };
     Err(error(
         "mail.module_only",
         "this object is written only by the module",
-        json!({ "id": params.get("id"), "type": params.get("type"), "hint": "archive tasks change through the archiving worker's reports and retryArchive; sources through addSource; cut records through the cutting drone's reports and retryCut" }),
+        json!({ "id": params.get("id"), "type": params.get("type"), "hint": hint }),
     ))
 }
 

@@ -1194,7 +1194,12 @@ fn resend_rendered(
     attrs: &Map<String, Value>,
 ) -> Result<Value, String> {
     if let Some(c) = attr_str(attrs, "campaign") {
-        crate::rendered::check_campaign(host, &c)?;
+        let mb = refs(view, "mailbox")
+            .into_iter()
+            .next()
+            .or_else(|| attr_str(attrs, "queueMailbox"))
+            .unwrap_or_default();
+        crate::rendered::check_campaign(host, &c, &mb)?;
     }
     if view.get("content").is_none_or(|c| !c.is_object()) {
         return Err(error(
@@ -1465,15 +1470,27 @@ pub fn cancel_send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": id, "hint": "give the id of a queued mail you may write" }),
         ));
     }
-    let queue_mailbox = refs(&view, "mailbox")
-        .into_iter()
-        .next()
-        .or_else(|| attr_str(attrs, "queueMailbox"));
+    // the kernel hides a reference whose target the caller cannot read: the mailbox is then read
+    // as the carrier, and a mail of no mailbox is taken back by nobody but the module
+    let mailbox_of = |v: &Value| {
+        refs(v, "mailbox")
+            .into_iter()
+            .next()
+            .or_else(|| part(v, MAIL).and_then(|a| attr_str(a, "queueMailbox")))
+    };
+    let queue_mailbox =
+        mailbox_of(&view).or_else(|| host.get_as_system(&id).ok().and_then(|v| mailbox_of(&v)));
     // taking a mail back is sending too: a drafter who may write it may not
-    if let Some(mb) = &queue_mailbox
-        && !may_send_from(host, mb, false)?
-    {
-        return Err(not_sender(mb));
+    match &queue_mailbox {
+        Some(mb) if may_send_from(host, mb, false)? => {}
+        Some(mb) => return Err(not_sender(mb)),
+        None => {
+            return Err(error(
+                "mail.not_sender",
+                "you may not send from this mailbox",
+                json!({ "id": id, "mailbox": null, "hint": "the mail belongs to no mailbox; ask for the profile sender at the room of its mailbox" }),
+            ));
+        }
     }
     let current = attr_str(attrs, "sendStatus");
     if current.as_deref() != Some("queued") {

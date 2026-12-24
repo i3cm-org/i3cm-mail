@@ -207,9 +207,9 @@ refuses it). The profile `mailboxUser` holds `create` on it at the module room `
 
 An empty marker type (one optional attribute `note`); nobody creates objects of it (`checkModuleOnly`
 refuses it). The profile `sender` holds `create` on it at the module room `mail`; assigned at the
-room of a mailbox, it acts there only. `send`, `cancelSend` and `sendRendered` without a campaign ask
-for `create@mail:SendRight` at the room of the mailbox (for a mailbox of a mailbox connection, also
-in `mail-private`), else `mail.not_sender`. A drafter who may write a draft does not hold it.
+room of a mailbox, it acts there only. `send` and `cancelSend` ask for `create@mail:SendRight` at
+the room of the mailbox (for a mailbox of a mailbox connection, there or in `mail-private`);
+`sendRendered` without a campaign asks at the room of the mailbox only. Else `mail.not_sender`. A drafter who may write a draft does not hold it.
 
 ## `mail:CutRecord`
 
