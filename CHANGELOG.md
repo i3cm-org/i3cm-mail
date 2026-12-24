@@ -11,10 +11,14 @@
   of the mailbox (for a mailbox of a mailbox connection, there or in `mail-private`); without it
   they answer `mail.not_sender` (404), whose hint names the profile `sender`. This holds for
   mails of a mailing too: sending a failed one again and taking a queued one back need `sender`.
-  `cancelSend` reads the mailbox as the carrier when the caller cannot see it, and refuses a mail
-  of no mailbox. `sendRendered` asks for the marker at the room of the mailbox (only there) when
+  Both read the mailbox as the carrier when the caller cannot see it, and refuse a mail of no
+  mailbox; `cancelSend` answers `mail.not_queued` for a mail that is not queued before it asks
+  for any right. `sendRendered` asks for the marker at the room of the mailbox (only there) when
   it is called without `campaign`; with a campaign the approved mailing names who sends it, and
   the call needs no right to send.
+- `cancelCampaign` by someone other than the mailing's dispatcher (allowed once the mailing is
+  cancelled) also needs `create@mail:SendRight` at the room of the mailbox, else
+  `mail.not_sender`: a drafter cannot take another's mails out of the queue.
 - `sendRendered` with a `campaign` also checks that the mailing points to the mailbox of the call
   (its reference `mailbox`), else `mail.campaign_not_released`: the dispatcher of an approved
   mailing could queue mails from any other mailbox it may create mails in. A failed mail of a

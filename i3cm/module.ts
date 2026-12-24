@@ -435,8 +435,9 @@ export const filters: Record<string, FilterDef> = {
  *   key queued before, or `{error}` for an item that cannot be built); the caller must be allowed
  *   to create mails in the mailbox's room, the mails are written as carrier `system` in one order
  *   (a refusal of the kernel fails the call); with `campaign` the mailing (read in the caller's
- *   identity) must be approved with the caller as its dispatcher (`mail.campaign_not_released`);
- *   without `campaign` the caller must also be allowed to send from the mailbox, as for `send`;
+ *   identity) must be approved with the caller as its dispatcher and point to the mailbox of the call
+ *   (`mail.campaign_not_released`); without `campaign` the caller must also hold
+ *   `create@mail:SendRight` at the mailbox's room (profile `sender`, `mail.not_sender`);
  * - `checkMail` (hook): `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and
  *   `queueMailbox`, `queuedAt` and `retryAfter` of a mail are written only by the module
  *   (`mail.module_only`; a value written back unchanged passes), so is a `sendStatus` that sets or
@@ -448,7 +449,8 @@ export const filters: Record<string, FilterDef> = {
  * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
  *   `cancelled`, 50 per call (`{cancelled, more}`: call again while `more`); the caller must be
  *   allowed to create mails at the mailbox's room and be the mailing's dispatcher, or the mailing
- *   (read in the caller's identity, else as carrier `system`) must be `cancelled`;
+ *   (read in the caller's identity, else as carrier `system`) must be `cancelled` and the caller
+ *   hold `create@mail:SendRight` at that room (profile `sender`, `mail.not_sender`);
  * - waiting mails of a campaign move into the send window only while its mailing is `approved`;
  * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
  *   mailbox take the free places;

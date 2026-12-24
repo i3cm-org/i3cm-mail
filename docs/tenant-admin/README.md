@@ -92,8 +92,8 @@ Points to watch:
 | Send a draft (`send`) | write the draft (`drafter`) and send from the mailbox (`sender` at its room or above); the mailbox needs `smtpServer` |
 | Take a queued mail back (`cancelSend`) | write the mail and send from its mailbox (`sender`) |
 | Put a draft into the drafts folder | write the draft: `depositPreview`, `confirmDeposit`, `deposit`; a person's or an agent's account may confirm, since a deposited draft sends nothing |
-| Queue a mailing (`sendRendered`) | read the mailbox and create mails in its room (`importer`); with a campaign, be the approved mailing's dispatcher (the mailing's approval decides who sends); without one, send from the mailbox (`sender`) |
-| Stop a campaign (`cancelCampaign`) | create mails in the room of the mailbox, and be the mailing's dispatcher or the mailing is cancelled |
+| Queue a mailing (`sendRendered`) | read the mailbox and create mails in its room (`importer`); with a campaign, be the approved mailing's dispatcher, and the mailing must be one of this mailbox (the mailing's approval decides who sends; else `mail.campaign_not_released`); without one, send from the mailbox (`sender`) |
+| Stop a campaign (`cancelCampaign`) | create mails in the room of the mailbox, and be the mailing's dispatcher, or the mailing is cancelled and the caller sends from the mailbox (`sender`) |
 | Build a message only (`compose`) | read the mailbox (`mailboxUser`) |
 
 The module itself sends nothing: a mail goes out only when the sending drone takes it.

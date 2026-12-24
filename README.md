@@ -273,7 +273,8 @@ back, the module itself never connects to a server.
   `sendAttempts` becomes 0 and `retryAfter`, `sendError` and `smtpResponse` are cleared.
   `sentAt` stays unset until the drone reports the mail as sent. It needs `write` at the mail
   (profile `drafter`) and the right to send from its mailbox: `create@mail:SendRight` at the
-  mailbox's room (profile `sender`, else `mail.not_sender`). A mail that is neither `draft` nor `failed` gives `mail.not_a_draft`; a mail
+  mailbox's room, for a mailbox of a mailbox connection there or in `mail-private` (profile
+  `sender`, else `mail.not_sender`; also for a mail of no mailbox). A mail that is neither `draft` nor `failed` gives `mail.not_a_draft`; a mail
   whose mailbox has no `smtpServer` gives `mail.no_smtp` (put it into the drafts folder instead),
   and a draft whose deposit is queued for the drafts folder `mail.deposit_queued`.
 - A queued mail (and one cancelled while in the send window, which the drone may still hold) is
@@ -454,9 +455,10 @@ mailing module), one per item, from the mailbox's sender address with `fromName`
 caller must read the mailbox and may create mails in its room (asked at the room,
 `may(room, "create@mail:Mail")`, which answers as an order creating there would, so the room object
 itself need not be readable; asked beside the mailbox it would mean every room the mailbox lies in,
-its work room too; else `mail.not_sender`); without `campaign` it must also be allowed to send
-from the mailbox, as for `send` (`create@mail:SendRight` at the room, profile `sender`, else
-`mail.not_sender`): with a campaign the approved mailing names who sends it. The mails are then
+its work room too; else `mail.not_sender`); without `campaign` it must also hold the marker of
+sending at that room (`create@mail:SendRight`, profile `sender`, else `mail.not_sender`; unlike
+`send`, `mail-private` does not count for a connection mailbox): with a campaign the approved
+mailing names who sends it. The mails are then
 written by the carrier `system`.
 Each item has recipients (as for `draft`, at least one, at most 100; Bcc goes into the envelope,
 not into the message), a `subject` and `parts`: `text` (required), `html`? and `images`? (at most
@@ -513,7 +515,9 @@ failures.
   caller's identity; the mailing's status does not matter), or the mailing (read in the caller's
   identity, else as the module's carrier; a mailing neither can read does not count) must be
   `cancelled`, so an author who cancels a mailing after handing it over can stop its
-  queued mails; else `mail.not_campaign_dispatcher`. Mails of a mailing that is not `approved`
+  queued mails; else `mail.not_campaign_dispatcher`. Who is not the dispatcher also needs the
+  right to send from the mailbox (`create@mail:SendRight` at its room, profile `sender`, else
+  `mail.not_sender`). Mails of a mailing that is not `approved`
   no longer move into the send window anyway, also before anyone calls `cancelCampaign`. One call writes at most 50 mails (the
   cancelled ones and the waiting mails moving into freed places, so that the call ends well within the
   time limit of an operation), the ones in the send window (and mails queued before the window) first, and answers `{"cancelled", "more"}`: the caller repeats until
@@ -1143,8 +1147,9 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 `mail.remote_image` (a remote image in a mail with a letterhead), `mail.bad_letterhead`,
 `mail.bad_send_rate`, `mail.bad_send_window`, `mail.too_many_items` (more than 50 items, or more than 2 097 152 bytes, for `sendRendered`), `mail.item_too_large` (one item of `sendRendered` larger than 2 097 152 bytes),
 `mail.campaign_not_released` (the mailing is not approved, does not name the caller as its
-dispatcher, or cannot be read), `mail.not_sender` (the caller of `send`, `cancelSend` or `sendRendered` without a campaign may not
-send from the mailbox, `create@mail:SendRight` at its room; the caller of `sendRendered` or
+dispatcher, is a mailing of another mailbox, or cannot be read), `mail.not_sender` (the caller of `send`, `cancelSend`, `sendRendered` without a campaign, or
+`cancelCampaign` of another's cancelled mailing may not send from the mailbox,
+`create@mail:SendRight` at its room; the mail of `send` or `cancelSend` has no mailbox; the caller of `sendRendered` or
 `cancelCampaign` may not create mails in the mailbox's room), `mail.not_campaign_dispatcher` (the caller of `cancelCampaign` is not the mailing's dispatcher, and the mailing is not `cancelled` as far as the module's carrier can read it), `mail.module_only` (an attribute only the module writes, a change of a queued mail, or relinking its `mailbox`),
 `mail.not_cut` (`reply` or `forward` on a mail waiting for the cutting drone), `mail.not_cutter` (the caller of `cutMail` or `failCut` may not write the mail's `mail:CutRecord`, or the caller of `recheckJob`, `recheckMail` or `failRecheck` the `mail:Recheck`), `mail.cut_failed` (a report for a mail whose cut failed for good), `mail.cut_out_of_order`, `mail.cut_stale_round`, `mail.recheck_failed` (a job or report for a re-check that failed for good), `mail.mailbox_retired` (sending from a mailbox whose channel is `retired`), `mail.cut_incomplete`, `mail.cut_too_large`, `mail.part_mismatch` (reports of the cutting drone; see [interfaces.md](docs/developer/interfaces.md)),
 `mail.upload` (only from a host without upload handles; the shipped component always has them),

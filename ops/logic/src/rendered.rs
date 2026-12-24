@@ -581,8 +581,8 @@ fn attachment_entry(entry: &Value) -> Result<(String, Expected), String> {
 /// mailing must be approved with the caller as its dispatcher and point to this mailbox
 /// (`mail.campaign_not_released`), each
 /// item needs a `key`, and each mail records both. Without `campaign` the caller must also hold
-/// the marker of sending at the room (`create@mail:SendRight`, profile `sender`, else
-/// `mail.not_sender`), as for `send`. Returns `{results}`, one per item in order:
+/// the marker of sending at the room of the mailbox (`create@mail:SendRight`, profile `sender`,
+/// else `mail.not_sender`); unlike `send`, only that room counts. Returns `{results}`, one per item in order:
 /// `{id}` of the queued mail, `{id, existing: true}` for a key already queued, or `{error}`. A
 /// mailbox whose channel is retired queues nothing (`mail.mailbox_retired`); a paused one does.
 pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -657,7 +657,8 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(c) = &campaign {
         check_campaign(host, c, &mb)?;
     } else if !host.may(&room, crate::send::SEND_RIGHT)? {
-        // without a mailing, whose approval names who sends it, the caller sends as `send` does
+        // without a mailing, whose approval names who sends it, the caller needs the marker of
+        // sending at the room of the mailbox
         return Err(crate::send::not_sender(&mb));
     }
     let reply_to = addresses(params, "replyTo")?;
@@ -922,7 +923,9 @@ pub const CANCEL_CHUNK: usize = 50;
 /// caller must be the mailing's `dispatcher` (read in the caller's identity, whatever its status),
 /// or the mailing (read as the caller, else as the carrier) must be `cancelled`, else `mail.not_campaign_dispatcher`;
 /// and the caller may create mails in the mailbox's room (as for
-/// `sendRendered`, else `mail.not_sender`). Cancelled mails leave the send window; waiting mails
+/// `sendRendered`, else `mail.not_sender`). A caller who is not the dispatcher must also hold the
+/// marker of sending at that room (`create@mail:SendRight`, profile `sender`, else
+/// `mail.not_sender`). Cancelled mails leave the send window; waiting mails
 /// of other campaigns take the places. Mails in the window go first. Returns `{cancelled, more}`.
 pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mb = str_param(params, "mailbox").ok_or_else(|| {
@@ -962,7 +965,7 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         error(
             "mail.not_campaign_dispatcher",
             "you are not the dispatcher of the campaign",
-            json!({ "campaign": campaign, "hint": "only the dispatcher of a mailing cancels it, or anyone who may send from the mailbox once the mailing is cancelled" }),
+            json!({ "campaign": campaign, "hint": "only the dispatcher of a mailing cancels it, or, once the mailing is cancelled, anyone who may send from the mailbox (profile sender)" }),
         )
     };
     let me = host.me()?;
@@ -985,8 +988,14 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         host.get(&campaign).ok().is_some_and(is_cancelled)
             || host.get_as_system(&campaign).ok().is_some_and(is_cancelled)
     };
-    if !dispatcher && !cancelled() {
-        return Err(not_dispatcher());
+    if !dispatcher {
+        if !cancelled() {
+            return Err(not_dispatcher());
+        }
+        // stopping the mails of another's mailing is sending from the mailbox: a sender may
+        if !host.may(&room, crate::send::SEND_RIGHT)? {
+            return Err(crate::send::not_sender(&mb));
+        }
     }
     // the mails the drone may take first (in the window), then the waiting ones
     // (in-window mails leave room for the waiting mails moving into their places)

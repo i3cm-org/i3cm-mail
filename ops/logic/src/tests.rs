@@ -9103,6 +9103,22 @@ fn senders_of_the_mailbox_stop_the_mails_of_a_cancelled_mailing() {
         err_id(&cancel_campaign(&g, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()),
         "mail.not_sender"
     );
+    // a drafter, who may create mails there but not send, stops no other's mailing
+    let mut d = drafter_host();
+    d.grants
+        .push(("r1".into(), "create@mail:Mail".into(), true));
+    mailing_of(&d, "cancelled", "acct-other");
+    assert_eq!(
+        err_id(&cancel_campaign(&d, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()),
+        "mail.not_sender"
+    );
+    assert!(d.system_orders.borrow().is_empty());
+    // the dispatcher of the mailing stops its own mails without the marker
+    mailing_of(&d, "approved", "acct-person");
+    assert_eq!(
+        cancel_campaign(&d, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
+        json!({ "cancelled": 0, "more": false })
+    );
 }
 
 #[test]
@@ -9929,6 +9945,36 @@ fn cancel_send_finds_a_hidden_mailbox_as_the_carrier() {
         cancel_send(&hid, &json!({ "id": "d1" })).unwrap()["sendStatus"],
         "failed"
     );
+    // the mailbox named only in `queueMailbox`: a drafter is refused, a sender takes it back
+    let queue_only = |h: &Fake| {
+        let mut views = h.views.borrow_mut();
+        let v = &mut views.iter_mut().find(|(i, _)| i == "d1").unwrap().1;
+        v["references"] = json!({});
+        v["parts"][0]["attributes"]["queueMailbox"] = json!("mb1");
+    };
+    let mut h = queued_host(true);
+    queue_only(&h);
+    h.grants
+        .push(("r1".into(), "create@mail:SendRight".into(), false));
+    assert_eq!(
+        err_id(&cancel_send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_sender"
+    );
+    let h = queued_host(true);
+    queue_only(&h);
+    assert_eq!(
+        cancel_send(&h, &json!({ "id": "d1" })).unwrap()["sendStatus"],
+        "failed"
+    );
+    // a mail that is not queued: nothing to cancel, before any question of rights
+    let mut h = sending_host();
+    h.grants
+        .push(("r1".into(), "create@mail:SendRight".into(), false));
+    add_view(&h, "d1", plain_draft());
+    assert_eq!(
+        err_id(&cancel_send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_queued"
+    );
     // a mail of no mailbox, not even for the carrier: nobody but the module takes it back
     let h = queued_host(true);
     h.views
@@ -9939,6 +9985,29 @@ fn cancel_send_finds_a_hidden_mailbox_as_the_carrier() {
         .1["references"] = json!({});
     let e = cancel_send(&h, &json!({ "id": "d1" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.not_sender");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn send_finds_a_hidden_mailbox_as_the_carrier() {
+    // a drafter who cannot see the mailbox is still refused
+    let mut h = drafter_host();
+    add_view(&h, "d1", plain_draft());
+    h.may = false;
+    let hid = MailboxHidden(h);
+    assert_eq!(
+        err_id(&send(&hid, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_sender"
+    );
+    assert!(hid.0.system_orders.borrow().is_empty());
+    // a draft of no mailbox, not even for the carrier, is not sent
+    let h = sending_host();
+    let mut d = plain_draft();
+    d["references"] = json!({});
+    add_view(&h, "d1", d);
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_sender");
+    assert!(e.contains("no mailbox"), "{e}");
     assert!(h.system_orders.borrow().is_empty());
 }
 

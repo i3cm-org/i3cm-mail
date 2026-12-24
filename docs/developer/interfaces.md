@@ -360,17 +360,19 @@ with the same keys (keys already queued come back as `existing`) and halves the 
 failures. `mail:cancelCampaign` stops a campaign. The caller (the mailing's dispatcher) needs the
 right to create mails in the mailbox's room (`mail:importer` or above); with a `campaign` it needs
 no right to send (`mail:SendRight`, profile `mail:sender`): the approved mailing names who sends
-it, and from which mailbox. Without a `campaign`, `sendRendered` asks for that right as `send`
-does. So do `mail:send` of a failed mail of a mailing (it queues the stored message again) and
-`mail:cancelSend` of a queued one: a mailing module that offers either needs `mail:sender` at the
-mailbox's room for the account that calls them; `mail:cancelCampaign` needs no right to send.
+it, and from which mailbox. Without a `campaign`, `sendRendered` asks for that right at the
+mailbox's room. `mail:send` of a failed mail of a mailing (it queues the stored message again) and
+`mail:cancelSend` of a queued one ask for it too: a mailing module that offers either needs
+`mail:sender` at the mailbox's room for the account that calls them. `mail:cancelCampaign` needs no
+right to send from the mailing's dispatcher; anyone else stops the mails of a cancelled mailing
+only with it.
 
 The contract with the mailing object, read by id (the module needs no mailing module installed and
 holds no reference to it; `campaign` is a plain id):
 
 | Type | Attribute | Meaning to mail |
 |---|---|---|
-| `massmail:Mailing` | `status` (string) | `approved`: mails may be queued and move into the window; `cancelled`: anyone who may send from the mailbox may cancel its mails; any other value holds waiting mails back |
+| `massmail:Mailing` | `status` (string) | `approved`: mails may be queued and move into the window; `cancelled`: anyone who may send from the mailbox (`mail:sender`) may cancel its mails; any other value holds waiting mails back |
 | `massmail:Mailing` | `dispatcher` (string) | the account id that sends it; `sendRendered` and `cancelCampaign` compare it with the caller |
 | `massmail:Mailing` | `mailbox` (reference to `mail:Mailbox`) | the mailbox it is sent from; `sendRendered` with the mailing refuses any other mailbox (`mail.campaign_not_released`) |
 

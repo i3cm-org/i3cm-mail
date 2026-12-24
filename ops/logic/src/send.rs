@@ -196,6 +196,28 @@ pub(crate) fn may_send_from(host: &dyn Host, mailbox: &str, create: bool) -> Res
     crate::work::may_create_at_mailbox(host, mailbox, SEND_RIGHT)
 }
 
+/// The mailbox a mail is sent from: its reference `mailbox`, else `queueMailbox`; read as the
+/// carrier when the caller's view names neither (the kernel hides a reference whose target the
+/// caller cannot read).
+fn mailbox_of_mail(host: &dyn Host, id: &str, view: &Value) -> Option<String> {
+    let of = |v: &Value| {
+        refs(v, "mailbox")
+            .into_iter()
+            .next()
+            .or_else(|| part(v, MAIL).and_then(|a| attr_str(a, "queueMailbox")))
+    };
+    of(view).or_else(|| host.get_as_system(id).ok().and_then(|v| of(&v)))
+}
+
+/// `mail.not_sender` for a mail of no mailbox: nobody but the module sends it or takes it back.
+fn no_mailbox(id: &str) -> String {
+    error(
+        "mail.not_sender",
+        "the mail belongs to no mailbox to send from",
+        json!({ "id": id, "mailbox": null, "hint": "link the mail to the mailbox to send from" }),
+    )
+}
+
 /// `mail.not_sender`: the caller may not send from the mailbox.
 pub(crate) fn not_sender(mailbox: &str) -> String {
     error(
@@ -1059,27 +1081,25 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ));
     }
     // asked at the room of the mailbox, not beside it (every room it lies in, its work room too):
-    // creating mails there (a drafter may) and the marker of sending (a sender may)
-    if let Some(mb) = refs(&view, "mailbox").into_iter().next()
-        && !may_send_from(host, &mb, true)?
-    {
+    // creating mails there (a drafter may) and the marker of sending (a sender may); a mailbox
+    // the caller cannot see is read as the carrier, and a mail of no mailbox is not sent
+    let mb = mailbox_of_mail(host, &id, &view).ok_or_else(|| no_mailbox(&id))?;
+    if !may_send_from(host, &mb, true)? {
         return Err(not_sender(&mb));
     }
     // the sending drone sends over the mailbox's SMTP server; without one nothing would go out
-    if let Some(mb) = refs(&view, "mailbox").into_iter().next() {
-        // a retired mailbox sends nothing (a paused one still does)
-        crate::channel::refuse_retired(host, &mb)?;
-        let smtp = host
-            .get_as_system(&mb)
-            .ok()
-            .and_then(|v| part(&v, MAILBOX).and_then(|a| attr_str(a, "smtpServer")));
-        if smtp.is_none() {
-            return Err(error(
-                "mail.no_smtp",
-                "the mailbox has no SMTP server",
-                json!({ "id": id, "mailbox": mb, "hint": "set smtpServer of the mailbox, or put the draft into the drafts folder (depositPreview)" }),
-            ));
-        }
+    // a retired mailbox sends nothing (a paused one still does)
+    crate::channel::refuse_retired(host, &mb)?;
+    let smtp = host
+        .get_as_system(&mb)
+        .ok()
+        .and_then(|v| part(&v, MAILBOX).and_then(|a| attr_str(a, "smtpServer")));
+    if smtp.is_none() {
+        return Err(error(
+            "mail.no_smtp",
+            "the mailbox has no SMTP server",
+            json!({ "id": id, "mailbox": mb, "hint": "set smtpServer of the mailbox, or put the draft into the drafts folder (depositPreview)" }),
+        ));
     }
     // a draft queued for the drafts folder lies in the depositing drone's work room: it is not
     // sent meanwhile. A deposit still in preview or confirmed is deleted with the sending (it
@@ -1470,28 +1490,6 @@ pub fn cancel_send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": id, "hint": "give the id of a queued mail you may write" }),
         ));
     }
-    // the kernel hides a reference whose target the caller cannot read: the mailbox is then read
-    // as the carrier, and a mail of no mailbox is taken back by nobody but the module
-    let mailbox_of = |v: &Value| {
-        refs(v, "mailbox")
-            .into_iter()
-            .next()
-            .or_else(|| part(v, MAIL).and_then(|a| attr_str(a, "queueMailbox")))
-    };
-    let queue_mailbox =
-        mailbox_of(&view).or_else(|| host.get_as_system(&id).ok().and_then(|v| mailbox_of(&v)));
-    // taking a mail back is sending too: a drafter who may write it may not
-    match &queue_mailbox {
-        Some(mb) if may_send_from(host, mb, false)? => {}
-        Some(mb) => return Err(not_sender(mb)),
-        None => {
-            return Err(error(
-                "mail.not_sender",
-                "you may not send from this mailbox",
-                json!({ "id": id, "mailbox": null, "hint": "the mail belongs to no mailbox; ask for the profile sender at the room of its mailbox" }),
-            ));
-        }
-    }
     let current = attr_str(attrs, "sendStatus");
     if current.as_deref() != Some("queued") {
         return Err(error(
@@ -1500,23 +1498,28 @@ pub fn cancel_send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": id, "sendStatus": current, "hint": "nothing to cancel" }),
         ));
     }
+    // taking a mail back is sending too: a drafter who may write it may not; a mailbox the caller
+    // cannot see is read as the carrier, and a mail of no mailbox is taken back by nobody but the
+    // module
+    let mb = mailbox_of_mail(host, &id, &view).ok_or_else(|| no_mailbox(&id))?;
+    if !may_send_from(host, &mb, false)? {
+        return Err(not_sender(&mb));
+    }
     let mut a = Map::new();
     a.insert("sendStatus".into(), json!("failed"));
     a.insert("sendError".into(), json!("cancelSend"));
     a.insert("retryAfter".into(), Value::Null);
+    a.insert("inWindow".into(), json!(false));
     let mut list = vec![];
-    if let Some(mb) = queue_mailbox {
-        a.insert("inWindow".into(), json!(false));
-        let f = crate::window::fill(
-            host,
-            &mb,
-            crate::window::size_of(host, &mb),
-            &[id.as_str()],
-            0,
-            None,
-        )?;
-        list.extend(f.promoted);
-    }
+    let f = crate::window::fill(
+        host,
+        &mb,
+        crate::window::size_of(host, &mb),
+        &[id.as_str()],
+        0,
+        None,
+    )?;
+    list.extend(f.promoted);
     list.insert(0, json!({ "op": "update", "id": id, "types": { MAIL: a } }));
     let ops = Value::Array(list);
     match view.get("_version").and_then(Value::as_i64) {
