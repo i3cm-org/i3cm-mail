@@ -220,12 +220,13 @@ pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 return Err(not_archiver(&id));
             }
             let room = crate::freeze::room_of_mail(host, &sv).ok_or_else(|| no_work(&id))?;
+            let p = crate::local_name("pdf", &id);
             let created = host.order_as_system(&json!([
-                { "op": "create", "ref": "p", "room": room, "types": { ARCHIVE: { "state": "open" } } },
-                { "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": "p", "to": id },
+                { "op": "create", "ref": p, "room": room, "types": { ARCHIVE: { "state": "open" } } },
+                { "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": p, "to": id },
             ]))?;
             let pdf = created
-                .get("p")
+                .get(&p)
                 .and_then(Value::as_str)
                 .map(String::from)
                 .ok_or_else(|| no_work(&id))?;
@@ -310,7 +311,7 @@ fn kernel_too_old(host: &dyn Host, upload: &str, e: String) -> String {
 
 /// The operations that give `mail` (its view `sv`, read as the carrier) its archive PDF from
 /// `upload` with the attributes `a`: into its open archive PDF (`open`: id), else as a new one
-/// (local name `p`) in the room of the mail, pointing to it; frozen with its PDF; the mail's
+/// (its local name from `local_name`) in the room of the mail, pointing to it; frozen with its PDF; the mail's
 /// archive order, if it carries one, detached.
 fn pdf_ops(
     host: &dyn Host,
@@ -336,11 +337,12 @@ fn pdf_ops(
                     json!({ "id": mail, "hint": "give the id of a mail in a room of the module" }),
                 )
             })?;
-            ops.push(json!({ "op": "create", "ref": "p", "room": room, "types": { ARCHIVE: a } }));
+            let p = crate::local_name("pdf", mail);
+            ops.push(json!({ "op": "create", "ref": p, "room": room, "types": { ARCHIVE: a } }));
             ops.push(
-                json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": "p", "to": mail }),
+                json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": p, "to": mail }),
             );
-            "p".to_string()
+            p
         }
     };
     // the caller's own upload, handed to this operation: the kernel lets the carrier assign it,
@@ -353,13 +355,13 @@ fn pdf_ops(
     Ok((ops, pdf))
 }
 
-/// The id of the archive PDF an order created (`p`) or updated.
+/// The id of the archive PDF an order created (`pdf` its local name) or updated (`pdf` its id).
 fn pdf_id(created: &Value, pdf: &str) -> Result<String, String> {
-    if pdf != "p" {
+    if !pdf.starts_with("pdf:") {
         return Ok(pdf.to_string());
     }
     created
-        .get("p")
+        .get(pdf)
         .and_then(Value::as_str)
         .map(String::from)
         .ok_or_else(|| {
@@ -572,7 +574,8 @@ pub(crate) fn store_brought(
 }
 
 /// The operations that give a mail stored in this import (`mail`, created in `room`) the archive
-/// PDF that came along (local name `ap`), frozen with its PDF, after checking the upload.
+/// PDF that came along (local name `brought_ref(mail)`), frozen with its PDF, after checking the
+/// upload.
 pub(crate) fn brought_ops(
     host: &dyn Host,
     mail: &str,
@@ -580,12 +583,18 @@ pub(crate) fn brought_ops(
     b: &Brought,
 ) -> Result<Vec<Value>, String> {
     check_pdf(host, &b.ticket, Some(&b.sha256))?;
+    let ap = brought_ref(mail);
     Ok(vec![
-        json!({ "op": "create", "ref": "ap", "room": room, "types": { ARCHIVE: { "tool": "import" } } }),
-        json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": "ap", "to": mail }),
-        json!({ "op": "content", "id": "ap", "mediaType": "application/pdf", "filename": "archive.pdf", "upload": b.ticket }),
-        json!({ "op": "freeze", "id": "ap" }),
+        json!({ "op": "create", "ref": ap, "room": room, "types": { ARCHIVE: { "tool": "import" } } }),
+        json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": ap, "to": mail }),
+        json!({ "op": "content", "id": ap, "mediaType": "application/pdf", "filename": "archive.pdf", "upload": b.ticket }),
+        json!({ "op": "freeze", "id": ap }),
     ])
+}
+
+/// The local name of the archive PDF that came along with the import of `mail`.
+pub(crate) fn brought_ref(mail: &str) -> String {
+    crate::local_name("pdf", mail)
 }
 
 /// `attachArchivePdf {mail, ticket, sha256}`: an archive PDF made elsewhere (an importer of a

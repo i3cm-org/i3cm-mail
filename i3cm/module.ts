@@ -327,7 +327,7 @@ export const filters: Record<string, FilterDef> = {
   sendFailing: { type: "mail:SendOrder", where: "failedAt.exists()" },
   /** Every placed order: its mail lies in the work room `mail-work/smtp` while it carries one, where the sending drone may lock and read it. */
   sendWork: { type: "mail:SendOrder", where: "lane.exists()" },
-  sendFailed: { type: "mail:Mail", where: "outcome = 'failed' and since.empty()" },
+  sendFailed: { type: "mail:Mail", where: "outcome = 'failed' and lane.empty()" },
   sent: { type: "mail:Mail", where: "outcome = 'sent' or sendStatus = 'sent'" },
   /**
    * Where a mail came from: `imported` the received mails (`mail:Imported`, or frozen by an

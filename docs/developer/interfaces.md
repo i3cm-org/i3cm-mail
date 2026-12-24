@@ -223,6 +223,25 @@ kernel; no attempt is counted and the order leaves the window while the campaign
 of a cancelled campaign (`mail.campaign_cancelled`): release the lock and drop it. A retired
 mailbox (`mail.mailbox_retired`): release the lock.
 
+A mail of a cancelled campaign whose attempt was begun (`beginAttempt`, then the drone stopped
+before its report) is never offered again (`readyToSend` leaves out cancelled campaigns, and
+`sendJob` refuses it), and nobody can take it back while the attempt is open: `cancelCampaign`
+only counts it (`started`), `withdrawSending` answers `mail.send_started`, and `deleteCampaign`
+stays `mail.campaign_in_use`. Its way out is the report of that attempt: the account of the
+sending drone (or a person working with it) reads the number from the order (`started.attempt`
+of `mail:SendOrder`) and calls `recordAttempt` with it, from the drone's journal:
+
+- `sent` when the server took the mail: the mail counts as sent and freezes as usual;
+- `not_sent` (with an `errorId` `setup.*`) when the mail was never handed over, or `failed` with
+  `final: true` when the server refused it: `started` comes off; the next `cancelCampaign` takes
+  the order back (`not_sent`), or the order has ended (`failed`);
+- `unclear` when the journal cannot tell: the order waits for a person, who decides with
+  `resolveUnclear` (`sent` if the mail is known to have gone out, else `withdraw`); an unclear
+  order nobody resolved is taken back by the next `cancelCampaign` (outcome `withdrawn`; the
+  `unclear` entry stays in the send log).
+
+Then `cancelCampaign` reports `started: 0`, and `deleteCampaign` goes on.
+
 The switch `FINAL_FAILURE_ENDS_ORDER` of the module decides step 5 for `failed` with `final`.
 It is on: a final answer of the server ends the order at once, without a failure in the
 administrators' list (the kernel lets a module detach its own processing type while no failure

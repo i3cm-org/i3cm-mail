@@ -1121,9 +1121,12 @@ pub(crate) fn settle(host: &dyn Host, params: &Value, s: &Settle<'_>) -> Result<
         ops.extend(crate::archive::brought_ops(host, s.mail, s.room, b)?);
     }
     let created = host.order_as_system(&Value::Array(ops))?;
-    let archive_pdf = brought
-        .as_ref()
-        .and_then(|_| created.get("ap").and_then(Value::as_str).map(String::from));
+    let archive_pdf = brought.as_ref().and_then(|_| {
+        created
+            .get(crate::archive::brought_ref(s.mail))
+            .and_then(Value::as_str)
+            .map(String::from)
+    });
     Ok(Settled {
         waiting,
         archive_pdf,

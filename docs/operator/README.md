@@ -100,6 +100,16 @@ The sending drone (job mode, executor `smtp`) also needs these free settings, th
 `retry` (it waits outside the send window, no attempt counted) and drops a mail of a cancelled
 campaign without a report; without them it reports both as `failed`.
 
+If the sending drone stops in the middle of an attempt on a mail of a campaign that is cancelled
+meanwhile, that mail stays: `cancelCampaign` counts it as `started` and `deleteCampaign` refuses
+the campaign while it is there. Report the begun attempt with the drone's account: read
+`started.attempt` of the mail's `mail:SendOrder` and call `mail:recordAttempt` with that number
+and what the drone's journal says (`sent`; `not_sent` with an `errorId` `setup.*` when the mail
+was never handed over; `failed` with `final: true` when the server refused it; `unclear` when it
+cannot tell, after which a person with `mail:sender` decides with `mail:resolveUnclear`). Then
+call `cancelCampaign` and `deleteCampaign` again. See the sending contract in the developer
+documentation (`docs/developer/interfaces.md`).
+
 An importer that should also read the mails it stores gets `mail:importer` at the room it works in
 instead of `mail:fetcher`.
 

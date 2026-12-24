@@ -4251,9 +4251,9 @@ fn archive_job_takes_the_order_the_open_pdf_or_the_frozen_mail() {
         "content": { "sha256": "ef".repeat(32), "mediaType": "message/rfc822" } }),
     );
     let out = archive_job(&f, &json!({ "id": "m3" })).unwrap();
-    assert_eq!(out["archivePdf"], "id-p");
+    assert_eq!(out["archivePdf"], "id-pdf:m3");
     let ops = sys_ops(&f);
-    assert_eq!(create(&ops, "p")["types"][ARCHIVE]["state"], "open");
+    assert_eq!(create(&ops, "pdf:m3")["types"][ARCHIVE]["state"], "open");
     assert!(
         ops.iter()
             .any(|o| o["op"] == "link" && o["reference"] == LINK_ARCHIVE_SOURCE && o["to"] == "m3")
@@ -4319,17 +4319,17 @@ fn store_archive_pdf_makes_a_frozen_copy_beside_an_open_mail_and_ends_its_order(
         &json!({ "id": "o1", "status": "done", "upload": "pdf1", "sha256": "ab".repeat(32) }),
     )
     .unwrap();
-    assert_eq!(out, json!({ "mail": "o1", "archivePdf": "id-p" }));
+    assert_eq!(out, json!({ "mail": "o1", "archivePdf": "id-pdf:o1" }));
     let so = h.system_orders.borrow();
     assert_eq!(so[0]["expectVersions"], json!({ "o1": 5 }));
     let ops = so[0]["ops"].as_array().unwrap();
-    let p = create(ops, "p");
+    let p = create(ops, "pdf:o1");
     assert_eq!(p["room"], "r1", "in the room of the mail");
     assert!(ops.iter().any(|o| o["op"] == "link"
         && o["reference"] == LINK_ARCHIVE_SOURCE
-        && o["from"] == "p"
+        && o["from"] == "pdf:o1"
         && o["to"] == "o1"));
-    assert!(ops.contains(&json!({ "op": "freeze", "id": "p" })));
+    assert!(ops.contains(&json!({ "op": "freeze", "id": "pdf:o1" })));
     assert!(ops.contains(&json!({ "op": "detach", "id": "o1", "type": "mail:ArchiveOrder" })));
     // the mail itself is not frozen here: the schedule does that
     assert!(!ops.contains(&json!({ "op": "freeze", "id": "o1" })));
@@ -4422,11 +4422,11 @@ fn store_archive_pdf_checks_caller_work_and_file() {
 fn store_archive_pdf_takes_pages_from_metrics_and_drops_odd_ones() {
     let h = archive_host(true);
     store_archive_pdf(&h, &json!({ "id": "o1", "status": "done", "upload": "pdf1", "metrics": { "pages": 4, "bytes": 1200 } })).unwrap();
-    assert_eq!(create(&sys_ops(&h), "p")["types"][ARCHIVE]["pages"], 4);
+    assert_eq!(create(&sys_ops(&h), "pdf:o1")["types"][ARCHIVE]["pages"], 4);
     let g = archive_host(true);
     store_archive_pdf(&g, &json!({ "id": "o1", "status": "done", "upload": "pdf1", "pages": 1.5, "metrics": { "pages": 99_999_999_999u64 } })).unwrap();
     assert!(
-        create(&sys_ops(&g), "p")["types"][ARCHIVE]
+        create(&sys_ops(&g), "pdf:o1")["types"][ARCHIVE]
             .get("pages")
             .is_none()
     );
@@ -4479,11 +4479,11 @@ fn store_archive_pdf_takes_a_pdf_too_large_to_read_unread() {
         &json!({ "id": "o1", "status": "done", "upload": "huge" }),
     )
     .unwrap();
-    assert_eq!(out["archivePdf"], "id-p");
+    assert_eq!(out["archivePdf"], "id-pdf:o1");
     assert!(
         sys_ops(&h)
             .iter()
-            .any(|o| o["op"] == "content" && o["id"] == "p" && o["upload"] == "huge")
+            .any(|o| o["op"] == "content" && o["id"] == "pdf:o1" && o["upload"] == "huge")
     );
     // an old kernel refusing the carrier the large upload is still named
     let mut g = archive_host(true);
@@ -14690,6 +14690,35 @@ fn scan_calls(body: &str) -> std::collections::BTreeSet<&str> {
     out
 }
 
+/// The module's own source files, by module name (`every_operation_declares_the_carriers_its_code_can_reach`
+/// checks the list is complete).
+const MODULE_SOURCES: &[(&str, &str)] = &[
+    ("lib", include_str!("lib.rs")),
+    ("archive", include_str!("archive.rs")),
+    ("campaign", include_str!("campaign.rs")),
+    ("channel", include_str!("channel.rs")),
+    ("cut", include_str!("cut.rs")),
+    ("deposit", include_str!("deposit.rs")),
+    ("forward", include_str!("forward.rs")),
+    ("freeze", include_str!("freeze.rs")),
+    ("guard", include_str!("guard.rs")),
+    ("import", include_str!("import.rs")),
+    ("inbox", include_str!("inbox.rs")),
+    ("letterhead", include_str!("letterhead.rs")),
+    ("mailbox", include_str!("mailbox.rs")),
+    ("order", include_str!("order.rs")),
+    ("original", include_str!("original.rs")),
+    ("recheck", include_str!("recheck.rs")),
+    ("rendered", include_str!("rendered.rs")),
+    ("reply", include_str!("reply.rs")),
+    ("send", include_str!("send.rs")),
+    ("source", include_str!("source.rs")),
+    ("tnef", include_str!("tnef.rs")),
+    ("uncut", include_str!("uncut.rs")),
+    ("window", include_str!("window.rs")),
+    ("work", include_str!("work.rs")),
+];
+
 /// The kernel lets module code impersonate a carrier only in an operation declared with
 /// `impersonates` for that carrier (`module.impersonate_denied` otherwise): `reply` and `forward`
 /// once read the mailbox as `system` while declared without it, and failed on every call. The
@@ -14745,32 +14774,7 @@ fn every_operation_declares_the_carriers_its_code_can_reach() {
         );
     }
     // the module's own functions (not the default bodies of the trait `Host`)
-    let sources: &[(&str, &str)] = &[
-        ("lib", include_str!("lib.rs")),
-        ("archive", include_str!("archive.rs")),
-        ("campaign", include_str!("campaign.rs")),
-        ("channel", include_str!("channel.rs")),
-        ("cut", include_str!("cut.rs")),
-        ("deposit", include_str!("deposit.rs")),
-        ("forward", include_str!("forward.rs")),
-        ("freeze", include_str!("freeze.rs")),
-        ("guard", include_str!("guard.rs")),
-        ("import", include_str!("import.rs")),
-        ("inbox", include_str!("inbox.rs")),
-        ("letterhead", include_str!("letterhead.rs")),
-        ("mailbox", include_str!("mailbox.rs")),
-        ("order", include_str!("order.rs")),
-        ("original", include_str!("original.rs")),
-        ("recheck", include_str!("recheck.rs")),
-        ("rendered", include_str!("rendered.rs")),
-        ("reply", include_str!("reply.rs")),
-        ("send", include_str!("send.rs")),
-        ("source", include_str!("source.rs")),
-        ("tnef", include_str!("tnef.rs")),
-        ("uncut", include_str!("uncut.rs")),
-        ("window", include_str!("window.rs")),
-        ("work", include_str!("work.rs")),
-    ];
+    let sources = MODULE_SOURCES;
     let lib = sources.iter().find(|(m, _)| *m == "lib").unwrap().1;
     for line in lib.lines() {
         if let Some(m) = line
@@ -16650,6 +16654,252 @@ fn cancel_campaign_takes_back_the_orders_of_its_mails_first() {
     assert_eq!(out["more"], false);
 }
 
+/// The attributes a type file declares, by class: its name, the types it requires (`@requires`
+/// with one type) and its attribute names.
+fn declared_types(ts: &str) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let mut out = vec![];
+    let mut decorators = String::new();
+    let mut lines = ts.lines();
+    while let Some(line) = lines.next() {
+        let l = line.trim();
+        if l.starts_with('@') {
+            decorators.push_str(l);
+            decorators.push(' ');
+        }
+        let Some(rest) = l.strip_prefix("export class ") else {
+            if !l.starts_with('@') {
+                decorators.clear();
+            }
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        let requires: Vec<String> = decorators
+            .split("@requires(")
+            .skip(1)
+            .filter_map(|r| r.split(')').next())
+            .filter(|r| !r.contains(','))
+            .map(str::to_string)
+            .collect();
+        decorators.clear();
+        let mut attrs = vec![];
+        // a class on one line (`{ note?: string; }`) or up to its closing brace
+        let mut body = rest
+            .split_once('{')
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default();
+        if !body.contains('}') {
+            for b in lines.by_ref() {
+                if b.starts_with('}') {
+                    break;
+                }
+                body.push('\n');
+                body.push_str(b);
+            }
+        }
+        // the top level of the body: without comments and without the fields of a `Struct<{ … }>`
+        let mut top = String::new();
+        let (mut depth, mut rest) = (0, body.as_str());
+        while let Some(c) = rest.chars().next() {
+            if let Some(r) = rest.strip_prefix("/*") {
+                rest = r.split_once("*/").map_or("", |(_, r)| r);
+                continue;
+            }
+            if let Some(r) = rest.strip_prefix("//") {
+                rest = r.split_once('\n').map_or("", |(_, r)| r);
+                top.push('\n');
+                continue;
+            }
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ if depth == 0 => top.push(c),
+                _ => {}
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+        for stmt in top.split([';', '\n']) {
+            let mut t = stmt.trim();
+            while let Some(r) = t.strip_prefix('@') {
+                // a decorator before the attribute, with or without arguments
+                let end = r.find([' ', '(']).unwrap_or(r.len());
+                t = &r[end..];
+                if let Some(r) = t.strip_prefix('(') {
+                    t = r.split_once(')').map_or("", |(_, a)| a);
+                }
+                t = t.trim_start();
+            }
+            let n: String = t
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !n.is_empty() && t[n.len()..].trim_start_matches('?').starts_with(':') {
+                attrs.push(n);
+            }
+        }
+        out.push((name, requires, attrs));
+    }
+    out
+}
+
+/// The attribute names a filter expression compares or tests (`name = …`, `name.empty()`, …),
+/// without string literals, named filters, `%me` and paths after a dot.
+fn filter_names(expr: &str) -> Vec<String> {
+    let mut plain = String::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    for c in expr.chars() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '\'' {
+                quoted = false;
+            }
+            plain.push(' ');
+            continue;
+        }
+        if c == '\'' {
+            quoted = true;
+            plain.push(' ');
+        } else {
+            plain.push(c);
+        }
+    }
+    let b: Vec<char> = plain.chars().collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphabetic() || b[i] == '_' {
+            let s = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == '_') {
+                i += 1;
+            }
+            let prev = if s == 0 { ' ' } else { b[s - 1] };
+            let rest: String = b[i..].iter().collect();
+            let r = rest.trim_start();
+            let used = r.starts_with('.')
+                || r.starts_with("!=")
+                || r.starts_with('=')
+                || r.starts_with('<')
+                || r.starts_with('>')
+                || r.starts_with("in ");
+            let word: String = b[s..i].iter().collect();
+            if used
+                && !matches!(prev, '.' | '@' | '%' | ':')
+                && !word.starts_with('_')
+                && !["and", "or", "not", "today"].contains(&word.as_str())
+            {
+                out.push(word);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The kernel refuses a catalog whose filter names an attribute that several attachable types of
+/// the filter's type declare (`path.ambiguous`, at install); the type check of the catalog does not
+/// see it. Every filter of `module.ts` names only attributes that at most one attachable type of
+/// its type declares, and no query of the module's code names an attribute that several attachable
+/// types of a mail declare.
+#[test]
+fn no_filter_names_an_attribute_that_several_attachable_types_declare() {
+    let types = declared_types(include_str!("../../../i3cm/types/mail.ts"));
+    // the parser reads the classes it must see
+    let find = |n: &str| types.iter().find(|(t, _, _)| t == n).unwrap();
+    assert_eq!(find("SendOrder").1, vec!["Mail".to_string()]);
+    assert!(find("SendOrder").2.contains(&"lane".to_string()));
+    assert!(find("ArchiveOrder").2.contains(&"since".to_string()));
+    assert!(find("Mailbox").2.contains(&"sendWindow".to_string()));
+    assert!(find("SendLog").2.contains(&"outcome".to_string()));
+    assert!(
+        !find("SendLog").2.contains(&"attempt".to_string()),
+        "a field of a struct is no attribute"
+    );
+    let ambiguous = |ty: &str, name: &str| -> Vec<String> {
+        types
+            .iter()
+            .filter(|(_, req, attrs)| {
+                req.iter().any(|r| r == ty) && attrs.iter().any(|a| a == name)
+            })
+            .map(|(t, _, _)| t.clone())
+            .collect()
+    };
+    // the check itself: the filter the kernel refused once
+    assert!(filter_names("outcome = 'failed' and since.empty()").contains(&"since".to_string()));
+    assert_eq!(ambiguous("Mail", "since").len(), 3);
+    assert_eq!(
+        filter_names("a = 'x.since = 1' and @mail:b and campaignRef.paused = true and %me = c"),
+        vec!["a".to_string(), "campaignRef".to_string()]
+    );
+    let module = include_str!("../../../i3cm/module.ts");
+    let mut filters = 0;
+    for line in module.lines() {
+        let Some((_, rest)) = line.split_once("{ type: \"mail:") else {
+            continue;
+        };
+        let Some((ty, rest)) = rest.split_once('"') else {
+            continue;
+        };
+        let Some((_, rest)) = rest.split_once("where: \"") else {
+            continue;
+        };
+        let expr = rest.split('"').next().unwrap();
+        filters += 1;
+        for n in filter_names(expr) {
+            let on = ambiguous(ty, &n);
+            assert!(
+                on.len() < 2,
+                "the filter `{}` on mail:{ty} names `{n}`, which {on:?} declare: name an attribute of one of them",
+                line.trim()
+            );
+        }
+    }
+    assert!(filters > 20, "the filters were found ({filters})");
+    // the module's queries: no test or comparison of a name that several attachable types of a
+    // mail declare (a query on a mail or a part of it may carry them all)
+    let mut names: Vec<&String> = types.iter().flat_map(|(_, _, a)| a).collect();
+    names.sort();
+    names.dedup();
+    let names: Vec<&String> = names
+        .into_iter()
+        .filter(|n| ambiguous("Mail", n).len() > 1)
+        .collect();
+    assert!(names.iter().any(|n| *n == "since"));
+    for (m, src) in MODULE_SOURCES {
+        let code = scan_code(src, true);
+        for n in &names {
+            for form in [
+                ".empty()",
+                ".exists()",
+                " = '",
+                " != '",
+                " < '",
+                " > '",
+                " <= '",
+                " >= '",
+            ] {
+                let needle = format!("{n}{form}");
+                for (at, _) in code.match_indices(&needle) {
+                    // part of a longer name, or a path into another object
+                    let before = code[..at].chars().next_back().unwrap_or(' ');
+                    assert!(
+                        before.is_ascii_alphanumeric() || before == '_' || before == '.',
+                        "{m}.rs: a query names `{n}`, which {:?} declare: {}",
+                        ambiguous("Mail", n),
+                        &code[at.saturating_sub(40)..(at + 40).min(code.len())]
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn the_module_declares_the_order_types_filters_and_hooks() {
     let m = include_str!("../../../i3cm/module.ts");
@@ -16662,7 +16912,7 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
         "readyToSend: { type: \"mail:SendOrder\", where: \"@needsSend and not(campaignRef.paused = true) and not(campaignRef.cancelled = true)\", first: { n: 10, per: \"lane\", order: [\"bulk\", \"since\"] } }",
         "sendUnclear: { type: \"mail:SendOrder\", where: \"unclearAt.exists()\" }",
         "sendFailing: { type: \"mail:SendOrder\", where: \"failedAt.exists()\" }",
-        "sendFailed: { type: \"mail:Mail\", where: \"outcome = 'failed' and since.empty()\" }",
+        "sendFailed: { type: \"mail:Mail\", where: \"outcome = 'failed' and lane.empty()\" }",
         "sent: { type: \"mail:Mail\", where: \"outcome = 'sent' or sendStatus = 'sent'\" }",
         "{ type: \"mail:SendOrder\", on: \"create\", phase: \"after\", op: \"placeSendOrder\" }",
         "{ type: \"mail:SendOrder\", on: \"delete\", phase: \"after\", op: \"onSendOrderDetached\" }",
@@ -17499,16 +17749,16 @@ fn delivery_events_go_into_the_send_log_or_beside_a_frozen_mail() {
     assert_eq!(out["recorded"], "event");
     let ops = sys_ops(&f);
     assert_eq!(
-        create(&ops, "ev")["types"]["mail:DeliveryEvent"]["kind"],
+        create(&ops, "event:s1m")["types"]["mail:DeliveryEvent"]["kind"],
         "complaint"
     );
     assert!(ops.iter().any(|o| o["op"] == "link"
         && o["reference"] == "mail:DeliveryEvent.mail"
         && o["to"] == "s1m"));
     // frozen at once, with the reporting account
-    assert!(ops.contains(&json!({ "op": "freeze", "id": "ev" })));
+    assert!(ops.contains(&json!({ "op": "freeze", "id": "event:s1m" })));
     assert_eq!(
-        create(&ops, "ev")["types"]["mail:DeliveryEvent"]["reportedBy"],
+        create(&ops, "event:s1m")["types"]["mail:DeliveryEvent"]["reportedBy"],
         "acct-person"
     );
     // a frozen mail whose room cannot be told: a clear error
@@ -17592,11 +17842,11 @@ fn an_archive_pdf_made_elsewhere_is_attached_or_brought_along() {
     .unwrap();
     assert_eq!(
         out,
-        json!({ "mail": "o1", "archivePdf": "id-p", "existing": false })
+        json!({ "mail": "o1", "archivePdf": "id-pdf:o1", "existing": false })
     );
     let ops = sys_ops(&h);
-    assert_eq!(create(&ops, "p")["types"][ARCHIVE]["tool"], "import");
-    assert!(ops.contains(&json!({ "op": "freeze", "id": "p" })));
+    assert_eq!(create(&ops, "pdf:o1")["types"][ARCHIVE]["tool"], "import");
+    assert!(ops.contains(&json!({ "op": "freeze", "id": "pdf:o1" })));
     assert!(ops.contains(&json!({ "op": "detach", "id": "o1", "type": "mail:ArchiveOrder" })));
     // the frozen mail's open PDF is filled
     let mut f = archive_host(false);
@@ -17695,11 +17945,11 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     assert_eq!(orders.len(), 3, "each item in an order of its own");
     let task = orders[0].as_array().unwrap();
     assert_eq!(
-        create(task, "p")["types"][ARCHIVE],
+        create(task, "pdf:k1")["types"][ARCHIVE],
         json!({ "state": "open" })
     );
     assert!(task.contains(
-        &json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": "p", "to": "fm" })
+        &json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": "pdf:k1", "to": "fm" })
     ));
     assert!(task.contains(&json!({ "op": "delete", "id": "k1" })));
     let tnef = orders[1].as_array().unwrap();
@@ -17754,6 +18004,50 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
             .iter()
             .any(|(_, q)| q["where"] == "@importedStock")
     );
+}
+
+/// The kernel keeps one set of local names for all orders of a module call: the upgrade writes an
+/// order per task, so the archive PDF of each task needs a name of its own.
+#[test]
+fn the_upgrade_names_each_archive_pdf_it_creates_apart() {
+    let mut h = Fake::new();
+    h.system = true;
+    for (m, k) in [("fm1", "k1"), ("fm2", "k2")] {
+        add_view(
+            &h,
+            m,
+            json!({ "id": m, "room": "r1", "frozen": true, "parts": [ { "type": MAIL, "attributes": {} } ], "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" } }),
+        );
+        add_view(
+            &h,
+            k,
+            json!({ "id": k, "room": "r1", "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ], "references": { "source": [m] } }),
+        );
+    }
+    h.found.borrow_mut().push((
+        "status.exists()".into(),
+        json!([{ "id": "k1" }, { "id": "k2" }]),
+    ));
+    let out = crate::inbox::upgrade_inbox(&h, true, None).unwrap();
+    assert_eq!(out["archiveTasks"], 2, "{out}");
+    assert_eq!(out["failed"], 0, "{out}");
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 2);
+    assert_eq!(
+        create(orders[0].as_array().unwrap(), "pdf:k1")["types"][ARCHIVE],
+        json!({ "state": "open" })
+    );
+    assert_eq!(
+        create(orders[1].as_array().unwrap(), "pdf:k2")["types"][ARCHIVE],
+        json!({ "state": "open" })
+    );
+    // the fake refuses a name used again in the same call, as the kernel does
+    let e = h
+        .order_as_system(
+            &json!([{ "op": "create", "ref": "pdf:k1", "room": "r1", "types": { ARCHIVE: {} } }]),
+        )
+        .unwrap_err();
+    assert_eq!(err_id(&e), "order.duplicate_ref");
 }
 
 #[test]
@@ -17963,15 +18257,15 @@ fn an_import_may_bring_the_archive_pdf_of_the_mail() {
         &json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL), "archivePdf": { "ticket": "pdf9", "sha256": sha } }),
     )
     .unwrap();
-    assert_eq!(out["archivePdf"], "id-ap");
+    assert_eq!(out["archivePdf"], "id-pdf:id-m");
     assert!(out["waiting"].is_null());
     let last = h.system_orders.borrow().last().cloned().unwrap();
     let ops = last.as_array().unwrap();
-    assert_eq!(create(ops, "ap")["room"], "r1");
+    assert_eq!(create(ops, "pdf:id-m")["room"], "r1");
     assert!(ops.contains(
-        &json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": "ap", "to": "id-m" })
+        &json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": "pdf:id-m", "to": "id-m" })
     ));
-    assert!(ops.contains(&json!({ "op": "freeze", "id": "ap" })));
+    assert!(ops.contains(&json!({ "op": "freeze", "id": "pdf:id-m" })));
     assert!(
         !ops.iter().any(|o| o["type"] == "mail:ArchiveOrder"),
         "no order when a PDF comes along"

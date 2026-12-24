@@ -479,12 +479,13 @@ pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, S
             json!({ "id": mail, "hint": "the mail's mailbox lies in no room the module can tell; an administrator places the mailbox, then report again" }),
         )
     })?;
+    let ev = crate::local_name("event", &mail);
     let created = host.order_as_system(&json!([
-        { "op": "create", "ref": "ev", "room": room, "types": { DELIVERY_EVENT: event } },
-        { "op": "link", "reference": LINK_EVENT_MAIL, "from": "ev", "to": mail },
-        { "op": "freeze", "id": "ev" },
+        { "op": "create", "ref": ev, "room": room, "types": { DELIVERY_EVENT: event } },
+        { "op": "link", "reference": LINK_EVENT_MAIL, "from": ev, "to": mail },
+        { "op": "freeze", "id": ev },
     ]))?;
-    Ok(json!({ "mail": mail, "recorded": "event", "event": created.get("ev") }))
+    Ok(json!({ "mail": mail, "recorded": "event", "event": created.get(&ev) }))
 }
 
 /// Items `upgrade_inbox` reads per page.
@@ -627,8 +628,11 @@ pub fn upgrade_inbox(
                                 no_room += 1;
                                 return Ok(());
                             };
-                            ops.push(json!({ "op": "create", "ref": "p", "room": room, "types": { crate::ARCHIVE: { "state": "open" } } }));
-                            ops.push(json!({ "op": "link", "reference": crate::LINK_ARCHIVE_SOURCE, "from": "p", "to": mail }));
+                            // one PDF per task: the local name holds the task, as all orders
+                            // of this call share one set of local names
+                            let p = crate::local_name("pdf", t);
+                            ops.push(json!({ "op": "create", "ref": p, "room": room, "types": { crate::ARCHIVE: { "state": "open" } } }));
+                            ops.push(json!({ "op": "link", "reference": crate::LINK_ARCHIVE_SOURCE, "from": p, "to": mail }));
                         }
                     } else if archive_wanted(&mv) {
                         ops.push(order_op(host, &mail, ARCHIVE_ORDER));
