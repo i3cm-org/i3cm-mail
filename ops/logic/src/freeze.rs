@@ -152,6 +152,86 @@ pub fn freeze_op(mail: &str) -> Value {
     json!({ "op": "freeze", "id": mail })
 }
 
+/// The first object of `ops` (the order of one item) that the carrier may not write as the order
+/// would, asked before writing (`may_as_system`): a refused order aborts the whole request, also
+/// when the module goes on after it (kernel 0.13), so a run over many items asks first and passes
+/// over an item that would be refused. Asked: `delete` for a delete, `write@<type>` for each type
+/// of an update, `create@<type>` for an attach and for a create (at its room), `freeze` for a
+/// freeze, on the whole object and on each of its attachments and nested mails (the whole is frozen
+/// with them). Objects the same order creates are not asked. A lock another holds cannot be asked
+/// for and still aborts the request (`lock.held`); the caller calls again later.
+pub(crate) fn refused_by_carrier(host: &dyn Host, ops: &[Value]) -> Result<Option<String>, String> {
+    let created: Vec<&str> = ops
+        .iter()
+        .filter(|o| o["op"] == "create")
+        .filter_map(|o| o["ref"].as_str())
+        .collect();
+    for op in ops {
+        let at = |k: &str| op[k].as_str().filter(|i| !created.contains(i));
+        let (id, arts): (Option<&str>, Vec<String>) = match op["op"].as_str() {
+            Some("delete") => (at("id"), vec!["delete".into()]),
+            Some("update") => (
+                at("id"),
+                op["types"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(t, _)| format!("write@{t}"))
+                    .collect(),
+            ),
+            Some("attach") => (
+                at("id"),
+                op["type"]
+                    .as_str()
+                    .map(|t| format!("create@{t}"))
+                    .into_iter()
+                    .collect(),
+            ),
+            Some("create") => (
+                at("room"),
+                op["types"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(t, _)| format!("create@{t}"))
+                    .collect(),
+            ),
+            Some("freeze") => {
+                if let Some(id) = at("id")
+                    && !may_freeze_whole(host, id)?
+                {
+                    return Ok(Some(id.to_string()));
+                }
+                (None, vec![])
+            }
+            _ => (None, vec![]),
+        };
+        let Some(id) = id else {
+            continue;
+        };
+        for a in arts {
+            if !host.may_as_system(id, &a)? {
+                return Ok(Some(id.to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the carrier may freeze `id` as a whole (`freeze`: no type that never freezes hangs at
+/// it, every type may be frozen there), and each of its attachments and nested mails.
+pub(crate) fn may_freeze_whole(host: &dyn Host, id: &str) -> Result<bool, String> {
+    if !host.may_as_system(id, "freeze")? {
+        return Ok(false);
+    }
+    for (a, _) in attachments_of(host, id)? {
+        if !host.may_as_system(&a, "freeze")? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The refusal of `import` into a room where the carrier may not freeze.
 pub fn cannot_freeze(id: &str) -> String {
     error(
@@ -250,8 +330,8 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// whose mailbox it may not write, or whose room cannot be told, and mails in a room where the
 /// module's carrier may not freeze (`skipped`, by reason in `skippedFor`). The caller must manage
 /// a mailbox (`rights.denied` otherwise); each mail is written as the carrier in an order of its
-/// own, and a mail whose order the kernel refuses (a part that may not freeze) is skipped as
-/// `cannotFreeze` while the others go on. With
+/// own, asked first: a mail whose order the carrier may not write (a part it may not freeze) is
+/// skipped as `cannotFreeze` while the others go on (a refused order would abort the whole call). With
 /// `dryRun: true` nothing is written and the counts say what a run would do. Unknown parameters
 /// are `mail.bad_params`. Answers `{frozen, waiting, archiveOrders, open, skipped, deposits:
 /// {deleted, failed}, next, dryRun}` (`waiting`: mails whose send or archive order or inbox work
@@ -353,10 +433,18 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // room where the module's carrier may not freeze
     let (mut not_writable, mut cannot, mut uncut) = (0, 0, 0);
     let (mut deleted, mut failed) = (0, 0);
-    // each mail is written in an order of its own: a part of one mail the kernel will not freeze
-    // (or another refusal of its order) skips that mail (`cannotFreeze`), not the whole page
-    let write =
-        |ops: Vec<Value>| -> bool { dry || host.order_as_system(&Value::Array(ops)).is_ok() };
+    // each mail is written in an order of its own, asked first: a mail whose order the carrier may
+    // not write (a part it may not freeze, an object it may not change) is skipped
+    // (`cannotFreeze`); a refused order would abort the whole request
+    let write = |ops: Vec<Value>| -> Result<bool, String> {
+        if refused_by_carrier(host, &ops)?.is_some() {
+            return Ok(false);
+        }
+        if !dry {
+            host.order_as_system(&Value::Array(ops))?;
+        }
+        Ok(true)
+    };
     for item in page.iter() {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
@@ -413,7 +501,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 continue;
             }
             crate::inbox::Ready::Order(o) => {
-                if write(o) {
+                if write(o)? {
                     archive_orders += 1;
                 } else {
                     skipped += 1;
@@ -448,7 +536,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             }
         }
         ops.extend(freeze);
-        if write(ops) {
+        if write(ops)? {
             frozen += 1;
             deleted += del;
             failed += fail;

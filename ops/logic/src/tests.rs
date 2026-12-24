@@ -172,6 +172,10 @@ struct Fake {
     /// the local names the orders of the running operation created (the kernel keeps them for the
     /// whole open order, across `order` calls and identities); `next_operation` starts anew
     local_refs: RefCell<Vec<String>>,
+    /// orders written so far (each scopes its local names with its own suffix)
+    order_tags: RefCell<u32>,
+    /// the first refused order of the request: it aborts the request (see `aborting`)
+    aborted: RefCell<Option<String>>,
     /// the ids and local names of mailboxes created by the orders
     new_mailboxes: RefCell<Vec<String>>,
 }
@@ -252,14 +256,59 @@ impl Fake {
             clock_ms: std::cell::Cell::new(0),
             tick_ms: 0,
             local_refs: RefCell::new(vec![]),
+            order_tags: RefCell::new(0),
+            aborted: RefCell::new(None),
             new_mailboxes: RefCell::new(vec![]),
         }
+    }
+
+    /// What the kernel does with an order of the carrier (`order_as_system` without the abort).
+    fn system_order(&self, ops: &Value) -> Result<Value, String> {
+        if let Some(e) = &self.fail_system_order {
+            if self.uploads_gone {
+                self.uploads.as_ref().unwrap().borrow_mut().clear();
+            }
+            return Err(e.clone());
+        }
+        let text = ops.to_string();
+        if let Some(id) = self
+            .refuse_ids
+            .borrow()
+            .iter()
+            .find(|i| text.contains(&format!("\"id\":\"{i}\"")))
+        {
+            return Err(error("rights.denied", "refused", json!({ "id": id })));
+        }
+        // module code's uploads made in the caller's identity cannot be assigned by the carrier (only
+        // handles of the request's parameters can)
+        uploads_owned(ops, "put-")?;
+        self.check_order(ops, true)?;
+        self.system_orders.borrow_mut().push(ops.clone());
+        let mut r = result_for(ops);
+        if let Some(c) = &self.conflicts {
+            r["conflicts"] = c.clone();
+        }
+        Ok(r)
+    }
+
+    /// As the kernel (0.13): a refused order or call of module code aborts the whole request,
+    /// also when the code catches the error and goes on; every later order fails the same way.
+    fn aborting(&self, f: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+        if let Some(e) = self.aborted.borrow().clone() {
+            return Err(e);
+        }
+        let r = f();
+        if let Err(e) = &r {
+            self.aborted.borrow_mut().get_or_insert_with(|| e.clone());
+        }
+        r
     }
 
     /// A further operation on the same fake kernel: its orders are a new open order, whose local
     /// names start anew.
     fn next_operation(&self) {
         self.local_refs.borrow_mut().clear();
+        self.aborted.borrow_mut().take();
     }
 
     /// Whether `id` is a mailbox: a view or a listed mailbox with that id, or one an order created.
@@ -343,6 +392,13 @@ impl Fake {
                 }
             }
         }
+        // as the component writes it: the local names scoped for this order (`scope`), kept with
+        // those of every earlier order of the request
+        let tag = {
+            let mut n = self.order_tags.borrow_mut();
+            *n += 1;
+            format!("t{n}")
+        };
         let mut seen = self.local_refs.borrow_mut();
         for op in &list {
             if op["op"] != "create" {
@@ -351,14 +407,15 @@ impl Fake {
             let Some(r) = op["ref"].as_str() else {
                 continue;
             };
-            if seen.iter().any(|x| x == r) {
+            let name = crate::scope::scoped(r, &tag);
+            if seen.contains(&name) {
                 return Err(error(
                     "order.duplicate_ref",
                     "local reference used twice",
                     json!({ "ref": r }),
                 ));
             }
-            seen.push(r.to_string());
+            seen.push(name);
             if op["types"].get(MAILBOX).is_some() {
                 let mut m = self.new_mailboxes.borrow_mut();
                 m.push(r.to_string());
@@ -576,11 +633,13 @@ impl Host for Fake {
     }
 
     fn order(&self, ops: &Value) -> Result<Value, String> {
-        // uploads belong to who made them: the caller cannot assign one of the carrier
-        uploads_owned(ops, "sys-")?;
-        self.check_order(ops, false)?;
-        self.orders.borrow_mut().push(ops.clone());
-        Ok(result_for(ops))
+        self.aborting(|| {
+            // uploads belong to who made them: the caller cannot assign one of the carrier
+            uploads_owned(ops, "sys-")?;
+            self.check_order(ops, false)?;
+            self.orders.borrow_mut().push(ops.clone());
+            Ok(result_for(ops))
+        })
     }
 
     fn get_as_system(&self, id: &str) -> Result<Value, String> {
@@ -680,39 +739,16 @@ impl Host for Fake {
     }
 
     fn order_as_owner(&self, ops: &Value) -> Result<Value, String> {
-        self.check_order(ops, false)?;
-        self.owner_orders.borrow_mut().push(ops.clone());
-        Ok(result_for(ops))
+        self.aborting(|| {
+            self.check_order(ops, false)?;
+            self.owner_orders.borrow_mut().push(ops.clone());
+            Ok(result_for(ops))
+        })
     }
 
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
-        if let Some(e) = &self.fail_system_order {
-            if self.uploads_gone {
-                self.uploads.as_ref().unwrap().borrow_mut().clear();
-            }
-            return Err(e.clone());
-        }
-        let text = ops.to_string();
-        if let Some(id) = self
-            .refuse_ids
-            .borrow()
-            .iter()
-            .find(|i| text.contains(&format!("\"id\":\"{i}\"")))
-        {
-            return Err(error("rights.denied", "refused", json!({ "id": id })));
-        }
-        // module code's uploads made in the caller's identity cannot be assigned by the carrier (only
-        // handles of the request's parameters can)
-        uploads_owned(ops, "put-")?;
-        self.check_order(ops, true)?;
-        self.system_orders.borrow_mut().push(ops.clone());
-        let mut r = result_for(ops);
-        if let Some(c) = &self.conflicts {
-            r["conflicts"] = c.clone();
-        }
-        Ok(r)
+        self.aborting(|| self.system_order(ops))
     }
-
     fn uploads(&self) -> bool {
         self.uploads.is_some()
     }
@@ -843,6 +879,10 @@ impl Host for Fake {
     }
 
     fn may_as_system(&self, id: &str, art: &str) -> Result<bool, String> {
+        // an object whose orders the kernel refuses (`refuse_ids`): asked first, it says no
+        if self.refuse_ids.borrow().iter().any(|i| i == id) {
+            return Ok(false);
+        }
         // as the kernel: `freeze` on the whole object is no while a type that never freezes (an
         // order of the module) hangs at it; asked on one type (`freeze@mail:Mail`) it is the right
         if art == "freeze"
@@ -14818,6 +14858,7 @@ const MODULE_SOURCES: &[(&str, &str)] = &[
     ("recheck", include_str!("recheck.rs")),
     ("rendered", include_str!("rendered.rs")),
     ("reply", include_str!("reply.rs")),
+    ("scope", include_str!("scope.rs")),
     ("send", include_str!("send.rs")),
     ("source", include_str!("source.rs")),
     ("tnef", include_str!("tnef.rs")),
@@ -15789,6 +15830,7 @@ fn after_a_cancel_delete_campaign_releases_the_cancelled_mails_and_they_can_be_d
         "lock.held"
     );
     h.fail_system_order = None;
+    h.next_operation();
     // the last ones: released, and the campaign deleted in the same call (cancelled mails are not
     // open)
     h.found.borrow_mut()[0].1 = json!([ { "id": "q1", "_version": 5 } ]);
@@ -17650,20 +17692,38 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     let q = h.queries.borrow().last().unwrap().1.clone();
     assert_eq!(q["where"], "@readyToFreeze");
     assert_eq!(q["limit"], 50);
-    // a refusal (a type of another module the carrier may not freeze) is counted, the rest goes on
+    // a mail the carrier may not freeze (a type of another module) is asked for first, counted
+    // and passed over; the rest goes on
     let mut f = open_mails_host();
     f.system = true;
-    f.fail_system_order = Some(error("rights.denied", "no", json!({})));
+    f.refuse_ids.borrow_mut().push("r1m".into());
     f.found.borrow_mut().push((
         "@readyToFreeze".into(),
         json!([{ "id": "r1m" }, { "id": "s1m" }]),
     ));
     let out = freeze_ready(&f, &json!({})).unwrap();
-    assert_eq!(out["frozen"], 0);
-    assert_eq!(out["failed"], 2);
+    assert_eq!(out["failed"], 1, "{out}");
     assert_eq!(
         out["firstFailure"],
-        json!({ "mail": "r1m", "error": "rights.denied" })
+        json!({ "mail": "r1m", "error": "rights.denied", "at": "r1m" })
+    );
+    assert!(
+        !f.system_orders
+            .borrow()
+            .iter()
+            .any(|o| o.to_string().contains("\"r1m\"")),
+        "nothing written for it"
+    );
+    // a refusal the module could not ask for aborts the whole run, as in the kernel
+    let mut g = open_mails_host();
+    g.system = true;
+    g.fail_system_order = Some(error("lock.held", "locked", json!({})));
+    g.found
+        .borrow_mut()
+        .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+    assert_eq!(
+        err_id(&freeze_ready(&g, &json!({})).unwrap_err()),
+        "lock.held"
     );
 }
 
@@ -18043,7 +18103,7 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     h.found
         .borrow_mut()
         .push(("@importedStock".into(), json!([{ "id": "om" }])));
-    let out = crate::inbox::upgrade_inbox(&h, true, None).unwrap();
+    let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
     assert_eq!(
         out,
         json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null })
@@ -18093,9 +18153,21 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     f.found
         .borrow_mut()
         .push(("@importedStock".into(), json!([{ "id": "om" }])));
+    // a refusal the module could not ask for (a concurrent change) aborts the call, which is
+    // called again; one it can ask for is counted and passed over
     f.fail_system_order = Some(error("version.changed", "changed", json!({})));
     assert_eq!(
-        crate::inbox::upgrade_inbox(&f, true, None).unwrap()["failed"],
+        err_id(
+            &crate::inbox::upgrade_inbox(&f, true, None, &crate::work::Budget::start(&f))
+                .unwrap_err()
+        ),
+        "version.changed"
+    );
+    f.fail_system_order = None;
+    f.next_operation();
+    f.refuse_ids.borrow_mut().push("om".into());
+    assert_eq!(
+        crate::inbox::upgrade_inbox(&f, true, None, &crate::work::Budget::start(&f)).unwrap()["failed"],
         1
     );
     // the schedule (convertStock) leaves the open received mails to upgradeStock
@@ -18103,7 +18175,8 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     c.found
         .borrow_mut()
         .push(("@importedStock".into(), json!([{ "id": "om" }])));
-    let out = crate::inbox::upgrade_inbox(&c, false, None).unwrap();
+    let out =
+        crate::inbox::upgrade_inbox(&c, false, None, &crate::work::Budget::start(&c)).unwrap();
     assert_eq!(out["imported"], 0);
     assert!(
         !c.queries
@@ -18135,7 +18208,7 @@ fn the_upgrade_names_each_archive_pdf_it_creates_apart() {
         "status.exists()".into(),
         json!([{ "id": "k1" }, { "id": "k2" }]),
     ));
-    let out = crate::inbox::upgrade_inbox(&h, true, None).unwrap();
+    let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
     assert_eq!(out["archiveTasks"], 2, "{out}");
     assert_eq!(out["failed"], 0, "{out}");
     let orders = h.system_orders.borrow().clone();
@@ -18148,13 +18221,69 @@ fn the_upgrade_names_each_archive_pdf_it_creates_apart() {
         create(orders[1].as_array().unwrap(), "pdf:k2")["types"][ARCHIVE],
         json!({ "state": "open" })
     );
-    // the fake refuses a name used again in the same call, as the kernel does
+    // the fake refuses a name used twice in one order, as the kernel does
     let e = h
-        .order_as_system(
-            &json!([{ "op": "create", "ref": "pdf:k1", "room": "r1", "types": { ARCHIVE: {} } }]),
-        )
+        .order_as_system(&json!([
+            { "op": "create", "ref": "x", "room": "r1", "types": { ARCHIVE: {} } },
+            { "op": "create", "ref": "x", "room": "r1", "types": { ARCHIVE: {} } }
+        ]))
         .unwrap_err();
     assert_eq!(err_id(&e), "order.duplicate_ref");
+}
+
+/// The kernel keeps the local names of the whole request; the component scopes those of every
+/// order (`scope`), so another module may compose twice in one request.
+#[test]
+fn two_composes_in_one_request_name_their_objects_apart() {
+    let one = finished_eml("", true, true);
+    let two = finished_eml("", true, true).replace("n-1@example.org", "n-2@example.org");
+    let h = original_host(one.as_bytes());
+    h.uploads
+        .as_ref()
+        .unwrap()
+        .borrow_mut()
+        .push(("orig2".into(), two.as_bytes().to_vec()));
+    compose(&h, &original_params(one.as_bytes())).unwrap();
+    let mut p = original_params(two.as_bytes());
+    p["original"]["ticket"] = json!("orig2");
+    compose(&h, &p).unwrap();
+    assert_eq!(h.system_orders.borrow().len(), 2);
+}
+
+#[test]
+fn scope_names_every_local_name_of_an_order_apart_and_maps_the_answer_back() {
+    use crate::scope::{scope, unscope};
+    let ops = json!({ "ops": [
+        { "op": "create", "ref": "m", "room": "r1", "types": { MAIL: { "subject": "m" } } },
+        { "op": "create", "ref": "m_a1", "room": "r1", "types": { ATTACHMENT: {} } },
+        { "op": "link", "reference": LINK_ATTACHMENT, "from": "m_a1", "to": "m" },
+        { "op": "content", "id": "m", "mediaType": "message/rfc822", "filename": "m", "upload": "u1" },
+        { "op": "place", "id": "m", "room": "r2" },
+        { "op": "link", "reference": LINK_MAILBOX, "from": "m", "to": "mb1" }
+    ], "expectVersions": { "mb1": 3 } });
+    let (o, names) = scope(&ops, "t");
+    assert_eq!(names, vec!["m".to_string(), "m_a1".to_string()]);
+    let l = o["ops"].as_array().unwrap();
+    assert_eq!(l[0]["ref"], "m~t");
+    assert_eq!(l[0]["types"][MAIL]["subject"], "m", "values stay");
+    assert_eq!(l[2]["from"], "m_a1~t");
+    assert_eq!(l[2]["to"], "m~t");
+    assert_eq!(l[3]["id"], "m~t");
+    assert_eq!(l[3]["filename"], "m");
+    assert_eq!(l[4]["room"], "r2");
+    assert_eq!(l[5]["to"], "mb1");
+    assert_eq!(o["expectVersions"], json!({ "mb1": 3 }));
+    let back = unscope(
+        json!({ "m~t": "id1", "m_a1~t": "id2", "conflicts": [] }),
+        &names,
+        "t",
+    );
+    assert_eq!(back, json!({ "m": "id1", "m_a1": "id2", "conflicts": [] }));
+    // without creates, or without a suffix, the order is unchanged
+    let plain = json!([{ "op": "freeze", "id": "m" }]);
+    assert_eq!(scope(&plain, "t").0, plain);
+    assert_eq!(scope(&ops, "").0, ops);
+    assert_ne!(crate::scope::fresh_tag(), crate::scope::fresh_tag());
 }
 
 #[test]
@@ -18217,7 +18346,7 @@ fn the_upgrade_keeps_a_task_it_cannot_place_and_passes_over_refused_ones() {
     h.found
         .borrow_mut()
         .push(("cutStatus = 'failed'".into(), json!([{ "id": "u1" }])));
-    let out = crate::inbox::upgrade_inbox(&h, true, None).unwrap();
+    let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
     assert_eq!(out["archiveTasks"], 2, "{out}");
     assert_eq!(out["failed"], 2);
     assert_eq!(out["firstFailure"]["id"], "k3");
@@ -19383,13 +19512,19 @@ fn the_inbox_upgrade_goes_on_where_the_last_call_stopped() {
     ));
     // the budget is spent before the first item: the cursor names the phase to go on with
     h.tick_ms = 60_000;
-    let out = crate::inbox::upgrade_inbox(&h, true, None).unwrap();
+    let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
     assert_eq!(out["more"], true);
     assert_eq!(out["next"], "archiveTasks:");
     assert!(h.system_orders.borrow().is_empty());
     // from a cursor: only what lies after it, and the later phases
     h.tick_ms = 0;
-    let out = crate::inbox::upgrade_inbox(&h, true, Some("archiveTasks:k1")).unwrap();
+    let out = crate::inbox::upgrade_inbox(
+        &h,
+        true,
+        Some("archiveTasks:k1"),
+        &crate::work::Budget::start(&h),
+    )
+    .unwrap();
     assert_eq!(out["archiveTasks"], 1, "{out}");
     assert_eq!(out["next"], Value::Null);
     assert_eq!(
@@ -19398,10 +19533,13 @@ fn the_inbox_upgrade_goes_on_where_the_last_call_stopped() {
     );
     // a later phase skips the earlier ones
     h.system_orders.borrow_mut().clear();
-    crate::inbox::upgrade_inbox(&h, true, Some("tnef:")).unwrap();
+    crate::inbox::upgrade_inbox(&h, true, Some("tnef:"), &crate::work::Budget::start(&h)).unwrap();
     assert!(h.system_orders.borrow().is_empty());
     assert_eq!(
-        err_id(&crate::inbox::upgrade_inbox(&h, true, Some("nope:x")).unwrap_err()),
+        err_id(
+            &crate::inbox::upgrade_inbox(&h, true, Some("nope:x"), &crate::work::Budget::start(&h))
+                .unwrap_err()
+        ),
         "mail.bad_params"
     );
 }

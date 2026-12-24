@@ -186,12 +186,15 @@ inbox and archive work are orders the kernel counts, like sending.
   runs `mail:upgradeStock` once after the upgrade, passing `after: next` and
   `inboxAfter: inbox.next` of each answer, until both are `null`: only it gives open received
   mails `mail:Imported`, and it counts uncut mails an earlier version gave up
-  (`inbox.failedCuts`; `retryCut` opens them again). Items the kernel refuses count in
+  (`inbox.failedCuts`; `retryCut` opens them again). Items the carrier may not write (asked before writing) count in
   `inbox.failed` (the first in `inbox.firstFailure`); rely on these fields, as the lines the
   module writes to its standard error need not be collected.
 - After the upgrade the kernel's sync report may list `requiresUnmet` for `mail:Mailbox`:
   mailboxes of earlier versions carry no `dms:Channel` until `prepareStock` has run its phase
-  `channel`. Run `prepareStock` until it answers `next: null`.
+  `channel`. Run `prepareStock` until it answers `next: null`. Mailboxes of mailbox connections
+  adopted by earlier versions name the connection's room as an ingest room as well, where the
+  fetching drone holds no right: the drone imports into them only after that phase has set
+  `mail-private` alone, so run `prepareStock` before starting the fetching drone again.
 - Mails now freeze in every folder (`Trash` and `Drafts` too), and never without the archive PDF
   they want.
 - A drone or module that reports bounces and complaints (`recordDeliveryEvent`) needs the profile

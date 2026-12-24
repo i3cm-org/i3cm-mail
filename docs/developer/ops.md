@@ -6,6 +6,14 @@ what the caller cannot read does not exist for it. Operations marked **as system
 steps as the module's carrier `system` (profile `keeper`), always after their own check of the
 caller. Hooks are operations too; they are described in [hooks.md](hooks.md).
 
+All orders of one request share one kernel transaction. The kernel keeps one set of local names
+(`ref`) for the whole request, across every module and hook; the module scopes the local names of
+each order it writes with a suffix of its own, so two calls of an operation in one request (for
+example `compose` from another module's operation) never meet. A refused order or call aborts the
+whole request, also when the module goes on after it: operations over many items ask the kernel
+first (`may`) and pass over an item that would be refused, instead of trying and counting a
+refusal.
+
 `?` marks an optional parameter. Ids are object ids. Upload handles (`upl_…`) are completed uploads
 of the caller (`POST /v1/uploads`); a handle used as content is used up. Wherever an operation
 takes `upload` (the original of `import`, the PDF of `storeArchivePdf`, the parts of `addTnefParts`,
@@ -218,8 +226,10 @@ marker.
   (`mail.imported`); forward it, or make a new draft of it.
 - The `inbox` part of `upgradeStock` and `convertStock` turns the inbox and archive work of earlier
   versions into orders, each item in an order of its own, paging on (pages of 20) through each
-  kind until it ends or the time budget is spent (`more`); an item the kernel refuses is counted in
-  `failed` (`firstFailure` `{id, error}`), passed over and tried again next time. An archive task
+  kind until it ends or the time budget is spent (`more`); an item the carrier may not write is asked
+  for before writing (a refused order would abort the whole call), counted in `failed`
+  (`firstFailure` `{id, error}`), passed over and tried again next time; a task a worker of an
+  earlier version still locks cannot be asked for and fails the call (call again later). An archive task
   becomes an open `mail:ArchivePdf` of its frozen mail (or a `mail:ArchiveOrder` of a mail still
   open) and is deleted; when the frozen mail has an archive PDF already (open or made) the task is
   only deleted; when the room of the frozen mail cannot be told the task stays and counts in
@@ -294,7 +304,7 @@ marker.
 
 | Operation | Parameters | Rights checked | Result |
 |---|---|---|---|
-| `freezeReady` (schedule, as the carrier only) | none | the caller is the carrier (`mail.module_only`) | `{frozen, archiveOrders, failed, firstFailure, more}`: up to 50 mails of `readyToFreeze`, each in an order of its own, paging on (pages of 50) past mails the kernel refuses until 50 are frozen, the filter ends or the time budget is spent (`more`); a mail with work left is passed over; a mail whose archive PDF is wanted and not made gets its `mail:ArchiveOrder` instead (`archiveOrders`); `firstFailure` `{mail, error}`; the module may also write refusals to its standard error, which the kernel need not collect: rely on the result fields |
+| `freezeReady` (schedule, as the carrier only) | none | the caller is the carrier (`mail.module_only`) | `{frozen, archiveOrders, failed, firstFailure, more}`: up to 50 mails of `readyToFreeze`, each in an order of its own, paging on (pages of 50) past mails the carrier may not freeze as a whole (asked before writing: a refused order would abort the whole run) until 50 are frozen, the filter ends or the time budget is spent (`more`); a mail with work left is passed over; a mail whose archive PDF is wanted and not made gets its `mail:ArchiveOrder` instead (`archiveOrders`); `firstFailure` `{mail, error, at}` (`at` the object refused); the module may also write refusals to its standard error, which the kernel need not collect: rely on the result fields |
 | `freezeStock` (as system) | `limit?` (default 50, at most 100; more counts as 100; `0` or not a number: `mail.bad_params`), `after?` (the `next` of the previous answer), `dryRun?`, `count?` (see below); any other parameter gives `mail.bad_params` | the caller may write at least one mailbox (`mailboxAdmin`), else `rights.denied`; per mail it reads the mail and may write its mailbox, and the carrier may freeze it, else the mail counts in `skipped` (`skippedFor: {notWritable, cannotFreeze, waiting}`) | `{frozen, waiting, archiveOrders, open, skipped, skippedFor, deposits: {deleted, failed}, next, dryRun}` (`open` always 0); a call stops after about 4 s of work and goes on from there with its `next` |
 | `addSource` (as system) | `mail` (or `id`), `origin` (`imap`, `import`, `send`, `deposit`, `client`), `account`, `path?` | the caller may create `mail:Mail` in the room of the mail's mailbox (`importer`, `fetcher`; for a mailbox of a mailbox connection, there or in `mail-private`; for a mail without a mailbox in the room the source goes to), else `mail.not_importer` | `{mail, source, created}` |
 | `recordDeliveryEvent` (as system) | `mail`, `kind` (`bounce` or `complaint`), `recipient?`, `at?` (RFC 3339; default now), `source?` (for example `dsn` or the reporting module), `report?` (the object that reported it) | reads the mail and holds the marker right `create@mail:DeliveryReport` at it (profile `deliveryReporter`; `mail.not_a_mail` otherwise); the mail was sent (`mail.not_sent`); a frozen mail's room can be told (`mail.room_unknown`) | `{mail, recorded: "sendLog" \| "event", event?}` |
@@ -325,9 +335,9 @@ marker.
   newest 200, each with `reportedBy` (the caller's account); `bounces` and `complaints` count all;
   a bounce sets `lastBounceAt`, adds its recipient to `bouncedRecipients` when it is one of the
   mail's, and sets `bouncedAll` once every envelope recipient bounced, which closes the log so the
-  mail freezes before `bounceUntil`. Once the mail is frozen, or when the kernel refuses the entry
-  because it froze meanwhile (`object.frozen`), the event becomes a `mail:DeliveryEvent` pointing
-  to the mail, in the room of the mail, frozen in the same order. The filter `bounced` lists bounced
+  mail freezes before `bounceUntil`. Once the mail is frozen the event becomes a `mail:DeliveryEvent` pointing
+  to the mail, in the room of the mail, frozen in the same order; a mail that froze between the
+  read and the write fails the call (`version.changed`), and a report again records the event. The filter `bounced` lists bounced
   mails either way.
 
 ## Rooms

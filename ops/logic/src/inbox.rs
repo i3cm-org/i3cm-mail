@@ -236,8 +236,10 @@ pub fn settle_for_freeze(host: &dyn Host, id: &str, view: &Value) -> Result<Read
 
 /// `freezeReady` (schedule, every 10 minutes, as the carrier; nobody else may run it,
 /// `mail.module_only`): freezes up to `FREEZE_PAGE` mails of the filter `readyToFreeze`, each in an
-/// order of its own, so that one the kernel refuses (a type of another module the carrier may not
-/// freeze, a block, a lock) does not hold back the others. It pages on through the filter (pages of
+/// order of its own. A mail the carrier may not freeze as a whole (a type of another module it may
+/// not freeze, an attachment in a room where it may not) is asked for first and passed over
+/// (`failed`): a refused order would abort the whole run. A lock another holds cannot be asked for
+/// and still aborts the run; the next run goes on. It pages on through the filter (pages of
 /// `FREEZE_PAGE`) until that many are frozen, the filter ends or the time budget is spent, so that
 /// mails that keep failing at the head of the filter do not stall the ones behind them. A mail
 /// whose archive PDF is wanted and not made gets its archive order instead (`archiveOrders`).
@@ -278,20 +280,20 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
                 Ready::Order(ops) => (ops, false),
                 Ready::Freeze(ops) => (ops, true),
             };
-            match host.order_as_system(&Value::Array(ops)) {
-                Ok(_) if freezes => frozen += 1,
-                Ok(_) => ordered += 1,
-                Err(e) => {
-                    failed += 1;
-                    let id_err = crate::mailbox::error_id(&e);
-                    eprintln!(
-                        "mail: freezeReady could not settle mail {id}: {}",
-                        id_err.as_deref().unwrap_or("error")
-                    );
-                    if first.is_none() {
-                        first = Some(json!({ "mail": id, "error": id_err }));
-                    }
+            // asked first: a refused order would abort the whole run
+            if let Some(r) = crate::freeze::refused_by_carrier(host, &ops)? {
+                failed += 1;
+                eprintln!("mail: freezeReady may not settle mail {id} (refused at {r})");
+                if first.is_none() {
+                    first = Some(json!({ "mail": id, "error": "rights.denied", "at": r }));
                 }
+                continue;
+            }
+            host.order_as_system(&Value::Array(ops))?;
+            if freezes {
+                frozen += 1;
+            } else {
+                ordered += 1;
             }
         }
         match next {
@@ -336,9 +338,10 @@ pub const DELIVERY_REPORT: &str = "create@mail:DeliveryReport";
 /// report fails with `version.changed`; call again): `events` keeps the newest 200, `bounces` and
 /// `complaints` count all; a bounce sets `lastBounceAt`, adds its recipient to
 /// `bouncedRecipients` when it is one of the mail's, and sets `bouncedAll` once every envelope
-/// recipient bounced, which closes the log. When the mail is frozen, or the kernel refuses the
-/// entry because it froze meanwhile (`object.frozen`), the event becomes a `mail:DeliveryEvent`
-/// pointing to it, in the room of the mail, frozen at once, in the same call; a frozen mail
+/// recipient bounced, which closes the log. When the mail is frozen the event becomes a
+/// `mail:DeliveryEvent` pointing to it, in the room of the mail, frozen at once; a mail that froze
+/// between the read and the write fails the call (`version.changed`), and a report again records
+/// the event beside it; a frozen mail
 /// whose room cannot be told is `mail.room_unknown`. Answers `{mail, recorded: "sendLog" |
 /// "event", event?}`.
 pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -466,11 +469,10 @@ pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, S
             Some(v) => json!({ "ops": [op], "expectVersions": { mail.clone(): v } }),
             None => json!([op]),
         };
-        match host.order_as_system(&order) {
-            Ok(_) => return Ok(json!({ "mail": mail, "recorded": "sendLog" })),
-            Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("object.frozen") => {}
-            Err(e) => return Err(e),
-        }
+        // a mail frozen meanwhile fails the call (`version.changed`): a refused order aborts the
+        // request, so the caller reports again and the event goes beside the frozen mail
+        host.order_as_system(&order)?;
+        return Ok(json!({ "mail": mail, "recorded": "sendLog" }));
     }
     let room = crate::freeze::room_of_mail(host, &sv).ok_or_else(|| {
         error(
@@ -537,8 +539,10 @@ fn walk(
 const PHASES: [&str; 3] = ["archiveTasks", "tnef", "imported"];
 
 /// The inbox and archive work of earlier versions turned into orders, as the carrier, each item in
-/// an order of its own (one the kernel refuses, for example a task a worker of an earlier version
-/// holds, is counted in `failed`, passed over and tried again next time), paging on through each
+/// an order of its own, asked first (one the carrier may not write is counted in `failed`, passed
+/// over and tried again next time: a refused order would abort the whole call; a task a worker of
+/// an earlier version still locks cannot be asked for and aborts the call, which is called again
+/// later), paging on through each
 /// kind until it ends or the time budget is spent (`more`):
 ///
 /// * every archive task of a frozen mail becomes an open `mail:ArchivePdf` of the mail (`state`
@@ -564,6 +568,7 @@ pub fn upgrade_inbox(
     host: &dyn Host,
     imported: bool,
     after: Option<&str>,
+    budget: &crate::work::Budget,
 ) -> Result<Value, String> {
     // the cursor `<phase>:<id>` (or `<phase>:` from the start of that phase)
     let (phase0, start) = match after {
@@ -581,15 +586,25 @@ pub fn upgrade_inbox(
         }
     };
     let start_of = |i: usize| if i == phase0 { start.clone() } else { None };
-    let budget = crate::work::Budget::start(host);
     let (mut tasks, mut tnef, mut done_imported, mut failed) = (0, 0, 0, 0);
     let mut first: Option<Value> = None;
     // one item: its operations (or the error that kept them from being made) in an order of its
-    // own; a failure is counted and the walk goes on
+    // own, asked first (a refused order would abort the whole call); an item the carrier may not
+    // write, or whose operations could not be made, is counted and the walk goes on
     let mut try_order = |id: &str, ops: Result<Vec<Value>, String>, n: &mut usize| {
         let r = match ops {
-            Ok(ops) if ops.is_empty() => return,
-            Ok(ops) => host.order_as_system(&Value::Array(ops)).map(|_| ()),
+            Ok(ops) if ops.is_empty() => return Ok(()),
+            Ok(ops) => match crate::freeze::refused_by_carrier(host, &ops)? {
+                Some(at) => Err(error(
+                    "rights.denied",
+                    "the carrier may not write this item",
+                    json!({ "id": at }),
+                )),
+                None => {
+                    host.order_as_system(&Value::Array(ops))?;
+                    Ok(())
+                }
+            },
             Err(e) => Err(e),
         };
         match r {
@@ -601,13 +616,14 @@ pub fn upgrade_inbox(
                 }
             }
         }
+        Ok::<(), String>(())
     };
     let mut no_room = 0;
     let mut stopped: Option<(usize, Option<String>)> = None;
     if phase0 == 0 {
         let w = walk(
             host,
-            &budget,
+            budget,
             crate::ARCHIVE_TASK,
             "status.exists()",
             start_of(0),
@@ -628,8 +644,7 @@ pub fn upgrade_inbox(
                                 no_room += 1;
                                 return Ok(());
                             };
-                            // one PDF per task: the local name holds the task, as all orders
-                            // of this call share one set of local names
+                            // one PDF per task, named after it
                             let p = crate::local_name("pdf", t);
                             ops.push(json!({ "op": "create", "ref": p, "room": room, "types": { crate::ARCHIVE: { "state": "open" } } }));
                             ops.push(json!({ "op": "link", "reference": crate::LINK_ARCHIVE_SOURCE, "from": p, "to": mail }));
@@ -639,7 +654,7 @@ pub fn upgrade_inbox(
                     }
                 }
                 ops.push(json!({ "op": "delete", "id": t }));
-                try_order(t, Ok(ops), &mut tasks);
+                try_order(t, Ok(ops), &mut tasks)?;
                 Ok(())
             },
         )?;
@@ -647,7 +662,7 @@ pub fn upgrade_inbox(
     }
     let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF).ok();
     if stopped.is_none() && phase0 <= 1 {
-        let w = walk(host, &budget, MAIL, "@tnefStock", start_of(1), |m| {
+        let w = walk(host, budget, MAIL, "@tnefStock", start_of(1), |m| {
             let Ok(mv) = host.get_as_system(m) else {
                 return Ok(());
             };
@@ -685,13 +700,13 @@ pub fn upgrade_inbox(
                 }
                 Ok(ops)
             })();
-            try_order(m, ops, &mut tnef);
+            try_order(m, ops, &mut tnef)?;
             Ok(())
         })?;
         stopped = w.map(|c| (1, c));
     }
     if imported && stopped.is_none() {
-        let w = walk(host, &budget, MAIL, "@importedStock", start_of(2), |m| {
+        let w = walk(host, budget, MAIL, "@importedStock", start_of(2), |m| {
             let Ok(mv) = host.get_as_system(m) else {
                 return Ok(());
             };
@@ -709,7 +724,7 @@ pub fn upgrade_inbox(
                 ops.extend(inbox_done_ops(host, m, &mv, others));
                 ops
             });
-            try_order(m, ops, &mut done_imported);
+            try_order(m, ops, &mut done_imported)?;
             Ok(())
         })?;
         stopped = w.map(|c| (2, c));

@@ -92,8 +92,10 @@ impl mail_logic::Host for Kernel<'_> {
         parse(self.0.query(type_, &filter.to_string())?)
     }
 
+    // every order's local names are scoped (`mail_logic::scope`): the kernel keeps one set of
+    // them for the whole request
     fn order(&self, ops: &Value) -> Result<Value, String> {
-        parse(self.0.order(&ops.to_string())?)
+        mail_logic::scope::write_scoped(ops, |o| parse(self.0.order(&o.to_string())?))
     }
 
     fn uploads(&self) -> bool {
@@ -200,13 +202,14 @@ impl mail_logic::Host for Kernel<'_> {
     }
 
     fn order_as_owner(&self, ops: &Value) -> Result<Value, String> {
-        parse(self.0.impersonate("mail:owner")?.order(&ops.to_string())?)
+        let owner = self.0.impersonate("mail:owner")?;
+        mail_logic::scope::write_scoped(ops, |o| parse(owner.order(&o.to_string())?))
     }
 
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         // the catalog names carriers qualified with the module
         let system = self.0.impersonate("mail:system")?;
-        parse(system.order(&ops.to_string())?)
+        mail_logic::scope::write_scoped(ops, |o| parse(system.order(&o.to_string())?))
     }
 }
 

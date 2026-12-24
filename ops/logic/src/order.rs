@@ -1207,14 +1207,21 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 )
             })?,
     };
+    // one budget for the queue and the inbox: together they must end well within the call's time
+    let budget = crate::work::Budget::start(host);
     let (done, passed, next) = upgrade_page(
         host,
         STOCK_ALL,
         limit,
         str_param(params, "after").as_deref(),
+        &budget,
     )?;
-    let inbox =
-        crate::inbox::upgrade_inbox(host, true, str_param(params, "inboxAfter").as_deref())?;
+    let inbox = crate::inbox::upgrade_inbox(
+        host,
+        true,
+        str_param(params, "inboxAfter").as_deref(),
+        &budget,
+    )?;
     Ok(json!({ "done": done, "passed": passed, "next": next, "inbox": inbox }))
 }
 
@@ -1252,18 +1259,21 @@ pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> 
             json!({ "hint": "a mailbox administrator runs upgradeStock" }),
         ));
     }
-    let (done, passed, _) = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None)?;
-    let inbox = crate::inbox::upgrade_inbox(host, false, None)?;
+    let budget = crate::work::Budget::start(host);
+    let (done, passed, _) = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None, &budget)?;
+    let inbox = crate::inbox::upgrade_inbox(host, false, None, &budget)?;
     Ok(json!({ "done": done, "passed": passed, "inbox": inbox }))
 }
 
 /// One page of the queue of earlier versions turned into orders and send logs (`where` selects
-/// the mails): `(done, passed, next)`.
+/// the mails), until the time `budget` (shared with the inbox upgrade) is spent: `(done, passed,
+/// next)`, `next` the last mail handled when the budget ended the page early.
 fn upgrade_page(
     host: &dyn Host,
     where_: &str,
     limit: usize,
     after: Option<&str>,
+    budget: &crate::work::Budget,
 ) -> Result<(usize, usize, Value), String> {
     let mut filter = json!({ "where": where_, "limit": limit });
     if let Some(a) = after {
@@ -1273,6 +1283,8 @@ fn upgrade_page(
     let mut ops = vec![];
     let (mut done, mut passed) = (0, 0);
     let mut versions = Map::new();
+    let mut last: Option<String> = None;
+    let mut stopped = false;
     for item in page
         .get("items")
         .and_then(Value::as_array)
@@ -1282,6 +1294,11 @@ fn upgrade_page(
         let Some(id) = item.get("id").and_then(Value::as_str).map(String::from) else {
             continue;
         };
+        if last.is_some() && budget.spent(host) {
+            stopped = true;
+            break;
+        }
+        last = Some(id.clone());
         let Ok(sv) = host.get_as_system(&id) else {
             passed += 1;
             continue;
@@ -1350,7 +1367,10 @@ fn upgrade_page(
             host.order_as_system(&json!({ "ops": ops, "expectVersions": versions }))?;
         }
     }
-    let next = page.get("next").cloned().unwrap_or(Value::Null);
+    let next = match (stopped, last) {
+        (true, Some(l)) => json!(l),
+        _ => page.get("next").cloned().unwrap_or(Value::Null),
+    };
     Ok((done, passed, next))
 }
 

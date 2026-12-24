@@ -57,6 +57,7 @@ pub mod original;
 pub mod recheck;
 pub mod rendered;
 pub mod reply;
+pub mod scope;
 pub mod send;
 pub mod source;
 pub mod tnef;
@@ -137,9 +138,8 @@ pub const LINK_REPLACES: &str = "mail:Mail.replaces";
 pub const LINK_CAMPAIGN: &str = "mail:Mail.campaignRef";
 
 /// The local name of an object an order creates, made unique by `key` (the id of the object it
-/// belongs to): the kernel keeps one set of local names for all orders of a module call, so a name
-/// that a loop, or a second write of the same call, uses again is refused (`order.duplicate_ref`).
-/// Objects of which a call creates at most one (the mail of an import or a draft) keep a fixed name.
+/// belongs to), so that names read in logs tell the objects apart. Between orders the names are
+/// kept apart by `scope`, which the component applies to every order.
 pub(crate) fn local_name(kind: &str, key: &str) -> String {
     format!("{kind}:{key}")
 }
