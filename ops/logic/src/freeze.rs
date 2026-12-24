@@ -504,7 +504,8 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             continue;
         }
         let status = mail_attr(&sv, "sendStatus");
-        if !matches!(status, None | Some("sent")) {
+        // a mail placed for sending is never frozen while its order hangs
+        if !matches!(status, None | Some("sent")) || crate::order::has_order(&sv) {
             continue;
         }
         // a mail in a room the carrier may not freeze in is skipped, not the whole page
