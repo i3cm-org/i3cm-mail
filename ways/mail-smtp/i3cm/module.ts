@@ -21,6 +21,8 @@ export const profiles: ProfileDef[] = [
    * failed attempt it reports to the kernel (`fail`). The message comes from `sendJob`, from the
    * mail's own content. A direct change of the order or the mail is refused (`mail.module_only`).
    * Mails queued by earlier versions it reports on with `sent` (`create@mail:Report` at the mail).
+   * A report repeated after the order ended is answered by `create@mail:Report` in the work room,
+   * the marker the right below gives (the right at the mail ended with the order).
    * Assign it without a room, so that each right acts at the room it names.
    * The drone's settings (text `base:settings` of its account, not part of this package) name
    * `closedIds: ["mail.campaign_cancelled"]`, so that it drops a mail of a cancelled campaign; a

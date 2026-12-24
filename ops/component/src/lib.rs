@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 62] = [
+const OPERATIONS: [&str; 63] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -72,6 +72,7 @@ const OPERATIONS: [&str; 62] = [
     "onSendOrderDetached",
     "checkSending",
     "upgradeSending",
+    "convertStock",
 ];
 
 struct Mail;
@@ -269,6 +270,7 @@ impl Guest for Mail {
             }
             "checkSending" => mail_logic::check_sending(&host, &params).map(|v| v.to_string()),
             "upgradeSending" => mail_logic::upgrade_sending(&host, &params).map(|v| v.to_string()),
+            "convertStock" => mail_logic::convert_stock(&host, &params).map(|v| v.to_string()),
             "checkAttachment" => {
                 mail_logic::check_attachment(&host, &params).map(|v| v.to_string())
             }

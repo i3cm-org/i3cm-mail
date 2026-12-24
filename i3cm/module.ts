@@ -1,4 +1,4 @@
-import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@i3cm/lib";
+import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
 
 /**
  * The mail module. Mails and attachments are documents of `dms`, so it requires that module. It is
@@ -689,8 +689,11 @@ export const operations: OperationDef[] = [
   { name: "resolveUnclear", impersonates: ["system"] },
   // turns the queue of earlier versions into orders, for a caller who manages mailboxes
   { name: "upgradeStock", impersonates: ["system"] },
-  // the same as lifecycle hook, for the mails no drone can hold, page by page
+  // lifecycle hook on upgrade: only reads whether the queue of earlier versions is left
   { name: "upgradeSending", impersonates: ["system"], hookOnly: true },
+  // the schedule: turns a page of the queue of earlier versions no drone can hold into orders; it
+  // runs as the carrier and refuses anyone else
+  { name: "convertStock", impersonates: ["system"] },
   // fills in an order a sender attached directly, as send does
   { name: "placeSendOrder", impersonates: ["system"], hookOnly: true },
   // records the outcome of an order detached by others (a sender, the kernel discarding a failure)
@@ -894,3 +897,7 @@ export const hooks: HookDef[] = [
   { type: "mail:ArchivePdf", on: "link", end: "source", phase: "commit", op: "checkArchivePdf" },
   { type: "mail:ArchivePdf", on: "link", end: "mail", phase: "commit", op: "checkArchivePdf" },
 ];
+
+/** Every 10 minutes, as the carrier: the queue of earlier versions outside its send window becomes
+ * orders, a page at a time (`convertStock`); nothing to do once it is gone. */
+export const schedules: ScheduleDef[] = [ { op: "convertStock", rrule: "FREQ=MINUTELY;INTERVAL=10" } ];

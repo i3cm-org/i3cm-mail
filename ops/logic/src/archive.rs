@@ -486,7 +486,7 @@ pub fn retry_archive(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// and `delete` of `mail:SendOrder` and `mail:SendLog`, and `create` of the markers
 /// `mail:OwnMailbox` and `mail:SendRight`): an order to send may be attached by others with
 /// `resendIfUnclear` at most, and is detached by the module only (`withdrawSending`; the kernel
-/// discarding its failure is let through);
+/// discarding its failure, in the kernel's own identity, is let through);
 /// only the module writes them, as its carrier
 /// (`mail.module_only`). Placing and removing run no hook: only the carrier holds those rights.
 pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -495,11 +495,12 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
     }
     // attaching an order is sending (the rights decide who may; the hook `placeSendOrder` fills
     // it in), and the one who places it may ask to send again when an attempt is unclear.
-    // Detaching it is the module's (`withdrawSending`), except for the kernel discarding the
-    // order's failure, which runs this hook too and carries no mark of its own yet: a detach is let
-    // through when the order may have failed at the kernel (an attempt failed or was begun and
-    // never reported), and the hook `onSendOrderDetached` then records `failed`. Everything else
-    // of an order the module writes
+    // Detaching it is the module's (`withdrawSending`) and the kernel's: the kernel discards an
+    // order's failure in its own identity (the nil account) and runs this hook then. The nil
+    // account means "the kernel writes", not only a discard: its cleanup when a module is
+    // deactivated or removed runs without an account too, and may detach as well. Until the kernel
+    // marks a discard as such, that identity is the only one let through; every account with an
+    // id, administrators included, is refused. Everything else of an order the module writes
     if params.get("type").and_then(Value::as_str) == Some(crate::order::SEND_ORDER) {
         let op = params.get("op");
         let on = params.get("on").and_then(Value::as_str);
@@ -514,13 +515,10 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
             return Ok(json!({}));
         }
         if on == Some("delete") {
-            let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
-            if host
-                .get_as_system(id)
-                .is_ok_and(|v| crate::order::may_have_failed(&v))
-            {
+            if crate::order::is_kernel(host) {
                 return Ok(json!({}));
             }
+            let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
             return Err(error(
                 "mail.module_only",
                 "an order to send is taken back by the module only",

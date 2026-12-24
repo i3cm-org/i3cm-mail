@@ -20,11 +20,12 @@
 //! `mail.stale_attempt` and changes nothing, the same report again answers as the first time.
 //!
 //! `withdrawSending` (and `cancelSend` for such a mail) detaches the order with the outcome
-//! `withdrawn`. Whoever else detaches it (a sender directly, the kernel when an administrator
-//! discards its failure), the hook `onSendOrderDetached` writes the outcome: `failed` when the last
-//! attempt failed, else `withdrawn`. `checkSending` (transaction hook) refuses an order that would
-//! end in an inconsistent state. `upgradeStock` turns the queued, failed and cancelled mails of
-//! earlier versions into orders and send logs.
+//! `withdrawn`. Nobody else detaches it (`checkModuleOnly`) but the kernel, in its own identity,
+//! when an administrator discards its failure: the hook `onSendOrderDetached` then writes the
+//! outcome `failed` (with an `unclear` entry for an attempt begun and never reported), or settles
+//! the mail as sent when a late report said so. `checkSending` (transaction hook) refuses an order
+//! that would end in an inconsistent state. `upgradeStock` and the schedule `convertStock` turn
+//! the queued, failed and cancelled mails of earlier versions into orders and send logs.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -42,6 +43,11 @@ pub const SEND_LOG: &str = "mail:SendLog";
 pub const SEND_FAILURE: &str = "mail:SendOrderFailure";
 /// The right of the sending drone at an order: it locks the mail by it.
 pub const MAY_LOCK: &str = "write@mail:SendOrder";
+/// The marker the sending drone may create in its work room (`mail:Report`, profile
+/// `mail-smtp:dispatcher`): asked at the room when the drone's right at the mail ended with its
+/// order.
+pub const REPORT_MARKER: &str = "create@mail:Report";
+
 /// Orders of the send window per mailbox (`first` of `readyToSend`; the kernel takes one number
 /// for every mailbox, so `sendWindow` of a mailbox does not narrow it).
 pub const SEND_WINDOW: usize = 10;
@@ -107,24 +113,13 @@ fn entries(view: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Whether the order of the mail may have failed at the kernel: its last attempt since it was
-/// placed failed (`retry`, `failed`), or one was begun and never reported (an expired lock counts
-/// as a failed attempt). Only then can a detach by others be the kernel discarding the failure.
-pub fn may_have_failed(view: &Value) -> bool {
-    if started(view).is_some() {
-        return true;
-    }
-    let placed = log_of(view).and_then(|l| attr_str(l, "placedAt"));
-    entries(view)
-        .last()
-        .filter(|e| {
-            placed
-                .as_deref()
-                .is_none_or(|p| e.get("at").and_then(Value::as_str).is_some_and(|a| a >= p))
-        })
-        .and_then(|e| e.get("result"))
-        .and_then(Value::as_str)
-        .is_some_and(|r| matches!(r, "retry" | "failed"))
+/// The account the kernel writes in when it acts itself (discarding a failure, cleaning up a
+/// module), the nil id.
+pub const KERNEL_ACCOUNT: &str = "00000000-0000-0000-0000-000000000000";
+
+/// Whether the kernel itself makes the current order (no account of its own).
+pub fn is_kernel(host: &dyn Host) -> bool {
+    host.me().is_ok_and(|m| m == KERNEL_ACCOUNT)
 }
 
 /// The attempt the drone noted as begun (`started.attempt`), if any.
@@ -307,12 +302,13 @@ fn order_expecting(host: &dyn Host, id: &str, view: &Value, ops: Vec<Value>) -> 
 /// `mail-smtp:dispatcher`), and the mail as the carrier reads it. A mail whose order ended (sent,
 /// or failed for good) no longer carries the right: then the caller's right in the work room
 /// `mail-work/smtp` counts, so that a report repeated after the end is answered (`repeated`, or
-/// `mail.not_waiting`) instead of refused.
+/// `mail.not_waiting`) instead of refused. The work room is asked for `create@mail:Report`, the
+/// marker the sending drone holds there (as `sent` of earlier versions asks), never `write`.
 fn drone_mail(host: &dyn Host, id: &str) -> Result<Value, String> {
     let at_mail = host.may(id, MAY_LOCK)?;
     if !at_mail {
         let room = crate::work::room_id(host, crate::work::WORK_SMTP)?;
-        if !host.may(&room, MAY_LOCK)? {
+        if !host.may(&room, REPORT_MARKER)? {
             return Err(not_dispatcher(id));
         }
     }
@@ -349,6 +345,22 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let Some(order) = order_of(&sv) else {
         return Err(not_waiting(&id, Some(&sv)));
     };
+    if !failure_open(&sv) && outcome(&sv).as_deref() == Some("sent") {
+        // reported sent while its failure hung, and offered again after the failure was resolved
+        // otherwise than by a discard: it is not sent twice. The order ends here as after the
+        // report (order detached, the mail settled and frozen); the answer carries no message.
+        // (An error would undo these writes.)
+        let mut ops = vec![json!({ "op": "detach", "id": id, "type": SEND_ORDER })];
+        let (more, warnings) = crate::send::settle_sent_ops(host, &id)?;
+        ops.extend(more);
+        order_expecting(host, &id, &sv, ops)?;
+        let mut out = json!({ "mail": id, "state": "sent", "send": false,
+            "hint": "the mail was reported sent already: release the lock, send nothing" });
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        return Ok(out);
+    }
     if failure_open(&sv) || order.get("unclearAt").is_some_and(|v| !v.is_null()) {
         return Err(error(
             "mail.not_waiting",
@@ -441,14 +453,15 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
 }
 
 /// `beginAttempt {id, attempt}`: the drone notes that it begins the attempt `sendJob` handed out,
-/// before it talks to the server (`started` at the order, as the carrier). The same call again
-/// answers `repeated`; another number is `mail.stale_attempt`, as is a call while another attempt
-/// is noted. Returns `{mail, attempt, started}`.
+/// before it talks to the server (`started` at the order and `begun` in the send log, as the
+/// carrier). The same call again answers `repeated`; another number is `mail.stale_attempt`, as is
+/// a call while another attempt is noted; an order reported sent already is `mail.not_waiting`.
+/// Returns `{mail, attempt, started}`.
 pub fn begin_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of the mail whose order you locked")?;
     let attempt = attempt_param(params)?;
     let sv = drone_mail(host, &id)?;
-    if !has_order(&sv) {
+    if !has_order(&sv) || outcome(&sv).as_deref() == Some("sent") {
         return Err(not_waiting(&id, Some(&sv)));
     }
     let next = last_attempt(&sv) + 1;
@@ -461,11 +474,21 @@ pub fn begin_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Err(stale(&id, attempt, next));
     }
     let s = json!({ "attempt": attempt, "at": stamp(host.now()) });
+    // noted at the order (the drone's next holder sees it) and in the send log (it stays when the
+    // order goes, so that a discard tells an attempt begun and never reported)
+    let log_op = if log_of(&sv).is_some() {
+        json!({ "op": "update", "id": id, "types": { SEND_LOG: { "begun": s } } })
+    } else {
+        json!({ "op": "attach", "id": id, "type": SEND_LOG, "values": { "begun": s } })
+    };
     order_expecting(
         host,
         &id,
         &sv,
-        vec![json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": s } } })],
+        vec![
+            json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": s } } }),
+            log_op,
+        ],
     )?;
     Ok(json!({ "mail": id, "attempt": attempt, "started": s }))
 }
@@ -759,7 +782,7 @@ fn sender_mail(host: &dyn Host, id: &str) -> Result<(Value, String), String> {
 /// (`mail.not_sender`): as the carrier, the send log gets the outcome `withdrawn` and the order is
 /// detached; the mail is a draft again. Refused while the drone began an attempt
 /// (`mail.send_started`: its report decides) and while the kernel's failure of the order hangs
-/// (`mail.failure_open`: discard it in the failure list, which withdraws it). A mail the drone
+/// (`mail.failure_open`: resolve it in the failure list; a discard ends the order as `failed`). A mail the drone
 /// holds fails with the kernel's `lock.held`. A mail of earlier versions that is `queued` is
 /// taken out of the queue as before (`failed` with `sendError` `cancelSend`). Returns `{mail,
 /// state}`.
@@ -905,9 +928,12 @@ pub fn place_send_order(host: &dyn Host, params: &Value) -> Result<Value, String
 
 /// `onSendOrderDetached` (hook after `delete` of `mail:SendOrder`, which detaching runs): every
 /// way of ending an order leaves its outcome in the send log. The module's own ways write it
-/// before they detach; nobody else may detach an order (`checkModuleOnly`) but the kernel, when an
-/// administrator discards the order's failure: a detach that arrives without an outcome is that,
-/// and the hook writes `failed` as the carrier (the kernel marks no discard yet).
+/// before they detach (and settle a sent mail in the same order); nobody else may detach an order
+/// (`checkModuleOnly`) but the kernel in its own identity, when an administrator discards the
+/// order's failure. For such a detach the hook writes, as the carrier: the outcome `failed` when
+/// none is closed, with an `unclear` entry when an attempt was begun (`begun` of the send log) and
+/// never reported; and when a late report said `sent` while the failure hung, it settles the mail
+/// as sent (archive task, frozen), which it could not be while the order hung.
 pub fn on_send_order_detached(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) != Some("after") {
         return Ok(json!({}));
@@ -924,10 +950,41 @@ pub fn on_send_order_detached(host: &dyn Host, params: &Value) -> Result<Value, 
     let Ok(sv) = host.get_as_system(id) else {
         return Ok(json!({}));
     };
-    if has_order(&sv) || outcome(&sv).is_some_and(|o| CLOSED.contains(&o.as_str())) {
+    if has_order(&sv) {
         return Ok(json!({}));
     }
-    host.order_as_system(&json!([close_log_op(host, id, &sv, "failed", None, &[])]))?;
+    let closed = outcome(&sv);
+    if closed.as_deref() == Some("sent") {
+        // settled by the module's own ways in their order; only the kernel's detach is left
+        if is_kernel(host) && !crate::freeze::is_frozen(&sv) {
+            let (ops, _) = crate::send::settle_sent_ops(host, id)?;
+            if !ops.is_empty() {
+                host.order_as_system(&Value::Array(ops))?;
+            }
+        }
+        return Ok(json!({}));
+    }
+    if closed.is_some_and(|o| CLOSED.contains(&o.as_str())) {
+        return Ok(json!({}));
+    }
+    // an attempt begun and never reported: nobody knows whether the server took the mail
+    let begun = log_of(&sv)
+        .and_then(|l| l.get("begun"))
+        .and_then(|b| b.get("attempt"))
+        .and_then(Value::as_i64)
+        .filter(|b| *b > last_attempt(&sv));
+    let entry = begun.map(|b| {
+        json!({ "attempt": b, "at": stamp(host.now()), "result": "unclear",
+            "message": "the attempt was begun and not reported before the failure was discarded; the server may have taken the mail" })
+    });
+    host.order_as_system(&json!([close_log_op(
+        host,
+        id,
+        &sv,
+        "failed",
+        entry.as_ref(),
+        &[]
+    )]))?;
     Ok(json!({}))
 }
 
@@ -1052,28 +1109,35 @@ const STOCK_ALL: &str = "_frozen = false and sendStatus in ('queued', 'failed', 
 /// and a locked mail would fail the order).
 const STOCK_UNHELD: &str = "_frozen = false and (sendStatus = 'failed' or (sendStatus in ('queued', 'cancelled') and inWindow = false))";
 
-/// `upgradeSending` (lifecycle hook `upgrade`, as the carrier): turns the queue of earlier versions
-/// into orders as `upgradeStock` does, a page of 50 per section, but only the mails no drone can
-/// hold (`STOCK_UNHELD`); the mails in the send window of earlier versions are left for
-/// `upgradeStock` once the sending drone of the earlier version is stopped. Answers `{upgraded,
-/// more, state}` with `more` only when the page turned at least one mail and another page follows
-/// (the kernel calls it again at once with `state`); else `{upgraded, pendingStock}`, where
-/// `pendingStock` tells that mails are left for `upgradeStock`.
-pub fn upgrade_sending(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let after = params
-        .get("state")
-        .and_then(|s| s.get("after"))
-        .and_then(Value::as_str)
-        .map(String::from);
-    let (done, _, next) = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, after.as_deref())?;
-    if done > 0
-        && let Some(n) = next.as_str()
-    {
-        return Ok(json!({ "upgraded": done, "more": true, "state": { "after": n } }));
+/// `upgradeSending` (lifecycle hook `upgrade`, as the carrier): only reads. An upgrade writes
+/// nothing over the stock (a lock of a drone on one mail would hold the whole tenant back);
+/// it answers `{pendingStock, pendingUnheld}`: whether mails of the queue of earlier versions are
+/// left at all, and whether some of them no drone can hold, which the schedule `convertStock`
+/// turns. Never `more`.
+pub fn upgrade_sending(host: &dyn Host, _params: &Value) -> Result<Value, String> {
+    let any = |w: &str| -> Result<bool, String> {
+        let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": 1 }))?;
+        Ok(!crate::import::items(&page).0.is_empty())
+    };
+    Ok(json!({ "pendingStock": any(STOCK_ALL)?, "pendingUnheld": any(STOCK_UNHELD)? }))
+}
+
+/// `convertStock` (schedule, every 10 minutes, as the carrier; nobody else may run it,
+/// `mail.module_only`): turns one page of 50 of the queue of earlier versions that no drone can
+/// hold (`STOCK_UNHELD`: failed mails, queued or cancelled ones outside the old send window) into
+/// orders and send logs, as `upgradeStock` does. Once none is left it only reads. The mails in the
+/// old send window stay for `upgradeStock`, which a mailbox administrator runs after stopping the
+/// sending drone of the earlier version. Answers `{done, passed}`.
+pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> {
+    if !host.is_system()? {
+        return Err(error(
+            "mail.module_only",
+            "the stock is converted by the module's schedule",
+            json!({ "hint": "a mailbox administrator runs upgradeStock" }),
+        ));
     }
-    let left = host.query_as_system(MAIL, &json!({ "where": STOCK_ALL, "limit": 1 }))?;
-    let pending = !crate::import::items(&left).0.is_empty();
-    Ok(json!({ "upgraded": done, "pendingStock": pending }))
+    let (done, passed, _) = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None)?;
+    Ok(json!({ "done": done, "passed": passed }))
 }
 
 /// One page of the queue of earlier versions turned into orders and send logs (`where` selects

@@ -319,6 +319,9 @@ export class SendLog {
   outcomeAt?: DateTime;
   confirmedBy?: string;
   lastAttempt?: Int;
+  /** The attempt the drone last noted as begun (`beginAttempt`); later than `lastAttempt` while
+   * it is not reported. */
+  begun?: Struct<{ attempt: Int; at: DateTime }>;
   /** The recipients the server refused at the last attempt that it took the mail at. */
   rejected?: string[];
   entries?: Struct<{ attempt: Int; at: DateTime; result: Enum<"sent" | "retry" | "failed" | "unclear" | "resent">; serverAnswer?: string; errorId?: string; message?: string; sentCopy?: Enum<"ok" | "failed" | "skipped">; rejected?: string }>[];
