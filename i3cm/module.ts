@@ -60,6 +60,10 @@ export const profiles: ProfileDef[] = [
   { name: "drafter", includes: ["mail:importer"],
     selfService: "drafters read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
     { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
+    // a draft whose sending failed or was withdrawn carries its send log: deleting the draft deletes
+    // the log with it (the kernel asks for delete on every type of the object; `checkMail` keeps
+    // sent and held mails, `checkModuleOnly` lets only a whole delete through)
+    { sign: "+", art: ["delete"], types: ["mail:SendLog"], room: "mail" },
     // only a plain draft moves: the kernel checks place and remove on each explicit type of the
     // object and runs no hook on them, so a mail placed for sending (`mail:SendOrder`), sent or
     // failed (`mail:SendLog`) or received (`mail:Imported`) stays where it is for a drafter
@@ -554,7 +558,8 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail.module_only`; a value written back unchanged passes), so is a `sendStatus` that sets or
  *   ends `cancelled` or `queued`; only a draft gets a letterhead (`mail.not_a_draft`); a mail placed
  *   for sending or waiting for a drone is fixed as a whole; a received or sent mail until it is
- *   frozen, and a mail of a campaign from compose on, keep their header data, content, message
+ *   frozen, and a mail of a campaign or a finished message stored unchanged (`prerendered`) from
+ *   compose on, keep their header data, content, message
  *   texts, attachments, nested mails, links and `archive` (only the module writes them), while
  *   folder, flags and attachable types stay free; the mailing module's carrier (marker
  *   `create@mail:CampaignWrite` at the mail) still writes an unsent campaign mail, and such a mail

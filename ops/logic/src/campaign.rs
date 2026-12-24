@@ -263,10 +263,15 @@ pub(crate) fn call_params(
 }
 
 /// Whether the caller writes for the mailing module (`create@mail:CampaignWrite` at the room of
-/// the mailbox, its carrier): it may cancel and delete a campaign without being the mailing's
-/// dispatcher and without the mailing being `cancelled` (it retires old mailings on its upgrade).
-pub(crate) fn campaign_writer(host: &dyn Host, room: &str) -> Result<bool, String> {
-    host.may(room, crate::guard::CAMPAIGN_WRITE)
+/// the mailbox, its carrier) and reads `mailing` as a mailing: it may cancel and delete that
+/// campaign without being the mailing's dispatcher and without the mailing being `cancelled` (it
+/// retires old mailings on its upgrade). The marker opens nothing for an id it cannot read.
+pub(crate) fn campaign_writer(host: &dyn Host, room: &str, mailing: &str) -> Result<bool, String> {
+    Ok(host.may(room, crate::guard::CAMPAIGN_WRITE)?
+        && host
+            .get(mailing)
+            .ok()
+            .is_some_and(|v| part(&v, crate::rendered::MAILING).is_some()))
 }
 
 /// Who may pause, resume or delete a campaign: the mailing's dispatcher, or anyone who may send
@@ -440,7 +445,7 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     };
     let (mb, _, room, mailing) = call_params(host, params)?;
     // the mailing module's carrier deletes the campaigns of the mailings it retires
-    if !campaign_writer(host, &room)? {
+    if !campaign_writer(host, &room, &mailing)? {
         may_steer(host, is_dispatcher(host, &mailing)?, &mailing, &room)?;
     }
     let Some(c) = find_campaign(host, &mailing, &mb)? else {

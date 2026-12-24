@@ -680,6 +680,18 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
     // deactivated or removed runs without an account too, and may detach as well. Until the kernel
     // marks a discard as such, that identity is the only one let through; every account with an
     // id, administrators included, is refused. Everything else of an order the module writes
+    // deleting a whole mail (a failed or withdrawn draft) deletes its send log with it: the rights
+    // decide, and `checkMail` keeps sent and held mails; detaching the log alone stays the module's
+    if params.get("type").and_then(Value::as_str) == Some(crate::order::SEND_LOG)
+        && params.get("on").and_then(Value::as_str) == Some("delete")
+        && params
+            .get("op")
+            .and_then(|o| o.get("op"))
+            .and_then(Value::as_str)
+            == Some("delete")
+    {
+        return Ok(json!({}));
+    }
     if params.get("type").and_then(Value::as_str) == Some(crate::order::SEND_ORDER) {
         let op = params.get("op");
         let on = params.get("on").and_then(Value::as_str);

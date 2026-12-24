@@ -9275,6 +9275,11 @@ fn the_mailing_modules_carrier_cancels_and_deletes_a_campaign_without_being_its_
     );
     d.grants
         .push(("r1".into(), crate::guard::CAMPAIGN_WRITE.into(), true));
+    // the marker opens nothing for a mailing the caller cannot read
+    assert_eq!(
+        err_id(&cancel_campaign(&d, &json!({ "mailbox": "mb1", "campaign": "cx" })).unwrap_err()),
+        "mail.not_campaign_dispatcher"
+    );
     let probe = delete_campaign(
         &d,
         &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true }),
@@ -9896,6 +9901,29 @@ fn drafter_host() -> Fake {
     h.grants
         .push(("r1".into(), "create@mail:SendRight".into(), false));
     h
+}
+
+/// A drafter deletes a draft whose sending failed or was withdrawn: the whole delete takes the
+/// send log with it (its own right on `mail:SendLog`); detaching the log alone stays the module's.
+#[test]
+fn a_drafter_deletes_a_draft_with_its_send_log() {
+    let h = drafter_host();
+    let log = crate::order::SEND_LOG;
+    let whole = json!({ "phase": "before", "on": "delete", "type": log, "id": "d1", "op": { "op": "delete", "id": "d1" } });
+    assert!(check_module_only(&h, &whole).is_ok());
+    let detach = json!({ "phase": "before", "on": "delete", "type": log, "id": "d1", "op": { "op": "detach", "id": "d1", "type": log } });
+    assert_eq!(
+        err_id(&check_module_only(&h, &detach).unwrap_err()),
+        "mail.module_only"
+    );
+    let m = include_str!("../../../i3cm/module.ts");
+    let drafter = &m[m.find("{ name: \"drafter\"").unwrap()..];
+    let drafter = &drafter[..drafter.find("] },").unwrap()];
+    assert!(
+        drafter.contains(
+            "{ sign: \"+\", art: [\"delete\"], types: [\"mail:SendLog\"], room: \"mail\" }"
+        )
+    );
 }
 
 #[test]
@@ -19437,6 +19465,18 @@ fn the_send_path_asks_for_the_approval_only_of_a_mailing_with_a_status() {
         "waiting"
     );
     assert!(attach_of(&sys_ops(&h), "p1", crate::order::SEND_ORDER).is_some());
+    // without a status the dispatcher must also send from the mailbox, or be the mailing
+    // module's carrier
+    let mut h = prepared(None);
+    h.grants
+        .push(("r1".into(), "create@mail:SendRight".into(), false));
+    assert_eq!(
+        err_id(&crate::rendered::check_campaign(&h, "c1", "mb1").unwrap_err()),
+        "mail.campaign_not_released"
+    );
+    h.grants
+        .push(("r1".into(), crate::guard::CAMPAIGN_WRITE.into(), true));
+    assert!(crate::rendered::check_campaign(&h, "c1", "mb1").is_ok());
     // a status other than approved: refused
     let h = prepared(Some("draft"));
     assert_eq!(

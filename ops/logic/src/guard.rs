@@ -85,8 +85,9 @@ pub(crate) enum Guard {
     /// not protected (a draft, a mail whose sending failed or was withdrawn, a frozen mail, which
     /// the kernel protects)
     None,
-    /// a mail of a campaign, not sent: protected like a sent one, but it may be deleted, and the
-    /// mailing module's carrier (`create@mail:CampaignWrite` at the mail) still writes it
+    /// a mail of a campaign, or a finished message stored unchanged (`prerendered`), not sent:
+    /// protected like a sent one, but it may be deleted, and the mailing module's carrier
+    /// (`create@mail:CampaignWrite` at the mail) still writes it
     Campaign,
     /// received (`mail:Imported`) or sent, not frozen yet: header data, content, message texts,
     /// attachments, nested mails, links and `archive` are the module's; folder, flags on the server
@@ -157,10 +158,13 @@ pub(crate) fn guard_view(view: &Value) -> Guard {
     if crate::inbox::is_imported(view) || crate::order::is_sent(view) {
         return Guard::Open;
     }
+    // a mail of a campaign, and a finished message stored unchanged (`prerendered`: `compose`
+    // with `original`, `sendRendered`), keep what was rendered until they are sent
     if part(view, MAIL).is_some_and(|a| {
         a.get("campaign")
             .and_then(Value::as_str)
             .is_some_and(|c| !c.is_empty())
+            || a.get("prerendered").and_then(Value::as_bool) == Some(true)
     }) {
         return Guard::Campaign;
     }

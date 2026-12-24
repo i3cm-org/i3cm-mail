@@ -116,8 +116,10 @@ pub(crate) fn status_approves(mailing: &serde_json::Map<String, Value>) -> bool 
 }
 
 /// A campaign may be sent by the caller from `mailbox`: the mailing, read in the caller's identity,
-/// has `status` `approved` (or no `status`), names the caller's account in the string attribute `dispatcher` and
-/// points to `mailbox` through its reference `mailbox`. Anything else, also a mailing the caller
+/// has `status` `approved` (or no `status`, and then the caller may send from the mailbox or is the
+/// mailing module's carrier: `create@mail:SendRight` or `create@mail:CampaignWrite` at its room),
+/// names the caller's account in the string attribute `dispatcher` and points to `mailbox` through
+/// its reference `mailbox`. Anything else, also a mailing the caller
 /// cannot read, one of another mailbox or a missing mailing module, is
 /// `mail.campaign_not_released`.
 pub(crate) fn check_campaign(host: &dyn Host, campaign: &str, mailbox: &str) -> Result<(), String> {
@@ -141,6 +143,15 @@ pub(crate) fn check_mailing(
     let approved = !approved || status_approves(a);
     let dispatcher = a.get("dispatcher").and_then(Value::as_str);
     if !approved || dispatcher != Some(me.as_str()) {
+        return Err(not_released(campaign));
+    }
+    // a mailing without a `status` carries no approval of its own: its dispatcher must also be
+    // one who sends from the mailbox (`create@mail:SendRight` at its room) or the mailing
+    // module's carrier (`create@mail:CampaignWrite` there)
+    if a.get("status").is_none_or(Value::is_null)
+        && !crate::work::may_create_at_mailbox(host, mailbox, crate::send::SEND_RIGHT)?
+        && !crate::work::may_create_at_mailbox(host, mailbox, crate::guard::CAMPAIGN_WRITE)?
+    {
         return Err(not_released(campaign));
     }
     // the approval holds for the mailing's own mailbox only
@@ -1024,7 +1035,7 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     };
     // the mailing module's carrier (`create@mail:CampaignWrite` at the mailbox's room) cancels the
     // campaigns of the mailings it retires, whatever their status
-    if !dispatcher && !crate::campaign::campaign_writer(host, &room)? {
+    if !dispatcher && !crate::campaign::campaign_writer(host, &room, &campaign)? {
         if !cancelled() {
             return Err(crate::campaign::not_dispatcher(
                 &campaign,
