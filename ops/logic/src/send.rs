@@ -1675,17 +1675,6 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "param": "to", "limit": MAX_RECIPIENTS, "hint": "send one message per recipient" }),
         ));
     }
-    // a message needs content: mail stores and builds no mail without it
-    if ["subject", "markdown", "attachments"]
-        .iter()
-        .all(|k| params.get(*k).is_none_or(Value::is_null))
-    {
-        return Err(bad(
-            "original",
-            "give the finished original or the content to build",
-            "give original, or subject, markdown or attachments",
-        ));
-    }
     let subject = params
         .get("subject")
         .and_then(Value::as_str)

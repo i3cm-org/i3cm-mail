@@ -17721,14 +17721,6 @@ fn compose_with_original_takes_archive_and_sent_copy() {
 }
 
 #[test]
-fn compose_without_original_needs_content() {
-    let h = sending_host();
-    let e = compose(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"] })).unwrap_err();
-    assert_eq!(err_id(&e), "mail.bad_params");
-    assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty());
-}
-
-#[test]
 fn a_mail_without_folder_lies_in_sent_once_it_is_sent() {
     let h = ordered_host();
     let (ops, _) = crate::send::settle_sent_ops(&h, "d1").unwrap();

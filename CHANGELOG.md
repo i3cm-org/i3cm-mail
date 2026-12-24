@@ -102,8 +102,6 @@ together with the module.
   missing at other mails, which keep their earlier rule.
 - A mail without a folder is put into `Sent` when it is recorded sent; `send` of a mail rendered
   elsewhere leaves an empty folder empty.
-- `compose` without `original` and without `subject`, `markdown` or `attachments` is
-  `mail.bad_params`: mail stores and builds no mail without content.
 - `sendRendered` is deprecated, replaced by `compose` with `original`; unchanged for now.
 - `mail:SendLog.rejected`: the recipients the server refused at the last attempt, as a list.
 - `cancelCampaign` takes back the orders of the campaign's mails first (send log `withdrawn`,

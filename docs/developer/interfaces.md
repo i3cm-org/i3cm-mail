@@ -464,9 +464,9 @@ mail gets neither an archive PDF nor a copy in the IMAP sent folder unless `arch
 `sentCopy` say so. Addresses are compared without case; the first `From` address counts; the
 headers that name sender, recipients, date or id must occur once.
 
-mail stores no mail without content: `compose` without `original` and without `subject`,
-`markdown` or `attachments` is `mail.bad_params`. Placeholder rows (recipients not yet rendered)
-are kept by the mailing module itself; mail learns of a recipient only with its finished message.
+Placeholder rows (recipients not yet rendered) are kept by the mailing module itself; mail
+learns of a recipient only with its finished message, and parameters that build a message next to
+`original` are `mail.bad_params`.
 
 A mailing module renders its messages itself and places them with `mail:sendRendered` (each new
 mail gets its `mail:SendOrder`, `bulk`: it waits behind single mails of the mailbox), up to 50
