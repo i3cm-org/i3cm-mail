@@ -403,7 +403,7 @@ the mail is ready to freeze.
 | `lastAttempt?` | `Int` | the number of the last attempt, over all orders of the mail |
 | `begun?` | `Struct<{attempt: Int; at: DateTime}>` | the attempt the drone last noted as begun (`beginAttempt`); later than `lastAttempt` while unreported |
 | `rejected?` | `string[]` | the recipients the server refused at the last attempt that took the mail |
-| `entries?` | list of `Struct<{attempt, at, result, serverAnswer?, errorId?, message?, sentCopy?, rejected?}>` | one per report; `result` `sent`, `retry`, `failed`, `unclear`, `resent` or `not_sent` (an attempt that ended before the mail was handed over; not counted); `rejected` the refused recipients, comma-separated |
+| `entries?` | list of `Struct<{attempt, at, result, serverAnswer?, errorId?, message?, sentCopy?, rejected?, repeats?}>` | one per report; `result` `sent`, `retry`, `failed`, `unclear`, `resent` or `not_sent` (an attempt that ended before the mail was handed over; not counted, its number handed out again; further ones under that number replace the entry and count `repeats`); `rejected` the refused recipients, comma-separated |
 | `bounceUntil?` | `DateTime`, indexed | set when the mail is reported sent: now plus `bounceWait` of its mailbox |
 | `bouncedAll?` | `boolean`, indexed | every envelope recipient bounced: the log closes before `bounceUntil` |
 | `lastBounceAt?` | `DateTime`, indexed | the last bounce recorded while the mail is open |

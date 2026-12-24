@@ -166,9 +166,15 @@ inbox and archive work are orders the kernel counts, like sending.
   earlier versions into orders every 10 minutes: archive tasks become open archive PDFs of their
   frozen mails (or archive orders of open ones) and are deleted; mails waiting for TNEF get a
   `mail:TnefOrder` at each TNEF attachment and leave `mail-work/tnef`. A mailbox administrator
-  runs `mail:upgradeStock` once after the upgrade until `inbox.more` is false (and `next` is
-  `null` for the send queue): only it gives open received mails `mail:Imported`, and it counts
-  uncut mails an earlier version gave up (`inbox.failedCuts`; `retryCut` opens them again).
+  runs `mail:upgradeStock` once after the upgrade, passing `after: next` and
+  `inboxAfter: inbox.next` of each answer, until both are `null`: only it gives open received
+  mails `mail:Imported`, and it counts uncut mails an earlier version gave up
+  (`inbox.failedCuts`; `retryCut` opens them again). Items the kernel refuses count in
+  `inbox.failed` (the first in `inbox.firstFailure`); rely on these fields, as the lines the
+  module writes to its standard error need not be collected.
+- After the upgrade the kernel's sync report may list `requiresUnmet` for `mail:Mailbox`:
+  mailboxes of earlier versions carry no `dms:Channel` until `prepareStock` has run its phase
+  `channel`. Run `prepareStock` until it answers `next: null`.
 - Mails now freeze in every folder (`Trash` and `Drafts` too), and never without the archive PDF
   they want.
 - A drone or module that reports bounces and complaints (`recordDeliveryEvent`) needs the profile

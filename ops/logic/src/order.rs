@@ -459,7 +459,9 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "rate": rate,
         },
         "sentCopy": { "wanted": wanted, "folder": null },
-        "resendIfUnclear": order.get("resendIfUnclear").and_then(Value::as_bool) == Some(true),
+        // what the order will do with an unclear attempt: send again at once only once
+        "resendIfUnclear": order.get("resendIfUnclear").and_then(Value::as_bool) == Some(true)
+            && order.get("resentAt").is_none_or(Value::is_null),
         "sendRate": rate,
     });
     if let Some(s) = order.get("started").filter(|s| s.is_object()) {
@@ -629,8 +631,10 @@ fn at_param(host: &dyn Host, params: &Value) -> Result<String, String> {
 ///   a failure of the kernel (`FINAL_FAILURE_ENDS_ORDER`); the mail stays open and can be sent
 ///   again; without `final` as `retry`;
 /// * `not_sent` (with `errorId` `setup.*`, for example `setup.login`): the attempt ended before
-///   the mail was handed over; the entry `not_sent`, `started` and the send log's `begun` taken
-///   off, no failure of the kernel (the drone does not report it with `fail`); the order waits;
+///   the mail was handed over; the entry `not_sent` (a further one under the same number replaces
+///   it and counts `repeats`), `started` and the send log's `begun` taken off, `lastAttempt` not
+///   moved (the number is handed out again), no failure of the kernel (the drone does not report
+///   it with `fail`); the order waits;
 /// * `unclear`: with `resendIfUnclear` the entry `resent` and the next attempt at once (`{resend:
 ///   true, attempt}`: the drone sends again under that number), once per order (`resentAt` at the
 ///   order): a second unclear attempt of the same order waits for a person; else the outcome
@@ -794,9 +798,23 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
         // connection): recorded, not counted by the kernel; the order waits, and the attempt the
         // drone noted as begun is taken off
         "not_sent" => {
-            let entry = entry_of(host, params, attempt, "not_sent");
+            // not counted: the number stays free for the next attempt (`lastAttempt` does not
+            // move), and a run of such reports under that number is one entry with `repeats`
+            let mut entry = entry_of(host, params, attempt, "not_sent");
+            let mut list = entries(&sv);
+            match list.last() {
+                Some(l)
+                    if l.get("result").and_then(Value::as_str) == Some("not_sent")
+                        && l.get("attempt").and_then(Value::as_i64) == Some(attempt) =>
+                {
+                    let n = l.get("repeats").and_then(Value::as_i64).unwrap_or(0) + 1;
+                    entry["repeats"] = json!(n);
+                    *list.last_mut().unwrap() = entry;
+                }
+                _ => list.push(entry),
+            }
             let mut log = Map::new();
-            add_entry(&mut log, &sv, &entry);
+            log.insert("entries".into(), Value::Array(list));
             log.insert("begun".into(), Value::Null);
             out["state"] = json!("waiting");
             vec![
@@ -1192,7 +1210,8 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         limit,
         str_param(params, "after").as_deref(),
     )?;
-    let inbox = crate::inbox::upgrade_inbox(host, true)?;
+    let inbox =
+        crate::inbox::upgrade_inbox(host, true, str_param(params, "inboxAfter").as_deref())?;
     Ok(json!({ "done": done, "passed": passed, "next": next, "inbox": inbox }))
 }
 
@@ -1231,7 +1250,7 @@ pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> 
         ));
     }
     let (done, passed, _) = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None)?;
-    let inbox = crate::inbox::upgrade_inbox(host, false)?;
+    let inbox = crate::inbox::upgrade_inbox(host, false, None)?;
     Ok(json!({ "done": done, "passed": passed, "inbox": inbox }))
 }
 

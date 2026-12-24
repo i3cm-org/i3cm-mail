@@ -255,10 +255,17 @@ together with the module.
   `resendIfUnclear` an order sends again at once only once (`resentAt` at the order); a second
   unclear attempt waits for a person. New result `not_sent` (with `errorId` `setup.*`): the
   attempt ended before the mail was handed over; recorded, `started` and `begun` taken off, not
-  counted, no kernel failure, the order waits.
+  counted (the number is handed out again), no kernel failure, the order waits; further ones
+  under the same number replace the entry and count `repeats`. `sendJob` answers
+  `resendIfUnclear: false` once the order has sent again. The `deleteCampaign` probe answers
+  `deletable: false` while `more` is set.
+- Results that count refusals (`freezeReady`, `upgradeStock`, `convertStock`) are the record:
+  the lines the module writes to its standard error need not be collected by the kernel.
 - `upgradeStock` and `convertStock` also turn the inbox and archive work of earlier versions into
   orders (answer key `inbox: {archiveTasks, tnef, imported, failed, firstFailure, failedCuts,
-  more}`, in pages of 20 under a time budget, past items the kernel refuses). Open received mails
+  more, next}`, in pages of 20 under a time budget, past items the kernel refuses or whose work
+  cannot be read; `upgradeStock` goes on from `inboxAfter`, the `inbox.next` of its previous
+  answer). Open received mails
   without `mail:Imported` are handled by `upgradeStock` only. An archive task whose frozen mail
   has an archive PDF is only deleted; one whose mail's room cannot be told stays (`failed`).
   `failedCuts` counts uncut mails an earlier version gave up (`retryCut` opens them again).
@@ -274,6 +281,9 @@ together with the module.
   sending drone of the earlier version and then call `upgradeStock` while `next` is set**; until
   then they stay in the old queue (`readyToSendStock`) and only a drone of the earlier version
   sends them.
+- After the upgrade the kernel's sync report may list `requiresUnmet` for `mail:Mailbox`: mailboxes
+  of earlier versions carry no `dms:Channel` yet. It clears once `prepareStock` has run its phase
+  `channel` (as before, run `prepareStock` while `next` is set).
 - A module that read `sendStatus` `queued`, `sent` or `failed` of new mails reads the filters
   `needsSend`, `sent` and `sendFailed` or the send log instead.
 

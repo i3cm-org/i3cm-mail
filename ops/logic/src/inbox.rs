@@ -489,39 +489,47 @@ pub const UPGRADE_PAGE: usize = 20;
 pub const FAILED_CUTS_READ: usize = 100;
 
 /// Pages through the filter `where_` on `type_` as the carrier (pages of `UPGRADE_PAGE`, on with
-/// the cursor past items that fail), calling `each` per id until the filter ends or the budget is
-/// spent. Returns whether it stopped with items left.
+/// the cursor past items that fail), from `start` (the id to go on after; `None` from the
+/// beginning), calling `each` per id until the filter ends or the budget is spent. Returns `None`
+/// when the filter ended, else `Some(cursor)`: the id to go on after (`None` inside when nothing
+/// was passed yet).
 fn walk(
     host: &dyn Host,
     budget: &crate::work::Budget,
     type_: &str,
     where_: &str,
+    start: Option<String>,
     mut each: impl FnMut(&str) -> Result<(), String>,
-) -> Result<bool, String> {
-    let mut after: Option<String> = None;
+) -> Result<Option<Option<String>>, String> {
+    let mut after = start;
     loop {
         let mut q = json!({ "where": where_, "limit": UPGRADE_PAGE });
         if let Some(a) = &after {
             q["after"] = json!(a);
         }
         let (items, next) = crate::import::items(&host.query_as_system(type_, &q)?);
+        let mut last = after.clone();
         for id in items
             .iter()
             .filter_map(|i| i.get("id").and_then(Value::as_str))
         {
             if budget.spent(host) {
-                return Ok(true);
+                return Ok(Some(last));
             }
             each(id)?;
+            last = Some(id.to_string());
         }
         match next {
             // a cursor that does not move on ends the walk (with items left)
-            Some(n) if after.as_deref() == Some(n.as_str()) => return Ok(true),
+            Some(n) if after.as_deref() == Some(n.as_str()) => return Ok(Some(after)),
             Some(n) => after = Some(n),
-            None => return Ok(false),
+            None => return Ok(None),
         }
     }
 }
+
+/// The phases of `upgrade_inbox`, in order, as named in its cursor.
+const PHASES: [&str; 3] = ["archiveTasks", "tnef", "imported"];
 
 /// The inbox and archive work of earlier versions turned into orders, as the carrier, each item in
 /// an order of its own (one the kernel refuses, for example a task a worker of an earlier version
@@ -542,18 +550,45 @@ fn walk(
 ///
 /// The counters of earlier versions do not go along: the kernel counts anew. With `imported` it
 /// also counts the uncut mails an earlier version gave up (`cutStatus` `failed`, up to 100,
-/// `failedCuts`): they stay open until `retryCut` opens them again. Answers `{archiveTasks, tnef,
-/// imported, failed, firstFailure, failedCuts, more}`.
-pub fn upgrade_inbox(host: &dyn Host, imported: bool) -> Result<Value, String> {
+/// `failedCuts`): they stay open until `retryCut` opens them again. An item whose operations cannot
+/// be made (its attachments or work cannot be read) counts in `failed` as well. `after` is the
+/// `next` of the previous answer (`<phase>:<id>`): the call goes on there, so items that keep
+/// failing at the head of a phase do not stall the rest. Answers `{archiveTasks, tnef, imported,
+/// failed, firstFailure, failedCuts, more, next}` (`next` null once everything was walked).
+pub fn upgrade_inbox(
+    host: &dyn Host,
+    imported: bool,
+    after: Option<&str>,
+) -> Result<Value, String> {
+    // the cursor `<phase>:<id>` (or `<phase>:` from the start of that phase)
+    let (phase0, start) = match after {
+        None => (0, None),
+        Some(c) => {
+            let (p, id) = c.split_once(':').unwrap_or((c, ""));
+            let Some(i) = PHASES.iter().position(|x| *x == p) else {
+                return Err(bad(
+                    "inboxAfter",
+                    "inboxAfter is not a cursor of the inbox upgrade",
+                    "give the inbox.next of the previous answer",
+                ));
+            };
+            (i, Some(id.to_string()).filter(|s| !s.is_empty()))
+        }
+    };
+    let start_of = |i: usize| if i == phase0 { start.clone() } else { None };
     let budget = crate::work::Budget::start(host);
     let (mut tasks, mut tnef, mut done_imported, mut failed) = (0, 0, 0, 0);
     let mut first: Option<Value> = None;
-    let mut try_order = |id: &str, ops: Vec<Value>, n: &mut usize| {
-        if ops.is_empty() {
-            return;
-        }
-        match host.order_as_system(&Value::Array(ops)) {
-            Ok(_) => *n += 1,
+    // one item: its operations (or the error that kept them from being made) in an order of its
+    // own; a failure is counted and the walk goes on
+    let mut try_order = |id: &str, ops: Result<Vec<Value>, String>, n: &mut usize| {
+        let r = match ops {
+            Ok(ops) if ops.is_empty() => return,
+            Ok(ops) => host.order_as_system(&Value::Array(ops)).map(|_| ()),
+            Err(e) => Err(e),
+        };
+        match r {
+            Ok(()) => *n += 1,
             Err(e) => {
                 failed += 1;
                 if first.is_none() {
@@ -563,95 +598,116 @@ pub fn upgrade_inbox(host: &dyn Host, imported: bool) -> Result<Value, String> {
         }
     };
     let mut no_room = 0;
-    let mut more = walk(host, &budget, crate::ARCHIVE_TASK, "status.exists()", |t| {
-        let Ok(tv) = host.get_as_system(t) else {
-            return Ok(());
-        };
-        let mut ops = vec![];
-        if let Some(mail) = refs(&tv, "source").into_iter().next()
-            && let Ok(mv) = host.get_as_system(&mail)
-        {
-            if is_frozen(&mv) {
-                let has_pdf =
-                    !refs(&mv, "archivePdf").is_empty() || !refs(&mv, "archiveCopies").is_empty();
-                if !has_pdf {
-                    let Some(room) = crate::freeze::room_of_mail(host, &mv) else {
-                        // the task stays until the room of the mail can be told
-                        no_room += 1;
-                        return Ok(());
-                    };
-                    ops.push(json!({ "op": "create", "ref": "p", "room": room, "types": { crate::ARCHIVE: { "state": "open" } } }));
-                    ops.push(json!({ "op": "link", "reference": crate::LINK_ARCHIVE_SOURCE, "from": "p", "to": mail }));
+    let mut stopped: Option<(usize, Option<String>)> = None;
+    if phase0 == 0 {
+        let w = walk(
+            host,
+            &budget,
+            crate::ARCHIVE_TASK,
+            "status.exists()",
+            start_of(0),
+            |t| {
+                let Ok(tv) = host.get_as_system(t) else {
+                    return Ok(());
+                };
+                let mut ops = vec![];
+                if let Some(mail) = refs(&tv, "source").into_iter().next()
+                    && let Ok(mv) = host.get_as_system(&mail)
+                {
+                    if is_frozen(&mv) {
+                        let has_pdf = !refs(&mv, "archivePdf").is_empty()
+                            || !refs(&mv, "archiveCopies").is_empty();
+                        if !has_pdf {
+                            let Some(room) = crate::freeze::room_of_mail(host, &mv) else {
+                                // the task stays until the room of the mail can be told
+                                no_room += 1;
+                                return Ok(());
+                            };
+                            ops.push(json!({ "op": "create", "ref": "p", "room": room, "types": { crate::ARCHIVE: { "state": "open" } } }));
+                            ops.push(json!({ "op": "link", "reference": crate::LINK_ARCHIVE_SOURCE, "from": "p", "to": mail }));
+                        }
+                    } else if archive_wanted(&mv) {
+                        ops.push(order_op(host, &mail, ARCHIVE_ORDER));
+                    }
                 }
-            } else if archive_wanted(&mv) {
-                ops.push(order_op(host, &mail, ARCHIVE_ORDER));
-            }
-        }
-        ops.push(json!({ "op": "delete", "id": t }));
-        try_order(t, ops, &mut tasks);
-        Ok(())
-    })?;
+                ops.push(json!({ "op": "delete", "id": t }));
+                try_order(t, Ok(ops), &mut tasks);
+                Ok(())
+            },
+        )?;
+        stopped = w.map(|c| (0, c));
+    }
     let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF).ok();
-    if !more {
-        more = walk(host, &budget, MAIL, "@tnefStock", |m| {
+    if stopped.is_none() && phase0 <= 1 {
+        let w = walk(host, &budget, MAIL, "@tnefStock", start_of(1), |m| {
             let Ok(mv) = host.get_as_system(m) else {
                 return Ok(());
             };
-            let mut ops =
-                vec![json!({ "op": "update", "id": m, "types": { MAIL: { "waitsFor": null } } })];
-            let mut ordered = false;
-            for (a, av) in crate::freeze::attachments_of(host, m)? {
-                if !crate::tnef::stock_waits(&av) {
-                    continue;
+            let ops = (|| -> Result<Vec<Value>, String> {
+                let mut ops = vec![
+                    json!({ "op": "update", "id": m, "types": { MAIL: { "waitsFor": null } } }),
+                ];
+                let mut ordered = false;
+                for (a, av) in crate::freeze::attachments_of(host, m)? {
+                    if !crate::tnef::stock_waits(&av) {
+                        continue;
+                    }
+                    ordered = true;
+                    ops.push(order_op(host, &a, TNEF_ORDER));
+                    ops.push(json!({ "op": "update", "id": a, "types": { crate::ATTACHMENT: { "tnefTries": null, "tnefRetryAfter": null, "tnefError": null } } }));
+                    if let Some(r) = &tnef_room
+                        && crate::work::lies_in(&av, r)
+                    {
+                        ops.push(json!({ "op": "remove", "id": a, "room": r }));
+                    }
                 }
-                ordered = true;
-                ops.push(order_op(host, &a, TNEF_ORDER));
-                ops.push(json!({ "op": "update", "id": a, "types": { crate::ATTACHMENT: { "tnefTries": null, "tnefRetryAfter": null, "tnefError": null } } }));
-                if let Some(r) = &tnef_room
-                    && crate::work::lies_in(&av, r)
-                {
-                    ops.push(json!({ "op": "remove", "id": a, "room": r }));
+                if !is_imported(&mv) {
+                    ops.push(imported_op(
+                        host,
+                        m,
+                        "stock",
+                        None,
+                        crate::freeze::mail_attr(&mv, "folder"),
+                    ));
                 }
-            }
-            if !is_imported(&mv) {
-                ops.push(imported_op(
-                    host,
-                    m,
-                    "stock",
-                    None,
-                    crate::freeze::mail_attr(&mv, "folder"),
-                ));
-            }
-            if !ordered {
-                // nothing left to unpack: the mail goes on as its other inbox work allows
-                let others = inbox_pending(host, m, &mv, &[])?;
-                ops.extend(inbox_done_ops(host, m, &mv, others));
-            }
+                if !ordered {
+                    // nothing left to unpack: the mail goes on as its other inbox work allows
+                    let others = inbox_pending(host, m, &mv, &[])?;
+                    ops.extend(inbox_done_ops(host, m, &mv, others));
+                }
+                Ok(ops)
+            })();
             try_order(m, ops, &mut tnef);
             Ok(())
         })?;
+        stopped = w.map(|c| (1, c));
     }
-    if imported && !more {
-        more = walk(host, &budget, MAIL, "@importedStock", |m| {
+    if imported && stopped.is_none() {
+        let w = walk(host, &budget, MAIL, "@importedStock", start_of(2), |m| {
             let Ok(mv) = host.get_as_system(m) else {
                 return Ok(());
             };
             if is_imported(&mv) || is_frozen(&mv) {
                 return Ok(());
             }
-            let mut ops = vec![imported_op(
-                host,
-                m,
-                "stock",
-                None,
-                crate::freeze::mail_attr(&mv, "folder"),
-            )];
-            let others = inbox_pending(host, m, &mv, &[])?;
-            ops.extend(inbox_done_ops(host, m, &mv, others));
+            let ops = inbox_pending(host, m, &mv, &[]).map(|others| {
+                let mut ops = vec![imported_op(
+                    host,
+                    m,
+                    "stock",
+                    None,
+                    crate::freeze::mail_attr(&mv, "folder"),
+                )];
+                ops.extend(inbox_done_ops(host, m, &mv, others));
+                ops
+            });
             try_order(m, ops, &mut done_imported);
             Ok(())
         })?;
+        stopped = w.map(|c| (2, c));
     }
+    let more = stopped.is_some();
+    let next = stopped.map(|(i, c)| format!("{}:{}", PHASES[i], c.unwrap_or_default()));
     failed += no_room;
     // uncut mails an earlier version gave up (`cutStatus` `failed`): module code cannot report
     // them to the kernel's failure list, so they are named here; `retryCut` opens one again
@@ -676,5 +732,6 @@ pub fn upgrade_inbox(host: &dyn Host, imported: bool) -> Result<Value, String> {
         "firstFailure": first,
         "failedCuts": failed_cuts,
         "more": more,
+        "next": next,
     }))
 }

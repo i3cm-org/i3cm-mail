@@ -413,8 +413,9 @@ pub const RELEASE_CHUNK: usize = 50;
 /// With `probe: true` it only looks: nothing is released or deleted, and the state of the campaign
 /// is no error. Answers `{probe: true, campaign, mailing, mailbox, releasable, open, sent, failed,
 /// more, until, deletable}`: `releasable` the cancelled mails a call would release (counted up to
-/// 100), `open`, `sent`, `failed`, `more` and `until` as in `mail.campaign_in_use`, `deletable`
-/// whether a call would delete the campaign now (nothing to release, nothing open). Without a
+/// 100), `open`, `sent`, `failed`, `more` and `until` as in `mail.campaign_in_use` (`open` counted
+/// up to 100, `more` when there are more), `deletable` whether a call would delete the campaign
+/// now (nothing to release, nothing open, nothing beyond the counts). Without a
 /// campaign `campaign` is null and `deletable` false. Parameters and rights are checked as for a
 /// call.
 pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -452,7 +453,7 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         return Ok(json!({
             "probe": true, "campaign": c.id, "mailing": mailing, "mailbox": mb,
             "releasable": releasable, "open": o.open, "sent": o.sent, "failed": o.failed,
-            "more": o.more, "until": null, "deletable": releasable == 0 && o.open == 0,
+            "more": o.more, "until": null, "deletable": releasable == 0 && o.open == 0 && !o.more,
         }));
     }
     // the mailbox's version is read before the count: a `sendRendered` that queues into the

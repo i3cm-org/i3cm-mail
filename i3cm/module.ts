@@ -110,8 +110,8 @@ export const profiles: ProfileDef[] = [
    * by the marker `mail:DeliveryReport`). Include it in the reporter's profile, without a room.
    */
   { name: "deliveryReporter", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "dms:Document"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "dms:Document"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:Mail"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mail"], room: "mail-private" },
     { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail" },
     { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail-private" } ] },
   /** Writes letterheads and their files (`checkLetterhead` checks each frame, and refuses SVG files). */

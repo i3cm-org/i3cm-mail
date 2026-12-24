@@ -180,6 +180,14 @@ struct Fake {
 const SYSTEM_ACCOUNT: &str = "acct-system";
 
 /// The ids the fake kernel gives the module rooms.
+/// The module's types marked `@noFreeze` that hang at mails and attachments.
+const NO_FREEZE: [&str; 5] = [
+    "mail:SendOrder",
+    "mail:TnefOrder",
+    "mail:ArchiveOrder",
+    "mail:RecheckOrder",
+    "mail:CutRecord",
+];
 const ROOM_PRIVATE: &str = "room-private";
 const ROOM_SMTP: &str = "room-smtp";
 const ROOM_DEPOSIT: &str = "room-deposit";
@@ -800,7 +808,20 @@ impl Host for Fake {
         Ok(self.me.clone())
     }
 
-    fn may_as_system(&self, _id: &str, _art: &str) -> Result<bool, String> {
+    fn may_as_system(&self, id: &str, art: &str) -> Result<bool, String> {
+        // as the kernel: `freeze` on the whole object is no while a type that never freezes (an
+        // order of the module) hangs at it; asked on one type (`freeze@mail:Mail`) it is the right
+        if art == "freeze"
+            && self.views.borrow().iter().any(|(i, v)| {
+                i == id
+                    && v["parts"].as_array().is_some_and(|p| {
+                        p.iter()
+                            .any(|x| NO_FREEZE.contains(&x["type"].as_str().unwrap_or("")))
+                    })
+            })
+        {
+            return Ok(false);
+        }
         Ok(self.system_may)
     }
 
@@ -11609,13 +11630,14 @@ fn freeze_stock_skips_mails_the_module_may_not_freeze() {
     h.system_may = false;
     let out = freeze_stock(&h, &json!({})).unwrap();
     assert_eq!(out["frozen"], 0);
-    // s3 waits for its TNEF attachment before the right is asked
-    assert_eq!(out["waiting"], 1);
+    // the right is asked first: s3, which waits for its TNEF attachment, is skipped too, and no
+    // archive order is attached where the mail could never freeze
+    assert_eq!(out["waiting"], 0);
     assert_eq!(
         out["skippedFor"],
-        json!({ "notWritable": 2, "cannotFreeze": 4, "waiting": 0 })
+        json!({ "notWritable": 2, "cannotFreeze": 5, "waiting": 0 })
     );
-    assert_eq!(out["skipped"], 6);
+    assert_eq!(out["skipped"], 7);
     assert!(h.system_orders.borrow().is_empty());
 }
 
@@ -16476,7 +16498,7 @@ fn upgrade_stock_turns_the_queue_of_earlier_versions_into_orders() {
     let out = upgrade_stock(&h, &json!({ "limit": 5 })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false } })
+        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 1, "one order per page");
@@ -16858,7 +16880,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
     let out = convert_stock(&h, &json!({ "scheduled": true })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 2, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false } })
+        json!({ "done": 2, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
     );
     let ops = sys_ops(&h);
     assert!(attach_of(&ops, "w1", crate::order::SEND_ORDER).is_some());
@@ -16878,7 +16900,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
         .push(("inWindow = false".into(), json!([])));
     assert_eq!(
         convert_stock(&e, &json!({})).unwrap(),
-        json!({ "done": 0, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false } })
+        json!({ "done": 0, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
     );
     assert!(e.system_orders.borrow().is_empty());
 }
@@ -17623,10 +17645,10 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     h.found
         .borrow_mut()
         .push(("@importedStock".into(), json!([{ "id": "om" }])));
-    let out = crate::inbox::upgrade_inbox(&h, true).unwrap();
+    let out = crate::inbox::upgrade_inbox(&h, true, None).unwrap();
     assert_eq!(
         out,
-        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false })
+        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 3, "each item in an order of its own");
@@ -17674,13 +17696,16 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
         .borrow_mut()
         .push(("@importedStock".into(), json!([{ "id": "om" }])));
     f.fail_system_order = Some(error("version.changed", "changed", json!({})));
-    assert_eq!(crate::inbox::upgrade_inbox(&f, true).unwrap()["failed"], 1);
+    assert_eq!(
+        crate::inbox::upgrade_inbox(&f, true, None).unwrap()["failed"],
+        1
+    );
     // the schedule (convertStock) leaves the open received mails to upgradeStock
     let c = Fake::new();
     c.found
         .borrow_mut()
         .push(("@importedStock".into(), json!([{ "id": "om" }])));
-    let out = crate::inbox::upgrade_inbox(&c, false).unwrap();
+    let out = crate::inbox::upgrade_inbox(&c, false, None).unwrap();
     assert_eq!(out["imported"], 0);
     assert!(
         !c.queries
@@ -17750,7 +17775,7 @@ fn the_upgrade_keeps_a_task_it_cannot_place_and_passes_over_refused_ones() {
     h.found
         .borrow_mut()
         .push(("cutStatus = 'failed'".into(), json!([{ "id": "u1" }])));
-    let out = crate::inbox::upgrade_inbox(&h, true).unwrap();
+    let out = crate::inbox::upgrade_inbox(&h, true, None).unwrap();
     assert_eq!(out["archiveTasks"], 2, "{out}");
     assert_eq!(out["failed"], 2);
     assert_eq!(out["firstFailure"]["id"], "k3");
@@ -18047,6 +18072,7 @@ fn delete_campaign_probe_only_looks() {
     ));
     let out = delete_campaign(&h, &params).unwrap();
     assert_eq!(out["probe"], true);
+    assert_eq!(out["deletable"], false, "more open mails than counted");
     assert_eq!(out["campaign"], "camp1");
     assert_eq!(out["releasable"], 1);
     assert_eq!(out["open"], 2);
@@ -18159,23 +18185,28 @@ fn an_attempt_that_never_handed_the_mail_over_is_not_counted() {
             "{p}"
         );
     }
-    // the same report again
+    // not counted: the number stays free (no lastAttempt), and the next not_sent under it
+    // replaces the entry and counts the repeats
+    assert!(log.get("lastAttempt").is_none(), "{log}");
     let g = ordered_host();
-    set_d1(&g, 2, "lastAttempt", json!(1));
     set_d1(
         &g,
         2,
         "entries",
-        json!([ { "attempt": 1, "at": "2026-11-29T18:00:00Z", "result": "not_sent", "errorId": "setup.login" } ]),
+        json!([ { "attempt": 1, "at": "2026-11-29T17:00:00Z", "result": "not_sent", "errorId": "setup.login", "repeats": 2 } ]),
     );
-    assert_eq!(
-        record_attempt(
-            &g,
-            &json!({ "id": "d1", "attempt": 1, "result": "not_sent", "errorId": "setup.login" })
-        )
-        .unwrap()["repeated"],
-        true
-    );
+    record_attempt(
+        &g,
+        &json!({ "id": "d1", "attempt": 1, "result": "not_sent", "errorId": "setup.connect" }),
+    )
+    .unwrap();
+    let ops = sys_ops(&g);
+    let log =
+        &op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG];
+    assert_eq!(log["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(log["entries"][0]["repeats"], 3);
+    assert_eq!(log["entries"][0]["errorId"], "setup.connect");
+    assert_eq!(log["entries"][0]["attempt"], 1);
 }
 
 #[test]
@@ -18230,4 +18261,63 @@ fn the_catalog_freezes_every_folder_and_open_sent_mails_of_earlier_versions() {
     // the not counted attempt and the resend once
     assert!(t.contains("\"resent\" | \"not_sent\""));
     assert!(t.contains("resentAt?: DateTime;"));
+}
+
+#[test]
+fn the_inbox_upgrade_goes_on_where_the_last_call_stopped() {
+    let mut h = Fake::new();
+    h.system = true;
+    for k in ["k1", "k2"] {
+        add_view(
+            &h,
+            k,
+            json!({ "id": k, "room": "r1", "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ] }),
+        );
+    }
+    h.found.borrow_mut().push((
+        "status.exists() after=k1".into(),
+        json!({ "items": [ { "id": "k2" } ], "next": null }),
+    ));
+    h.found.borrow_mut().push((
+        "status.exists()".into(),
+        json!({ "items": [ { "id": "k1" }, { "id": "k2" } ], "next": null }),
+    ));
+    // the budget is spent before the first item: the cursor names the phase to go on with
+    h.tick_ms = 60_000;
+    let out = crate::inbox::upgrade_inbox(&h, true, None).unwrap();
+    assert_eq!(out["more"], true);
+    assert_eq!(out["next"], "archiveTasks:");
+    assert!(h.system_orders.borrow().is_empty());
+    // from a cursor: only what lies after it, and the later phases
+    h.tick_ms = 0;
+    let out = crate::inbox::upgrade_inbox(&h, true, Some("archiveTasks:k1")).unwrap();
+    assert_eq!(out["archiveTasks"], 1, "{out}");
+    assert_eq!(out["next"], Value::Null);
+    assert_eq!(
+        h.system_orders.borrow().clone(),
+        vec![json!([{ "op": "delete", "id": "k2" }])]
+    );
+    // a later phase skips the earlier ones
+    h.system_orders.borrow_mut().clear();
+    crate::inbox::upgrade_inbox(&h, true, Some("tnef:")).unwrap();
+    assert!(h.system_orders.borrow().is_empty());
+    assert_eq!(
+        err_id(&crate::inbox::upgrade_inbox(&h, true, Some("nope:x")).unwrap_err()),
+        "mail.bad_params"
+    );
+}
+
+#[test]
+fn send_job_tells_whether_the_order_still_sends_again_at_once() {
+    let h = ordered_host();
+    set_d1(&h, 1, "resendIfUnclear", json!(true));
+    assert_eq!(
+        send_job(&h, &json!({ "id": "d1" })).unwrap()["resendIfUnclear"],
+        true
+    );
+    set_d1(&h, 1, "resentAt", json!("2026-11-29T17:00:00Z"));
+    assert_eq!(
+        send_job(&h, &json!({ "id": "d1" })).unwrap()["resendIfUnclear"],
+        false
+    );
 }
