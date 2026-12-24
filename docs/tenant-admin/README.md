@@ -40,6 +40,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part) and names their readers (and `bounceWait`, how long sent mails wait for bounces); reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
 | `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes and letterheads (`compose`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
 | `mail:letterheadEditor` | whoever designs letterheads | writes letterheads and their files |
+| `mail:deliveryReporter` | a drone or module that reports bounces and complaints (included in its own profile) | reads mails and reports their bounces and complaints (`recordDeliveryEvent`, marker `mail:DeliveryReport`) |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
 | `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes and campaigns; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
 | `mail-imap-proposal:depositor` | the depositing drone only (way module `mail-imap-proposal`) | reads mailboxes; reads and writes the deposits in `mail-work/imap-proposal` and reports on them; reads no mails |
@@ -172,16 +173,17 @@ a received mail when its unpacking, cut, re-check and archive PDF are done (or t
 discarded), and a sent mail when it has waited for bounces (`bounceWait` of its mailbox, 1 to 365
 days, default 30; set it on the mailbox, profile `mailboxAdmin`) and its archive PDF is made.
 Until then a received or sent mail is protected: only its folder and flags, and the types other
-modules attach to it, can be changed, and it cannot be deleted. Drafts, mails whose sending
-failed, and mails delivered into `Trash` or `Drafts` never freeze. Mails frozen by earlier
-versions stay frozen.
+modules attach to it (or to its attachments), can be changed, and it cannot be deleted. Drafts
+and mails whose sending failed never freeze; received mails freeze in every folder (`Trash` and
+`Drafts` too). Mails frozen by earlier versions stay frozen.
 
 ## After an upgrade to module 0.16
 
-- Let the schedule `convertStock` turn the work of earlier versions into orders (a page every 10
-  minutes), or call `upgradeStock` until `inbox.more` is false and `next` is `null`: archive
-  tasks become archive work of their mails and are deleted, mails waiting for TNEF get orders,
-  open received mails get `mail:Imported`. Ask the operator to stop and update the archiving
+- Call `upgradeStock` until `inbox.more` is false and `next` is `null` (the schedule
+  `convertStock` does part of it every 10 minutes): archive tasks become archive work of their
+  mails and are deleted, mails waiting for TNEF get orders, open received mails get
+  `mail:Imported` (only `upgradeStock` does that). `inbox.failedCuts` counts uncut mails an
+  earlier version gave up: open them again with `retryCut`. Ask the operator to stop and update the archiving
   worker, the TNEF worker and the cutting drone first.
 - `retryArchive` and `failTnef` are gone: a stuck archive PDF or TNEF attachment is a failure in
   the kernel's failure list (see Failures). Assign the cutting drone `mail:cutter` without a room.
@@ -203,8 +205,8 @@ Module 0.13 (kernel 0.12) replaces the profiles with conditions:
   names with new rights. Assign all of them without a room.
 - Call `prepareStock` until `next` is `null`, before `freezeStock`. It brings what earlier versions
   stored into the rooms, phase by phase: open received mails under a localized or prefixed drafts
-  or trash folder (`Entwürfe`, `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash`, so
-  `freezeStock` leaves them open; mailboxes without a room get one (phase `mailboxRooms`), mailboxes the
+  or trash folder (`Entwürfe`, `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash` (they
+  freeze like every folder); mailboxes without a room get one (phase `mailboxRooms`), mailboxes the
   depositing drone reaches go into its work room, mails into the room of their mailbox (those of
   connection mailboxes into `mail-private` as well), mails and attachments with work into the work
   rooms, and deposits to their way and work room. It handles at most `limit` objects per call

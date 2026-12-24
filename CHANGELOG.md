@@ -150,7 +150,9 @@ together with the module.
   cancelled) mail of it is left, sent ones included; until then `mail.campaign_in_use` (409) with the
   number of open mails (`open`, read up to 100, `sent` of them sent, `failed` of them failed, `until` the end of their last
   waiting period, `null` for now, and `more`). Rights as for `pauseCampaign`. It reads the mailbox's
-  version before the count and is serialised with `sendRendered` through its `queueSeq`.
+  version before the count and is serialised with `sendRendered` through its `queueSeq`. With
+  `probe: true` it only looks and never refuses for the campaign's state: `{probe, campaign,
+  releasable, open, sent, failed, more, until, deletable}`.
 - `cancelCampaign` marks the campaign `cancelled` (creating it when there is none) in the order of
   its first mails; a write of the campaign counts towards the 50 writes of a call. Once the
   campaign is cancelled, a sender of the mailbox may go on cancelling its mails as for a cancelled
@@ -162,14 +164,19 @@ together with the module.
 - Mails freeze last. Received and sent mails are no longer frozen at import or when the drone
   reports them sent: the new schedule `freezeReady` (every 10 minutes, as the carrier; anyone
   else `mail.module_only`) freezes up to 50 mails of the new filter `readyToFreeze`, each in an
-  order of its own, and answers `{frozen, failed, firstFailure}`. A mail is ready when nothing holds
-  it open (no order and no failure at it or its parts, also of other modules), it is not in
-  `Trash` or `Drafts`, and it is received (`mail:Imported`) or sent with a closed send log. The
-  freeze ends the letterhead and campaign links. `freezeStock` takes the same filter and counts
-  mails with work left in `waiting`; it no longer makes archive tasks or lets mails wait for TNEF.
+  order of its own, paging on past mails the kernel refuses until 50 are frozen, the filter ends
+  or its time budget is spent, and answers `{frozen, archiveOrders, failed, firstFailure, more}`
+  (refusals are logged as well). A mail is ready when nothing holds it open (no order and no
+  failure at it or its parts, also of other modules) and it is received (`mail:Imported`) or sent
+  with a closed send log (a sent mail of an earlier version without `bounceUntil` counts as
+  closed), in every folder: `Trash` and `Drafts` are no longer exempt. A mail whose archive PDF is
+  wanted and not made is never frozen: it gets its archive order instead. The freeze ends the
+  letterhead and campaign links. `freezeStock` takes the same filter, counts mails with work left
+  in `waiting` and archive orders it attaches in `archiveOrders` (`open` is always 0); it no
+  longer makes archive tasks or lets mails wait for TNEF. The filter `stockToFreeze` is gone.
 - The inbox and archive work are processing types the kernel counts, like sending: new
   `mail:TnefOrder` (at a TNEF attachment), `mail:ArchiveOrder` and `mail:RecheckOrder` (at an open
-  mail), each `@retries(3)`, `@noFreeze`, with `since` (`mail:RecheckOrder` also `recheckKey`);
+  mail), each `@retries(3)`, `@noFreeze`, with `since`;
   failure context `inbox` (TNEF, re-check) or `archive`. `mail:CutRecord` and `mail:Recheck` are
   processing types too (`@retries(3)`, `inbox`), and `mail:ArchivePdf` (`@retries(3)`, `archive`).
   Workers and drones lock the orders by their right to write the type and report failed attempts
@@ -189,11 +196,11 @@ together with the module.
   mail carrying it is refused (`mail.imported`, 409).
 - `import` stores the mail open (`frozen: false`) with its orders: TNEF orders, a re-check order
   for a stripped copy (`recheck` in the answer), and, when nothing else is pending, its archive
-  order (`waiting` `cut`, `tnef`, `recheck`, `folder`, `archive` or `null`). New parameters
+  order (`waiting` `cut`, `tnef`, `recheck`, `archive` or `null`). New parameters
   `origin` (`import`, `imap`, `client`), `archive` (boolean; `false`: no archive PDF) and
   `archivePdf {ticket, sha256}` (an archive PDF made elsewhere, stored beside the mail and frozen
   in the same order; `archivePdf` in the answer). A room in which the carrier may not freeze is
-  still refused (`mail.cannot_freeze`), except for `Trash` and `Drafts`.
+  still refused (`mail.cannot_freeze`), in every folder.
 - New mail attribute `archive?` (missing counts as `true`; `false` at mails of `sendRendered`);
   module only while the mail is protected. Dropped: `archivePdfAt`, `archiveTries`,
   `archiveError`, `archiveRetryAfter`.
@@ -206,7 +213,9 @@ together with the module.
   for importers: an archive PDF made elsewhere for a stored mail, also a frozen one.
 - TNEF: `addTnefParts` asks for `write` on the attachment's `mail:TnefOrder`; `ok` and `skipped`
   detach it, `partial` keeps it, new TNEF parts get orders, and the report that ends the mail's
-  inbox work attaches its archive order; it answers `frozen: false` and `inboxDone`.
+  inbox work attaches its archive order; it answers `frozen: false` and `inboxDone`. A `partial`
+  report without a new part or a new body is refused (`mail.no_progress`, 409): the worker reports
+  that attempt to the kernel.
 - Re-check: open mails are re-checked through `mail:RecheckOrder`, frozen ones through
   `mail:Recheck`; `recheckJob` on a frozen mail without a re-check makes it. `recheckMail` on an
   open mail detaches the order.
@@ -219,28 +228,40 @@ together with the module.
   `mail.bad_bounce_wait`); the send log gets `bounceUntil` (set when the mail is reported sent),
   `bouncedAll`, `lastBounceAt` and `events`. A sent report ends the letterhead link and attaches
   the archive order; the warning `mail.cannot_freeze` stays. New operation `recordDeliveryEvent
-  {mail, kind, recipient?, at?, source?, report?}` (bounce or complaint; importers of the mail's
-  room or the mailing module's carrier; `mail.not_sent` for a mail not sent): in the send log
-  while the mail is open, as the new `mail:DeliveryEvent` (`@noFreeze`, other end
-  `deliveryEvents`) after the freeze. New filter `bounced`.
+  {mail, kind, recipient?, at?, source?, report?}` (bounce or complaint; for holders of the new
+  marker right `create@mail:DeliveryReport` at the mail, profile `deliveryReporter`;
+  `mail.not_sent` for a mail not sent): in the send log while the mail is open, expecting its
+  version (`events` the newest 200, with `reportedBy`; counters `bounces` and `complaints`;
+  `bouncedRecipients`), as the new `mail:DeliveryEvent` (frozen when it is made, other end
+  `deliveryEvents`) after the freeze; a frozen mail whose room cannot be told is
+  `mail.room_unknown` (409). New filter `bounced`.
 - Received and sent mails are protected until they freeze, and every mail of a campaign from
   compose on (`checkMail`, `checkAttachment`): only the module changes their header data, content,
   message texts, attachments, nested mails, links and `archive`; folder, flags and attachable types
-  of other modules stay free; received and sent mails are deleted only by the module. The new
+  of other modules (also at their attachments) stay free; received and sent mails are deleted only by the module. The new
   marker `mail:CampaignWrite` exempts the mailing module's carrier for unsent campaign mails, which
   may be deleted.
 - The work rooms `mail-work/tnef` and `mail-work/archive` are no longer filled (`placeWork` no
   longer places archive work, `prepareStock` lost its phases `archive` and `tnef`); the rooms stay
   declared. The profiles `archiver`, `tnefReader` and `cutter` read and write their order types in
-  `mail` and `mail-private`; the carrier freezes `mail:Imported` and writes the new types;
+  `mail` and `mail-private`; the carrier freezes every type (`*`: part types of other modules at
+  a mail freeze with it) and writes the new types;
   `reader` and `ownerGrant` read them and their failures.
 - The sending drone's contract: refusals of `sendJob` that are final for the mail
   (`mail.no_recipient`, `mail.no_sender`) carry `params.attempt` and `params.final: true`; the
   drone reports `recordAttempt {attempt, result: "failed", final: true}` under that number, without
   `beginAttempt` and without a kernel failure. `recordAttempt` with `sent` for the unclear attempt
-  of an order that waits for a person is taken as `resolveUnclear` with `sent`.
+  of an order that waits for a person is taken as `resolveUnclear` with `sent`. With
+  `resendIfUnclear` an order sends again at once only once (`resentAt` at the order); a second
+  unclear attempt waits for a person. New result `not_sent` (with `errorId` `setup.*`): the
+  attempt ended before the mail was handed over; recorded, `started` and `begun` taken off, not
+  counted, no kernel failure, the order waits.
 - `upgradeStock` and `convertStock` also turn the inbox and archive work of earlier versions into
-  orders (answer key `inbox: {archiveTasks, tnef, imported, failed, more}`, 20 per kind and call).
+  orders (answer key `inbox: {archiveTasks, tnef, imported, failed, firstFailure, failedCuts,
+  more}`, in pages of 20 under a time budget, past items the kernel refuses). Open received mails
+  without `mail:Imported` are handled by `upgradeStock` only. An archive task whose frozen mail
+  has an archive PDF is only deleted; one whose mail's room cannot be told stays (`failed`).
+  `failedCuts` counts uncut mails an earlier version gave up (`retryCut` opens them again).
 
 ### Upgrading to 0.16.0
 
@@ -289,7 +310,9 @@ together with the module.
 - A mailbox whose room still holds campaigns: delete them with `deleteCampaign` before deleting
   the mailbox.
 
-- Mails freeze last. Run `upgradeStock` (or let `convertStock` run) until `inbox.more` is false:
+- Mails freeze last, in every folder (mails in `Trash` and `Drafts` too), and never without the
+  archive PDF they want. Run `upgradeStock` until `inbox.more` is false (`convertStock` does all
+  but the open received mails):
   archive tasks become open archive PDFs of their frozen mails (or archive orders of open ones)
   and are deleted (`mail:ArchiveTask` stays declared for that); mails waiting for TNEF get
   `mail:TnefOrder` at their TNEF attachments (out of `mail-work/tnef`, tries cleared, `waitsFor`
@@ -307,8 +330,11 @@ together with the module.
 - Received and sent mails stay open until they freeze and are protected meanwhile. A mailing
   module whose carrier changes or deletes campaign mails needs `create` on `mail:CampaignWrite` at
   the rooms of those mails.
-- Importers may give `archive`, `origin` and `archivePdf` to `import`, and use `attachArchivePdf`
-  and `recordDeliveryEvent`.
+- Importers may give `archive`, `origin` and `archivePdf` to `import`, and use `attachArchivePdf`.
+  Whoever reports bounces and complaints (`recordDeliveryEvent`) includes the profile
+  `mail:deliveryReporter`.
+- The sending drone may report `not_sent` (with `errorId` `setup.*`) for an attempt that never
+  handed the mail over, and must expect `resend: true` at most once per order.
 
 ## 0.15.0 (unreleased)
 

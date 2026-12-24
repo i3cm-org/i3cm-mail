@@ -36,7 +36,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:ArchivePdf` | create; link at `source`, `mail` | commit | `checkArchivePdf` |
 | `mail:Imported`, `mail:TnefOrder`, `mail:ArchiveOrder`, `mail:RecheckOrder`, `mail:DeliveryEvent` | create (also attach), update, delete (also detach) | before | `checkModuleOnly` |
 | `mail:DeliveryEvent` | link, unlink at `mail` | before | `checkModuleOnly` |
-| `mail:CampaignWrite` | create | before | `checkModuleOnly` |
+| `mail:CampaignWrite`, `mail:DeliveryReport` | create | before | `checkModuleOnly` |
 | `mail:TnefOrder`, `mail:ArchiveOrder`, `mail:RecheckOrder`, `mail:CutRecord` | delete (also detach) | after | `onOrderDetached` |
 
 Filter hooks run when an object enters or leaves a named filter; lifecycle hooks when the module
@@ -214,8 +214,8 @@ Any create, update or delete of a `mail:ArchiveTask`, a `mail:Source`, a `mail:C
 `mail:Recheck` (also linking a re-check), a `mail:Imported`, a `mail:TnefOrder`, a
 `mail:ArchiveOrder`, a `mail:RecheckOrder` or a `mail:DeliveryEvent` (also linking it), any update
 or content of a `mail:ArchivePdf`, any create, update or delete of a `mail:Campaign` (also
-linking a mail to it at its end `mails`), any create of a `mail:OwnMailbox`, a `mail:SendRight` or
-a `mail:CampaignWrite`, and any link or unlink of a mail's `replaces` or `replacedBy`
+linking a mail to it at its end `mails`), any create of a `mail:OwnMailbox`, a `mail:SendRight`,
+a `mail:CampaignWrite` or a `mail:DeliveryReport`, and any link or unlink of a mail's `replaces` or `replacedBy`
 (`checkMail`) (also attaching and detaching it) that is not the module's own write as its carrier
 is refused (`mail.module_only`). The orders of the inbox and the archive, `mail:CutRecord`, open
 archive PDFs and re-checks are processing types: a detach by the kernel (the nil account, when an
@@ -238,18 +238,23 @@ would hold the tenant's upgrade back) and never answers `more`.
 
 Every 10 minutes, as the carrier (anyone else: `mail.module_only`): one page of 50 of the queue
 of earlier versions that no drone can hold (failed mails, queued or cancelled ones outside the old
-send window) becomes orders and send logs as with `upgradeStock`, and one page of the inbox and
-archive work of earlier versions (archive tasks, mails waiting for TNEF, open received mails
-without `mail:Imported`) becomes orders, as with `upgradeStock`. Answers `{done, passed, inbox}`;
-once nothing is left it only reads. The mails in the old send window stay for `upgradeStock`.
+send window) becomes orders and send logs as with `upgradeStock`, and the inbox and archive work
+of earlier versions (archive tasks, mails waiting for TNEF; pages of 20 under a time budget)
+becomes orders, as with `upgradeStock`. Answers `{done, passed, inbox}`; once nothing is left it
+only reads. The mails in the old send window, and the open received mails without
+`mail:Imported`, stay for `upgradeStock`.
 
 ## Schedule `freezeReady`
 
 Every 10 minutes, as the carrier (anyone else: `mail.module_only`): up to 50 mails of the filter
 `readyToFreeze` are frozen, each in an order of its own (the letterhead and campaign links end
-first); a mail whose work is not done yet (an order to send or archive, a TNEF attachment with
-its order, an uncut mail, a re-check order) is passed over. Answers `{frozen, failed,
-firstFailure}`; a mail the kernel refuses counts in `failed` and is tried again next time.
+first). It pages on through the filter (pages of 50) until 50 are frozen, the filter ends or its
+time budget is spent, so that mails the kernel keeps refusing do not hold back the ones behind
+them. A mail whose work is not done yet (an order to send or archive, a TNEF attachment with its
+order, an uncut mail, a re-check order) is passed over; a mail whose archive PDF is wanted and
+not made gets its `mail:ArchiveOrder` instead of the freeze. Answers `{frozen, archiveOrders,
+failed, firstFailure, more}`; a mail the kernel refuses counts in `failed`, is written to the
+module's log and is tried again next time.
 
 ## `onOrderDetached`
 

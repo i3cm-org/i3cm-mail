@@ -163,11 +163,17 @@ inbox and archive work are orders the kernel counts, like sending.
   operations `failTnef`, `failArchivePdf`, `failRecheck` and `retryArchive` are removed; `failCut`
   takes only `restart`.
 - The upgrade itself writes nothing over the stock. The schedule `convertStock` turns the work of
-  earlier versions into orders, a page every 10 minutes: archive tasks become open archive PDFs of
-  their frozen mails (or archive orders of open ones) and are deleted; mails waiting for TNEF get
-  a `mail:TnefOrder` at each TNEF attachment and leave `mail-work/tnef`; open received mails get
-  `mail:Imported`. A mailbox administrator may speed this up with `mail:upgradeStock` until
-  `inbox.more` is false (and `next` is `null` for the send queue).
+  earlier versions into orders every 10 minutes: archive tasks become open archive PDFs of their
+  frozen mails (or archive orders of open ones) and are deleted; mails waiting for TNEF get a
+  `mail:TnefOrder` at each TNEF attachment and leave `mail-work/tnef`. A mailbox administrator
+  runs `mail:upgradeStock` once after the upgrade until `inbox.more` is false (and `next` is
+  `null` for the send queue): only it gives open received mails `mail:Imported`, and it counts
+  uncut mails an earlier version gave up (`inbox.failedCuts`; `retryCut` opens them again).
+- Mails now freeze in every folder (`Trash` and `Drafts` too), and never without the archive PDF
+  they want.
+- A drone or module that reports bounces and complaints (`recordDeliveryEvent`) needs the profile
+  `mail:deliveryReporter`. The sending drone may report `not_sent` for an attempt that ended before
+  the mail was handed over (`errorId` `setup.*`), which the kernel does not count.
 - Sent mails now wait for bounces before they freeze (`bounceWait` of their mailbox, default 30
   days).
 - The mail attributes `archivePdfAt`, `archiveTries`, `archiveError` and `archiveRetryAfter` are

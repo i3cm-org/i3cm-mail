@@ -321,22 +321,27 @@ earlier versions froze a mail at its import or when it was reported sent.
   filter `readyToFreeze`: received mails (`mail:Imported`) once no order and no failure hangs at
   them or their parts (cut, TNEF, re-check, archive, and processing types of other modules), sent
   mails once their send log is closed (the wait for bounces, `bounceWait` of the mailbox, is over,
-  or every envelope recipient bounced) and their archive PDF is made or not wanted. Drafts, mails
-  whose sending failed, and received mails delivered into `Trash` or `Drafts` never freeze;
-  `Junk` freezes like any other folder. `import` into a room where the carrier may not freeze is
+  or every envelope recipient bounced). A mail whose archive PDF is wanted and not made is never
+  frozen: it gets its archive order instead. Drafts and mails whose sending failed never freeze;
+  received mails freeze in every folder (`Trash`, `Drafts` and `Junk` too). The schedule pages on
+  past mails the kernel refuses, so they do not hold back the others; the carrier may freeze every
+  type, so part types of other modules freeze with the mail. `import` into a room where the carrier may not freeze is
   refused as a whole (`mail.cannot_freeze`); any error, the 10 s limit included, aborts the whole
   import.
 - **Until then.** A received or sent mail, and every unsent mail of a campaign, is protected by the
   guard hooks: only the module changes its header data, content, texts, attachments, nested mails
-  and links; its folder, flags and the attachable types of other modules stay free. A module that
+  and links; its folder, flags and the attachable types of other modules (at its attachments too)
+  stay free. A module that
   wants its own work on a mail done before the freeze attaches a processing type of its own: the
   mail waits for it.
 - **Failures.** The inbox and archive work are orders the kernel counts. After the last failed
   attempt the kernel attaches a failure, which the tenant administrators resolve in the kernel's
   failure list. Discarding it ends the work: the mail is marked `incomplete` (`mail:Imported`) or
   gets no archive PDF (`archive: false`), and freezes as it is.
-- **Bounces.** `recordDeliveryEvent` records a bounce or complaint: in the send log while the mail
-  is open, as a `mail:DeliveryEvent` pointing to it once it is frozen.
+- **Bounces.** `recordDeliveryEvent` records a bounce or complaint for a reporter holding the marker
+  `mail:DeliveryReport` (profile `deliveryReporter`): in the send log while the mail is open (the
+  newest 200 events, all counted), as a `mail:DeliveryEvent` pointing to it, frozen when it is
+  made, once the mail is frozen.
 - **What depends on `dms`.** The module waits for no renderer or unpacker of `dms`; the workers of
   `dms` write the derived texts of attachments with their own profiles, also at frozen ones. Page
   images and unpacked archive parts of frozen attachments are loose objects of `dms`, objects of
@@ -346,8 +351,8 @@ earlier versions froze a mail at its import or when it was reported sent.
   could not end them later.
 - **Stock.** `freezeStock` freezes the mails of `readyToFreeze` in pages for a mailbox
   administrator (`dryRun` counts first). The work of earlier versions (archive tasks, mails waiting
-  for TNEF in `mail-work/tnef`, received mails without `mail:Imported`) becomes orders through
-  `upgradeStock` and the schedule `convertStock`.
+  for TNEF in `mail-work/tnef`) becomes orders through `upgradeStock` and the schedule
+  `convertStock`; received mails without `mail:Imported` get it through `upgradeStock` only.
 - **Origins.** A further origin of a stored mail is a `mail:Source` beside it, added by `addSource`
   after `mail.duplicate`, also at a frozen mail.
 - **Links.** A frozen mail keeps the references it holds itself (`mailbox`, `carrier`,
