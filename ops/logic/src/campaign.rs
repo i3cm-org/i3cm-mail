@@ -11,10 +11,10 @@
 //! holds a campaign.
 //!
 //! **One per mailing and mailbox.** `slot` (`<mailing>|<mailbox>`) is declared `@unique` (per
-//! tenant), and every write that creates a campaign looks for it first. The kernel checks a unique
-//! attribute only at the end of an order, not when it is written, so two orders open at the same
-//! moment could both create one and the second fails at its end (`integrity.not_unique`); called
-//! again, it finds the first. `sendRendered` and `deleteCampaign` also expect the version of the
+//! tenant), and every write that creates a campaign looks for it first. Two orders open at the same
+//! moment could both create one: the kernel's unique index refuses the second when it writes the
+//! campaign (`value.not_unique`, its `constraint` ending in `_slot_u`), and the call answers
+//! `mail.campaign_busy`; called again, it finds the first. `sendRendered` and `deleteCampaign` also expect the version of the
 //! mailbox and count its `queueSeq` up, so they never run side by side in one mailbox; `pauseCampaign`
 //! and `cancelCampaign` rely on the unique slot alone.
 
@@ -84,7 +84,7 @@ pub fn holds_back(host: &dyn Host, mailing: &str, mailbox: &str) -> Result<bool,
 }
 
 /// `mail.campaign_busy`: the kernel refused a campaign created at the same moment by another order
-/// (the unique `slot`, checked at the end of an order).
+/// (the unique `slot`).
 pub fn busy_error(mailing: &str, mailbox: &str) -> String {
     error(
         "mail.campaign_busy",
@@ -93,8 +93,27 @@ pub fn busy_error(mailing: &str, mailbox: &str) -> String {
     )
 }
 
-/// An order that creates a campaign, as the carrier: the kernel's `integrity.not_unique` (another
-/// order created the same campaign first) becomes `mail.campaign_busy`, which the caller retries.
+/// Whether a kernel error is the refusal of a second campaign of the same slot: the unique index
+/// refuses the write (`value.not_unique`; a `constraint` named, it is the index of `slot`), or a
+/// kernel that checks uniqueness at the end of the order (`integrity.not_unique`).
+fn slot_taken(e: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(e) else {
+        return false;
+    };
+    match v.get("error_id").and_then(Value::as_str) {
+        Some("value.not_unique") => v
+            .get("params")
+            .and_then(|p| p.get("constraint"))
+            .and_then(Value::as_str)
+            .is_none_or(|c| c.is_empty() || c.ends_with("_slot_u")),
+        Some("integrity.not_unique") => true,
+        _ => false,
+    }
+}
+
+/// An order that creates a campaign, as the carrier: the kernel's refusal of a second campaign of
+/// the slot (another order created it first) becomes `mail.campaign_busy`, which the caller
+/// retries.
 pub(crate) fn order_creating(
     host: &dyn Host,
     order: &Value,
@@ -103,10 +122,7 @@ pub(crate) fn order_creating(
     mailbox: &str,
 ) -> Result<Value, String> {
     host.order_as_system(order).map_err(|e| {
-        let id = serde_json::from_str::<Value>(&e)
-            .ok()
-            .and_then(|v| v.get("error_id").and_then(Value::as_str).map(String::from));
-        if creates && id.as_deref() == Some("integrity.not_unique") {
+        if creates && slot_taken(&e) {
             busy_error(mailing, mailbox)
         } else {
             e
@@ -114,13 +130,16 @@ pub(crate) fn order_creating(
     })
 }
 
-/// `mail.campaign_paused`: the sending drone is handed no mail of a paused campaign; the mail stays
-/// queued, and the drone tries it again later.
-pub fn paused_error(mailing: &str, mailbox: &str) -> String {
+/// `mail.campaign_paused`: the sending drone is handed no mail of a paused campaign. The drone
+/// releases its lock and reports the mail `sent {status: "retry"}`: that sets `retryAfter` and
+/// takes the mail out of the send window, where it waits while the campaign is paused (also a mail
+/// queued before campaigns existed, which `readyToSend` still offers). `retryAfter` names when
+/// that report lets it be offered again.
+pub fn paused_error(mailing: &str, mailbox: &str, retry_after: &str) -> String {
     error(
         "mail.campaign_paused",
         "the campaign of the mail is paused",
-        json!({ "campaign": mailing, "mailbox": mailbox, "retry": true, "hint": "leave the mail queued and try it again later" }),
+        json!({ "campaign": mailing, "mailbox": mailbox, "retry": true, "retryAfter": retry_after, "hint": "release the lock and report the mail with sent, status retry: it leaves the send window and waits until the campaign is resumed" }),
     )
 }
 
@@ -163,7 +182,8 @@ pub fn unlink_ops(mail: &str, view: &Value) -> Vec<Value> {
     vec![json!({ "op": "unlink", "id": mail, "end": "campaignRef", "reference": LINK_CAMPAIGN })]
 }
 
-/// `mail.campaign_cancelled`: no mail is queued into a cancelled campaign.
+/// `mail.campaign_cancelled`: no mail is queued into a cancelled campaign, and the sending drone is
+/// handed none of it (it drops the mail without a report; `cancelCampaign` takes it out).
 pub fn cancelled_error(mailing: &str, mailbox: &str) -> String {
     error(
         "mail.campaign_cancelled",
@@ -332,14 +352,25 @@ fn set_paused(host: &dyn Host, params: &Value, paused: bool) -> Result<Value, St
 
 /// Mails of a campaign `deleteCampaign` reads to tell how many still hold it.
 pub const OPEN_READ: usize = 100;
+/// Cancelled mails of the send window `deleteCampaign` releases per call.
+pub const RELEASE_CHUNK: usize = 50;
 
 /// `deleteCampaign {mailbox, campaign}`: deletes the campaign of the mailing from the mailbox once
-/// no open mail of it is left. Open is every mail of it that is not frozen, sent ones too (they
-/// may still get reports): while any is left the call is refused with `mail.campaign_in_use`,
-/// naming how many (`open`, counted up to 100, `more` when there are more; `sent` of them sent,
-/// `until` the end of their last waiting period, `null` while sent mails freeze at once). Frozen mails do not
-/// hold it (their link ended when they froze). Who may: as for `pauseCampaign`. Without a campaign
-/// it answers `{deleted: false}`; else `{deleted: true, campaign}`.
+/// no open mail of it is left. First it releases the cancelled mails of the campaign that were in
+/// the send window when they were cancelled: they stay protected while the sending drone may still
+/// hold them, and nothing else ends that. As the carrier it writes them `inWindow: false`, at most
+/// 50 per call, expecting the versions it read; a mail the drone holds (its lock, `lock.held`) or
+/// reports meanwhile (`version.changed`) fails the call, and the caller calls again later. With
+/// more left it answers `{deleted: false, released, more: true}`: call again. Released, they are
+/// ordinary cancelled mails that whoever may delete mails there deletes.
+///
+/// Then it counts the open mails: every mail of the campaign that is neither frozen nor
+/// cancelled, sent ones too (they may still get reports); while any is left the call is refused
+/// with `mail.campaign_in_use`, naming how many (`open`, counted up to 100, `more` when there are
+/// more; `sent` of them sent, `until` the end of their last waiting period, `null` while sent mails
+/// freeze at once). Frozen mails do not hold it (their link ended when they froze), cancelled ones
+/// neither: their links end with the campaign. Who may: as for `pauseCampaign`. Without a campaign
+/// it answers `{deleted: false}`; else `{deleted: true, campaign, released}`.
 pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (mb, _, room, mailing) = call_params(host, params)?;
     may_steer(host, is_dispatcher(host, &mailing)?, &mailing, &room)?;
@@ -362,7 +393,17 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         .and_then(|a| a.get("queueSeq"))
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    let w = format!("campaign = '{mailing}' and queueMailbox = '{mb}' and _frozen = false");
+    // the cancelled mails of the window first: they no longer count as open, and once released
+    // they can be deleted
+    let (released, more) = release_cancelled(host, &mailing, &mb)?;
+    if more {
+        return Ok(
+            json!({ "deleted": false, "campaign": c.id, "mailing": mailing, "mailbox": mb, "released": released, "more": true }),
+        );
+    }
+    let w = format!(
+        "campaign = '{mailing}' and queueMailbox = '{mb}' and _frozen = false and (sendStatus.empty() or sendStatus != 'cancelled')"
+    );
     let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": OPEN_READ }))?;
     let items = page
         .get("items")
@@ -388,7 +429,7 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
             "mail.campaign_in_use",
             "open mails of the campaign still point to it",
             json!({ "campaign": c.id, "mailing": mailing, "mailbox": mb, "open": open, "sent": sent, "until": null, "more": more,
-                "hint": "delete the mails not sent, or wait until the sent ones are frozen, then call again" }),
+                "hint": "cancel the campaign or delete the mails not sent, or wait until the sent ones are frozen, then call again" }),
         ));
     }
     let mut expect = Map::new();
@@ -400,7 +441,50 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         { "op": "delete", "id": c.id },
         { "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": seq + 1 } } },
     ], "expectVersions": expect }))?;
-    Ok(json!({ "deleted": true, "campaign": c.id, "mailing": mailing, "mailbox": mb }))
+    Ok(
+        json!({ "deleted": true, "campaign": c.id, "mailing": mailing, "mailbox": mb, "released": released }),
+    )
+}
+
+/// Releases up to `RELEASE_CHUNK` cancelled mails of a campaign that are still counted in the send
+/// window (`inWindow` true, or missing for mails queued before the window), as the carrier,
+/// expecting the versions read. Returns how many, and whether more are left.
+fn release_cancelled(
+    host: &dyn Host,
+    mailing: &str,
+    mailbox: &str,
+) -> Result<(usize, bool), String> {
+    let w = format!(
+        "campaign = '{mailing}' and queueMailbox = '{mailbox}' and sendStatus = 'cancelled' and (inWindow.empty() or inWindow = true) and _frozen = false"
+    );
+    let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": RELEASE_CHUNK }))?;
+    let more = page.get("next").and_then(Value::as_str).is_some();
+    let mut ops = Vec::new();
+    let mut versions = Map::new();
+    for i in page
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let Some(id) = i.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(v) = i.get("_version").and_then(Value::as_i64) {
+            versions.insert(id.to_string(), json!(v));
+        }
+        ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "inWindow": false } } }));
+    }
+    if ops.is_empty() {
+        return Ok((0, false));
+    }
+    let n = ops.len();
+    if versions.is_empty() {
+        host.order_as_system(&Value::Array(ops))?;
+    } else {
+        host.order_as_system(&json!({ "ops": ops, "expectVersions": versions }))?;
+    }
+    Ok((n, more))
 }
 
 /// The operations that mark the campaign of a mailing from a mailbox `cancelled` (creating it when

@@ -273,10 +273,10 @@ Other end: `mails` (the open mails of the campaign, through their `campaignRef`)
 
 `sendRendered` creates it with the first mails of a mailing from a mailbox, `pauseCampaign`
 (when there is none yet) and `cancelCampaign` as well. `slot` is unique per tenant, and every write
-that creates one looks for it first; the kernel checks a unique attribute at the end of an order, so
-of two orders that create one at the same moment the second fails there (`integrity.not_unique`)
-and finds the first when called again. `sendRendered` and `deleteCampaign` are serialised per
-mailbox through its `queueSeq`. `deleteCampaign` deletes it once no open mail of it is left.
+that creates one looks for it first; of two orders that create one at the same moment the kernel's
+unique index refuses the second when it writes it (`value.not_unique`, reported as
+`mail.campaign_busy`), and it finds the first when called again. `sendRendered` and `deleteCampaign` are serialised per
+mailbox through its `queueSeq`. `deleteCampaign` deletes it once no open (neither frozen nor cancelled) mail of it is left, after releasing its cancelled mails from the send window.
 
 A mail stored again on a difference points to the old mail through `replaces?: Ref<Mail,
 "replacedBy", "0..1">` (held by the new mail; only the module links it, `checkMail`). The old mail

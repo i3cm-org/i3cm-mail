@@ -207,9 +207,9 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `send` | `id` (a draft, or a mail whose sending failed; the caller must be allowed to write it, else `mail.not_a_mail` (404), as `depositPreview` and `confirmDeposit` refuse a draft the caller may not write; the module writes as its carrier) | `{"mail", "messageId", "contentHash", "sendStatus", "inWindow", "warnings"}` (`sendStatus` is `queued`, `inWindow` whether it is in the send window or waits, `warnings` those of the builder): the final message stored and queued |
 | `sendRendered` | `mailbox` (id), `replyTo`?, `fromName`? (with control characters refused, `mail.bad_params`), `headers`? (`[[name, value]]`, at most 20), `campaign`? (id of a mailing), `attachments`? (at most 50, ids of documents or `{document, sha256?, mediaType?}`; a content or media type other than given is `mail.attachment_changed` (409) and nothing is written), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?: [{cid, filename, mediaType, data}]}}`; `key` required with `campaign`; `headers` at most 5) | `{"results"}`: one `{"id", "messageId"}` (the queued mail), `{"id", "messageId", "existing": true, "sendStatus"}` (the key was queued before) or `{"error"}` per item, in order; an image whose `cid` holds a control character, whose `mediaType` is not `type/subtype`, or that is SVG (by `mediaType` or a `.svg` filename) refuses its item with `mail.bad_params`; `data` may be wrapped and unpadded (see Mailings) |
 | `cancelCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"cancelled", "more"}`: queued mails of the campaign from the mailbox cancelled (at most 50 per call; repeat while `more`; see Mailings) |
-| `pauseCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"campaign", "mailing", "mailbox", "paused": true, "cancelled", "changed"}`: the campaign of the mailing from the mailbox is paused (created when there is none); see Mailings |
+| `pauseCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"campaign", "mailing", "mailbox", "paused": true, "cancelled", "changed"}`: the campaign of the mailing from the mailbox is paused (created when there is none, only for the dispatcher or when a mail of the mailing was queued from the mailbox); see Mailings |
 | `resumeCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"campaign", "mailing", "mailbox", "paused": false, "cancelled", "changed", "promoted"?}`: the pause ends and the send window is filled |
-| `deleteCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"deleted", "campaign", "mailing", "mailbox"}`: the campaign is deleted once no open mail of it is left, else `mail.campaign_in_use` (409) with `open` and `more` |
+| `deleteCampaign` | `mailbox` (id), `campaign` (id of a mailing) | `{"deleted", "campaign", "mailing", "mailbox", "released"}`: cancelled mails of the window are released first (`{"deleted": false, "released", "more": true}` while more are left: call again), then the campaign is deleted once no open (neither frozen nor cancelled) mail of it is left, else `mail.campaign_in_use` (409) with `open`, `sent`, `until` and `more` |
 | `sendJob` | `id` (a queued mail) | `{"eml", "rcpt", "mailbox", "messageId", "sendRate", "copy"?}`: the stored message (base64), the envelope recipients (`recipients` as `send` fixed them), the mailbox to send from, its mails per minute (default 30); `copy` `{"mailbox", "append": true}` when the mailbox has `appendSent`; reads only |
 | `sent` | `id`, `status` (`sent` or its synonym `done`, `failed` or `retry`), `error`?, `smtpResponse`?, `at`? (RFC 3339) | `{"mail", "sendStatus", "sendAttempts"}` (`sendStatus` after the report: `sent`, `failed` or `queued`) |
 | `cancelSend` | `id` (a queued mail the caller may write) | `{"mail", "sendStatus": "failed"}`: taken out of the queue, `sendError` `cancelSend`; `mail.not_queued` for a mail that is not queued |
@@ -522,14 +522,20 @@ failures.
   queued before 0.16): for the dispatcher, or for a sender when a mail of the mailing was queued
   from the mailbox; else it answers `changed: false`. While paused, its waiting mails stay out of
   the send window, the drone's `readyToSend` offers none of its mails, and `sendJob` refuses them
-  (`mail.campaign_paused`, 409; the mail stays queued, try again later); mails already in the window take no place while it is paused (they are not offered), so other mails still enter; after `resumeCampaign` they count again, and the window may hold more than `sendWindow` mails until enough of them are sent. `resumeCampaign`
+  (`mail.campaign_paused`, 409; the drone releases its lock and reports the mail `sent {status: "retry"}`, which sets `retryAfter` and takes it out of the send window (`params.retryAfter` names that time); it waits outside the window until the campaign is resumed; this also holds for mails queued before 0.16, which `readyToSend` still offers). A queued mail of a cancelled campaign is not offered either; `sendJob` refuses it with `mail.campaign_cancelled` and the drone drops the mail without a report; it stays for `cancelCampaign` to take out. Mails already in the window take no place while it is paused (they are not offered), so other mails still enter; after `resumeCampaign` they count again, and the window may hold more than `sendWindow` mails until enough of them are sent. `resumeCampaign`
   fills the window at once. A campaign created at the same moment by another call fails the call
   with `mail.campaign_busy` (409): call again.
-- `deleteCampaign {mailbox, campaign}` deletes the campaign once no open (not frozen) mail of it is
-  left, sent ones included: until then `mail.campaign_in_use` (409) names how many (`open`, read up
-  to 100, `more`; `sent` of them sent; `until`, the end of their last waiting period, `null` while
-  sent mails freeze at once). The mailing module deletes the mails not sent first; a sent mail
-  leaves its campaign when it freezes. Only the module links or unlinks `campaignRef`. Rights
+- `deleteCampaign {mailbox, campaign}` first releases the cancelled mails of the campaign that
+  were in the send window when cancelled (they stay protected while the drone may hold them, and
+  nothing else ends that): as the carrier it writes them `inWindow: false`, 50 per call, and
+  answers `{deleted: false, released, more: true}` while more are left; a mail the drone still
+  holds fails the call (`lock.held`), call again later. Then it deletes the campaign once no open
+  (neither frozen nor cancelled) mail of it is left, sent ones included: until then
+  `mail.campaign_in_use` (409) names how many (`open`, read up to 100, `more`; `sent` of them sent;
+  `until`, the end of their last waiting period, `null` while sent mails freeze at once). After a
+  cancel: `cancelCampaign` and then `deleteCampaign` while `more`; the cancelled mails, released,
+  can then be deleted by the mailing module (their links end with the campaign or with them). A
+  sent mail leaves its campaign when it freezes. Only the module links or unlinks `campaignRef`. Rights
   as for `pauseCampaign`. A cancelled campaign stays until it is deleted.
 - `cancelCampaign {mailbox, campaign}` stops a campaign: its mails from the mailbox that are still
   `queued` become `cancelled`. The caller may create mails in the room of the mailbox (as for
@@ -1171,7 +1177,7 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 `mail.bad_send_rate`, `mail.bad_send_window`, `mail.too_many_items` (more than 50 items, or more than 2 097 152 bytes, for `sendRendered`), `mail.item_too_large` (one item of `sendRendered` larger than 2 097 152 bytes),
 `mail.campaign_not_released` (the mailing is not approved, does not name the caller as its
 dispatcher, is a mailing of another mailbox, or cannot be read), `mail.campaign_cancelled` (`sendRendered`
-into a cancelled campaign, or `send` of a failed mail of one), `mail.campaign_in_use` (`deleteCampaign`
+into a cancelled campaign, `send` of a failed mail of one, or `sendJob` for a queued mail of one), `mail.campaign_paused` (`sendJob` for a mail of a paused campaign; report it `retry`), `mail.campaign_busy` (a campaign created at the same moment by another call; call again), `mail.campaign_in_use` (`deleteCampaign`
 while open mails of the campaign are left), `mail.not_sender` (the caller of `send`, `cancelSend`, `sendRendered` without a campaign, or
 `cancelCampaign` of another's cancelled mailing may not send from the mailbox,
 `create@mail:SendRight` at its room; the mail of `send` or `cancelSend` has no mailbox; the caller of `sendRendered` or

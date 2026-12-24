@@ -265,14 +265,15 @@ export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }
  * in the send window of their mailbox (`inWindow`; mails queued before the window have none and
  * count as in it); it serves events, and with `reportable` (also mails cancelled in the window)
  * it puts mails into the work room `mail-work/smtp`. `readyToSend`: those of them whose wait after a
- * `retry` is over and whose campaign is not paused; the drone takes mails by lock from it (it uses
- * `now()`, so it serves no events and is polled, and a paused campaign is seen at the next poll).
+ * `retry` is over and whose campaign is neither paused nor cancelled; the drone takes mails by lock
+ * from it (it uses `now()`, so it serves no events and is polled, and a paused campaign is seen at
+ * the next poll).
  */
 export const filters: Record<string, FilterDef> = {
   needsSend: { type: "mail:Mail", where: "sendStatus = 'queued' and (inWindow.empty() or inWindow = true)" },
   /** What the drone may report on: mails in `needsSend`, and mails of the window cancelled while it may have held them (`cancelCampaign`). */
   reportable: { type: "mail:Mail", where: "@needsSend or (sendStatus = 'cancelled' and (inWindow.empty() or inWindow = true))" },
-  readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now()) and not(campaignRef.paused = true)" },
+  readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now()) and not(campaignRef.paused = true) and not(campaignRef.cancelled = true)" },
   /**
    * The work list of the archiving worker: open archive tasks, one per frozen mail that needs an
    * archive PDF (made when the mail freezes). It serves events and puts the tasks into the work
@@ -463,8 +464,11 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail.not_campaign_dispatcher`); `pauseCampaign` creates the campaign when there is none, for the dispatcher or when a mail of
  *   the mailing was queued from the mailbox (a campaign created by another order at the same moment
  *   is `mail.campaign_busy`, retry);
- * - `deleteCampaign {mailbox, campaign}` deletes the campaign once no open (not frozen) mail of it is
- *   left, else `mail.campaign_in_use` with the number of open mails (`open`, `sent`, `until`); rights as for `pauseCampaign`;
+ * - `deleteCampaign {mailbox, campaign}` first releases the cancelled mails of the campaign still
+ *   counted in the send window (`inWindow: false`, 50 per call, `{deleted: false, released, more}`
+ *   while more are left), then deletes the campaign once no open (neither frozen nor cancelled) mail
+ *   of it is left, else `mail.campaign_in_use` with the number of open mails (`open`, `sent`,
+ *   `until`); rights as for `pauseCampaign`;
  * - `sendRendered` with `campaign` creates the campaign with the first mails and links each mail to
  *   it (`campaignRef`, ended when the mail freezes); it queues nothing into a cancelled campaign
  *   (`mail.campaign_cancelled`), and the mails of a paused one wait outside the window;
@@ -477,8 +481,10 @@ export const filters: Record<string, FilterDef> = {
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
  *   (the stored message as base64, the envelope recipients as `send` fixed them, the mails per
  *   minute of the mailbox (default 30), `copy` when the mailbox has `appendSent`);
- *   it reads only; a mail of a paused campaign is `mail.campaign_paused` (retry later), of a
- *   cancelled one `mail.campaign_cancelled`;
+ *   it reads only; a mail of a paused campaign is `mail.campaign_paused` (the drone releases its
+ *   lock and reports it `retry`: it leaves the window; `params.retryAfter` names when it may be
+ *   offered again), of a cancelled one `mail.campaign_cancelled` (the drone drops it without a
+ *   report; `cancelCampaign` takes it out);
  * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent` or `done`, `failed`, or
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the mail lies in the
  *   work room `mail-work/smtp` (`mail.not_waiting` otherwise) and that the caller holds the marker

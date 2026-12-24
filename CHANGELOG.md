@@ -46,14 +46,19 @@
   the mailbox's room and is the mailing's dispatcher or holds `mail:sender` there (else
   `mail.not_campaign_dispatcher`). While paused, the window passes over its waiting mails and
   `readyToSend` offers none of its mails (filter condition over `campaignRef.paused`); `sendJob`
-  refuses a mail of a paused campaign (`mail.campaign_paused`, 409, the mail stays queued) or a
-  cancelled one (`mail.campaign_cancelled`). Mails of a paused campaign already in the window
+  refuses a mail of a paused campaign (`mail.campaign_paused`, 409, with `retryAfter`: the drone
+  releases its lock and reports the mail `retry`, so it leaves the window) or a cancelled one
+  (`mail.campaign_cancelled`: the drone drops it without a report). `readyToSend` offers no mail
+  of a cancelled campaign either. Mails of a paused campaign already in the window
   take no place; after a resume they count again, and the window may hold more than `sendWindow`
   for a while. `pauseCampaign` creates a missing campaign only for the dispatcher or when a mail of
   the mailing was queued from the mailbox (else `changed: false`). A campaign created at the same
-  moment by another call fails the call with `mail.campaign_busy` (409, retry).
-- New operation `deleteCampaign {mailbox, campaign}`: deletes the campaign once no open (not
-  frozen) mail of it is left, sent ones included; until then `mail.campaign_in_use` (409) with the
+  moment by another call fails the call with `mail.campaign_busy` (409, retry): the kernel's
+  `value.not_unique` of the unique `slot`.
+- New operation `deleteCampaign {mailbox, campaign}`: first releases the cancelled mails of the
+  campaign still counted in the send window (`inWindow: false`, 50 per call, `more` while some are
+  left), so that they can be deleted; then deletes the campaign once no open (neither frozen nor
+  cancelled) mail of it is left, sent ones included; until then `mail.campaign_in_use` (409) with the
   number of open mails (`open`, read up to 100, `sent` of them sent, `until` the end of their last
   waiting period, `null` for now, and `more`). Rights as for `pauseCampaign`. It reads the mailbox's
   version before the count and is serialised with `sendRendered` through its `queueSeq`.
@@ -72,7 +77,13 @@
   mailbox creates its campaign; existing mails are not linked to it. For them the campaign's
   state still holds back their waiting mails (the window looks the campaign up by the mailing's
   id and the mailbox), but `readyToSend` does not hold back those already in the window, and
-  `deleteCampaign` counts them by `campaign` and `queueMailbox`, not by the link.
+  `deleteCampaign` counts them by `campaign` and `queueMailbox`, not by the link. `sendJob`
+  refuses them while the campaign is paused or cancelled: the sending drone must report a mail
+  refused with `mail.campaign_paused` as `retry` (after releasing its lock), and drop one refused
+  with `mail.campaign_cancelled` without a report, else it is offered again and again.
+- A mailing module that deleted the cancelled mails of a campaign calls `deleteCampaign` first
+  (while `more`): the cancelled mails that were in the send window are protected until it releases
+  them.
 - A mailing module that paused a campaign by its mailing's `status` only (which the module's
   carrier cannot read) calls `pauseCampaign` and `resumeCampaign` instead. `sendRendered` and
   `cancelCampaign` keep their parameters and answers; a mailing to be queued again after it was

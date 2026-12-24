@@ -1589,9 +1589,10 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (mb_attrs, _) = mailbox(host, &mb)?;
     // a mail queued before its mailbox was retired is not handed out any more
     crate::channel::refuse_retired(host, &mb)?;
-    // nor one of a paused campaign (it stays queued, the drone tries it later) or a cancelled one;
-    // `readyToSend` leaves out the linked mails of a paused campaign already, this also covers the
-    // mails queued before campaigns existed and a pause after the drone took the mail
+    // nor one of a paused campaign (the drone reports it `retry`: it leaves the window and waits)
+    // or a cancelled one (the drone drops it, `cancelCampaign` takes it out); `readyToSend` leaves
+    // out the linked mails of such campaigns already, this also covers the mails queued before
+    // campaigns existed and a pause after the drone took the mail
     if let Some(c) = attr_str(attrs, "campaign")
         && let Some(k) = crate::campaign::find_campaign(host, &c, &mb)?
     {
@@ -1599,7 +1600,14 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
             return Err(crate::campaign::cancelled_error(&c, &mb));
         }
         if k.paused {
-            return Err(crate::campaign::paused_error(&c, &mb));
+            // when a `retry` report now would let it be offered again
+            let attempts = attrs
+                .get("sendAttempts")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                + 1;
+            let after = stamp(host.now() + retry_wait(attempts));
+            return Err(crate::campaign::paused_error(&c, &mb, &after));
         }
     }
     // `send` fixes the envelope with the message; later edits of to/cc/bcc do not change who gets it

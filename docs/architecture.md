@@ -200,7 +200,8 @@ the later fails with `version.changed` and, called again, finds the keys of the 
 The mails of one mailing from one mailbox share a `mail:Campaign` in the mailbox's room (created
 with the first mails, never frozen, the mailing named by its id only); each open mail points to it
 (`campaignRef`) until it freezes. `pauseCampaign` and `resumeCampaign` change only the campaign;
-`deleteCampaign` deletes it once no open mail of it is left.
+`deleteCampaign` releases its cancelled mails from the send window and deletes it once no open
+(neither frozen nor cancelled) mail of it is left.
 `cancelCampaign` marks the campaign cancelled and cancels its queued mails, 50 per call. Such mails are `prerendered`:
 never rebuilt, no copy in the IMAP sent folder, no archive PDF.
 

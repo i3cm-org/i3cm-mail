@@ -102,10 +102,10 @@ whole too, which a deposit or an attachment never passes. A drafter who may writ
 | `cancelSend` (as system) | `id` (a queued mail) | write on the mail; it is `queued` (`mail.not_queued` otherwise); create `mail:SendRight` in the room of its mailbox (profile `sender`; for a mailbox of a mailbox connection, there or in `mail-private`; the mailbox read as the carrier when the caller cannot see it; else, or for a mail of no mailbox, `mail.not_sender`) | `{mail, sendStatus: "failed"}`: `sendError` `cancelSend`, out of the send window (waiting mails take its place) and out of the sending drone's work room |
 | `sendRendered` (as system, serialised per mailbox) | `mailbox`, `replyTo?`, `fromName?` (refused with control characters, `mail.bad_params`, not cleaned as in `compose`), `headers?` (`[[name, value]]`, at most 20; at most 5 more per item), `campaign?` (id of a mailing), `attachments?` (at most 50, each a document id or `{document, sha256?, mediaType?}`: a content or media type other than given is `mail.attachment_changed` and the call writes nothing), `items` (at most 50 of `{key?, to, cc?, bcc?, subject, headers?, parts: {text, html?, images?}}`) | reads the mailbox; may create `mail:Mail` in its room (asked at the room, not beside the mailbox); its channel is not `retired` (`mail.mailbox_retired`); with `campaign`, the mailing is `approved` and names the caller as `dispatcher`; without it, may create `mail:SendRight` in the room (profile `sender`, else `mail.not_sender`) | `{results}`: per item `{id, messageId}`, `{id, messageId, existing: true, sendStatus}` or `{error}` |
 | `cancelCampaign` (as system) | `mailbox`, `campaign` | may create `mail:Mail` in the room of the mailbox; and is the mailing's `dispatcher`, or the mailing is `cancelled` (status read as the caller, else as the carrier) or its `mail:Campaign` is `cancelled`, and the caller may create `mail:SendRight` in that room (profile `sender`, else `mail.not_sender`) | `{cancelled, more}`; at most 50 writes per call (the campaign marked `cancelled` in the first, then mails), repeat while `more` |
-| `pauseCampaign` (as system) | `mailbox`, `campaign` (id of a mailing) | may create `mail:Mail` in the room of the mailbox; and is the mailing's `dispatcher` or may create `mail:SendRight` in that room (profile `sender`), else `mail.not_campaign_dispatcher` | `{campaign, mailing, mailbox, paused: true, cancelled, changed}`; writes only the `mail:Campaign` (creates it when there is none) |
+| `pauseCampaign` (as system) | `mailbox`, `campaign` (id of a mailing) | may create `mail:Mail` in the room of the mailbox; and is the mailing's `dispatcher` or may create `mail:SendRight` in that room (profile `sender`), else `mail.not_campaign_dispatcher` | `{campaign, mailing, mailbox, paused: true, cancelled, changed}`; writes only the `mail:Campaign`; creates it when there is none only for the dispatcher, or when a mail of the mailing was queued from the mailbox (else `changed: false`, `campaign: null`) |
 | `resumeCampaign` (as system) | `mailbox`, `campaign` | as `pauseCampaign` | `{campaign, mailing, mailbox, paused: false, cancelled, changed, promoted?}`; ends the pause, then fills the send window; without a campaign `changed: false` |
-| `deleteCampaign` (as system, serialised per mailbox) | `mailbox`, `campaign` | as `pauseCampaign`; no open (not frozen) mail of the campaign is left, else `mail.campaign_in_use` with `open` (counted up to 100) and `more` | `{deleted, campaign, mailing, mailbox}`; `deleted: false` when there is no campaign |
-| `sendJob` (reads the channel state and the campaign as system) | `id` (a queued mail; not of a paused campaign, `mail.campaign_paused`, nor a cancelled one, `mail.campaign_cancelled`) | reads the mail and its mailbox (the drone's account needs read on `mail:Mailbox` in the mailbox's room, e.g. `mail:reader` there; else `mail.not_a_mailbox`, which is a missing right, not a broken mail; the kernel hides the reference to an unreadable mailbox, so the module then looks for it as the carrier and names only its id); `mail.no_sender` only for a mail without a mailbox; the mailbox's channel is not `retired` (`mail.mailbox_retired`) | `{eml, rcpt, mailbox, messageId, sendRate, copy?}`; reads only |
+| `deleteCampaign` (as system, serialised per mailbox) | `mailbox`, `campaign` | as `pauseCampaign`; first releases the cancelled mails of the campaign still counted in the send window (`inWindow: false`, at most 50 per call, expecting their versions; a mail the drone holds fails the call with `lock.held`); then no open (neither frozen nor cancelled) mail of the campaign is left, else `mail.campaign_in_use` with `open` (counted up to 100), `sent` (of them sent), `until` (end of their last waiting period, `null` for now) and `more` | `{deleted, campaign, mailing, mailbox, released}`; `{deleted: false, released, more: true}` while cancelled mails are left to release (call again); `deleted: false` when there is no campaign |
+| `sendJob` (reads the channel state and the campaign as system) | `id` (a queued mail; not of a paused campaign, `mail.campaign_paused` with `retryAfter`, nor a cancelled one, `mail.campaign_cancelled`) | reads the mail and its mailbox (the drone's account needs read on `mail:Mailbox` in the mailbox's room, e.g. `mail:reader` there; else `mail.not_a_mailbox`, which is a missing right, not a broken mail; the kernel hides the reference to an unreadable mailbox, so the module then looks for it as the carrier and names only its id); `mail.no_sender` only for a mail without a mailbox; the mailbox's channel is not `retired` (`mail.mailbox_retired`) | `{eml, rcpt, mailbox, messageId, sendRate, copy?}`; reads only |
 | `sent` (as system) | `id`, `status` (`sent` or `done`, `failed`, `retry`), `error?`, `smtpResponse?`, `at?` (RFC 3339) | reads the mail; it lies in `mail-work/smtp` (`mail.not_waiting`) and the caller may create `mail:Report` in its work room (profile `mail-smtp:dispatcher`, `mail.not_dispatcher` otherwise); writes expecting the version checked; `sent` also freezes the mail with its archive task and marks its unfinished TNEF attachments `skipped` | `{mail, sendStatus, sendAttempts}` |
 
 - `send` builds the message as described in [architecture.md](../architecture.md#send), checks the
@@ -132,13 +132,25 @@ whole too, which a deposit or an attachment never passes. A drafter who may writ
   stay out of the send window, and `readyToSend` offers none of its mails (seen at the drone's next
   poll); its mails already in the window take no place while it is paused (the window fill does not count
   them), so other mails still enter; after a resume they count again and the window may hold more
-  than `sendWindow` for a while. `sendJob` refuses a mail of a paused campaign
-  (`mail.campaign_paused`, the mail stays queued) or of a cancelled one (`mail.campaign_cancelled`),
-  also for mails queued before 0.16, which have no `campaignRef`. `pauseCampaign` creates a
+  than `sendWindow` for a while. Of at most ten campaigns per fill: the mails of further held-back
+  campaigns count. `readyToSend` offers no mail of a cancelled campaign either. `sendJob` refuses a
+  mail of a paused campaign (`mail.campaign_paused`; the drone releases its lock and reports the mail `sent {status: "retry"}`, which sets `retryAfter` and takes it out of the send window (`params.retryAfter` names that time); it waits outside the window until the campaign is resumed) or of a cancelled one
+  (`mail.campaign_cancelled`; the drone drops the mail without a report; it stays for `cancelCampaign` to take out), also for mails queued before 0.16,
+  which have no `campaignRef` and which `readyToSend` therefore still offers. `pauseCampaign` creates a
   missing campaign only for the dispatcher, or when a mail of the mailing was queued from the
   mailbox.
-- A campaign created at the same moment by another order: the kernel's `integrity.not_unique`
-  becomes `mail.campaign_busy` (409); call again.
+- A campaign created at the same moment by another order: the kernel's unique index refuses it
+  when it is written (`value.not_unique`, `constraint` ending in `_slot_u`; a kernel that reports
+  `integrity.not_unique` at the end of the order is read the same way), and the call answers
+  `mail.campaign_busy` (409); call again.
+- `deleteCampaign` releases the cancelled mails of the campaign that were in the send window when
+  they were cancelled: nothing else ends their protection (the drone may have held them). A mail
+  the drone still holds keeps its lock (`lock.held`), and one it reports meanwhile changes its
+  version (`version.changed`): the call fails and is repeated later. Released, they are cancelled
+  mails like the others, which the mailing module deletes. Cancelled mails do not hold the
+  campaign: their links end when it is deleted. The path after a cancel: `cancelCampaign` while
+  `more`, `deleteCampaign` while `more` (it releases, then deletes), then delete the cancelled
+  mails (or delete them first: those outside the window can be deleted at once).
 - `deleteCampaign` reads the mailbox's version before it counts the open mails, so a
   `sendRendered` in between makes the delete fail with `version.changed`.
 - `sent`: `retry` keeps the mail queued and sets `retryAfter` 1, 5, 15, then 60 minutes ahead;
@@ -310,9 +322,9 @@ the status groups them.
 | `mail.not_deposit_queued` | 409 | a deposit report for a deposit that is not queued |
 | `mail.connection_not_ready` | 409 | the mailbox connection is not connected |
 | `mail.campaign_not_released` | 409 | the mailing is not approved, does not name the caller, is a mailing of another mailbox, or cannot be read |
-| `mail.campaign_cancelled` | 409 | `sendRendered` into a cancelled campaign, or `send` of a failed mail of one |
-| `mail.campaign_in_use` | 409 | `deleteCampaign` while open mails of the campaign are left (sent ones until they are frozen); `params.open`, `params.sent`, `params.until` (end of the last waiting period; `null` while sent mails freeze at once), `params.more` |
-| `mail.campaign_paused` | 409 | `sendJob` for a mail of a paused campaign; retry later, the mail stays queued |
+| `mail.campaign_cancelled` | 409 | `sendRendered` into a cancelled campaign, or `send` of a failed mail of one; `sendJob` for a queued mail of one (the drone drops it without a report) |
+| `mail.campaign_in_use` | 409 | `deleteCampaign` while open (neither frozen nor cancelled) mails of the campaign are left (sent ones until they are frozen); `params.open`, `params.sent`, `params.until` (end of the last waiting period; `null` while sent mails freeze at once), `params.more` |
+| `mail.campaign_paused` | 409 | `sendJob` for a mail of a paused campaign; the drone releases its lock and reports the mail `retry` (it leaves the window); `params.retryAfter` |
 | `mail.campaign_busy` | 409 | the campaign was created by another call at the same moment; call again |
 | `mail.not_a_mailbox` | 404 | no mailbox the caller can read |
 | `mail.not_a_mail` | 404 | no mail the caller can read (or, for `send` and deposits, may write) |
