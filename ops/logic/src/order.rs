@@ -640,7 +640,8 @@ fn at_param(host: &dyn Host, params: &Value) -> Result<String, String> {
 ///   the mail was handed over; the entry `not_sent` (it replaces a `not_sent` entry before it and
 ///   counts `repeats`), `started` and the send log's `begun` taken off, the number used up
 ///   (`lastAttempt`), no failure of the kernel (the drone does not report it with `fail`); the
-///   order waits;
+///   order waits; after 20 repeats a further one is `mail.report_to_kernel` (409): the drone
+///   reports the attempt as `retry` and to the kernel, which counts it;
 /// * `unclear`: with `resendIfUnclear` the entry `resent` and the next attempt at once (`{resend:
 ///   true, attempt}`: the drone sends again under that number), once per order (`resentAt` at the
 ///   order): a second unclear attempt of the same order waits for a person; else the outcome
@@ -937,6 +938,17 @@ pub fn withdraw_sending(host: &dyn Host, params: &Value) -> Result<Value, String
             "mail.send_started",
             "the sending drone began an attempt",
             json!({ "id": id, "attempt": a, "hint": "wait for the drone's report; an attempt it cannot report becomes unclear, then decide with resolveUnclear" }),
+        ));
+    }
+    // the last attempt was unclear: the mail may have gone out, a person decides
+    if order_of(&sv)
+        .and_then(|o| o.get("unclearAt"))
+        .is_some_and(|v| !v.is_null())
+    {
+        return Err(error(
+            "mail.send_unclear",
+            "the last attempt was unclear: the mail may have gone out",
+            json!({ "id": id, "hint": "decide with resolveUnclear (as: sent, resend or withdraw)" }),
         ));
     }
     order_expecting(
@@ -1390,6 +1402,10 @@ pub(crate) struct CancelOrders {
     pub failing: usize,
     /// mails left out because the drone began an attempt (its report decides), up to 100
     pub started: usize,
+    /// mails left out because their last attempt was unclear (a person decides with
+    /// `resolveUnclear`), up to 100; an order sent again after an unclear attempt (`resentAt`)
+    /// becomes unclear here instead of being taken back
+    pub unclear: usize,
 }
 
 /// How many orders of the campaign's mails a condition finds, read up to 100.
@@ -1403,19 +1419,38 @@ fn count_orders(host: &dyn Host, base: &str, cond: &str) -> Result<usize, String
 
 /// The orders of a campaign's mails that `cancelCampaign` takes back in one call: the mails of the
 /// mailing queued from the mailbox (`queueMailbox`) whose order neither failed (its failure hangs:
-/// the failure list resolves it) nor has an attempt begun (the drone's report decides); those are
-/// counted, not taken back, and do not stop the call.
+/// the failure list resolves it), nor has an attempt begun (the drone's report decides), nor waits
+/// for a person after an unclear attempt (`resolveUnclear`); those are counted, not taken back, and
+/// do not stop the call. An order sent again after an unclear attempt (`resentAt`) may have gone
+/// out once already: it is not taken back but becomes unclear (`unclearAt`), for a person.
 pub(crate) fn cancel_order_ops(
     host: &dyn Host,
     mailing: &str,
     mailbox: &str,
 ) -> Result<CancelOrders, String> {
     let base = format!("campaign = '{mailing}' and queueMailbox = '{mailbox}'");
+    let open = format!("{base} and failedAt.empty() and startedAt.empty() and unclearAt.empty()");
     let page = host.query_as_system(
         SEND_ORDER,
-        &json!({ "where": format!("{base} and failedAt.empty() and startedAt.empty()"), "limit": CANCEL_ORDERS }),
+        &json!({ "where": format!("{open} and resentAt.empty()"), "limit": CANCEL_ORDERS }),
     )?;
     let (mut ops, mut versions, mut n) = (vec![], Map::new(), 0);
+    // sent again after an unclear attempt: for a person, not taken back
+    let resent = host.query_as_system(
+        SEND_ORDER,
+        &json!({ "where": format!("{open} and resentAt.exists()"), "limit": CANCEL_ORDERS }),
+    )?;
+    let mut marked = 0;
+    for i in crate::import::items(&resent).0 {
+        let Some(id) = i.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(v) = i.get("_version").and_then(Value::as_i64) {
+            versions.insert(id.to_string(), json!(v));
+        }
+        ops.push(json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "unclearAt": stamp(host.now()) } } }));
+        marked += 1;
+    }
     for i in crate::import::items(&page).0 {
         let Some(id) = i.get("id").and_then(Value::as_str) else {
             continue;
@@ -1437,5 +1472,7 @@ pub(crate) fn cancel_order_ops(
         cancelled: n,
         failing: count_orders(host, &base, "failedAt.exists()")?,
         started: count_orders(host, &base, "failedAt.empty() and startedAt.exists()")?,
+        unclear: (count_orders(host, &base, "failedAt.empty() and unclearAt.exists()")? + marked)
+            .min(100),
     })
 }

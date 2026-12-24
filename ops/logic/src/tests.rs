@@ -8308,7 +8308,7 @@ fn a_cancel_call_writes_at_most_fifty_objects() {
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
     assert_eq!(
         out,
-        json!({ "cancelled": 46, "failing": 0, "started": 0, "more": true })
+        json!({ "cancelled": 46, "failing": 0, "started": 0, "unclear": 0, "more": true })
     );
     let ops = sys_ops(&h);
     assert_eq!(ops.len(), 50, "the campaign, 46 cancelled, 3 moved in");
@@ -8665,7 +8665,7 @@ fn cancel_campaign_cancels_the_queued_mails_in_chunks() {
     mailing_of(&h, "draft", "acct-person");
     assert_eq!(
         cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
-        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "unclear": 0, "more": false })
     );
     // nothing queued: the campaign alone is created, cancelled
     let so = sys_ops(&h);
@@ -8719,7 +8719,7 @@ fn cancel_campaign_cancels_the_queued_mails_in_chunks() {
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
     assert_eq!(
         out,
-        json!({ "cancelled": 2, "failing": 0, "started": 0, "more": true })
+        json!({ "cancelled": 2, "failing": 0, "started": 0, "unclear": 0, "more": true })
     );
     let orders = h.system_orders.borrow().clone();
     let last = orders.last().unwrap();
@@ -9215,7 +9215,7 @@ fn senders_of_the_mailbox_stop_the_mails_of_a_cancelled_mailing() {
     mailing_of(&h, "cancelled", "acct-other");
     assert_eq!(
         cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
-        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "unclear": 0, "more": false })
     );
     // still only with the right to send from the mailbox
     let mut g = sending_host();
@@ -9239,7 +9239,7 @@ fn senders_of_the_mailbox_stop_the_mails_of_a_cancelled_mailing() {
     mailing_of(&d, "approved", "acct-person");
     assert_eq!(
         cancel_campaign(&d, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
-        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "unclear": 0, "more": false })
     );
 }
 
@@ -9288,7 +9288,7 @@ fn the_mailing_modules_carrier_cancels_and_deletes_a_campaign_without_being_its_
     assert_eq!(probe["probe"], true, "{probe}");
     assert_eq!(
         cancel_campaign(&d, &params).unwrap(),
-        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "unclear": 0, "more": false })
     );
     assert!(delete_campaign(&d, &params).is_ok());
     // pause and resume stay with the dispatcher and the senders of the mailbox
@@ -9309,7 +9309,7 @@ fn a_cancelled_mailing_the_carrier_cannot_read_is_read_as_the_caller() {
     mailing_of(&h, "cancelled", "acct-other");
     assert_eq!(
         cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
-        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "unclear": 0, "more": false })
     );
     mailing_of(&h, "paused", "acct-other");
     assert_eq!(
@@ -15296,7 +15296,7 @@ fn a_cancelled_campaign_stays_cancelled_and_senders_may_go_on() {
     campaign_found(&h, false, true);
     assert_eq!(
         cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
-        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "unclear": 0, "more": false })
     );
     assert!(
         h.system_orders.borrow().is_empty(),
@@ -16411,6 +16411,13 @@ fn withdraw_sending_takes_the_order_back() {
     let e = withdraw_sending(&h, &json!({ "id": "d1" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.send_started");
     assert_eq!(err_status(&e), 409);
+    // nor while its last attempt was unclear: a person decides
+    let h = ordered_host();
+    set_d1(&h, 1, "unclearAt", json!("2026-11-29T17:59:00Z"));
+    let e = withdraw_sending(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.send_unclear");
+    assert_eq!(err_status(&e), 409);
+    assert!(e.contains("resolveUnclear"));
     let h = ordered_host();
     h.views
         .borrow_mut()
@@ -16784,10 +16791,18 @@ fn cancel_campaign_takes_back_the_orders_of_its_mails_first() {
         let mut f = h.found.borrow_mut();
         f.insert(0, ("startedAt.exists()".into(), json!([ { "id": "o3" } ])));
         f.insert(0, ("failedAt.exists()".into(), json!([ { "id": "o2" } ])));
+        f.insert(0, ("unclearAt.exists()".into(), json!([ { "id": "o5" } ])));
         f.insert(
             0,
             (
-                "failedAt.empty() and startedAt.empty()".into(),
+                "resentAt.exists()".into(),
+                json!([ { "id": "o4", "_version": 7 } ]),
+            ),
+        );
+        f.insert(
+            0,
+            (
+                "resentAt.empty()".into(),
                 json!([ { "id": "o1", "_version": 2 } ]),
             ),
         );
@@ -16795,8 +16810,22 @@ fn cancel_campaign_takes_back_the_orders_of_its_mails_first() {
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
     assert_eq!(
         out,
-        json!({ "cancelled": 1, "failing": 1, "started": 1, "more": true })
+        json!({ "cancelled": 1, "failing": 1, "started": 1, "unclear": 2, "more": true })
     );
+    // an order sent again after an unclear attempt is not taken back: it waits for a person
+    {
+        let order = h.system_orders.borrow().last().unwrap().clone();
+        let ops = order["ops"].as_array().unwrap();
+        assert!(ops.iter().any(|o| o["op"] == "update"
+            && o["id"] == "o4"
+            && o["types"][crate::order::SEND_ORDER]["unclearAt"].is_string()));
+        assert!(!ops.iter().any(|o| o["op"] == "detach" && o["id"] == "o4"));
+        assert!(
+            !ops.iter().any(|o| o["id"] == "o5"),
+            "an unclear order stays"
+        );
+        assert_eq!(order["expectVersions"]["o4"], 7);
+    }
     let order = h.system_orders.borrow().last().unwrap().clone();
     assert_eq!(order["expectVersions"]["o1"], 2);
     let ops = order["ops"].as_array().unwrap();
@@ -16818,7 +16847,7 @@ fn cancel_campaign_takes_back_the_orders_of_its_mails_first() {
     // stop the call
     assert!(h.queries.borrow().iter().any(|(t, f)| t == "system:mail:SendOrder"
         && f["where"]
-            == "campaign = 'c1' and queueMailbox = 'mb1' and failedAt.empty() and startedAt.empty()"));
+            == "campaign = 'c1' and queueMailbox = 'mb1' and failedAt.empty() and startedAt.empty() and unclearAt.empty() and resentAt.empty()"));
     // nothing left to take back: the final answer still names what stays
     let h = rendering_host();
     mailing_of(&h, "approved", "acct-person");

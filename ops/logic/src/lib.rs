@@ -380,6 +380,7 @@ pub fn status(id: &str) -> u16 {
         | "mail.stale_attempt"
         | "mail.failure_open"
         | "mail.send_started"
+        | "mail.send_unclear"
         | "mail.not_unclear"
         | "mail.already_sent"
         | "mail.header_mismatch"

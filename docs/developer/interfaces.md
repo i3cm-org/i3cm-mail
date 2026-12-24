@@ -241,11 +241,13 @@ of `mail:SendOrder`) and calls `recordAttempt` with it, from the drone's journal
   `final: true` when the server refused it: `started` comes off; the next `cancelCampaign` takes
   the order back (`not_sent`), or the order has ended (`failed`);
 - `unclear` when the journal cannot tell: the order waits for a person, who decides with
-  `resolveUnclear` (`sent` if the mail is known to have gone out, else `withdraw`); an unclear
-  order nobody resolved is taken back by the next `cancelCampaign` (outcome `withdrawn`; the
-  `unclear` entry stays in the send log).
+  `resolveUnclear` (`sent` if the mail is known to have gone out, else `withdraw`). Until then
+  `cancelCampaign` leaves it (it counts it in `unclear`), `withdrawSending` answers
+  `mail.send_unclear`, and `deleteCampaign` stays `mail.campaign_in_use`.
 
-Then `cancelCampaign` reports `started: 0`, and `deleteCampaign` goes on.
+Then `cancelCampaign` reports `started: 0` and `unclear: 0`, and `deleteCampaign` goes on. An order
+sent again after an unclear attempt (`resentAt`) may have gone out once already: `cancelCampaign`
+does not take it back but marks it unclear (`unclearAt`), for a person to decide the same way.
 
 The switch `FINAL_FAILURE_ENDS_ORDER` of the module decides step 5 for `failed` with `final`.
 It is on: a final answer of the server ends the order at once, without a failure in the
@@ -590,7 +592,7 @@ campaign operations take `{mailbox, campaign}`, `campaign` being the mailing's i
 |---|---|---|
 | `mail:pauseCampaign` | the campaign is `paused`: its waiting mails stay out of the send window and the drone is offered none of its mails (`sendJob` answers `mail.campaign_paused`, 409, with `retryAfter`); mails already in the window take no place while paused (the window may exceed `sendWindow` briefly after resume) | may create mails in the mailbox's room, and the mailing's dispatcher or `mail:sender` there |
 | `mail:resumeCampaign` | the pause ends; the window is filled at once | as `pauseCampaign` |
-| `mail:cancelCampaign` | the campaign is `cancelled` (for good); the orders of its mails are taken back first (send log `withdrawn`, order detached, 25 per call; mails whose failure hangs stay for the failure list and are counted in `failing`, mails whose attempt the drone began stay for its report and are counted in `started`, both in every answer and never stopping the call), then mails queued by earlier versions become `cancelled`, 50 writes per call (repeat while `more`); `sendRendered` then refuses the campaign (`mail.campaign_cancelled`) | may create mails in the mailbox's room, and the mailing's dispatcher or the mailing module's carrier (`create@mail:CampaignWrite` there); anyone else with `mail:sender` there once the mailing or its campaign is cancelled |
+| `mail:cancelCampaign` | the campaign is `cancelled` (for good); the orders of its mails are taken back first (send log `withdrawn`, order detached, 25 per call; mails whose failure hangs stay for the failure list and are counted in `failing`, mails whose attempt the drone began stay for its report and are counted in `started`, mails whose last attempt was unclear stay for a person (`resolveUnclear`) and are counted in `unclear` (an order sent again after an unclear attempt is marked unclear instead of taken back), all in every answer and never stopping the call), then mails queued by earlier versions become `cancelled`, 50 writes per call (repeat while `more`); `sendRendered` then refuses the campaign (`mail.campaign_cancelled`) | may create mails in the mailbox's room, and the mailing's dispatcher or the mailing module's carrier (`create@mail:CampaignWrite` there); anyone else with `mail:sender` there once the mailing or its campaign is cancelled |
 | `mail:deleteCampaign` | releases the cancelled mails of the campaign still counted in the send window (`inWindow: false`, 50 per call; `{deleted: false, released, more: true}` while more are left; `lock.held` while the drone holds one: call again later), then deletes the campaign once no open (neither frozen nor cancelled) mail of it is left; else `mail.campaign_in_use` (409) with `open`, `sent`, `failed`, `until` (end of the last waiting period, `null` for now) and `more`: delete or cancel the mails not sent, and call again after the sent ones froze. With `probe: true` it only looks, writes nothing and never refuses for the campaign's state: `{probe: true, campaign, mailing, mailbox, releasable, open, sent, failed, more, until, deletable}` | as `pauseCampaign`, or the mailing module's carrier (`create@mail:CampaignWrite` at the mailbox's room) |
 
 To queue a mailing anew after it was cancelled, delete its campaign first (`deleteCampaign`, after

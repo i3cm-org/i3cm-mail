@@ -106,8 +106,9 @@ the campaign while it is there. Report the begun attempt with the drone's accoun
 `started.attempt` of the mail's `mail:SendOrder` and call `mail:recordAttempt` with that number
 and what the drone's journal says (`sent`; `not_sent` with an `errorId` `setup.*` when the mail
 was never handed over; `failed` with `final: true` when the server refused it; `unclear` when it
-cannot tell, after which a person with `mail:sender` decides with `mail:resolveUnclear`). Then
-call `cancelCampaign` and `deleteCampaign` again. See the sending contract in the developer
+cannot tell, after which a person with `mail:sender` decides with `mail:resolveUnclear`). An unclear mail of the campaign (`unclear` in the answer of `cancelCampaign`) waits for a person
+with `mail:sender`, who decides with `mail:resolveUnclear`. Then call `cancelCampaign` and
+`deleteCampaign` again. See the sending contract in the developer
 documentation (`docs/developer/interfaces.md`).
 
 An importer that should also read the mails it stores gets `mail:importer` at the room it works in
