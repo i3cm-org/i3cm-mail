@@ -17672,3 +17672,99 @@ fn an_import_may_bring_the_archive_pdf_of_the_mail() {
         "mail.content_changed"
     );
 }
+
+#[test]
+fn a_final_send_job_refusal_names_the_attempt_to_report_failed_without_begin() {
+    let h = ordered_host();
+    for k in ["to", "cc", "bcc"] {
+        set_d1(&h, 0, k, json!([]));
+    }
+    let e = send_job(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.no_recipient");
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["params"]["attempt"], 1);
+    assert_eq!(v["params"]["final"], true);
+    assert!(
+        h.system_orders.borrow().is_empty(),
+        "sendJob writes nothing"
+    );
+    // reported under that number, no beginAttempt before it
+    let out = record_attempt(
+        &h,
+        &json!({ "id": "d1", "attempt": 1, "result": "failed", "final": true, "errorId": "mail.no_recipient" }),
+    )
+    .unwrap();
+    assert_eq!(out["state"], "failed");
+    let ops = sys_ops(&h);
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "detach" && o["type"] == crate::order::SEND_ORDER)
+    );
+    assert_eq!(
+        op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG]["outcome"],
+        "failed"
+    );
+    // a refusal that is not final names no attempt: the drone releases its lock
+    let mut r = ordered_host();
+    r.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][1]["attributes"]["unclearAt"] = json!("2026-11-29T17:00:00Z");
+    r.may = true;
+    let e: Value =
+        serde_json::from_str(&send_job(&r, &json!({ "id": "d1" })).unwrap_err()).unwrap();
+    assert!(e["params"].get("final").is_none());
+}
+
+#[test]
+fn a_sent_report_for_the_unclear_attempt_counts_the_mail_as_sent() {
+    let unclear = || {
+        let h = ordered_host();
+        set_d1(&h, 1, "unclearAt", json!("2026-11-29T17:00:00Z"));
+        set_d1(&h, 2, "outcome", json!("unclear"));
+        set_d1(&h, 2, "lastAttempt", json!(2));
+        set_d1(
+            &h,
+            2,
+            "entries",
+            json!([ { "attempt": 2, "at": "2026-11-29T17:00:00Z", "result": "unclear" } ]),
+        );
+        h
+    };
+    let h = unclear();
+    let out = record_attempt(
+        &h,
+        &json!({ "id": "d1", "attempt": 2, "result": "sent", "serverAnswer": "250 ok" }),
+    )
+    .unwrap();
+    assert_eq!(out["state"], "sent");
+    let ops = sys_ops(&h);
+    let log =
+        &op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG];
+    assert_eq!(log["outcome"], "sent");
+    assert!(log["bounceUntil"].is_string());
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "detach" && o["type"] == crate::order::SEND_ORDER)
+    );
+    // another attempt than the unclear one is stale; other results for it as before
+    let g = unclear();
+    assert_eq!(
+        err_id(
+            &record_attempt(&g, &json!({ "id": "d1", "attempt": 1, "result": "sent" }))
+                .unwrap_err()
+        ),
+        "mail.stale_attempt"
+    );
+    assert_eq!(
+        record_attempt(
+            &g,
+            &json!({ "id": "d1", "attempt": 2, "result": "unclear" })
+        )
+        .unwrap()["repeated"],
+        true
+    );
+    assert!(g.system_orders.borrow().is_empty());
+}
