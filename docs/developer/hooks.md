@@ -24,6 +24,8 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Deposit` | link, unlink at `mail` | commit | `checkDeposit` |
 | `mail:ArchiveTask`, `mail:Source`, `mail:CutRecord`, `mail:Recheck` | create, update, delete | before | `checkModuleOnly` |
 | `mail:OwnMailbox`, `mail:SendRight` | create | before | `checkModuleOnly` |
+| `mail:Campaign` | create, update, delete; link at `mails` | before | `checkModuleOnly` |
+| `mail:Mail` | link, unlink at `campaignRef` | before | `checkMail` |
 | `mail:Recheck` | link, unlink at `mail`, `replacement` | before | `checkModuleOnly` |
 | `mail:Mail` | link, unlink at `replaces`, `replacedBy` | before | `checkMail` |
 | `mail:ArchivePdf` | create; link at `source`, `mail` | commit | `checkArchivePdf` |
@@ -46,7 +48,9 @@ Guards the queue, the send window and mails waiting for TNEF.
 
 - **Module-only attributes.** `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow`,
   `queueMailbox`, `queuedAt` and `retryAfter` are written only by the module
-  (`mail.module_only`). A value written back unchanged passes.
+  (`mail.module_only`). A value written back unchanged passes. Only the module links a mail to
+  its campaign (`campaignRef`); a protected mail keeps the link, an open one that is not queued may
+  be unlinked (before it is deleted).
 - **Queue states.** A `sendStatus` that sets or ends `queued` or `cancelled` is written only by the
   module: a mail is queued through `send`, `sendRendered` or a retry report, and cancelled through
   `cancelCampaign`.
@@ -182,7 +186,8 @@ content) is refused as well. Missing files are checked when a mail is built.
 ## `checkModuleOnly`
 
 Any create, update or delete of a `mail:ArchiveTask`, a `mail:Source`, a `mail:CutRecord` or a
-`mail:Recheck` (also linking a re-check), any create of a `mail:OwnMailbox` or a `mail:SendRight`, and any link or
+`mail:Recheck` (also linking a re-check), any create, update or delete of a `mail:Campaign` (also
+linking a mail to it at its end `mails`), any create of a `mail:OwnMailbox` or a `mail:SendRight`, and any link or
 unlink of a mail's `replaces` or `replacedBy` (`checkMail`) (also attaching and detaching it)
 that is not the module's own write as its carrier is refused (`mail.module_only`).
 

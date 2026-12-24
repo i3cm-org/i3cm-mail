@@ -91,6 +91,7 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `letterhead?` | `Ref<Letterhead, "mails">` | only at a draft; removed once the mail is sent |
 | `letterheadName?` | `string` | name of the letterhead the message was built in |
 | `campaign?` | `string`, indexed | id of the mailing (an id, not a reference); module only |
+| `campaignRef?` | `Ref<Campaign, "mails">` | the campaign of the mailing from the mail's mailbox; linked by `sendRendered`, ended when the mail freezes; only the module links it, a queued mail keeps it (`checkMail`). Missing at mails queued before 0.16 |
 | `campaignKey?` | `string`, indexed | key of the `sendRendered` item; module only |
 | `campaignSlot?` | `string`, indexed | `<campaign>\|<key>`; queued once per mailbox; module only |
 | `prerendered?` | `boolean` | queued by `sendRendered`, never rebuilt; module only |
@@ -254,6 +255,29 @@ by the module (`checkModuleOnly`); the cutting drone holds `write` on it only to
 | `error?` | `string` | the last error |
 | `lastKey?` | `string` | the idempotency key of the last report |
 
+## `mail:Campaign`
+
+The state of the mails of one mailing sent from one mailbox. It lies in the room of the mailbox and
+is never frozen (`@noFreeze`). The mailing is named by its id only, so the campaign never holds the
+mailing and needs no mailing module. Written only by the module (`checkModuleOnly`).
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `mailing` | `string`, indexed | id of the mailing |
+| `queueMailbox` | `string`, indexed | id of the mailbox |
+| `slot` | `string`, unique, indexed | `<mailing>\|<mailbox>`: one campaign per mailing and mailbox |
+| `paused?` | `boolean` | its waiting mails stay out of the send window, and `readyToSend` offers none of its mails |
+| `cancelled?` | `boolean` | set by `cancelCampaign`; `sendRendered` queues nothing more into it; it stays so |
+
+Other end: `mails` (the open mails of the campaign, through their `campaignRef`).
+
+`sendRendered` creates it with the first mails of a mailing from a mailbox, `pauseCampaign`
+(when there is none yet) and `cancelCampaign` as well. `slot` is unique per tenant, and every write
+that creates one looks for it first; the kernel checks a unique attribute at the end of an order, so
+of two orders that create one at the same moment the second fails there (`integrity.not_unique`)
+and finds the first when called again. `sendRendered` and `deleteCampaign` are serialised per
+mailbox through its `queueSeq`. `deleteCampaign` deletes it once no open mail of it is left.
+
 A mail stored again on a difference points to the old mail through `replaces?: Ref<Mail,
 "replacedBy", "0..1">` (held by the new mail; only the module links it, `checkMail`). The old mail
 stays as it is.
@@ -268,7 +292,7 @@ their objects into a work room on entering and take them out on leaving (filter 
 |---|---|---|
 | `needsSend` | `mail:Mail` | queued and in the send window (or queued before the window existed) |
 | `reportable` | `mail:Mail` | `needsSend`, or cancelled while in the window; work room `mail-work/smtp` |
-| `readyToSend` | `mail:Mail` | `needsSend` and no `retryAfter` ahead (uses `now()`: poll it) |
+| `readyToSend` | `mail:Mail` | `needsSend`, no `retryAfter` ahead, and its campaign (`campaignRef`) not paused (uses `now()`: poll it) |
 | `needsArchivePdf` | `mail:ArchiveTask` | `status = 'open'`; work room `mail-work/archive` |
 | `readyToArchive` | `mail:ArchiveTask` | `needsArchivePdf` and no `retryAfter` ahead (poll) |
 | `needsTnef` | `mail:MailAttachment` | TNEF by media type or as `winmail.dat`; not done; fewer than 3 tries; depth below 2 |

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 50] = [
+const OPERATIONS: [&str; 53] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -25,6 +25,9 @@ const OPERATIONS: [&str; 50] = [
     "checkLetterhead",
     "checkMail",
     "cancelCampaign",
+    "pauseCampaign",
+    "resumeCampaign",
+    "deleteCampaign",
     "fillWindow",
     "sent",
     "archiveJob",
@@ -224,6 +227,9 @@ impl Guest for Mail {
             }
             "checkMail" => mail_logic::check_mail(&host, &params).map(|v| v.to_string()),
             "cancelCampaign" => mail_logic::cancel_campaign(&host, &params).map(|v| v.to_string()),
+            "pauseCampaign" => mail_logic::pause_campaign(&host, &params).map(|v| v.to_string()),
+            "resumeCampaign" => mail_logic::resume_campaign(&host, &params).map(|v| v.to_string()),
+            "deleteCampaign" => mail_logic::delete_campaign(&host, &params).map(|v| v.to_string()),
             "fillWindow" => mail_logic::fill_window(&host, &params).map(|v| v.to_string()),
             "sent" => mail_logic::sent(&host, &params).map(|v| v.to_string()),
             "archiveJob" => mail_logic::archive_job(&host, &params).map(|v| v.to_string()),

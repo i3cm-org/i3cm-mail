@@ -8195,7 +8195,8 @@ fn one_fill_moves_at_most_ten_mails_in_and_new_mails_stay_behind() {
 
 #[test]
 fn a_cancel_call_writes_at_most_fifty_objects() {
-    // three in the window and 47 waiting of the campaign; three other mails take the places
+    // three in the window and 47 waiting of the campaign; three other mails take the places, and the
+    // campaign is created cancelled: 46 mails are cancelled in this call
     let h = rendering_host();
     mailing_of(&h, "approved", "acct-person");
     let ids = |p: &str, n: usize, v: bool| {
@@ -8217,10 +8218,14 @@ fn a_cancel_call_writes_at_most_fifty_objects() {
         .borrow_mut()
         .push((WAITING.into(), waiting_mails(3)));
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
-    assert_eq!(out, json!({ "cancelled": 47, "more": true }));
+    assert_eq!(out, json!({ "cancelled": 46, "more": true }));
     let ops = sys_ops(&h);
-    assert_eq!(ops.len(), 50, "47 cancelled, 3 moved in");
-    for c in ["c00", "c01", "c02", "q00", "q43"] {
+    assert_eq!(ops.len(), 50, "the campaign, 46 cancelled, 3 moved in");
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "create" && o["types"][CAMPAIGN]["cancelled"] == true)
+    );
+    for c in ["c00", "c01", "c02", "q00", "q42"] {
         assert!(
             ops.iter()
                 .any(|o| o["id"] == c && o["types"][MAIL]["sendStatus"] == "cancelled"),
@@ -8228,7 +8233,7 @@ fn a_cancel_call_writes_at_most_fifty_objects() {
         );
     }
     assert!(
-        !ops.iter().any(|o| o["id"] == "q44"),
+        !ops.iter().any(|o| o["id"] == "q43"),
         "left for the next call"
     );
     assert_eq!(
@@ -8236,7 +8241,7 @@ fn a_cancel_call_writes_at_most_fifty_objects() {
             .as_object()
             .unwrap()
             .len(),
-        47
+        46
     );
 }
 
@@ -8571,6 +8576,20 @@ fn cancel_campaign_cancels_the_queued_mails_in_chunks() {
         cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
         json!({ "cancelled": 0, "more": false })
     );
+    // nothing queued: the campaign alone is created, cancelled
+    let so = sys_ops(&h);
+    assert_eq!(so.len(), 1, "{so:?}");
+    assert_eq!(so[0]["op"], "create");
+    assert_eq!(
+        so[0]["types"][CAMPAIGN],
+        json!({ "mailing": "c1", "queueMailbox": "mb1", "slot": "c1|mb1", "cancelled": true })
+    );
+    assert_eq!(so[0]["room"], "r1", "in the room of the mailbox");
+    // from now on it is found (the kernel's next read sees it)
+    h.found.borrow_mut().push((
+        "slot = 'c1|mb1'".into(),
+        json!([ { "id": "camp1", "_version": 4, "attributes": { "mailing": "c1", "cancelled": false } } ]),
+    ));
     // the right to create mails beside the mailbox, as for sendRendered
     let mut g = sending_host();
     g.deny();
@@ -8612,7 +8631,7 @@ fn cancel_campaign_cancels_the_queued_mails_in_chunks() {
     let last = orders.last().unwrap();
     assert_eq!(
         last["expectVersions"],
-        json!({ "q1": 3, "q2": 1 }),
+        json!({ "q1": 3, "q2": 1, "camp1": 4 }),
         "versions as queried"
     );
     let ops = sys_ops(&h);
@@ -11873,6 +11892,7 @@ fn the_module_registers_no_hook_at_ends_of_other_types() {
         assert!(
             // `replaces` and `replacedBy` are held by the mail too: only the module links them
             crate::guard::MAIL_ENDS.contains(e)
+                || *e == "campaignRef"
                 || *e == "letterhead"
                 || *e == "replaces"
                 || *e == "replacedBy",
@@ -14861,6 +14881,7 @@ fn every_operation_declares_the_carriers_its_code_can_reach() {
     let sources: &[(&str, &str)] = &[
         ("lib", include_str!("lib.rs")),
         ("archive", include_str!("archive.rs")),
+        ("campaign", include_str!("campaign.rs")),
         ("channel", include_str!("channel.rs")),
         ("cut", include_str!("cut.rs")),
         ("deposit", include_str!("deposit.rs")),
@@ -14967,4 +14988,395 @@ fn every_operation_declares_the_carriers_its_code_can_reach() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The campaign of `c1` from `mb1` as the carrier finds it.
+fn campaign_found(h: &Fake, paused: bool, cancelled: bool) {
+    h.found.borrow_mut().retain(|(k, _)| k != "slot = 'c1|mb1'");
+    h.found.borrow_mut().push((
+        "slot = 'c1|mb1'".into(),
+        json!([ { "id": "camp1", "_version": 7, "attributes": { "mailing": "c1", "queueMailbox": "mb1", "slot": "c1|mb1", "paused": paused, "cancelled": cancelled } } ]),
+    ));
+}
+
+fn keyed_item(key: &str, to: &str) -> Value {
+    let mut i = rendered_item(to);
+    i["key"] = json!(key);
+    i
+}
+
+#[test]
+fn send_rendered_creates_the_campaign_and_links_its_mails() {
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    let items = json!([
+        keyed_item("row-1", "a@example.com"),
+        keyed_item("row-2", "b@example.com")
+    ]);
+    send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "items": items }),
+    )
+    .unwrap();
+    let ops = sys_ops(&h);
+    let made: Vec<&Value> = ops
+        .iter()
+        .filter(|o| o["op"] == "create" && o["types"].get(CAMPAIGN).is_some())
+        .collect();
+    assert_eq!(made.len(), 1, "one campaign for the call");
+    assert_eq!(made[0]["room"], "r1");
+    assert_eq!(
+        made[0]["types"][CAMPAIGN],
+        json!({ "mailing": "c1", "queueMailbox": "mb1", "slot": "c1|mb1" })
+    );
+    for m in ["m0", "m1"] {
+        assert!(
+            ops.iter().any(|o| o["op"] == "link"
+                && o["reference"] == LINK_CAMPAIGN
+                && o["from"] == m
+                && o["to"] == made[0]["ref"]),
+            "{m}"
+        );
+        // the mailing's id stays a plain value beside the link
+        assert_eq!(create(&ops, m)["types"][MAIL]["campaign"], "c1");
+    }
+    // the campaign is looked for as the carrier, by its slot
+    assert!(
+        h.queries
+            .borrow()
+            .iter()
+            .any(|(t, f)| t == "system:mail:Campaign" && f["where"] == "slot = 'c1|mb1'")
+    );
+
+    // a campaign there already: linked by id, its version expected, nothing created
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, false, false);
+    send_rendered(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "items": [keyed_item("row-1", "a@example.com")] })).unwrap();
+    let ops = sys_ops(&h);
+    assert!(
+        !ops.iter()
+            .any(|o| o["op"] == "create" && o["types"].get(CAMPAIGN).is_some())
+    );
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_CAMPAIGN
+        && o["from"] == "m0"
+        && o["to"] == "camp1"));
+    let last = h.system_orders.borrow().last().unwrap().clone();
+    assert_eq!(last["expectVersions"], json!({ "mb1": 1, "camp1": 7 }));
+    assert_eq!(create(&ops, "m0")["types"][MAIL]["inWindow"], true);
+
+    // paused: the mails are queued and wait outside the window
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, true, false);
+    send_rendered(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "items": [keyed_item("row-1", "a@example.com")] })).unwrap();
+    let ops = sys_ops(&h);
+    let m = &create(&ops, "m0")["types"][MAIL];
+    assert_eq!(m["sendStatus"], "queued");
+    assert_eq!(m["inWindow"], false, "waits while the campaign is paused");
+
+    // cancelled: nothing is queued
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, false, true);
+    let e = send_rendered(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "items": [keyed_item("row-1", "a@example.com")] })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.campaign_cancelled");
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
+    assert!(h.system_orders.borrow().is_empty());
+
+    // without a campaign no campaign object
+    let h = rendering_host();
+    send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "items": [rendered_item("a@example.com")] }),
+    )
+    .unwrap();
+    let ops = sys_ops(&h);
+    assert!(
+        !ops.iter()
+            .any(|o| o["op"] == "link" && o["reference"] == LINK_CAMPAIGN)
+    );
+    assert!(!ops.iter().any(|o| o["types"].get(CAMPAIGN).is_some()));
+}
+
+#[test]
+fn pause_and_resume_change_only_the_campaign() {
+    let params = json!({ "mailbox": "mb1", "campaign": "c1" });
+    // the right to create mails at the mailbox first, as for cancelCampaign
+    let mut g = sending_host();
+    g.deny();
+    mailing_of(&g, "approved", "acct-person");
+    assert_eq!(
+        err_id(&pause_campaign(&g, &params).unwrap_err()),
+        "mail.not_sender"
+    );
+    // neither the dispatcher nor a sender of the mailbox
+    let d = drafter_host();
+    mailing_of(&d, "approved", "acct-other");
+    let e = pause_campaign(&d, &params).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_campaign_dispatcher");
+    assert_eq!(
+        err_id(&resume_campaign(&d, &params).unwrap_err()),
+        "mail.not_campaign_dispatcher"
+    );
+    assert!(d.system_orders.borrow().is_empty());
+    for bad in [
+        json!({ "mailbox": "mb1" }),
+        json!({ "mailbox": "mb1", "campaign": "c'1" }),
+        json!({ "campaign": "c1" }),
+    ] {
+        assert_eq!(
+            err_id(&pause_campaign(&d, &bad).unwrap_err()),
+            "mail.bad_params",
+            "{bad}"
+        );
+    }
+
+    // the dispatcher, without the right to send: no campaign yet, it is created paused
+    let d = drafter_host();
+    mailing_of(&d, "approved", "acct-person");
+    let out = pause_campaign(&d, &params).unwrap();
+    assert_eq!(out["paused"], true);
+    assert_eq!(out["changed"], true);
+    assert_eq!(out["campaign"], "id-campaign");
+    let ops = sys_ops(&d);
+    assert_eq!(ops.len(), 1, "only the campaign: {ops:?}");
+    assert_eq!(ops[0]["types"][CAMPAIGN]["paused"], true);
+    assert_eq!(ops[0]["room"], "r1");
+    // resuming without a campaign changes nothing
+    let d = drafter_host();
+    mailing_of(&d, "approved", "acct-person");
+    let out = resume_campaign(&d, &params).unwrap();
+    assert_eq!(out["changed"], false);
+    assert!(d.system_orders.borrow().is_empty());
+
+    // a sender of the mailbox, not the dispatcher: the campaign there is updated, its version
+    // expected; no mail is written
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-other");
+    campaign_found(&h, false, false);
+    let out = pause_campaign(&h, &params).unwrap();
+    assert_eq!(
+        out,
+        json!({ "campaign": "camp1", "mailing": "c1", "mailbox": "mb1", "paused": true, "cancelled": false, "changed": true })
+    );
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0]["expectVersions"], json!({ "camp1": 7 }));
+    assert_eq!(
+        orders[0]["ops"],
+        json!([ { "op": "update", "id": "camp1", "types": { CAMPAIGN: { "paused": true } } } ])
+    );
+    // paused already: nothing written
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, true, false);
+    assert_eq!(pause_campaign(&h, &params).unwrap()["changed"], false);
+    assert!(h.system_orders.borrow().is_empty());
+
+    // resume: the pause ends first, then waiting mails take the free places
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, true, false);
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(8)));
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([ { "id": "n1", "attributes": { "queuedAt": "2026-11-29T08:40:00Z" } } ]),
+    ));
+    let out = resume_campaign(&h, &params).unwrap();
+    assert_eq!(out["paused"], false);
+    assert_eq!(out["promoted"], 1);
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 2, "the campaign, then the window");
+    assert_eq!(orders[0]["ops"][0]["types"][CAMPAIGN]["paused"], false);
+    assert_eq!(window_update(&h, "n1").unwrap()["inWindow"], true);
+}
+
+#[test]
+fn the_window_skips_the_waiting_mails_of_a_paused_campaign() {
+    let h = queued_host(true);
+    mailing_of(&h, "approved", "acct-other");
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([
+        { "id": "p1", "attributes": { "queuedAt": "2026-11-29T08:00:00Z", "campaign": "c1" } },
+        { "id": "n1", "attributes": { "queuedAt": "2026-11-29T08:40:00Z" } } ]),
+    ));
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(8)));
+    // approved mailing, but its campaign from this mailbox is paused
+    campaign_found(&h, true, false);
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    assert!(window_update(&h, "p1").is_none(), "held back by the pause");
+    assert_eq!(window_update(&h, "n1").unwrap()["inWindow"], true);
+    // not paused: it moves in
+    let h = queued_host(true);
+    mailing_of(&h, "approved", "acct-other");
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([ { "id": "p1", "attributes": { "queuedAt": "2026-11-29T08:00:00Z", "campaign": "c1" } } ]),
+    ));
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(8)));
+    campaign_found(&h, false, false);
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    assert_eq!(window_update(&h, "p1").unwrap()["inWindow"], true);
+    // the drone is not offered the mails of a paused campaign either
+    let module = include_str!("../../../i3cm/module.ts");
+    let ready = module
+        .lines()
+        .find(|l| l.trim_start().starts_with("readyToSend:"))
+        .unwrap();
+    assert!(ready.contains("campaignRef.paused"), "{ready}");
+}
+
+#[test]
+fn a_cancelled_campaign_stays_cancelled_and_senders_may_go_on() {
+    // cancelled by its dispatcher: a sender of the mailbox goes on cancelling, also while the
+    // mailing itself is still approved
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-other");
+    campaign_found(&h, false, true);
+    assert_eq!(
+        cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
+        json!({ "cancelled": 0, "more": false })
+    );
+    assert!(
+        h.system_orders.borrow().is_empty(),
+        "cancelled already: nothing to write"
+    );
+    // a drafter does not
+    let d = drafter_host();
+    mailing_of(&d, "approved", "acct-other");
+    campaign_found(&d, false, true);
+    assert_eq!(
+        err_id(&cancel_campaign(&d, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err()),
+        "mail.not_sender"
+    );
+    // a failed mail of a cancelled campaign is not queued again
+    let mut s = sending_host();
+    s.grants.push(("p1".into(), "write@mail:Mail".into(), true));
+    s.grants
+        .push(("p1".into(), "write@dms:Document".into(), true));
+    add_view(
+        &s,
+        "p1",
+        json!({ "id": "p1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "failed", "prerendered": true, "campaign": "c1", "messageId": "i3cm.7@example.org" } } ],
+        "content": { "filename": "mail.eml", "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
+    );
+    mailing_of(&s, "approved", "acct-person");
+    campaign_found(&s, false, true);
+    assert_eq!(
+        err_id(&send(&s, &json!({ "id": "p1" })).unwrap_err()),
+        "mail.campaign_cancelled"
+    );
+    // of a paused one it is queued and waits outside the window
+    campaign_found(&s, true, false);
+    let out = send(&s, &json!({ "id": "p1" })).unwrap();
+    assert_eq!(out["inWindow"], false);
+}
+
+#[test]
+fn delete_campaign_only_without_open_mails() {
+    let params = json!({ "mailbox": "mb1", "campaign": "c1" });
+    let d = drafter_host();
+    mailing_of(&d, "approved", "acct-other");
+    assert_eq!(
+        err_id(&delete_campaign(&d, &params).unwrap_err()),
+        "mail.not_campaign_dispatcher"
+    );
+    // no campaign: nothing to delete
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    assert_eq!(delete_campaign(&h, &params).unwrap()["deleted"], false);
+    assert!(h.system_orders.borrow().is_empty());
+    // open mails (sent ones not yet frozen among them) hold it
+    let open = "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false";
+    campaign_found(&h, false, true);
+    h.found.borrow_mut().push((
+        open.into(),
+        json!({ "items": [ { "id": "s1" }, { "id": "x1" } ], "next": "x1" }),
+    ));
+    let e = delete_campaign(&h, &params).unwrap_err();
+    assert_eq!(err_id(&e), "mail.campaign_in_use");
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["status"], 409);
+    assert_eq!(v["params"]["open"], 2);
+    assert_eq!(v["params"]["more"], true);
+    assert_eq!(v["params"]["campaign"], "camp1");
+    assert!(h.system_orders.borrow().is_empty());
+    // none open: deleted, serialised with sendRendered through the mailbox's version
+    h.found.borrow_mut().retain(|(k, _)| k != open);
+    h.found.borrow_mut().push((open.into(), json!([])));
+    let out = delete_campaign(&h, &params).unwrap();
+    assert_eq!(out["deleted"], true);
+    assert_eq!(out["campaign"], "camp1");
+    let last = h.system_orders.borrow().last().unwrap().clone();
+    assert_eq!(last["ops"][0], json!({ "op": "delete", "id": "camp1" }));
+    assert_eq!(last["ops"][1]["types"][MAILBOX]["queueSeq"], 1);
+    assert_eq!(last["expectVersions"], json!({ "mb1": 1, "camp1": 7 }));
+    // a sender of the mailbox may as well
+    let s = sending_host();
+    mailing_of(&s, "approved", "acct-other");
+    campaign_found(&s, false, false);
+    s.found.borrow_mut().push((open.into(), json!([])));
+    assert_eq!(delete_campaign(&s, &params).unwrap()["deleted"], true);
+}
+
+#[test]
+fn a_mail_leaves_its_campaign_when_it_freezes_and_only_the_module_links_it() {
+    let h = queued_host(true);
+    {
+        let mut v = h.views.borrow_mut();
+        let d = &mut v.iter_mut().find(|(i, _)| i == "d1").unwrap().1;
+        d["parts"][0]["attributes"]["contentHash"] = json!("mailv2:ab");
+        d["parts"][0]["attributes"]["campaign"] = json!("c1");
+        d["references"]["campaignRef"] = json!(["camp1"]);
+        d["content"] = json!({ "sha256": "ab".repeat(32), "mediaType": "message/rfc822" });
+    }
+    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
+    let ops = sys_ops(&h);
+    let unlink = ops
+        .iter()
+        .position(|o| {
+            o["op"] == "unlink" && o["end"] == "campaignRef" && o["reference"] == LINK_CAMPAIGN
+        })
+        .expect("the link ends");
+    let freeze = ops.iter().position(|o| o["op"] == "freeze").unwrap();
+    assert!(unlink < freeze, "before the freeze");
+    // a failed one keeps it
+    let f = queued_host(true);
+    f.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["references"]["campaignRef"] = json!(["camp1"]);
+    sent(&f, &json!({ "id": "d1", "status": "failed" })).unwrap();
+    assert!(!sys_ops(&f).iter().any(|o| o["op"] == "unlink"));
+    // the guard: only the module links a mail to a campaign; a queued mail keeps it
+    let g = queued_host(true);
+    let p = |on: &str, id: &str| json!({ "phase": "before", "on": on, "type": MAIL, "end": "campaignRef", "id": id, "other": "camp1" });
+    add_view(&g, "dr", plain_draft());
+    assert_eq!(
+        err_id(&check_mail(&g, &p("link", "dr")).unwrap_err()),
+        "mail.module_only"
+    );
+    assert_eq!(
+        err_id(&check_mail(&g, &p("unlink", "d1")).unwrap_err()),
+        "mail.module_only"
+    );
+    assert_eq!(check_mail(&g, &p("unlink", "dr")).unwrap(), json!({}));
+    // campaigns are written only by the module
+    for on in ["create", "update", "delete"] {
+        let q = json!({ "phase": "before", "on": on, "type": CAMPAIGN, "id": "camp1" });
+        assert_eq!(
+            err_id(&check_module_only(&g, &q).unwrap_err()),
+            "mail.module_only",
+            "{on}"
+        );
+    }
+    let module = include_str!("../../../i3cm/module.ts");
+    for on in ["create", "update", "delete"] {
+        assert!(module.contains(&format!("{{ type: \"mail:Campaign\", on: \"{on}\", phase: \"before\", op: \"checkModuleOnly\" }}")), "{on}");
+    }
 }

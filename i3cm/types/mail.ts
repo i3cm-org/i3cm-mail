@@ -105,6 +105,27 @@ export class LetterheadFile {
 }
 
 /**
+ * The state of the mails of one mailing sent from one mailbox: `mailing` is the mailing's id (a
+ * plain value: the mailing module is optional, and the campaign never holds the mailing),
+ * `queueMailbox` the mailbox's id, `slot` both (`<mailing>|<mailbox>`, unique: one campaign per
+ * mailing and mailbox). It lies in the room of the mailbox and is never frozen. `sendRendered`
+ * creates it with the first mails of the mailing from the mailbox (they point to it through
+ * `campaignRef`) and queues no mail into a `cancelled` one. While it is `paused`, its waiting mails
+ * do not move into the send window and the sending drone is not offered its mails
+ * (`readyToSend`). `pauseCampaign`, `resumeCampaign` and `cancelCampaign` change it;
+ * `deleteCampaign` deletes it once no open mail of it is left. Written only by the module
+ * (`checkModuleOnly`).
+ */
+@ns("mail") @noFreeze
+export class Campaign {
+  @indexed mailing!: string;
+  @indexed queueMailbox!: string;
+  @unique @indexed slot!: string;
+  paused?: boolean;
+  cancelled?: boolean;
+}
+
+/**
  * An e-mail, a document of `dms`. The content is the original message (`message/rfc822`, an `.eml`
  * file). Header data are kept raw (encoded words decoded, values on one line): `title` is the
  * subject (or "(no subject)"), `sender` the display name of the sender (or the address), `from` the
@@ -129,8 +150,8 @@ export class LetterheadFile {
  * has a text and an HTML part. A draft may point to a `letterhead` that frames it; `send` builds the
  * message in it and records its name in `letterheadName`; the reference goes once the drone reports
  * the mail sent (a failed mail keeps its frame). `sendRendered` queues mails rendered elsewhere
- * directly (no draft, `prerendered`); `campaign` then names the mailing they belong to and
- * `campaignKey` the item. Such mails are never rebuilt, get no copy in the IMAP sent folder and no
+ * directly (no draft, `prerendered`); `campaign` then names the mailing they belong to,
+ * `campaignRef` its `mail:Campaign` and `campaignKey` the item. Such mails are never rebuilt, get no copy in the IMAP sent folder and no
  * archive PDF.
  *
  * A received mail is frozen when it is imported, a sent one when the drone reports it sent: it,
@@ -201,6 +222,11 @@ export class Mail extends Document {
   /** The id of the mailing a mail queued by `sendRendered` belongs to (an id, not a reference: the
    * mailing module is optional). Written only by the module. */
   @indexed campaign?: string;
+  /** The campaign of the mailing from the mail's mailbox (`mail:Campaign`), linked by
+   * `sendRendered`; the link ends when the mail freezes (`campaign` keeps the mailing's id), so a
+   * frozen mail never holds a campaign. Mails queued before 0.16 have only `campaign`. Linked only
+   * by the module. */
+  campaignRef?: Ref<Campaign, "mails">;
   /** The `key` of the `sendRendered` item (the recipient row of the mailing): an item with a key
    * already queued in the room is not queued again. Written only by the module. */
   @indexed campaignKey?: string;

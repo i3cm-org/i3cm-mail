@@ -580,7 +580,9 @@ fn attachment_entry(entry: &Value) -> Result<(String, Expected), String> {
 /// `fromName` with control characters is refused (`mail.bad_params`), not cleaned. With `campaign` (the id of a mailing) the
 /// mailing must be approved with the caller as its dispatcher and point to this mailbox
 /// (`mail.campaign_not_released`), each
-/// item needs a `key`, and each mail records both. Without `campaign` the caller must also hold
+/// item needs a `key`, and each mail records both and points to the `mail:Campaign` of the mailing
+/// from this mailbox (`campaignRef`), created with the first mails. A cancelled campaign takes no
+/// mails (`mail.campaign_cancelled`); the mails of a paused one wait outside the send window. Without `campaign` the caller must also hold
 /// the marker of sending at the room of the mailbox (`create@mail:SendRight`, profile `sender`,
 /// else `mail.not_sender`); unlike `send`, only that room counts. Returns `{results}`, one per item in order:
 /// `{id}` of the queued mail, `{id, existing: true}` for a key already queued, or `{error}`. A
@@ -654,8 +656,15 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
             ));
         }
     };
+    // the campaign of the mailing from this mailbox: none yet (created with the first mails), or
+    // one that takes mails (a cancelled one takes none; a paused one takes them, and they wait)
+    let mut state = None;
     if let Some(c) = &campaign {
         check_campaign(host, c, &mb)?;
+        state = crate::campaign::find_campaign(host, c, &mb)?;
+        if state.as_ref().is_some_and(|k| k.cancelled) {
+            return Err(crate::campaign::cancelled_error(c, &mb));
+        }
     } else if !host.may(&room, crate::send::SEND_RIGHT)? {
         // without a mailing, whose approval names who sends it, the caller needs the marker of
         // sending at the room of the mailbox
@@ -865,11 +874,36 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         None,
     )?;
     let mut ops = fill.promoted;
+    let mut expect = Map::new();
+    expect.insert(mb.clone(), json!(version));
+    // the mails point to their campaign; the first mails of a mailing from the mailbox create it
+    // (the mailbox's version keeps two calls from both creating one, the unique slot backs it)
+    let target = match (&campaign, &state) {
+        (Some(_), Some(k)) => {
+            if let Some(v) = k.version {
+                expect.insert(k.id.clone(), json!(v));
+            }
+            Some(k.id.clone())
+        }
+        (Some(c), None) => {
+            ops.push(crate::campaign::create_op(
+                "campaign", &room, c, &mb, false, false,
+            ));
+            Some("campaign".to_string())
+        }
+        _ => None,
+    };
+    // the mails of a paused campaign wait outside the window
+    let entering = if state.as_ref().is_some_and(|k| k.paused) {
+        0
+    } else {
+        fill.entering
+    };
     let mut refs = Vec::new();
     for (k, (n, mut attrs, content, texts)) in pending.into_iter().enumerate() {
         let r = format!("m{n}");
         attrs.insert("queueMailbox".into(), json!(mb));
-        attrs.insert("inWindow".into(), json!(k < fill.entering));
+        attrs.insert("inWindow".into(), json!(k < entering));
         let mid = attrs.get("messageId").cloned().unwrap_or(Value::Null);
         ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: attrs } }));
         ops.push(json!({ "op": "link", "reference": LINK_MAILBOX, "from": r, "to": mb }));
@@ -881,11 +915,13 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         for (t, text) in texts {
             ops.push(json!({ "op": "text", "id": r, "textType": t, "content": text }));
         }
+        if let Some(t) = &target {
+            ops.push(crate::campaign::link_op(&r, t));
+        }
         refs.push((n, r, mid));
     }
     ops.push(json!({ "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": seq + 1 } } }));
-    let created =
-        host.order_as_system(&json!({ "ops": ops, "expectVersions": { &mb: version } }))?;
+    let created = host.order_as_system(&json!({ "ops": ops, "expectVersions": expect }))?;
     // a key queued at the same moment by another call: the order would fail at its end anyway
     if created
         .get("conflicts")
@@ -925,59 +961,18 @@ pub const CANCEL_CHUNK: usize = 50;
 /// and the caller may create mails in the mailbox's room (as for
 /// `sendRendered`, else `mail.not_sender`). A caller who is not the dispatcher must also hold the
 /// marker of sending at that room (`create@mail:SendRight`, profile `sender`, else
-/// `mail.not_sender`). Cancelled mails leave the send window; waiting mails
+/// `mail.not_sender`); once the campaign is cancelled (by its dispatcher), the same holds as for a
+/// cancelled mailing. The first call marks the `mail:Campaign` of the mailing from the mailbox
+/// `cancelled` (created when there is none), in the same order as its first mails; it stays so, and
+/// `sendRendered` queues nothing more into it. Cancelled mails leave the send window; waiting mails
 /// of other campaigns take the places. Mails in the window go first. Returns `{cancelled, more}`.
 pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let mb = str_param(params, "mailbox").ok_or_else(|| {
-        bad(
-            "mailbox",
-            "mailbox is required",
-            "give the id of the mailbox the campaign is sent from",
-        )
-    })?;
-    let campaign = str_param(params, "campaign")
-        .map(|c| c.trim().to_string())
-        .filter(|c| literal_ok(c))
-        .ok_or_else(|| {
-            bad(
-                "campaign",
-                "campaign must be the id of a mailing",
-                "give the id of the mailing",
-            )
-        })?;
-    let (mb_attrs, room) = mailbox(host, &mb)?;
-    if !literal_ok(&mb) {
-        return Err(bad(
-            "mailbox",
-            "the mailbox id cannot be used in a query",
-            "give the id of a mailbox",
-        ));
-    }
-    // asked at the room of the mailbox, as `sendRendered` asks
-    if !host.may(&room, "create@mail:Mail")? {
-        return Err(error(
-            "mail.not_sender",
-            "you may not queue mails in this mailbox",
-            json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile importer or drafter)" }),
-        ));
-    }
-    let not_dispatcher = || {
-        error(
-            "mail.not_campaign_dispatcher",
-            "you are not the dispatcher of the campaign",
-            json!({ "campaign": campaign, "hint": "only the dispatcher of a mailing cancels it, or, once the mailing is cancelled, anyone who may send from the mailbox (profile sender)" }),
-        )
-    };
-    let me = host.me()?;
-    let dispatcher = host.get(&campaign).ok().is_some_and(|v| {
-        part(&v, MAILING)
-            .and_then(|a| a.get("dispatcher"))
-            .and_then(Value::as_str)
-            == Some(me.as_str())
-    });
-    // a mailing cancelled after it was handed over: who may send from the mailbox stops its mails;
-    // the status is read in the caller's identity, else as the carrier (which need not read the
-    // mailing's module types)
+    let (mb, mb_attrs, room, campaign) = crate::campaign::call_params(host, params)?;
+    let dispatcher = crate::campaign::is_dispatcher(host, &campaign)?;
+    let state = crate::campaign::find_campaign(host, &campaign, &mb)?;
+    // a mailing cancelled after it was handed over (or a campaign its dispatcher cancelled): who
+    // may send from the mailbox stops its mails; the status is read in the caller's identity, else
+    // as the carrier (which need not read the mailing's module types)
     let is_cancelled = |v: Value| {
         part(&v, MAILING)
             .and_then(|a| a.get("status"))
@@ -985,12 +980,16 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
             == Some("cancelled")
     };
     let cancelled = || {
-        host.get(&campaign).ok().is_some_and(is_cancelled)
+        state.as_ref().is_some_and(|k| k.cancelled)
+            || host.get(&campaign).ok().is_some_and(is_cancelled)
             || host.get_as_system(&campaign).ok().is_some_and(is_cancelled)
     };
     if !dispatcher {
         if !cancelled() {
-            return Err(not_dispatcher());
+            return Err(crate::campaign::not_dispatcher(
+                &campaign,
+                "only the dispatcher of a mailing cancels it, or, once the mailing is cancelled, anyone who may send from the mailbox (profile sender)",
+            ));
         }
         // stopping the mails of another's mailing is sending from the mailbox: a sender may
         if !host.may(&room, crate::send::SEND_RIGHT)? {
@@ -1030,7 +1029,18 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     // the write expects the versions the query read: a mail changed since (reported, retried)
     // fails the call with `version.changed`, and the caller repeats it. No further read per mail:
     // within the order the query is the current state
+    // the campaign becomes cancelled first, in the same order as the first mails
+    let (state_ops, state_version) =
+        crate::campaign::cancel_ops(state.as_ref(), &room, &campaign, &mb);
     if found.is_empty() {
+        if !state_ops.is_empty() {
+            match &state_version {
+                Some((id, v)) => {
+                    host.order_as_system(&json!({ "ops": state_ops, "expectVersions": { id: v } }))?
+                }
+                None => host.order_as_system(&Value::Array(state_ops))?,
+            };
+        }
         return Ok(json!({ "cancelled": 0, "more": more }));
     }
     // the cancelled mails free their places (whatever the store still says); waiting mails of other
@@ -1047,7 +1057,7 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     )?;
     // the writes stay within the chunk: waiting mails of the campaign (last in the list) are left
     // for the next call
-    let keep = CANCEL_CHUNK - fill.promoted.len();
+    let keep = CANCEL_CHUNK - fill.promoted.len() - state_ops.len();
     if found.len() > keep {
         found.truncate(keep);
         more = true;
@@ -1060,7 +1070,13 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         }
         ids.push(id);
     }
-    let mut ops: Vec<Value> = ids.iter().map(|id| json!({ "op": "update", "id": id, "types": { MAIL: { "sendStatus": "cancelled" } } })).collect();
+    if let Some((id, v)) = state_version {
+        versions.insert(id, json!(v));
+    }
+    let mut ops = state_ops;
+    ops.extend(ids.iter().map(
+        |id| json!({ "op": "update", "id": id, "types": { MAIL: { "sendStatus": "cancelled" } } }),
+    ));
     ops.extend(fill.promoted);
     if versions.is_empty() {
         host.order_as_system(&Value::Array(ops))?;

@@ -128,6 +128,22 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                         json!({ "id": id, "attribute": end, "hint": "a re-check of the cutting drone that finds a difference links it" }),
                     ));
                 }
+                // which campaign a mail belongs to is set by the module when it queues the mail; a
+                // protected mail keeps it (unlinking it from an open mail that is not queued, before
+                // deleting it, is free)
+                if end == "campaignRef" && !host.is_system()? {
+                    if on == Some("link") {
+                        return Err(error(
+                            "mail.module_only",
+                            "which campaign a mail belongs to is written only by the module",
+                            json!({ "id": id, "attribute": end, "hint": "sendRendered links the mails of a mailing to their campaign" }),
+                        ));
+                    }
+                    if id.as_str().is_some_and(|i| protected_mail(host, i)) {
+                        return Err(fixed(&id, end));
+                    }
+                    return Ok(json!({}));
+                }
                 if !MAIL_ENDS.contains(&end) || host.is_system()? {
                     return Ok(json!({}));
                 }

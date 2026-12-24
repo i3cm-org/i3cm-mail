@@ -29,6 +29,51 @@
   assignments keep working. Assign `drafter` or `sender` instead.
 - The hints of `mail.not_sender` for creating mails in a mailbox's room (`sendRendered`,
   `cancelCampaign`) name `importer` or `drafter` instead of `clerk`.
+- The pause and cancel state of a campaign moves into this module: a new type `mail:Campaign`, one
+  per mailing and mailbox, in the mailbox's room, never frozen. It names the mailing by its id only
+  (`mailing`; no reference, the mailing module stays optional), the mailbox by its id
+  (`queueMailbox`), and carries `paused` and `cancelled`; `slot` (`<mailing>|<mailbox>`) is unique.
+  Written only by the module (`checkModuleOnly`); `reader` reads it, the carrier `system` creates,
+  writes and deletes it.
+- `sendRendered` with `campaign` creates the campaign with the first mails of a mailing from a
+  mailbox and links every new mail to it through the new reference `campaignRef` (other end:
+  `mails`); the attribute `campaign` (the mailing's id) stays. Into a cancelled campaign it queues
+  nothing (`mail.campaign_cancelled`, 409); the mails of a paused one are queued and wait outside
+  the send window. With a campaign there already the call also expects its version. `send` of a
+  failed mail of a cancelled campaign is refused the same way.
+- New operations `pauseCampaign {mailbox, campaign}` and `resumeCampaign {mailbox, campaign}` change
+  only the campaign; `resumeCampaign` fills the send window. Who may: whoever may create mails in
+  the mailbox's room and is the mailing's dispatcher or holds `mail:sender` there (else
+  `mail.not_campaign_dispatcher`). While paused, the window passes over its waiting mails and
+  `readyToSend` offers none of its mails (filter condition over `campaignRef.paused`); mails
+  already in the window keep their places.
+- New operation `deleteCampaign {mailbox, campaign}`: deletes the campaign once no open (not
+  frozen) mail of it is left, sent ones included; until then `mail.campaign_in_use` (409) with the
+  number of open mails (`open`, read up to 100, and `more`). Rights as for `pauseCampaign`. It is
+  serialised with `sendRendered` through the mailbox's `queueSeq`.
+- `cancelCampaign` marks the campaign `cancelled` (creating it when there is none) in the order of
+  its first mails; a write of the campaign counts towards the 50 writes of a call. Once the
+  campaign is cancelled, a sender of the mailbox may go on cancelling its mails as for a cancelled
+  mailing. Its parameters and answer are unchanged.
+- A mail leaves its campaign when it freezes (`sent`, `freezeStock`): the link `campaignRef` ends
+  in the order that freezes it, so a frozen mail never holds a campaign; `campaign` keeps the
+  mailing's id. Only the module links a mail to a campaign (`checkMail`, `mail.module_only`); a
+  queued mail keeps its link, an open one that is not queued may be unlinked.
+
+### Upgrading to 0.16.0
+
+- Campaigns queued before 0.16 have no `mail:Campaign` and their mails no `campaignRef`. Nothing is
+  migrated: the first `sendRendered`, `pauseCampaign` or `cancelCampaign` of such a mailing from a
+  mailbox creates its campaign; existing mails are not linked to it. For them the campaign's
+  state still holds back their waiting mails (the window looks the campaign up by the mailing's
+  id and the mailbox), but `readyToSend` does not hold back those already in the window, and
+  `deleteCampaign` counts them by `campaign` and `queueMailbox`, not by the link.
+- A mailing module that paused a campaign by its mailing's `status` only (which the module's
+  carrier cannot read) calls `pauseCampaign` and `resumeCampaign` instead. `sendRendered` and
+  `cancelCampaign` keep their parameters and answers; a mailing to be queued again after it was
+  cancelled needs `deleteCampaign` first.
+- A mailbox whose room still holds campaigns: delete them with `deleteCampaign` before deleting
+  the mailbox.
 
 ## 0.15.0 (unreleased)
 

@@ -1,0 +1,352 @@
+//! `mail:Campaign`: the state of the mails of one mailing sent from one mailbox. It lies in the
+//! room of the mailbox, names the mailing by its id (`mailing`, a plain value: the mailing module
+//! is optional and the campaign never holds it) and the mailbox by its id (`queueMailbox`), and
+//! carries `paused` and `cancelled`. It is never frozen. The module writes it, as its carrier
+//! (`checkModuleOnly` refuses everyone else).
+//!
+//! `sendRendered` creates it with the first mails of a mailing from a mailbox; `pauseCampaign`,
+//! `resumeCampaign` and `cancelCampaign` change only it (and `cancelCampaign` the queued mails);
+//! `deleteCampaign` deletes it once no open mail of it is left. The mails of a campaign point to it
+//! (`campaignRef`) while they are open; the link ends when a mail freezes, so a frozen mail never
+//! holds a campaign.
+//!
+//! **One per mailing and mailbox.** `slot` (`<mailing>|<mailbox>`) is declared `@unique` (per
+//! tenant), and every write that creates a campaign looks for it first. The kernel checks a unique
+//! attribute only at the end of an order, not when it is written, so two orders open at the same
+//! moment could both create one and the second fails at its end (`integrity.not_unique`); called
+//! again, it finds the first. `sendRendered` and `deleteCampaign` also expect the version of the
+//! mailbox and count its `queueSeq` up, so they never run side by side in one mailbox; `pauseCampaign`
+//! and `cancelCampaign` rely on the unique slot alone.
+
+use serde_json::{Map, Value, json};
+
+use crate::import::part;
+use crate::rendered::{MAILING, literal_ok};
+use crate::send::{SEND_RIGHT, bad, mailbox, str_param};
+use crate::{CAMPAIGN, Host, LINK_CAMPAIGN, MAIL, MAILBOX, error};
+
+/// A campaign as stored, read as the carrier.
+#[derive(Debug, Clone)]
+pub struct Campaign {
+    pub id: String,
+    pub version: Option<i64>,
+    pub paused: bool,
+    pub cancelled: bool,
+}
+
+/// The unique slot of a campaign: the mailing and the mailbox.
+pub fn campaign_slot(mailing: &str, mailbox: &str) -> String {
+    format!("{mailing}|{mailbox}")
+}
+
+/// The campaign of a mailing from a mailbox, read as the carrier; `None` when there is none (or the
+/// ids cannot stand in a query).
+pub fn find_campaign(
+    host: &dyn Host,
+    mailing: &str,
+    mailbox: &str,
+) -> Result<Option<Campaign>, String> {
+    if !literal_ok(mailing) || !literal_ok(mailbox) {
+        return Ok(None);
+    }
+    let w = format!("slot = '{}'", campaign_slot(mailing, mailbox));
+    let found = host.query_as_system(CAMPAIGN, &json!({ "where": w, "limit": 2 }))?;
+    let Some(i) = found
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|l| l.first())
+    else {
+        return Ok(None);
+    };
+    let Some(id) = i.get("id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let a = part(i, CAMPAIGN).or_else(|| i.get("attributes").and_then(Value::as_object));
+    let flag = |k: &str| {
+        a.and_then(|a| a.get(k))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    Ok(Some(Campaign {
+        id: id.to_string(),
+        version: i.get("_version").and_then(Value::as_i64),
+        paused: flag("paused"),
+        cancelled: flag("cancelled"),
+    }))
+}
+
+/// Whether the campaign of a mailing from a mailbox holds its mails back: it is paused or
+/// cancelled. No campaign (mails queued before campaigns existed) holds nothing back; a read that
+/// fails neither.
+pub fn holds_back(host: &dyn Host, mailing: &str, mailbox: &str) -> bool {
+    find_campaign(host, mailing, mailbox)
+        .ok()
+        .flatten()
+        .is_some_and(|c| c.paused || c.cancelled)
+}
+
+/// The operation creating the campaign of a mailing from a mailbox, under the local name `r`, in
+/// the room of the mailbox.
+pub fn create_op(
+    r: &str,
+    room: &str,
+    mailing: &str,
+    mailbox: &str,
+    paused: bool,
+    cancelled: bool,
+) -> Value {
+    let mut a = Map::new();
+    a.insert("mailing".into(), json!(mailing));
+    a.insert("queueMailbox".into(), json!(mailbox));
+    a.insert("slot".into(), json!(campaign_slot(mailing, mailbox)));
+    if paused {
+        a.insert("paused".into(), json!(true));
+    }
+    if cancelled {
+        a.insert("cancelled".into(), json!(true));
+    }
+    json!({ "op": "create", "ref": r, "room": room, "types": { CAMPAIGN: a } })
+}
+
+/// The operation linking a mail (id or local name) to its campaign (id or local name).
+pub fn link_op(mail: &str, campaign: &str) -> Value {
+    json!({ "op": "link", "reference": LINK_CAMPAIGN, "from": mail, "to": campaign })
+}
+
+/// The operation that ends the link of a mail to its campaign, when it has one: a frozen mail
+/// would hold the campaign for good, and it could never be deleted. The mail keeps the mailing's id
+/// in `campaign`.
+pub fn unlink_ops(mail: &str, view: &Value) -> Vec<Value> {
+    if crate::freeze::refs(view, "campaignRef").is_empty() {
+        return vec![];
+    }
+    vec![json!({ "op": "unlink", "id": mail, "end": "campaignRef", "reference": LINK_CAMPAIGN })]
+}
+
+/// `mail.campaign_cancelled`: no mail is queued into a cancelled campaign.
+pub fn cancelled_error(mailing: &str, mailbox: &str) -> String {
+    error(
+        "mail.campaign_cancelled",
+        "the campaign is cancelled: nothing more is queued in it",
+        json!({ "campaign": mailing, "mailbox": mailbox, "hint": "a cancelled campaign stays cancelled; delete it with deleteCampaign once no open mail is left, then queue the mailing anew" }),
+    )
+}
+
+/// Whether the caller is the dispatcher of the mailing, read in the caller's identity (whatever
+/// its status).
+pub(crate) fn is_dispatcher(host: &dyn Host, mailing: &str) -> Result<bool, String> {
+    let me = host.me()?;
+    Ok(host.get(mailing).ok().is_some_and(|v| {
+        part(&v, MAILING)
+            .and_then(|a| a.get("dispatcher"))
+            .and_then(Value::as_str)
+            == Some(me.as_str())
+    }))
+}
+
+/// `mail.not_campaign_dispatcher`.
+pub(crate) fn not_dispatcher(mailing: &str, hint: &str) -> String {
+    error(
+        "mail.not_campaign_dispatcher",
+        "you are not the dispatcher of the campaign",
+        json!({ "campaign": mailing, "hint": hint }),
+    )
+}
+
+/// The mailbox and campaign of a call `{mailbox, campaign}`: the mailbox's attributes and room,
+/// and the mailing's id. Checks that the caller may create mails in the room of the mailbox (as for
+/// `sendRendered`, else `mail.not_sender`).
+pub(crate) fn call_params(
+    host: &dyn Host,
+    params: &Value,
+) -> Result<(String, Map<String, Value>, String, String), String> {
+    let mb = str_param(params, "mailbox").ok_or_else(|| {
+        bad(
+            "mailbox",
+            "mailbox is required",
+            "give the id of the mailbox the campaign is sent from",
+        )
+    })?;
+    let campaign = str_param(params, "campaign")
+        .map(|c| c.trim().to_string())
+        .filter(|c| literal_ok(c))
+        .ok_or_else(|| {
+            bad(
+                "campaign",
+                "campaign must be the id of a mailing",
+                "give the id of the mailing",
+            )
+        })?;
+    let (mb_attrs, room) = mailbox(host, &mb)?;
+    if !literal_ok(&mb) {
+        return Err(bad(
+            "mailbox",
+            "the mailbox id cannot be used in a query",
+            "give the id of a mailbox",
+        ));
+    }
+    // asked at the room of the mailbox, as `sendRendered` asks
+    if !host.may(&room, "create@mail:Mail")? {
+        return Err(error(
+            "mail.not_sender",
+            "you may not queue mails in this mailbox",
+            json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile importer or drafter)" }),
+        ));
+    }
+    Ok((mb, mb_attrs, room, campaign))
+}
+
+/// Who may pause, resume or delete a campaign: the mailing's dispatcher, or anyone who may send
+/// from the mailbox (`create@mail:SendRight` at its room, profile `sender`).
+fn may_steer(host: &dyn Host, mailing: &str, room: &str) -> Result<(), String> {
+    if is_dispatcher(host, mailing)? || host.may(room, SEND_RIGHT)? {
+        return Ok(());
+    }
+    Err(not_dispatcher(
+        mailing,
+        "only the dispatcher of a mailing, or anyone who may send from the mailbox (profile sender), steers its campaign",
+    ))
+}
+
+/// `pauseCampaign {mailbox, campaign}`: the campaign of the mailing (`campaign`, its id) from the
+/// mailbox becomes `paused` (created when there is none yet, as for mails queued before
+/// campaigns existed). Its waiting mails no longer move into the send window, and the sending drone
+/// is no longer offered its mails (`readyToSend`); nothing else changes. Returns `{campaign,
+/// mailing, mailbox, paused, cancelled, changed}`.
+pub fn pause_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    set_paused(host, params, true)
+}
+
+/// `resumeCampaign {mailbox, campaign}`: ends the pause; waiting mails then take free places of
+/// the send window (the module fills it at once). Without a campaign nothing changes. Returns as
+/// `pauseCampaign`, with `promoted` (mails moved into the window).
+pub fn resume_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    set_paused(host, params, false)
+}
+
+fn set_paused(host: &dyn Host, params: &Value, paused: bool) -> Result<Value, String> {
+    let (mb, mb_attrs, room, mailing) = call_params(host, params)?;
+    may_steer(host, &mailing, &room)?;
+    let found = find_campaign(host, &mailing, &mb)?;
+    let answer = |id: Option<&str>, cancelled: bool, changed: bool| json!({ "campaign": id, "mailing": mailing, "mailbox": mb, "paused": paused, "cancelled": cancelled, "changed": changed });
+    let (id, cancelled) = match &found {
+        Some(c) if c.paused == paused => return Ok(answer(Some(&c.id), c.cancelled, false)),
+        Some(c) => {
+            let op =
+                json!({ "op": "update", "id": c.id, "types": { CAMPAIGN: { "paused": paused } } });
+            match c.version {
+                Some(v) => {
+                    host.order_as_system(&json!({ "ops": [op], "expectVersions": { &c.id: v } }))?
+                }
+                None => host.order_as_system(&json!([op]))?,
+            };
+            (c.id.clone(), c.cancelled)
+        }
+        // nothing to resume
+        None if !paused => return Ok(answer(None, false, false)),
+        None => {
+            let r = host.order_as_system(&json!([create_op(
+                "campaign", &room, &mailing, &mb, true, false
+            )]))?;
+            let id = r.get("campaign").and_then(Value::as_str).ok_or_else(|| {
+                error(
+                    "mail.order_result",
+                    "the kernel did not report a created object",
+                    json!({ "ref": "campaign", "hint": "report this to the operator of the instance" }),
+                )
+            })?;
+            (id.to_string(), false)
+        }
+    };
+    let mut out = answer(Some(&id), cancelled, true);
+    if !paused {
+        // the waiting mails take the free places; read after the campaign's new state is written
+        let f = crate::window::fill(host, &mb, crate::window::size(&mb_attrs), &[], 0, None)?;
+        out["promoted"] = json!(f.promoted.len());
+        if !f.promoted.is_empty() {
+            host.order_as_system(&Value::Array(f.promoted))?;
+        }
+    }
+    Ok(out)
+}
+
+/// Mails of a campaign `deleteCampaign` reads to tell how many still hold it.
+pub const OPEN_READ: usize = 100;
+
+/// `deleteCampaign {mailbox, campaign}`: deletes the campaign of the mailing from the mailbox once
+/// no open mail of it is left. Open is every mail of it that is not frozen, sent ones too (they
+/// may still get reports): while any is left the call is refused with `mail.campaign_in_use`,
+/// naming how many (`open`, counted up to 100, `more` when there are more). Frozen mails do not
+/// hold it (their link ended when they froze). Who may: as for `pauseCampaign`. Without a campaign
+/// it answers `{deleted: false}`; else `{deleted: true, campaign}`.
+pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let (mb, _, room, mailing) = call_params(host, params)?;
+    may_steer(host, &mailing, &room)?;
+    let Some(c) = find_campaign(host, &mailing, &mb)? else {
+        return Ok(
+            json!({ "deleted": false, "campaign": null, "mailing": mailing, "mailbox": mb }),
+        );
+    };
+    let w = format!("campaign = '{mailing}' and queueMailbox = '{mb}' and _frozen = false");
+    let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": OPEN_READ }))?;
+    let open = page
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let more = page.get("next").and_then(Value::as_str).is_some();
+    if open > 0 {
+        return Err(error(
+            "mail.campaign_in_use",
+            "open mails of the campaign still point to it",
+            json!({ "campaign": c.id, "mailing": mailing, "mailbox": mb, "open": open, "more": more,
+                "hint": "delete the mails not sent, or wait until the sent ones are frozen, then call again" }),
+        ));
+    }
+    // serialised with `sendRendered` through the mailbox's version: no mail can be queued into the
+    // campaign between the count and the delete
+    let mv = host.get_as_system(&mb)?;
+    let version = mv.get("_version").and_then(Value::as_i64).ok_or_else(|| {
+        error(
+            "mail.kernel_too_old",
+            "the kernel did not report the version of the mailbox",
+            json!({ "mailbox": mb, "hint": "run the module on a kernel that reports _version" }),
+        )
+    })?;
+    let seq = part(&mv, MAILBOX)
+        .and_then(|a| a.get("queueSeq"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let mut expect = Map::new();
+    expect.insert(mb.clone(), json!(version));
+    if let Some(v) = c.version {
+        expect.insert(c.id.clone(), json!(v));
+    }
+    host.order_as_system(&json!({ "ops": [
+        { "op": "delete", "id": c.id },
+        { "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": seq + 1 } } },
+    ], "expectVersions": expect }))?;
+    Ok(json!({ "deleted": true, "campaign": c.id, "mailing": mailing, "mailbox": mb }))
+}
+
+/// The operations that mark the campaign of a mailing from a mailbox `cancelled` (creating it when
+/// there is none), with the version to expect; none when it is cancelled already.
+pub(crate) fn cancel_ops(
+    found: Option<&Campaign>,
+    room: &str,
+    mailing: &str,
+    mailbox: &str,
+) -> (Vec<Value>, Option<(String, i64)>) {
+    match found {
+        Some(c) if c.cancelled => (vec![], None),
+        Some(c) => (
+            vec![
+                json!({ "op": "update", "id": c.id, "types": { CAMPAIGN: { "cancelled": true } } }),
+            ],
+            c.version.map(|v| (c.id.clone(), v)),
+        ),
+        None => (
+            vec![create_op("campaign", room, mailing, mailbox, false, true)],
+            None,
+        ),
+    }
+}

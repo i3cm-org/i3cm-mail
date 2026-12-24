@@ -482,7 +482,8 @@ pub fn retry_archive(host: &dyn Host, params: &Value) -> Result<Value, String> {
 
 /// `checkModuleOnly` (hook before `create`, `update`, `delete`, `link` and `unlink` of
 /// `mail:ArchiveTask`, `mail:Source` and `mail:Recheck`, `create`, `update`, `delete` of
-/// `mail:CutRecord`, and `create` of the markers `mail:OwnMailbox` and `mail:SendRight`):
+/// `mail:CutRecord`, `create`, `update`, `delete` and `link` of `mail:Campaign`, and `create` of the
+/// markers `mail:OwnMailbox` and `mail:SendRight`):
 /// only the module writes them, as its carrier
 /// (`mail.module_only`). Placing and removing run no hook: only the carrier holds those rights.
 pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -495,6 +496,9 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
         }
         Some("mail:SendRight") => {
             "a marker is never stored: holding create on it at the room of a mailbox is the right to send from it"
+        }
+        Some("mail:Campaign") => {
+            "a campaign changes through sendRendered, pauseCampaign, resumeCampaign, cancelCampaign and deleteCampaign"
         }
         _ => {
             "archive tasks change through the archiving worker's reports and retryArchive; sources through addSource; cut records through the cutting drone's reports and retryCut; re-checks through the cutting drone's reports"

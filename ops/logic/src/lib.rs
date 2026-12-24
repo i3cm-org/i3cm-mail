@@ -13,6 +13,8 @@
 //!   a text and an HTML part, optionally framed by a letterhead (`mail:Letterhead`, checked by the
 //!   hook `checkLetterhead`).
 //! * `sendRendered` queues mails rendered elsewhere (a mailing), one per item, for the sending drone.
+//!   The mails of one mailing from one mailbox share a `mail:Campaign` (`campaign`), which
+//!   `pauseCampaign`, `resumeCampaign`, `cancelCampaign` and `deleteCampaign` steer.
 //! * `archiveJob`, `storeArchivePdf` and `failArchivePdf` hand a mail to the archiving worker and
 //!   store its PDF/A copy as `mail:ArchivePdf`, part of the mail.
 //! * `draft`, `send`, `sendJob` and `sent` prepare a mail for sending, queue it as a finished
@@ -30,6 +32,7 @@
 //! on unchanged.
 
 pub mod archive;
+pub mod campaign;
 pub mod channel;
 // the reading code lives in the crate mail-read; its modules keep their paths here
 pub use mail_read::{clean, hash, html, parse, stored};
@@ -57,6 +60,7 @@ pub use archive::{
     archive_job, check_archive_pdf, check_module_only, fail_archive_pdf, retry_archive,
     store_archive_pdf,
 };
+pub use campaign::{delete_campaign, pause_campaign, resume_campaign};
 pub use deposit::{
     check_deposit, confirm_deposit, deposit, deposit_job, deposit_preview, deposited,
     drafts_folder_found,
@@ -92,6 +96,8 @@ pub const SOURCE: &str = "mail:Source";
 pub const CUT_RECORD: &str = "mail:CutRecord";
 /// The one-time re-check of a mail stored from a stripped copy, an object beside the mail.
 pub const RECHECK: &str = "mail:Recheck";
+/// The state of a mailing's mails from one mailbox (paused, cancelled), an object in its room.
+pub const CAMPAIGN: &str = "mail:Campaign";
 pub const DEPOSIT: &str = "mail:Deposit";
 pub const LETTERHEAD: &str = "mail:Letterhead";
 pub const LETTERHEAD_FILE: &str = "mail:LetterheadFile";
@@ -114,6 +120,7 @@ pub const LINK_LETTERHEAD: &str = "mail:Mail.letterhead";
 pub const LINK_RECHECK_MAIL: &str = "mail:Recheck.mail";
 pub const LINK_RECHECK_REPLACEMENT: &str = "mail:Recheck.replacement";
 pub const LINK_REPLACES: &str = "mail:Mail.replaces";
+pub const LINK_CAMPAIGN: &str = "mail:Mail.campaignRef";
 
 pub const TEXT_TXT: &str = "dms:txt";
 pub const TEXT_HTML: &str = "dms:html";
@@ -338,6 +345,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_frozen"
         | "mail.not_failed"
         | "mail.campaign_not_released"
+        | "mail.campaign_cancelled"
+        | "mail.campaign_in_use"
         | "mail.not_cut"
         | "mail.cut_failed"
         | "mail.cut_out_of_order"

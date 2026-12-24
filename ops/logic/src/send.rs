@@ -1197,7 +1197,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     host.order_as_system(&Value::Array(ops))?;
     let in_window = match refs(&view, "mailbox").into_iter().next() {
-        Some(mb) => crate::window::enter(host, &id, &mb)?,
+        Some(mb) => crate::window::enter(host, &id, &mb, None)?,
         None => true,
     };
     Ok(
@@ -1206,7 +1206,8 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
 }
 
 /// `send` of a mail queued by `sendRendered` whose sending failed: the stored message is queued
-/// again unchanged (never rebuilt), after the campaign it belongs to is checked again.
+/// again unchanged (never rebuilt), after the campaign it belongs to is checked again (its mailing
+/// released, its `mail:Campaign` not cancelled; of a paused one the mail waits outside the window).
 fn resend_rendered(
     host: &dyn Host,
     id: &str,
@@ -1220,6 +1221,10 @@ fn resend_rendered(
             .or_else(|| attr_str(attrs, "queueMailbox"))
             .unwrap_or_default();
         crate::rendered::check_campaign(host, &c, &mb)?;
+        // a cancelled campaign queues nothing more; a paused one queues, and the mail waits
+        if crate::campaign::find_campaign(host, &c, &mb)?.is_some_and(|k| k.cancelled) {
+            return Err(crate::campaign::cancelled_error(&c, &mb));
+        }
     }
     if view.get("content").is_none_or(|c| !c.is_object()) {
         return Err(error(
@@ -1246,7 +1251,7 @@ fn resend_rendered(
     }
     host.order_as_system(&json!([{ "op": "update", "id": id, "types": { MAIL: a } }]))?;
     // what `enter` stores as `inWindow`
-    let in_window = crate::window::enter(host, id, &mb)?;
+    let in_window = crate::window::enter(host, id, &mb, attr_str(attrs, "campaign").as_deref())?;
     Ok(
         json!({ "mail": id, "messageId": attr_str(attrs, "messageId"), "contentHash": attr_str(attrs, "contentHash").or_else(|| part(view, crate::DOCUMENT).and_then(|d| attr_str(d, "contentHash"))), "sendStatus": "queued", "inWindow": in_window, "warnings": [] }),
     )
@@ -1397,8 +1402,8 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
             None,
         )?;
         // a mail of a campaign that does not move on (paused, cancelled) waits outside, as in a fill
-        let moves_on =
-            attr_str(attrs, "campaign").is_none_or(|c| crate::window::campaign_moves_on(host, &c));
+        let moves_on = attr_str(attrs, "campaign")
+            .is_none_or(|c| crate::window::campaign_moves_on(host, &c, mb));
         if retry == 1 && f.entering == 1 && f.may_park && moves_on {
             a.insert("inWindow".into(), json!(true));
         }
@@ -1434,6 +1439,8 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
         // refused report would leave it queued, and the drone would send it again
         if host.may_as_system(&id, "freeze")? {
             list.extend(crate::freeze::task_ops(host, &id, &sv, false, "task")?);
+            // a frozen mail would hold its campaign for good: the link ends, the mailing's id stays
+            list.extend(crate::campaign::unlink_ops(&id, &sv));
             list.push(crate::freeze::freeze_op(&id));
         } else {
             warnings.push(crate::freeze::freeze_warning(&id));

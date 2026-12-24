@@ -13,7 +13,7 @@
 //!
 //! The window is filled again (oldest waiting mails first) whenever something happens in the
 //! mailbox: a mail is queued (`send`, `sendRendered`), the drone reports one (`sent`), a campaign
-//! is cancelled (`cancelCampaign`), or the mailbox's `sendWindow` is written (hook `fillWindow`). A
+//! is cancelled or resumed (`cancelCampaign`, `resumeCampaign`), or the mailbox's `sendWindow` is written (hook `fillWindow`). A
 //! place freed by deleting a mail is filled by the next of these in that mailbox.
 //!
 //! The kernel's queries are ordered by id, not by `queuedAt`, so the oldest waiting mails are found
@@ -24,8 +24,9 @@
 //! wait. The counts of the window and of its parked mails read no more than the window holds. One
 //! fill moves at most ten mails in: every object read or written costs time in the operation.
 //!
-//! Waiting mails of a campaign move in only while its mailing (read as the carrier) is
-//! `approved`: a paused or cancelled mailing holds them back. A mailing the carrier cannot read
+//! Waiting mails of a campaign move in only while its `mail:Campaign` is neither `paused` nor
+//! `cancelled` and its mailing (read as the carrier) is `approved`: a paused or cancelled mailing
+//! holds them back as well. A mailing the carrier cannot read
 //! holds nothing back. Mails passed over (a stopped campaign, a parked mail beyond the cap)
 //! are left out by a further query. One fill reads at most ten mailings; when they are used up,
 //! new mails enter anyway, so stopped campaigns at the head of the queue never stall the mailbox.
@@ -236,11 +237,15 @@ pub fn parked(host: &dyn Host, mailbox: &str, max: usize) -> Result<Vec<String>,
     )
 }
 
-/// Whether the mails of a campaign may move into the window. Its mailing is read as the carrier
-/// only: a mailing read that is not `approved` (or an object without a mailing part) holds its
-/// waiting mails back; a read that fails (no right, or no such object) does not, so a carrier that
-/// cannot read mailings never stops the window.
-pub(crate) fn campaign_moves_on(host: &dyn Host, campaign: &str) -> bool {
+/// Whether the mails of a campaign (the id of its mailing) from a mailbox may move into the window.
+/// Its `mail:Campaign` holds them back while it is `paused` or `cancelled`. Its mailing is read as
+/// the carrier as well: a mailing read that is not `approved` (or an object without a mailing part)
+/// holds its waiting mails back; a read that fails (no right, or no such object) does not, so a
+/// carrier that cannot read mailings never stops the window.
+pub(crate) fn campaign_moves_on(host: &dyn Host, campaign: &str, mailbox: &str) -> bool {
+    if crate::campaign::holds_back(host, campaign, mailbox) {
+        return false;
+    }
     match host.get_as_system(campaign) {
         Ok(v) => {
             part(&v, crate::rendered::MAILING)
@@ -329,7 +334,7 @@ pub fn fill(
                         continue;
                     }
                     reads += 1;
-                    if !campaign_moves_on(host, &campaign) {
+                    if !campaign_moves_on(host, &campaign, mailbox) {
                         stopped.push(campaign);
                         learned = true;
                         continue;
@@ -369,11 +374,17 @@ pub fn fill(
 }
 
 /// A mail of `mailbox` that has just entered the queue: waiting mails first, then it, take the
-/// free places. Writes `inWindow` and `queueMailbox` (and the promotions) as the carrier; returns
-/// whether it is in.
-pub fn enter(host: &dyn Host, mail: &str, mailbox: &str) -> Result<bool, String> {
+/// free places; a mail of a campaign (the id of its mailing) that does not move on waits outside.
+/// Writes `inWindow` and `queueMailbox` (and the promotions) as the carrier; returns whether it is
+/// in.
+pub fn enter(
+    host: &dyn Host,
+    mail: &str,
+    mailbox: &str,
+    campaign: Option<&str>,
+) -> Result<bool, String> {
     let f = fill(host, mailbox, size_of(host, mailbox), &[mail], 1, None)?;
-    let inside = f.entering == 1;
+    let inside = f.entering == 1 && campaign.is_none_or(|c| campaign_moves_on(host, c, mailbox));
     let mut ops = f.promoted;
     ops.push(json!({ "op": "update", "id": mail, "types": { MAIL: { "inWindow": inside, "queueMailbox": mailbox } } }));
     host.order_as_system(&Value::Array(ops))?;

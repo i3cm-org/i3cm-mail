@@ -30,7 +30,7 @@ export const profiles: ProfileDef[] = [
   /** Reads mailboxes, mails, attachments, deposits and archive PDFs below the room it is assigned
    * at. Assigned at the room of a mailbox, it reads that mailbox and what lies in its room. */
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign"], room: "mail" },
     // loose parts of attachments (page images, unpacked parts) are documents and images of `dms`
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail" } ] },
   /** For importers: reads and creates mails; changes and deletes nothing. */
@@ -151,7 +151,8 @@ export const profiles: ProfileDef[] = [
    * records the archiving worker's reports on an archive task (`storeArchivePdf`, `failArchivePdf`);
    * freezes received and sent mails, makes their archive tasks, and records their sources;
    * makes and records the re-checks of mails stored from a stripped copy, and on a difference
-   * stores the original again as a new uncut mail (as at an import).
+   * stores the original again as a new uncut mail (as at an import); creates, changes and deletes
+   * the campaigns of mailings.
    */
   { name: "keeper",
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
@@ -226,6 +227,10 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Recheck"], room: "mail" },
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Recheck"], room: "mail-private" },
     { sign: "+", art: ["place"], types: ["mail:Recheck"], room: "root" },
+    // the campaigns of mailings, in the rooms of their mailboxes (sendRendered, pauseCampaign,
+    // resumeCampaign, cancelCampaign, deleteCampaign)
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail-private" },
     // a cut given up or restarted (failCut) deletes the attachments and nested mails the drone's
     // earlier groups stored; they are never frozen yet, and the module deletes nothing else
     { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
@@ -249,7 +254,7 @@ export const profiles: ProfileDef[] = [
   { name: "ownerGrant",
     selfService: "only the carrier owner holds this profile; createOwnMailbox hands on reader and importer at the room of the caller's own mailbox, to the caller", rights: [
     { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "mail-private" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "dms:Image"], room: "mail-private" },
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" } ] },
 ];
 
@@ -260,14 +265,14 @@ export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }
  * in the send window of their mailbox (`inWindow`; mails queued before the window have none and
  * count as in it); it serves events, and with `reportable` (also mails cancelled in the window)
  * it puts mails into the work room `mail-work/smtp`. `readyToSend`: those of them whose wait after a
- * `retry` is over; the drone takes mails by lock from it (it uses `now()`, so it serves no events
- * and is polled).
+ * `retry` is over and whose campaign is not paused; the drone takes mails by lock from it (it uses
+ * `now()`, so it serves no events and is polled, and a paused campaign is seen at the next poll).
  */
 export const filters: Record<string, FilterDef> = {
   needsSend: { type: "mail:Mail", where: "sendStatus = 'queued' and (inWindow.empty() or inWindow = true)" },
   /** What the drone may report on: mails in `needsSend`, and mails of the window cancelled while it may have held them (`cancelCampaign`). */
   reportable: { type: "mail:Mail", where: "@needsSend or (sendStatus = 'cancelled' and (inWindow.empty() or inWindow = true))" },
-  readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now())" },
+  readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now()) and (campaignRef.empty() or campaignRef.paused.empty() or campaignRef.paused = false)" },
   /**
    * The work list of the archiving worker: open archive tasks, one per frozen mail that needs an
    * archive PDF (made when the mail freezes). It serves events and puts the tasks into the work
@@ -451,7 +456,20 @@ export const filters: Record<string, FilterDef> = {
  *   allowed to create mails at the mailbox's room and be the mailing's dispatcher, or the mailing
  *   (read in the caller's identity, else as carrier `system`) must be `cancelled` and the caller
  *   hold `create@mail:SendRight` at that room (profile `sender`, `mail.not_sender`);
- * - waiting mails of a campaign move into the send window only while its mailing is `approved`;
+ * - `pauseCampaign {mailbox, campaign}` and `resumeCampaign {mailbox, campaign}` set or end
+ *   `paused` of the campaign (`mail:Campaign`) of the mailing from the mailbox, and change nothing
+ *   else (`resumeCampaign` then fills the send window); the caller must be allowed to create mails
+ *   at the mailbox's room and be the mailing's dispatcher or hold `create@mail:SendRight` there
+ *   (`mail.not_campaign_dispatcher`); `pauseCampaign` creates the campaign when there is none;
+ * - `deleteCampaign {mailbox, campaign}` deletes the campaign once no open (not frozen) mail of it is
+ *   left, else `mail.campaign_in_use` with the number of open mails; rights as for `pauseCampaign`;
+ * - `sendRendered` with `campaign` creates the campaign with the first mails and links each mail to
+ *   it (`campaignRef`, ended when the mail freezes); it queues nothing into a cancelled campaign
+ *   (`mail.campaign_cancelled`), and the mails of a paused one wait outside the window;
+ *   `cancelCampaign` marks the campaign `cancelled`, after which senders of the mailbox may go on
+ *   cancelling its mails as for a cancelled mailing;
+ * - waiting mails of a campaign move into the send window only while its campaign is neither
+ *   paused nor cancelled and its mailing is `approved`;
  * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
  *   mailbox take the free places;
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
@@ -650,6 +668,10 @@ export const operations: OperationDef[] = [
   { name: "checkMail", impersonates: ["system"] },
   // reads the queued mails of a campaign and cancels them as the carrier, after its own checks
   { name: "cancelCampaign", impersonates: ["system"] },
+  // write the campaign as the carrier, after their own checks
+  { name: "pauseCampaign", impersonates: ["system"] },
+  { name: "resumeCampaign", impersonates: ["system"] },
+  { name: "deleteCampaign", impersonates: ["system"] },
   // fills a mailbox's send window as the carrier
   { name: "fillWindow", impersonates: ["system"] },
   // filter hooks: put an object into its work room while it has work there, and take it out after
@@ -709,6 +731,9 @@ export const hooks: HookDef[] = [
   { type: "mail:Mail", on: "unlink", end: "replaces", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "replacedBy", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "unlink", end: "replacedBy", phase: "before", op: "checkMail" },
+  // which campaign a mail belongs to is the module's; a queued mail keeps it
+  { type: "mail:Mail", on: "link", end: "campaignRef", phase: "before", op: "checkMail" },
+  { type: "mail:Mail", on: "unlink", end: "campaignRef", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "after", op: "followMailbox" },
   { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "after", op: "followMailbox" },
   // work rooms: what a drone or worker has to do lies in its work room as well
@@ -763,6 +788,11 @@ export const hooks: HookDef[] = [
   // the cutting drone, which holds write on it only to lock the mail)
   { type: "mail:OwnMailbox", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:SendRight", on: "create", phase: "before", op: "checkModuleOnly" },
+  // campaigns: written only by the module
+  { type: "mail:Campaign", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Campaign", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Campaign", on: "delete", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Campaign", on: "link", end: "mails", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "update", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "delete", phase: "before", op: "checkModuleOnly" },

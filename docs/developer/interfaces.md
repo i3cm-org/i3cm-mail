@@ -365,7 +365,23 @@ mailbox's room. `mail:send` of a failed mail of a mailing (it queues the stored 
 `mail:cancelSend` of a queued one ask for it too: a mailing module that offers either needs
 `mail:sender` at the mailbox's room for the account that calls them. `mail:cancelCampaign` needs no
 right to send from the mailing's dispatcher; anyone else stops the mails of a cancelled mailing
-only with it.
+(or of a campaign the dispatcher cancelled) only with it.
+
+The mails of one mailing from one mailbox share a `mail:Campaign` in the mailbox's room, which mail
+creates with the first mails `sendRendered` queues and which the mails point to (`campaignRef`)
+until they freeze; it names the mailing by id only and holds nothing of the mailing module. All
+campaign operations take `{mailbox, campaign}`, `campaign` being the mailing's id as for
+`sendRendered`:
+
+| Operation | Effect | Who |
+|---|---|---|
+| `mail:pauseCampaign` | the campaign is `paused`: its waiting mails stay out of the send window and the drone is offered none of its mails; mails already in the window keep their places | may create mails in the mailbox's room, and the mailing's dispatcher or `mail:sender` there |
+| `mail:resumeCampaign` | the pause ends; the window is filled at once | as `pauseCampaign` |
+| `mail:cancelCampaign` | the campaign is `cancelled` (for good), its queued mails become `cancelled`, 50 writes per call (repeat while `more`); `sendRendered` then refuses the campaign (`mail.campaign_cancelled`) | may create mails in the mailbox's room, and the mailing's dispatcher; anyone else with `mail:sender` there once the mailing or its campaign is cancelled |
+| `mail:deleteCampaign` | deletes the campaign once no open (not frozen) mail of it is left; else `mail.campaign_in_use` (409) with `open` and `more`: delete the mails not sent first, and call again after the sent ones froze | as `pauseCampaign` |
+
+To queue a mailing anew after it was cancelled, delete its campaign first (`deleteCampaign`, after
+its open mails are gone). The answers of `sendRendered` and `cancelCampaign` are unchanged.
 
 The contract with the mailing object, read by id (the module needs no mailing module installed and
 holds no reference to it; `campaign` is a plain id):
@@ -373,13 +389,13 @@ holds no reference to it; `campaign` is a plain id):
 | Type | Attribute | Meaning to mail |
 |---|---|---|
 | `massmail:Mailing` | `status` (string) | `approved`: mails may be queued and move into the window; `cancelled`: anyone who may send from the mailbox (`mail:sender`) may cancel its mails; any other value holds waiting mails back |
-| `massmail:Mailing` | `dispatcher` (string) | the account id that sends it; `sendRendered` and `cancelCampaign` compare it with the caller |
+| `massmail:Mailing` | `dispatcher` (string) | the account id that sends it; `sendRendered` and the campaign operations compare it with the caller |
 | `massmail:Mailing` | `mailbox` (reference to `mail:Mailbox`) | the mailbox it is sent from; `sendRendered` with the mailing refuses any other mailbox (`mail.campaign_not_released`) |
 
 `sendRendered` reads the mailing in the caller's identity; the send window reads it as the module's
 carrier, and a mailing the carrier cannot read holds nothing back. The carrier holds no right on
 `massmail:Mailing`, so pausing or cancelling a mailing does not hold its waiting mails back by
-itself: the mailing module calls `cancelCampaign` to stop them. `cancelCampaign` reads the status in
+itself: the mailing module calls `pauseCampaign`, `resumeCampaign` and `cancelCampaign`. `cancelCampaign` reads the status in
 the caller's identity first.
 
 ## Mailbox connection modules

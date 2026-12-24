@@ -548,8 +548,10 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             }
         }
         ops.extend(task_ops(host, id, &sv, false, &format!("task{n}"))?);
-        // a mail sent by an earlier version may still point to its letterhead
+        // a mail sent by an earlier version may still point to its letterhead, one of a campaign to
+        // its campaign
         ops.extend(letterhead_ops(id, &sv));
+        ops.extend(crate::campaign::unlink_ops(id, &sv));
         ops.push(freeze_op(id));
         frozen += 1;
     }

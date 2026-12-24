@@ -17,7 +17,7 @@ flowchart LR
   subgraph Mail["mail module (operations and hooks)"]
     I["import"]
     Q["draft, forward, send"]
-    R["sendRendered,<br/>cancelCampaign"]
+    R["sendRendered,<br/>pause-, resume-, cancel-,<br/>deleteCampaign"]
     W["send window"]
     J["sendJob / sent"]
     D["depositPreview, confirmDeposit,<br/>deposit, depositJob / deposited"]
@@ -197,7 +197,11 @@ mailbox. With `campaign` the mailing must be approved and name the caller as its
 Each item's `key` makes a repeated call safe: a key already queued comes back as `existing`.
 Calls into one mailbox are serialised through the mailbox's `queueSeq`: of two at the same moment
 the later fails with `version.changed` and, called again, finds the keys of the first.
-`cancelCampaign` cancels the queued mails of a campaign, 50 per call. Such mails are `prerendered`:
+The mails of one mailing from one mailbox share a `mail:Campaign` in the mailbox's room (created
+with the first mails, never frozen, the mailing named by its id only); each open mail points to it
+(`campaignRef`) until it freezes. `pauseCampaign` and `resumeCampaign` change only the campaign;
+`deleteCampaign` deletes it once no open mail of it is left.
+`cancelCampaign` marks the campaign cancelled and cancels its queued mails, 50 per call. Such mails are `prerendered`:
 never rebuilt, no copy in the IMAP sent folder, no archive PDF.
 
 ### Send window
@@ -210,8 +214,10 @@ Of the queued mails of a mailbox at most `sendWindow` (1 to 1000, default 10) ar
 - A retried mail may wait for its next try inside the window ("parked") only while fewer than
   half the window is parked.
 - The window is filled, oldest first, whenever mails are queued, a report comes in, a campaign is
-  cancelled, or `sendWindow` is written. One fill moves at most 10 mails in.
-- Waiting mails of a campaign move in only while their mailing is `approved`.
+  cancelled or resumed, or `sendWindow` is written. One fill moves at most 10 mails in.
+- Waiting mails of a campaign move in only while their campaign is neither paused nor cancelled
+  and their mailing is `approved`; the drone is not offered the mails of a paused campaign
+  (`readyToSend`).
 - It is a soft limit: orders at the same moment may put a few more mails in.
 - `sendRate` (1 to 600 mails per minute, default 30) is handed to the drone with every job; the
   drone keeps the pace.
