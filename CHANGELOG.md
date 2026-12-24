@@ -2,6 +2,74 @@
 
 ## 0.16.0 (unreleased)
 
+Pre-release notes: sending becomes an order on the mail. Built against kernel 0.13.0-alpha.1
+(`minKernel` 0.13.0); the drone contract below is new and the sending drone must be updated
+together with the module.
+
+- Requires kernel 0.13.0 (`minKernel`; its pre-release 0.13.0-alpha.1 counts as 0.13.0): processing
+  types with the kernel's failures, `first` in named filters, transaction hooks and hooks on attach
+  and detach. The component still uses WIT `i3cm:module@0.12.0`.
+- Sending is an order on the mail. New processing type `mail:SendOrder` (`@requires(Mail)`,
+  `@retries(5)`, failure context `mail:send`, `@noFreeze`) with `since`, `bulk`, `lane` (the
+  mailbox), `started`, `resendIfUnclear` and `unclearAt`, and new type `mail:SendLog`
+  (`@requires(Mail)`) with `placedBy`, `placedAt`, `outcome` (`sent`, `failed`, `withdrawn`,
+  `unclear`), `outcomeAt`, `confirmedBy`, `lastAttempt` and `entries` (one per attempt). Both are
+  written only by the module; a sender may attach the order directly (with `resendIfUnclear` at
+  most) and detach it. The kernel counts failed attempts and attaches `mail:SendOrderFailure`
+  after the fifth; the module keeps no counters.
+- `send` no longer queues: it attaches `mail:SendOrder` and `mail:SendLog` in the same order of the
+  carrier, keeps `sendStatus` `draft`, and answers `state: "waiting"` instead of `inWindow`
+  (`sendStatus: "queued"` stays in the answer for callers of earlier versions). New parameter
+  `resendIfUnclear`. It refuses a mail that carries an order already.
+- `sendRendered` attaches an order to every new mail (`bulk`: behind the single mails of the
+  mailbox) instead of queueing it; `sendStatus` is `draft`, `queuedAt`, `sendAttempts` and
+  `inWindow` are no longer written. `queueMailbox` stays: the campaign operations find a mailbox's
+  mails by it. Parameters and answer unchanged. Sending a failed mail of a mailing again places a
+  new order on the stored message.
+- The send state is derived from the order, the kernel's failure and the send log;
+  `sendStatus` is no longer written for new mails beyond `draft`, and a mail reported sent loses
+  it. New filters: `needsSend` and `readyToSend` are now on `mail:SendOrder` (`readyToSend` is the
+  send window, the kernel's `first` 10 per `lane`, single mails before `bulk`, then by `since`,
+  without paused or cancelled campaigns); `sendUnclear`, `sendFailing`, `sendWork` (the work room
+  `mail-work/smtp`) on orders; `sendFailed` and `sent` on mails. The filters of the old queue are
+  renamed `queuedStock` (was `needsSend`) and `readyToSendStock` (was `readyToSend`); `reportable`
+  stays.
+- The sending drone's contract is new: `sendJob {id}` (now `{attempt, eml, messageId, rcpt,
+  mailbox: {id, smtpServer, smtpSecurity, account, secretRef, sendFrom, rate}, sentCopy: {wanted,
+  folder}, resendIfUnclear, sendRate, started?}`; `copy` is replaced by `sentCopy`), new
+  `beginAttempt {id, attempt}` and `recordAttempt {id, attempt, result, final?, serverAnswer?,
+  errorId?, message?, sentCopy?, rejected?, at?}`. All three ask for `write` on `mail:SendOrder`
+  at the mail (`mail.not_dispatcher`) and write as the carrier; a report under another number is
+  `mail.stale_attempt` (409), the same report again answers `repeated`. A temporary failure the
+  drone reports to the kernel (`fail`); a final one (`failed` with `final`) ends the order at once
+  with the outcome `failed`, without a kernel failure. This last rule is a proposal of the module
+  pending the kernel team's confirmation, switchable in one place. `sendJob` hands out no mail
+  without an order (`mail.not_waiting`); a mail of a paused campaign (`mail.campaign_paused`):
+  the drone releases its lock and reports nothing, which counts no attempt.
+- New `withdrawSending {id}`: takes an order back (send log `withdrawn`, order detached); refused
+  while the drone began an attempt (`mail.send_started`) or while the kernel's failure hangs
+  (`mail.failure_open`). `cancelSend` does the same for a mail with an order, and keeps its
+  earlier behaviour for a mail queued by an earlier version.
+- New `resolveUnclear {id, as}` (`resend`, `sent`, `withdraw`) for an order whose attempt was
+  unclear (`mail.not_unclear` otherwise).
+- New `upgradeStock {limit?, after?}` for who manages mailboxes: turns queued mails of earlier
+  versions into orders (`since` their `queuedAt`), failed and cancelled ones into send logs, and
+  clears their queue fields.
+- New hooks: `placeSendOrder` (an order attached directly is filled in as `send` does),
+  `onSendOrderDetached` (an order detached by others leaves its outcome: `failed` after a failed
+  attempt, as when the kernel discards the failure, else `withdrawn`), the transaction hook
+  `checkSending` (`mail.already_sent`, `mail.deposit_queued`, `mail.send_log_missing`), and
+  `checkModuleOnly` for both types.
+- `cancelCampaign` takes back the orders of the campaign's mails first (send log `withdrawn`,
+  order detached, 25 per call; mails whose failure hangs stay and are counted in `failing`), then
+  cancels mails queued by earlier versions as before. `deleteCampaign` does not count withdrawn
+  mails as open, and counts `sent` and `failed` by the send log too.
+- A mail carrying an order, or sent and not yet frozen, is fixed (`checkMail`); `freezeStock`
+  never freezes a mail with an order. A sent mail is frozen in the order that detaches its order.
+- Profiles: `reader` reads `mail:SendOrder` and `mail:SendLog`; `sender` may attach and detach
+  `mail:SendOrder`; the carrier `system` writes both and freezes the send log; the drone profile
+  `mail-smtp:dispatcher` reads and writes the orders and reads the send logs in `mail-work/smtp`.
+
 - Writing and sending are separate profiles. The new `drafter` holds what `clerk` held (writes,
   moves and deletes mails, attachments and drafts, deletes deposits, reads letterheads and archive
   tasks) and may not send. The new `sender` is `drafter` with the right to send: `create` of the
@@ -72,6 +140,15 @@
   mailing's id. Only the module links or unlinks a mail's campaign (`checkMail`, `mail.module_only`).
 
 ### Upgrading to 0.16.0
+
+- Update the kernel to 0.13.0 (or 0.13.0-alpha.1) first, and the way module `mail-smtp` and the
+  sending drone together with `mail`: a drone of earlier versions finds no new mails (they carry
+  orders, not `sendStatus` `queued`), and `sendJob` hands it none.
+- Stop the sending drone of the earlier version, then call `upgradeStock` (as a mailbox
+  administrator) while `next` is set: queued mails become orders and go out through the new
+  drone. Until then, mails queued before the upgrade stay in the old queue (`readyToSendStock`).
+- A module that read `sendStatus` `queued`, `sent` or `failed` of new mails reads the filters
+  `needsSend`, `sent` and `sendFailed` or the send log instead.
 
 - Campaigns queued before 0.16 have no `mail:Campaign` and their mails no `campaignRef`. Nothing is
   migrated: the first `sendRendered`, `pauseCampaign` or `cancelCampaign` of such a mailing from a

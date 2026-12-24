@@ -135,28 +135,97 @@ brackets, or `mail-id:` followed by a substitute id when the message has none; `
 
 ## The sending drone
 
+Since 0.16 sending is an order on the mail: `send` (and `sendRendered`) attach the processing type
+`mail:SendOrder` to the mail, together with its `mail:SendLog`, which keeps every attempt and the
+outcome and stays when the order ends. `mail:SendOrder` carries `@retries(5)`: the kernel counts
+failed attempts, lets the order wait between them, and after the fifth attaches the failure
+`mail:SendOrderFailure` (failure context `mail:send`), which stands in the administrators'
+failure list until it is discarded. The module keeps no counters of its own.
+
 A drone account with the profile `mail-smtp:dispatcher` of the way module `mail-smtp`, assigned
-without a room (see the kernel's drone documentation). It reads mailboxes in `mail` and
-`mail-private`, and reads and writes the mails in the work room `mail-work/smtp`, where the module
-puts every mail it may report on (filter `reportable`). Its write right there serves only the write
-lock it takes mails by; the mail is changed only by `sent`, as the carrier. It reads, but does not
-write, the mails' document part and attachments there:
+without a room (see the kernel's drone documentation). It reads mailboxes and campaigns in `mail`
+and `mail-private`, and in the work room `mail-work/smtp`, where the module puts every mail that
+carries an order (filter `sendWork`), it reads the mails, their attachments and send logs and
+reads and writes their orders. Its write right on the order serves only the write lock it takes
+the mail by and its report of a failed attempt to the kernel; the order and the mail are changed
+only by the module's operations below, as the carrier:
 
-1. Learn of mails through events of `@mail:needsSend`; take them by lock from `@mail:readyToSend`
-   (`POST /v1/locks` with the filter; it uses `now()`, so poll it as well).
-2. `mail:sendJob {id}` gives `{eml, rcpt, mailbox, messageId, sendRate, copy?}`: the stored
-   message (base64), the envelope recipients, the mailbox, the pace (mails per minute) and, with
-   `copy`, the request to append the sent message to the IMAP sent folder.
-3. Send the message unchanged: envelope sender the mailbox's sender address, recipients `rcpt`.
-   Credentials come from the drone's own environment, named by `smtpCredentialRef` (else
-   `credentialRef`); the module never holds secrets.
-4. Report with `mail:sent {id, status, error?, smtpResponse?, at?}`: `sent` (or `done`), `failed`,
-   or `retry` (the module sets the wait). After `version.changed` report again; `mail.not_queued`
-   and `mail.not_waiting` mean there is nothing left to report (the mail was reported already, or
-   taken out of the queue with `cancelSend`).
+1. Learn of orders through events of `@mail:needsSend` (orders neither failed nor unclear); take
+   them by lock from `@mail:readyToSend` (`POST /v1/locks` with the filter; poll it as well). It is
+   the send window: the first ten orders per mailbox (`lane`), single mails before the mails of a
+   campaign (`bulk`), each by `since`, without those of a paused or cancelled campaign. The kernel
+   leaves out orders whose failure is open and orders that wait after a failed attempt. A lock
+   that expires counts as a failed attempt: release it when you do not send.
+2. `mail:sendJob {id}` gives `{attempt, eml, messageId, rcpt, mailbox: {id, smtpServer,
+   smtpSecurity, account, secretRef, sendFrom, rate}, sentCopy: {wanted, folder}, resendIfUnclear,
+   sendRate, started?}`: the number of this attempt, the stored message (base64), the envelope
+   recipients, the mailbox's SMTP settings and pace (mails per minute), whether to append the sent
+   message to the IMAP sent folder (`folder` null: the server's sent folder). `started` is present
+   when an earlier holder noted an attempt it never reported.
+3. `mail:beginAttempt {id, attempt}` before talking to the server: the module notes the attempt at
+   the order (`started`). A drone that finds `started` in the job and has no journal of its own
+   that tells what became of that attempt reports it `unclear` (step 5) instead of sending.
+4. Send the message unchanged: envelope sender the mailbox's sender address, recipients `rcpt`.
+   Credentials come from the drone's own environment, named by `secretRef`; the module never holds
+   secrets.
+5. `mail:recordAttempt {id, attempt, result, serverAnswer?, errorId?, message?, final?, sentCopy?,
+   rejected?, at?}` with `result`:
+   - `sent`: the server took the mail (`rejected` names recipients it refused while it took the
+     mail for the others; `sentCopy` `ok`, `failed` or `skipped`). The module closes the send log
+     `sent`, detaches the order, sets `sentAt` and freezes the mail.
+   - `retry` (a 4xx answer, a connection error): recorded; then report the failed attempt to the
+     kernel with `POST /v1/objects/{id}/fail` on `mail:SendOrder` (message, `final: false`), and
+     release the lock. The kernel decides when the order is offered again.
+   - `failed` with `final: true` (a 5xx answer): the module closes the send log `failed` and
+     detaches the order in the same call; do not report it to the kernel. Without `final` as
+     `retry`.
+   - `unclear`: the module either answers `{resend: true, attempt}` (the order asks to send again
+     without asking, `resendIfUnclear`): send again under that number, from step 3; or holds the
+     order for a person (`resolveUnclear`), and it leaves `needsSend`.
+6. A report under another number than the one the order waits for is `mail.stale_attempt` (409):
+   ask `sendJob` again. The same report again answers as the first time (`repeated: true`).
+   `mail.not_waiting` means the mail carries no order (taken back, or reported already).
 
-The send window needs no work from the drone: it follows the same filters, and a mail moved into
-the window raises the same event as a newly queued one.
+The drone writes nothing else. A mail of a paused campaign is refused by `sendJob`
+(`mail.campaign_paused`): release the lock and report nothing, neither to the module nor to the
+kernel; no attempt is counted and the order leaves the window while the campaign is paused. A mail
+of a cancelled campaign (`mail.campaign_cancelled`): release the lock and drop it. A retired
+mailbox (`mail.mailbox_retired`): release the lock.
+
+The switch `FINAL_FAILURE_ENDS_ORDER` of the module decides step 5 for `failed` with `final`.
+It is on: a final answer of the server ends the order at once, without a failure in the
+administrators' list. If it is turned off, the module only records such a report, and the drone
+reports the failure to the kernel with `final: true`.
+
+Mails queued by earlier versions (`sendStatus` `queued`, no order) are not handed out by `sendJob`
+(`mail.not_waiting`). `upgradeStock` turns them into orders. Until it has run, a drone of an earlier
+version may still send them from `readyToSendStock` and report with `sent`, as before.
+
+### Sending for others: attaching the order
+
+A module or a person with the profile `mail:sender` at the mailbox's room may also send a draft by
+attaching `mail:SendOrder` to it directly, at most with `resendIfUnclear`. The module then does
+what `send` does: it checks the draft, builds the message and fills in the order (`placeSendOrder`).
+Detaching the order takes the mail back. Whoever detaches it, the send log gets an outcome: the
+module writes it, and the hook `onSendOrderDetached` writes it for anyone else. The transaction
+hook `checkSending` refuses an order at a mail sent already (`mail.already_sent`) or one whose
+deposit to the drafts folder is queued (`mail.deposit_queued`).
+
+What other modules may read (profile `mail:reader`):
+
+| Filter | Type | Meaning |
+|---|---|---|
+| `needsSend` | `mail:SendOrder` | waiting for the drone (neither failed nor unclear) |
+| `readyToSend` | `mail:SendOrder` | the send window |
+| `sendUnclear` | `mail:SendOrder` | an attempt was unclear; a person decides (`resolveUnclear`) |
+| `sendFailing` | `mail:SendOrder` | the kernel's failure hangs (failure list) |
+| `sendFailed` | `mail:Mail` | the last order failed (final answer, or its failure discarded) and the mail carries no new one |
+| `sent` | `mail:Mail` | sent (send log, or `sendStatus` of earlier versions) |
+
+`mail:SendLog`: `placedBy`, `placedAt`, `outcome` (`sent`, `failed`, `withdrawn`, `unclear`),
+`outcomeAt`, `confirmedBy` (who counted an unclear attempt as sent), `lastAttempt`, `entries`
+(`attempt`, `at`, `result` `sent`, `retry`, `failed`, `unclear` or `resent`, `serverAnswer`,
+`errorId`, `message`, `sentCopy`, `rejected`).
 
 ## The depositing drone
 
@@ -354,7 +423,8 @@ upload handles.
 
 ## Mailing modules
 
-A mailing module renders its messages itself and queues them with `mail:sendRendered`, up to 50
+A mailing module renders its messages itself and places them with `mail:sendRendered` (each new
+mail gets its `mail:SendOrder`, `bulk`: it waits behind single mails of the mailbox), up to 50
 items per call, in batches of at most 2 MB; on a timeout or kernel error it repeats the same batch
 with the same keys (keys already queued come back as `existing`) and halves the batch after two
 failures. `mail:cancelCampaign` stops a campaign. The caller (the mailing's dispatcher) needs the
@@ -377,7 +447,7 @@ campaign operations take `{mailbox, campaign}`, `campaign` being the mailing's i
 |---|---|---|
 | `mail:pauseCampaign` | the campaign is `paused`: its waiting mails stay out of the send window and the drone is offered none of its mails (`sendJob` answers `mail.campaign_paused`, 409, with `retryAfter`); mails already in the window take no place while paused (the window may exceed `sendWindow` briefly after resume) | may create mails in the mailbox's room, and the mailing's dispatcher or `mail:sender` there |
 | `mail:resumeCampaign` | the pause ends; the window is filled at once | as `pauseCampaign` |
-| `mail:cancelCampaign` | the campaign is `cancelled` (for good), its queued mails become `cancelled`, 50 writes per call (repeat while `more`); `sendRendered` then refuses the campaign (`mail.campaign_cancelled`) | may create mails in the mailbox's room, and the mailing's dispatcher; anyone else with `mail:sender` there once the mailing or its campaign is cancelled |
+| `mail:cancelCampaign` | the campaign is `cancelled` (for good); the orders of its mails are taken back first (send log `withdrawn`, order detached, 25 per call, `failing` counts mails whose failure hangs, which stay for the failure list), then mails queued by earlier versions become `cancelled`, 50 writes per call (repeat while `more`); `sendRendered` then refuses the campaign (`mail.campaign_cancelled`) | may create mails in the mailbox's room, and the mailing's dispatcher; anyone else with `mail:sender` there once the mailing or its campaign is cancelled |
 | `mail:deleteCampaign` | releases the cancelled mails of the campaign still counted in the send window (`inWindow: false`, 50 per call; `{deleted: false, released, more: true}` while more are left; `lock.held` while the drone holds one: call again later), then deletes the campaign once no open (neither frozen nor cancelled) mail of it is left; else `mail.campaign_in_use` (409) with `open`, `sent`, `failed`, `until` (end of the last waiting period, `null` for now) and `more`: delete or cancel the mails not sent, and call again after the sent ones froze | as `pauseCampaign` |
 
 To queue a mailing anew after it was cancelled, delete its campaign first (`deleteCampaign`, after
@@ -387,9 +457,12 @@ again.
 
 The sending drone and `sendJob`:
 
-- `mail.campaign_paused` (a mail of a paused campaign): the drone releases its lock and reports the mail `sent {status: "retry", error: "mail.campaign_paused"}`, which takes it out of the send window without counting an attempt (`sendAttempts` stays, `retryAfter` one minute ahead without escalating, as `params.retryAfter` names); it waits outside the window until the campaign is resumed. Mails queued before
-  0.16 have no `campaignRef`, so `readyToSend` still offers them; the retry report keeps them from
-  being offered again and again.
+- `mail.campaign_paused` (a mail of a paused campaign): the drone releases its lock and reports
+  nothing; no attempt is counted, and `readyToSend` leaves out the campaign's orders until it is
+  resumed. A mail queued by an earlier version (no order yet) that a drone of an earlier version
+  takes: it reports it `sent {status: "retry", error: "mail.campaign_paused"}`, which takes it out of the
+  window without counting an attempt (`sendAttempts` stays, `retryAfter` one minute ahead without
+  escalating, as `params.retryAfter` names).
 - `mail.campaign_cancelled` (a queued mail of a cancelled campaign that `cancelCampaign` has not
   reached yet): the drone drops the mail without a report; it stays for `cancelCampaign` to take out.
 

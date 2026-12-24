@@ -80,7 +80,7 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `flags?` | `string[]` | from the importer |
 | `mailbox?` | `Ref<Mailbox, "mails">` | |
 | `carrier?` | `@partOf Ref<Mail, "embedded">` | for a nested mail: the mail it is nested in |
-| `sendStatus?` | `Enum<"draft" \| "queued" \| "sent" \| "failed" \| "cancelled">`, indexed | missing at received mails |
+| `sendStatus?` | `Enum<"draft" \| "queued" \| "sent" \| "failed" \| "cancelled">`, indexed | missing at received mails; `draft` at drafts, also while they carry an order; removed when sent. `queued`, `sent`, `failed`, `cancelled`: written by earlier versions (the order and the send log tell the state since 0.16) |
 | `queuedAt?` | `DateTime` | module only |
 | `retryAfter?` | `DateTime` | after a `retry` report; module only |
 | `sendAttempts?` | `Int` | reports of the drone so far |
@@ -95,7 +95,7 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `campaignKey?` | `string`, indexed | key of the `sendRendered` item; module only |
 | `campaignSlot?` | `string`, indexed | `<campaign>\|<key>`; queued once per mailbox; module only |
 | `prerendered?` | `boolean` | queued by `sendRendered`, never rebuilt; module only |
-| `inWindow?` | `boolean` | a queued mail is in the send window; module only |
+| `inWindow?` | `boolean` | a mail queued by an earlier version is in the send window; module only |
 | `queueMailbox?` | `string`, indexed | the mailbox a queued mail waits in; module only |
 
 Other ends: `attachments` (`mail:MailAttachment`), `embedded` (nested mails), `archivePdf` (an
@@ -282,6 +282,38 @@ A mail stored again on a difference points to the old mail through `replaces?: R
 "replacedBy", "0..1">` (held by the new mail; only the module links it, `checkMail`). The old mail
 stays as it is.
 
+## `mail:SendOrder`
+
+The order to send a mail (`@requires(Mail)`), attached while the mail waits for the sending drone
+and detached when it ends (sent, failed for good, or taken back). A processing type: `@retries(5)`
+(the kernel counts failed attempts, lets the order wait between them, and after the fifth attaches
+`mail:SendOrderFailure`, failure context `mail:send`), `@noFreeze`. While it hangs, the mail is
+fixed (`checkMail`) and never frozen. Attached by `send` and `sendRendered`, or by a sender with
+`resendIfUnclear` at most (`placeSendOrder` fills it in); written only by the module.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `since?` | `DateTime`, indexed | when it was placed |
+| `bulk?` | `boolean` | a mail of a mailing: it waits behind the single mails of its mailbox |
+| `lane?` | `string`, indexed | the id of the mailbox it is sent from |
+| `started?` | `Struct<{attempt: Int; at: DateTime}>` | the drone began that attempt (`beginAttempt`); every report takes it off |
+| `resendIfUnclear?` | `boolean` | an unclear attempt is sent again without asking |
+| `unclearAt?` | `DateTime`, indexed | the last attempt was unclear: it waits for a person (`resolveUnclear`) |
+
+## `mail:SendLog`
+
+What happened to the sending of a mail (`@requires(Mail)`): attached with its first order, kept
+when the order ends, frozen with the mail. Written only by the module.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `placedBy?`, `placedAt?` | `string`, `DateTime` | who placed the last order, and when |
+| `outcome?` | `Enum<"sent" \| "failed" \| "withdrawn" \| "unclear">`, indexed | the end of the last order (`unclear` while it waits for a person); empty while an order runs |
+| `outcomeAt?` | `DateTime` | when |
+| `confirmedBy?` | `string` | who counted an unclear attempt as sent |
+| `lastAttempt?` | `Int` | the number of the last attempt, over all orders of the mail |
+| `entries?` | list of `Struct<{attempt, at, result, serverAnswer?, errorId?, message?, sentCopy?, rejected?}>` | one per report; `result` `sent`, `retry`, `failed`, `unclear` or `resent`; `rejected` the refused recipients, comma-separated |
+
 ## Filters
 
 Named filters (`@mail:<name>`) for events, locks and the work rooms. Filters marked "work room" put
@@ -290,9 +322,16 @@ their objects into a work room on entering and take them out on leaving (filter 
 
 | Filter | Type | Selects |
 |---|---|---|
-| `needsSend` | `mail:Mail` | queued and in the send window (or queued before the window existed) |
-| `reportable` | `mail:Mail` | `needsSend`, or cancelled while in the window; work room `mail-work/smtp` |
-| `readyToSend` | `mail:Mail` | `needsSend`, no `retryAfter` ahead, and its campaign (`campaignRef`) neither paused nor cancelled (uses `now()`: poll it; the drone needs read on `mail:Campaign`, which `mail-smtp:dispatcher` gives) |
+| `needsSend` | `mail:SendOrder` | orders neither failed (`failedAt` of `mail:SendOrderFailure`) nor unclear (`unclearAt`) |
+| `readyToSend` | `mail:SendOrder` | the send window: `needsSend` with its campaign (`campaignRef`) neither paused nor cancelled, the first 10 per `lane` (the mailbox), ordered by `bulk`, then `since` (`first`; no events: poll it; the drone needs read on `mail:Campaign`, which `mail-smtp:dispatcher` gives) |
+| `sendUnclear` | `mail:SendOrder` | orders whose last attempt was unclear (`resolveUnclear`) |
+| `sendFailing` | `mail:SendOrder` | orders whose kernel failure hangs |
+| `sendWork` | `mail:SendOrder` | every placed order (`lane` set); work room `mail-work/smtp` |
+| `sendFailed` | `mail:Mail` | the send log says `failed` and the mail carries no order |
+| `sent` | `mail:Mail` | the send log says `sent`, or `sendStatus = 'sent'` (earlier versions) |
+| `queuedStock` | `mail:Mail` | queued by an earlier version and in the send window (or queued before the window existed) |
+| `reportable` | `mail:Mail` | `queuedStock`, or cancelled while in the window; work room `mail-work/smtp` |
+| `readyToSendStock` | `mail:Mail` | `queuedStock`, no `retryAfter` ahead, campaign neither paused nor cancelled (poll) |
 | `needsArchivePdf` | `mail:ArchiveTask` | `status = 'open'`; work room `mail-work/archive` |
 | `readyToArchive` | `mail:ArchiveTask` | `needsArchivePdf` and no `retryAfter` ahead (poll) |
 | `needsTnef` | `mail:MailAttachment` | TNEF by media type or as `winmail.dat`; not done; fewer than 3 tries; depth below 2 |

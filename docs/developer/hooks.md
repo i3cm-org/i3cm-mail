@@ -24,6 +24,10 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Deposit` | link, unlink at `mail` | commit | `checkDeposit` |
 | `mail:ArchiveTask`, `mail:Source`, `mail:CutRecord`, `mail:Recheck` | create, update, delete | before | `checkModuleOnly` |
 | `mail:OwnMailbox`, `mail:SendRight` | create | before | `checkModuleOnly` |
+| `mail:SendOrder`, `mail:SendLog` | create (also attach), update, delete (also detach) | before | `checkModuleOnly` |
+| `mail:SendOrder` | create (also attach) | after | `placeSendOrder` |
+| `mail:SendOrder` | delete (also detach) | after | `onSendOrderDetached` |
+| `mail:Mail` | attach, detach | transaction | `checkSending` |
 | `mail:Campaign` | create, update, delete; link at `mails` | before | `checkModuleOnly` |
 | `mail:Mail` | link, unlink at `campaignRef` | before | `checkMail` |
 | `mail:Recheck` | link, unlink at `mail`, `replacement` | before | `checkModuleOnly` |
@@ -35,7 +39,7 @@ is activated in a tenant or its version rises:
 
 | Filter or event | On | Operation |
 |---|---|---|
-| `@reportable`, `@needsArchivePdf`, `@needsDeposit`, `@reachedOverImap` | enter, leave | `placeWork` |
+| `@reportable`, `@sendWork`, `@needsArchivePdf`, `@needsDeposit`, `@reachedOverImap` | enter, leave | `placeWork` |
 | module | activate, upgrade | `setup` |
 
 `placeWork`, `followMailbox` and `setup` run only as hooks and write as the carrier.
@@ -184,11 +188,36 @@ content) is refused as well. Missing files are checked when a mail is built.
 
 ## `checkModuleOnly`
 
+`mail:SendOrder`: others may attach it with `resendIfUnclear` at most (the rights decide who:
+`create` on `mail:SendOrder`, profile `sender`) and detach it (`delete`); every other write is the
+module's. `mail:SendLog`: only the module.
+
 Any create, update or delete of a `mail:ArchiveTask`, a `mail:Source`, a `mail:CutRecord` or a
 `mail:Recheck` (also linking a re-check), any create, update or delete of a `mail:Campaign` (also
 linking a mail to it at its end `mails`), any create of a `mail:OwnMailbox` or a `mail:SendRight`, and any link or
 unlink of a mail's `replaces` or `replacedBy` (`checkMail`) (also attaching and detaching it)
 that is not the module's own write as its carrier is refused (`mail.module_only`).
+
+## `placeSendOrder`
+
+After `mail:SendOrder` is attached by someone other than the module: the module fills it in as
+`send` does (the same checks in the caller's identity, the message built, `since`, `lane`, `bulk`,
+the send log), keeping `resendIfUnclear`. A refusal of `send` fails the order.
+
+## `onSendOrderDetached`
+
+After `mail:SendOrder` is detached: when the send log names no outcome of a closed order
+(`sent`, `failed`, `withdrawn`), the hook writes one as the carrier: `failed` when the last
+attempt recorded was `retry` or `failed` (the kernel discarded the order's failure), else
+`withdrawn` (a sender detached it). The module's own operations write the outcome before they
+detach.
+
+## `checkSending`
+
+In phase `transaction`, once per order, for the mails that had `mail:SendOrder` attached or
+detached: a mail whose send log says `sent` carries no order (`mail.already_sent`), nor one whose
+deposit to the drafts folder is queued (`mail.deposit_queued`); a mail whose order was detached has
+an outcome in its send log (`mail.send_log_missing`).
 
 ## `checkArchivePdf`
 
