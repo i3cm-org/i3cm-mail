@@ -409,14 +409,52 @@ pub const RELEASE_CHUNK: usize = 50;
 /// the end of their last waiting period, `null` while sent mails freeze at once). Frozen mails do not hold it (their link ended when they froze), cancelled ones
 /// neither: their links end with the campaign. Who may: as for `pauseCampaign`. Without a campaign
 /// it answers `{deleted: false}`; else `{deleted: true, campaign, released}`.
+///
+/// With `probe: true` it only looks: nothing is released or deleted, and the state of the campaign
+/// is no error. Answers `{probe: true, campaign, mailing, mailbox, releasable, open, sent, failed,
+/// more, until, deletable}`: `releasable` the cancelled mails a call would release (counted up to
+/// 100), `open`, `sent`, `failed`, `more` and `until` as in `mail.campaign_in_use`, `deletable`
+/// whether a call would delete the campaign now (nothing to release, nothing open). Without a
+/// campaign `campaign` is null and `deletable` false. Parameters and rights are checked as for a
+/// call.
 pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let probe = match params.get("probe") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(bad(
+                "probe",
+                "probe must be true or false",
+                "give probe: true to only look",
+            ));
+        }
+    };
     let (mb, _, room, mailing) = call_params(host, params)?;
     may_steer(host, is_dispatcher(host, &mailing)?, &mailing, &room)?;
     let Some(c) = find_campaign(host, &mailing, &mb)? else {
+        if probe {
+            return Ok(
+                json!({ "probe": true, "campaign": null, "mailing": mailing, "mailbox": mb, "releasable": 0, "open": 0, "sent": 0, "failed": 0, "more": false, "until": null, "deletable": false }),
+            );
+        }
         return Ok(
             json!({ "deleted": false, "campaign": null, "mailing": mailing, "mailbox": mb }),
         );
     };
+    if probe {
+        let releasable = crate::import::items(&host.query_as_system(
+            MAIL,
+            &json!({ "where": window_cancelled_where(&mailing, &mb), "limit": OPEN_READ }),
+        )?)
+        .0
+        .len();
+        let o = open_mails(host, &mailing, &mb)?;
+        return Ok(json!({
+            "probe": true, "campaign": c.id, "mailing": mailing, "mailbox": mb,
+            "releasable": releasable, "open": o.open, "sent": o.sent, "failed": o.failed,
+            "more": o.more, "until": null, "deletable": releasable == 0 && o.open == 0,
+        }));
+    }
     // the mailbox's version is read before the count: a `sendRendered` that queues into the
     // campaign after the count changes it, and the delete then fails with `version.changed`
     let mv = host.get_as_system(&mb)?;
@@ -439,6 +477,42 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
             json!({ "deleted": false, "campaign": c.id, "mailing": mailing, "mailbox": mb, "released": released, "more": true }),
         );
     }
+    let o = open_mails(host, &mailing, &mb)?;
+    let (open, sent, failed, more) = (o.open, o.sent, o.failed, o.more);
+    if open > 0 {
+        // `until`: the end of the last waiting period of the sent ones; sent mails freeze at once
+        // today, so there is none to name yet
+        return Err(error(
+            "mail.campaign_in_use",
+            "open mails of the campaign still point to it",
+            json!({ "campaign": c.id, "mailing": mailing, "mailbox": mb, "open": open, "sent": sent, "failed": failed, "until": null, "more": more,
+                "hint": "cancel the campaign or delete the mails not sent, or wait until the sent ones are frozen, then call again" }),
+        ));
+    }
+    let mut expect = Map::new();
+    expect.insert(mb.clone(), json!(version));
+    if let Some(v) = c.version {
+        expect.insert(c.id.clone(), json!(v));
+    }
+    host.order_as_system(&json!({ "ops": [
+        { "op": "delete", "id": c.id },
+        { "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": seq + 1 } } },
+    ], "expectVersions": expect }))?;
+    Ok(
+        json!({ "deleted": true, "campaign": c.id, "mailing": mailing, "mailbox": mb, "released": released }),
+    )
+}
+
+/// The open mails of a campaign `deleteCampaign` counts (up to `OPEN_READ`).
+struct OpenMails {
+    open: usize,
+    sent: usize,
+    failed: usize,
+    more: bool,
+}
+
+/// Every mail of the campaign that is neither frozen nor cancelled nor withdrawn, counted.
+fn open_mails(host: &dyn Host, mailing: &str, mb: &str) -> Result<OpenMails, String> {
     let w = format!(
         "campaign = '{mailing}' and queueMailbox = '{mb}' and _frozen = false and (sendStatus.empty() or sendStatus != 'cancelled') and not(outcome = 'withdrawn')"
     );
@@ -465,27 +539,19 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     };
     let (sent, failed) = (with_status("sent"), with_status("failed"));
     let more = page.get("next").and_then(Value::as_str).is_some();
-    if open > 0 {
-        // `until`: the end of the last waiting period of the sent ones; sent mails freeze at once
-        // today, so there is none to name yet
-        return Err(error(
-            "mail.campaign_in_use",
-            "open mails of the campaign still point to it",
-            json!({ "campaign": c.id, "mailing": mailing, "mailbox": mb, "open": open, "sent": sent, "failed": failed, "until": null, "more": more,
-                "hint": "cancel the campaign or delete the mails not sent, or wait until the sent ones are frozen, then call again" }),
-        ));
-    }
-    let mut expect = Map::new();
-    expect.insert(mb.clone(), json!(version));
-    if let Some(v) = c.version {
-        expect.insert(c.id.clone(), json!(v));
-    }
-    host.order_as_system(&json!({ "ops": [
-        { "op": "delete", "id": c.id },
-        { "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": seq + 1 } } },
-    ], "expectVersions": expect }))?;
-    Ok(
-        json!({ "deleted": true, "campaign": c.id, "mailing": mailing, "mailbox": mb, "released": released }),
+    Ok(OpenMails {
+        open,
+        sent,
+        failed,
+        more,
+    })
+}
+
+/// The cancelled mails of a campaign still counted in the send window (`inWindow` true, or
+/// missing for mails queued before the window).
+fn window_cancelled_where(mailing: &str, mailbox: &str) -> String {
+    format!(
+        "campaign = '{mailing}' and queueMailbox = '{mailbox}' and sendStatus = 'cancelled' and (inWindow.empty() or inWindow = true) and _frozen = false"
     )
 }
 
@@ -497,9 +563,7 @@ fn release_cancelled(
     mailing: &str,
     mailbox: &str,
 ) -> Result<(usize, bool), String> {
-    let w = format!(
-        "campaign = '{mailing}' and queueMailbox = '{mailbox}' and sendStatus = 'cancelled' and (inWindow.empty() or inWindow = true) and _frozen = false"
-    );
+    let w = window_cancelled_where(mailing, mailbox);
     let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": RELEASE_CHUNK }))?;
     let more = page.get("next").and_then(Value::as_str).is_some();
     let mut ops = Vec::new();

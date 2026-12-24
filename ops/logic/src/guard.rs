@@ -162,15 +162,18 @@ pub(crate) fn foreign_change(params: &Value, own: &str) -> Option<String> {
         .cloned()
 }
 
-/// Whether an update writes nothing but `contentHash`, in any type.
-pub(crate) fn only_content_hash(params: &Value) -> bool {
+/// Whether an update of an attachment writes only attributes the guard leaves free: `contentHash`
+/// (the key `dms` derives from the content) and the attributes of part types of other modules
+/// (anything but `mail:MailAttachment` and `dms:Document`).
+pub(crate) fn attachment_update_free(params: &Value) -> bool {
     params
         .get("op")
         .and_then(|o| o.get("types"))
         .and_then(Value::as_object)
         .is_some_and(|t| {
-            t.values()
-                .filter_map(Value::as_object)
+            t.iter()
+                .filter(|(k, _)| matches!(k.as_str(), crate::ATTACHMENT | crate::DOCUMENT))
+                .filter_map(|(_, v)| v.as_object())
                 .flat_map(|a| a.keys())
                 .all(|k| k == "contentHash")
         })

@@ -799,8 +799,8 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
 
 /// The end of a cut (`room`: where its objects are made, `home`: where duplicates are looked
 /// for): `md` of the top mail, the key, stage 2 of the duplicates, then as the import
-/// settles a mail (open folder, TNEF, else archive task and freeze; a freeze the carrier may not do
-/// leaves the mail open with a warning).
+/// settles a mail (its TNEF orders, else its archive order; it freezes later, by the module's
+/// schedule).
 fn finish(
     host: &dyn Host,
     id: &str,
@@ -983,8 +983,6 @@ fn finish(
         Some("tnef")
     } else if recheck {
         Some("recheck")
-    } else if crate::freeze::folder_stays_open(folder.as_deref()) {
-        Some("folder")
     } else if !archive.is_empty() {
         Some("archive")
     } else {

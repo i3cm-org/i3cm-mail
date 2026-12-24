@@ -19,9 +19,10 @@ export const color = { start: 12 };
  * an object lies there in addition, while a drone or worker has work on it. Module rooms lie
  * directly below the root room; the `/` is part of the name. `mail-work/tnef` and `mail-work/archive`
  * are no longer used (the orders of the inbox and the archive need no work room) and stay for
- * the objects earlier versions put there. A drone or worker gets one profile
- * with rights to read in `mail` and `mail-private` and to write in its work room, assigned without
- * a room, so that each right acts at the room it names.
+ * the objects earlier versions put there. A drone or worker gets one profile assigned without a
+ * room, so that each right acts at the room it names: rights to read in `mail` and
+ * `mail-private`, and either to write in its work room (the sending and depositing drones) or to
+ * write the orders it works off (the TNEF and archiving workers, the cutting drone).
  */
 export const rooms: string[] = ["mail", "mail-private", "mail-work", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive"];
 
@@ -103,6 +104,16 @@ export const profiles: ProfileDef[] = [
   { name: "mailboxUser", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
     { sign: "+", art: ["create"], types: ["mail:OwnMailbox"], room: "mail" } ] },
+  /**
+   * For whoever reports bounces and complaints of sent mails (a drone reading delivery status
+   * notifications, a mailing module): reads mails and may report on them (`recordDeliveryEvent`,
+   * by the marker `mail:DeliveryReport`). Include it in the reporter's profile, without a room.
+   */
+  { name: "deliveryReporter", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "dms:Document"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "dms:Document"], room: "mail-private" },
+    { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail" },
+    { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail-private" } ] },
   /** Writes letterheads and their files (`checkLetterhead` checks each frame, and refuses SVG files). */
   { name: "letterheadEditor", rights: [
     { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
@@ -162,12 +173,13 @@ export const profiles: ProfileDef[] = [
   { name: "keeper",
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     // received and sent mails freeze with their parts (attachments, nested mails, deposits, archive
-    // PDFs of earlier versions) and the types they keep (`mail:SendLog`, `mail:Imported`); the
-    // kernel asks `freeze` on every type the object carries. The orders (`@noFreeze`) are detached
-    // before a mail is ready to freeze. Archive PDFs are frozen with their PDF. The module writes
-    // no text at a frozen mail, so it holds no derive
-    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:SendLog", "mail:Imported", "dms:Document", "dms:Image"], room: "mail" },
-    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:SendLog", "mail:Imported", "dms:Document", "dms:Image"], room: "mail-private" },
+    // PDFs of earlier versions) and the types they keep (`mail:SendLog`, `mail:Imported`, part
+    // types of other modules); the kernel asks `freeze` on every explicit type the object carries,
+    // so the right names all types. The orders (`@noFreeze`) are detached before a mail is ready
+    // to freeze. Archive PDFs are frozen with their PDF, delivery events when they are created.
+    // The module writes no text at a frozen mail, so it holds no derive
+    { sign: "+", art: ["freeze"], types: ["*"], room: "mail" },
+    { sign: "+", art: ["freeze"], types: ["*"], room: "mail-private" },
     // the inbox work and the archive orders (attached at import, when a mail is cut or sent,
     // detached with the worker's report), where received mails came from, and delivery events of
     // frozen mails
@@ -319,17 +331,18 @@ export const filters: Record<string, FilterDef> = {
   /**
    * The mails the schedule `freezeReady` (and `freezeStock`) freezes: top mails with their
    * original, not frozen, no type of the mail or of a part of it that holds it open (an order,
-   * a failure, also of another module: `_freezable`), not delivered in `Trash` or `Drafts`, and
-   * either received (`mail:Imported`) or sent with a closed send log (the wait for bounces over,
-   * or every envelope recipient bounced; a mail sent by an earlier version that is still open
-   * counts as closed). Without events (`_freezable`).
+   * a failure, also of another module: `_freezable`), in any folder, and either received
+   * (`mail:Imported`) or sent with a closed send log (the wait for bounces over, or every envelope
+   * recipient bounced; a mail sent by an earlier version that is still open, with or without a
+   * send log, counts as closed). Without events (`_freezable`).
    */
-  readyToFreeze: { type: "mail:Mail", where: "_freezable = true and _frozen = false and carrier.empty() and _content.exists() and not(folder in ('Trash', 'trash', 'TRASH', 'Drafts', 'drafts', 'DRAFTS')) and (importedAt.exists() or (outcome = 'sent' and (bounceUntil <= now() or bouncedAll = true)) or (sendStatus = 'sent' and outcome.empty()))" },
+  readyToFreeze: { type: "mail:Mail", where: "_freezable = true and _frozen = false and carrier.empty() and _content.exists() and (importedAt.exists() or (outcome = 'sent' and (bounceUntil.empty() or bounceUntil <= now() or bouncedAll = true)) or (sendStatus = 'sent' and outcome.empty()))" },
   /**
    * For `upgradeStock` and `convertStock`: `tnefStock` the open mails earlier versions let wait for
-   * the TNEF worker (`waitsFor`); `importedStock` open received mails of earlier versions (no
-   * sending state, no send log, no campaign) without `mail:Imported`; open mails carrying a
-   * `mail:CutRecord` count too.
+   * the TNEF worker (`waitsFor`). For `upgradeStock` only: `importedStock` open received mails of
+   * earlier versions (no sending state, no send log, no campaign) without `mail:Imported`; open
+   * mails carrying a `mail:CutRecord` count too. Mails of this version never match: an import
+   * attaches `mail:Imported`, a draft has `sendStatus` `draft`.
    */
   tnefStock: { type: "mail:Mail", where: "waitsFor = 'tnef' and _frozen = false" },
   importedStock: { type: "mail:Mail", where: "carrier.empty() and _frozen = false and sendStatus.empty() and outcome.empty() and importedAt.empty() and _content.exists() and campaign.empty()" },
@@ -388,9 +401,7 @@ export const filters: Record<string, FilterDef> = {
    * For the module's own paging (`setup`, `freezeStock`, `prepareStock`): a query from module code
    * may follow no reference unless its `where` is one named filter alone, so these conditions over
    * references are declared here. `withoutRoom`: mailboxes not yet linked to a room of their own.
-   * `inMailbox`: mails linked to a mailbox. `stockToFreeze`: what `freezeStock` took before 0.16
-   * (top mails with content and key, not frozen, not waiting, received or sent); since 0.16
-   * `freezeStock` takes `readyToFreeze`. `localFolder`: open received
+   * `inMailbox`: mails linked to a mailbox (`freezeStock` takes `readyToFreeze`). `localFolder`: open received
    * mails under a localized or prefixed name of the drafts or trash folder, which `prepareStock`
    * renames to `Drafts` or `Trash`; the filter has no case folding, so it names the spellings in
    * lower case, capitalized and upper case (prefix `INBOX`, `Inbox` or `inbox`, with `.` or `/`).
@@ -415,7 +426,6 @@ export const filters: Record<string, FilterDef> = {
    * its re-check already is looked at per mail (the end `recheck` is the re-check's).
    */
   recheckStock: { type: "mail:Mail", where: "carrier.empty() and _content.size > 16777216 and cutRound.empty() and sendStatus.empty() and replaces.empty()" },
-  stockToFreeze: { type: "mail:Mail", where: "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and cutRound.empty() and (sendStatus.empty() or sendStatus = 'sent')" },
   /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   reachedOverImap: { type: "mail:Mailbox", where: "access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail'" },
@@ -445,8 +455,8 @@ export const filters: Record<string, FilterDef> = {
  *   and frozen in the same order (then no archive order); the mail stays open and gets its orders
  *   (`mail:TnefOrder` at TNEF attachments, `mail:RecheckOrder` for a stripped copy, else
  *   `mail:ArchiveOrder`), and the schedule `freezeReady` freezes it when they are done; a room in
- *   which the carrier may not freeze is refused (`mail.cannot_freeze`), except for `Trash` and
- *   `Drafts`, whose mails never freeze;
+ *   which the carrier may not freeze is refused (`mail.cannot_freeze`), in every folder (mails in
+ *   `Trash` and `Drafts` freeze like all others);
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
  *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}` creates,
  *   for a caller who may create a mailbox with its channel part in `parent`
@@ -964,6 +974,7 @@ export const hooks: HookDef[] = [
   { type: "mail:DeliveryEvent", on: "link", end: "mail", phase: "before", op: "checkModuleOnly" },
   { type: "mail:DeliveryEvent", on: "unlink", end: "mail", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CampaignWrite", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:DeliveryReport", on: "create", phase: "before", op: "checkModuleOnly" },
   // an archive PDF is written only by the module (the archiving worker holds write on it only to
   // lock it)
   { type: "mail:ArchivePdf", on: "update", phase: "before", op: "checkModuleOnly" },

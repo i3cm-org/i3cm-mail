@@ -1026,9 +1026,8 @@ pub(crate) struct Settle<'a> {
     pub uncut: bool,
 }
 
-/// What `settle` did: what the mail waits for (`folder` for a mail in `Trash` or `Drafts`, which
-/// never freezes; `cut`, `tnef`, `recheck` or `archive` for its work), and the archive PDF the
-/// importer brought.
+/// What `settle` did: what the mail waits for (`cut`, `tnef`, `recheck` or `archive`, its work),
+/// and the archive PDF the importer brought.
 pub(crate) struct Settled {
     pub waiting: Option<&'static str>,
     pub archive_pdf: Option<String>,
@@ -1042,8 +1041,8 @@ const ORIGINS: [&str; 3] = ["import", "imap", "client"];
 /// when its work is done, by the module's schedule) and gets: `mail:Imported` (the way `origin`,
 /// the mailbox's account, the folder or file name, the time); `archive` as the importer gives it
 /// (`archive: false`, else missing: wanted); a `mail:TnefOrder` at each TNEF attachment; a
-/// `mail:RecheckOrder` when it was read from a stripped copy; and, when no such work is left and
-/// it does not lie in `Trash` or `Drafts`, its `mail:ArchiveOrder`, unless the importer brought the
+/// `mail:RecheckOrder` when it was read from a stripped copy; and, when no such work is left (in
+/// every folder), its `mail:ArchiveOrder`, unless the importer brought the
 /// archive PDF (`archivePdf {ticket, sha256}`), which is stored at once.
 pub(crate) fn settle(host: &dyn Host, params: &Value, s: &Settle<'_>) -> Result<Settled, String> {
     let via = str_param(params, "origin")
@@ -1075,7 +1074,7 @@ pub(crate) fn settle(host: &dyn Host, params: &Value, s: &Settle<'_>) -> Result<
     let brought = crate::archive::brought_pdf(params)?;
     // a mail that will freeze must lie where the carrier may freeze it, or it would stay open for
     // good: refused, which aborts the whole import (nothing stays stored)
-    if !crate::freeze::folder_stays_open(s.folder) && !host.may_as_system(s.mail, "freeze")? {
+    if !host.may_as_system(s.mail, "freeze")? {
         return Err(crate::freeze::cannot_freeze(s.mail));
     }
     let mut ops = vec![crate::inbox::imported_op(
@@ -1098,7 +1097,6 @@ pub(crate) fn settle(host: &dyn Host, params: &Value, s: &Settle<'_>) -> Result<
             crate::inbox::RECHECK_ORDER,
         ));
     }
-    let open = crate::freeze::folder_stays_open(s.folder);
     let pending = s.uncut || s.recheck || !s.tnef.is_empty();
     let mut waiting = if s.uncut {
         Some("cut")
@@ -1106,14 +1104,12 @@ pub(crate) fn settle(host: &dyn Host, params: &Value, s: &Settle<'_>) -> Result<
         Some("tnef")
     } else if s.recheck {
         Some("recheck")
-    } else if open {
-        Some("folder")
     } else {
         None
     };
     // a mail stored now has its original and is neither frozen nor rendered: with nothing else
     // to wait for, it gets its archive order in the same order (unless a PDF came along)
-    if brought.is_none() && !pending && !open && archive_flag != Some(false) {
+    if brought.is_none() && !pending && archive_flag != Some(false) {
         ops.push(crate::inbox::order_op(
             host,
             s.mail,

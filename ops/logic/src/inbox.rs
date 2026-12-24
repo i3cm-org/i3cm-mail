@@ -92,12 +92,11 @@ pub fn archive_wanted(view: &Value) -> bool {
 }
 
 /// The operations when the inbox work of a received top mail (its view `view`, read as the
-/// carrier) is done: its archive order, when wanted and the mail does not lie in `Trash` or
-/// `Drafts`, which never freeze. `others`: whether other inbox work of the mail stays (a TNEF
+/// carrier) is done: its archive order, when wanted (in every folder: a mail in `Trash` or
+/// `Drafts` freezes like any other). `others`: whether other inbox work of the mail stays (a TNEF
 /// attachment still waiting, its cut record, its re-check); then nothing.
 pub fn inbox_done_ops(host: &dyn Host, top: &str, view: &Value, others: bool) -> Vec<Value> {
-    let open = crate::freeze::folder_stays_open(crate::freeze::mail_attr(view, "folder"));
-    if others || open || !archive_wanted(view) {
+    if others || !archive_wanted(view) {
         return vec![];
     }
     vec![order_op(host, top, ARCHIVE_ORDER)]
@@ -209,11 +208,37 @@ pub fn work_left(host: &dyn Host, top: &str, view: &Value) -> Result<bool, Strin
         || inbox_pending(host, top, view, &[])?)
 }
 
+/// What `settle_for_freeze` did with a mail of `readyToFreeze`.
+pub enum Ready {
+    /// nothing to do: frozen, gone, or work still hangs at it
+    Skip,
+    /// its archive PDF is wanted and not made: these operations attach its archive order instead
+    /// of freezing it (a mail is never frozen without the archive PDF it wants)
+    Order(Vec<Value>),
+    /// these operations freeze it
+    Freeze(Vec<Value>),
+}
+
+/// What to do with a candidate of `readyToFreeze` (its view `view`, read as the carrier).
+pub fn settle_for_freeze(host: &dyn Host, id: &str, view: &Value) -> Result<Ready, String> {
+    if is_frozen(view) || !refs(view, "carrier").is_empty() || work_left(host, id, view)? {
+        return Ok(Ready::Skip);
+    }
+    if archive_wanted(view) {
+        return Ok(Ready::Order(vec![order_op(host, id, ARCHIVE_ORDER)]));
+    }
+    Ok(Ready::Freeze(freeze_ops(id, view)))
+}
+
 /// `freezeReady` (schedule, every 10 minutes, as the carrier; nobody else may run it,
-/// `mail.module_only`): freezes the first `FREEZE_PAGE` mails of the filter `readyToFreeze`, each
-/// in an order of its own, so that one the kernel refuses (a type of another module the carrier
-/// may not freeze, a block, a lock) does not hold back the others. Answers `{frozen, failed,
-/// firstFailure}`.
+/// `mail.module_only`): freezes up to `FREEZE_PAGE` mails of the filter `readyToFreeze`, each in an
+/// order of its own, so that one the kernel refuses (a type of another module the carrier may not
+/// freeze, a block, a lock) does not hold back the others. It pages on through the filter (pages of
+/// `FREEZE_PAGE`) until that many are frozen, the filter ends or the time budget is spent, so that
+/// mails that keep failing at the head of the filter do not stall the ones behind them. A mail
+/// whose archive PDF is wanted and not made gets its archive order instead (`archiveOrders`).
+/// Answers `{frozen, archiveOrders, failed, firstFailure, more}` (`more`: stopped by the budget or
+/// the count with candidates left); refusals are also written to the module's log (stderr).
 pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     if !host.is_system()? {
         return Err(error(
@@ -222,33 +247,62 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
             json!({ "hint": "a mailbox administrator may run freezeStock" }),
         ));
     }
-    let page = host.query_as_system(
-        MAIL,
-        &json!({ "where": "@readyToFreeze", "limit": FREEZE_PAGE }),
-    )?;
-    let (mut frozen, mut failed) = (0, 0);
+    let budget = crate::work::Budget::start(host);
+    let (mut frozen, mut ordered, mut failed) = (0, 0, 0);
     let mut first: Option<Value> = None;
-    for item in crate::import::items(&page).0 {
-        let Some(id) = item.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let Ok(sv) = host.get_as_system(id) else {
-            continue;
-        };
-        if is_frozen(&sv) || work_left(host, id, &sv)? {
-            continue;
+    let mut after: Option<String> = None;
+    let mut more = false;
+    'pages: loop {
+        let mut q = json!({ "where": "@readyToFreeze", "limit": FREEZE_PAGE });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
         }
-        match host.order_as_system(&Value::Array(freeze_ops(id, &sv))) {
-            Ok(_) => frozen += 1,
-            Err(e) => {
-                failed += 1;
-                if first.is_none() {
-                    first = Some(json!({ "mail": id, "error": crate::mailbox::error_id(&e) }));
+        let (items, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
+        for item in items {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if frozen >= FREEZE_PAGE || budget.spent(host) {
+                more = true;
+                break 'pages;
+            }
+            let Ok(sv) = host.get_as_system(id) else {
+                continue;
+            };
+            let (ops, freezes) = match settle_for_freeze(host, id, &sv)? {
+                Ready::Skip => continue,
+                Ready::Order(ops) => (ops, false),
+                Ready::Freeze(ops) => (ops, true),
+            };
+            match host.order_as_system(&Value::Array(ops)) {
+                Ok(_) if freezes => frozen += 1,
+                Ok(_) => ordered += 1,
+                Err(e) => {
+                    failed += 1;
+                    let id_err = crate::mailbox::error_id(&e);
+                    eprintln!(
+                        "mail: freezeReady could not settle mail {id}: {}",
+                        id_err.as_deref().unwrap_or("error")
+                    );
+                    if first.is_none() {
+                        first = Some(json!({ "mail": id, "error": id_err }));
+                    }
                 }
             }
         }
+        match next {
+            // a cursor that does not move on ends the run (with candidates left)
+            Some(n) if after.as_deref() == Some(n.as_str()) => {
+                more = true;
+                break;
+            }
+            Some(n) => after = Some(n),
+            None => break,
+        }
     }
-    Ok(json!({ "frozen": frozen, "failed": failed, "firstFailure": first }))
+    Ok(
+        json!({ "frozen": frozen, "archiveOrders": ordered, "failed": failed, "firstFailure": first, "more": more }),
+    )
 }
 
 /// The end of the wait for bounces of a mail sent now from `mailbox` (its view; missing: the
@@ -263,16 +317,26 @@ pub fn bounce_until(host: &dyn Host, mailbox: Option<&Value>) -> String {
     stamp(host.now() + chrono::Duration::days(days))
 }
 
+/// The delivery events a send log keeps (the newest); its counters count all.
+pub const EVENTS_KEPT: usize = 200;
+/// The marker right to report delivery events at a mail (profile `deliveryReporter`).
+pub const DELIVERY_REPORT: &str = "create@mail:DeliveryReport";
+
 /// `recordDeliveryEvent {mail, kind, recipient?, at?, source?, report?}`: a bounce or complaint for
 /// a sent mail (`kind` `bounce` or `complaint`; `source` where it came from, for example `dsn` or
 /// the reporting module; `report` the id of the object that reported it). The caller must read
-/// the mail and be allowed to store mails in its room (`create@mail:Mail`, profile `importer`) or
-/// hold the marker of the mailing module there (`create@mail:CampaignWrite`); else
-/// `mail.not_a_mail`. A mail not sent is `mail.not_sent`. While the mail is open the event goes
-/// into its send log (`events`; a bounce sets `lastBounceAt`, and `bouncedAll` once every envelope
-/// recipient bounced, which closes the log); when it is frozen, or the kernel refuses the entry
-/// because it froze meanwhile (`object.frozen`), the event becomes a `mail:DeliveryEvent` pointing
-/// to it, in the same call. Answers `{mail, recorded: "sendLog" | "event", event?}`.
+/// the mail and hold the marker right `create@mail:DeliveryReport` at it (profile
+/// `deliveryReporter`, which a reporting drone or module includes); else `mail.not_a_mail`. A mail
+/// not sent is `mail.not_sent`. The reporting account goes into the event (`reportedBy`). While
+/// the mail is open the event goes into its send log, expecting the version read (a concurrent
+/// report fails with `version.changed`; call again): `events` keeps the newest 200, `bounces` and
+/// `complaints` count all; a bounce sets `lastBounceAt`, adds its recipient to
+/// `bouncedRecipients` when it is one of the mail's, and sets `bouncedAll` once every envelope
+/// recipient bounced, which closes the log. When the mail is frozen, or the kernel refuses the
+/// entry because it froze meanwhile (`object.frozen`), the event becomes a `mail:DeliveryEvent`
+/// pointing to it, in the room of the mail, frozen at once, in the same call; a frozen mail
+/// whose room cannot be told is `mail.room_unknown`. Answers `{mail, recorded: "sendLog" |
+/// "event", event?}`.
 pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mail = str_param(params, "mail").ok_or_else(|| {
         bad(
@@ -302,9 +366,10 @@ pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, S
     if part(&caller, MAIL).is_none() {
         return Err(not_a_mail());
     }
-    if !(host.may(&mail, "create@mail:Mail")? || host.may(&mail, "create@mail:CampaignWrite")?) {
+    if !host.may(&mail, DELIVERY_REPORT)? {
         return Err(not_a_mail());
     }
+    let reporter = host.me()?;
     let sv = host.get_as_system(&mail)?;
     if !crate::order::is_sent(&sv) {
         return Err(error(
@@ -333,6 +398,7 @@ pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, S
     let mut event = Map::new();
     event.insert("kind".into(), json!(kind));
     event.insert("at".into(), json!(at));
+    event.insert("reportedBy".into(), json!(reporter));
     for (k, v) in [
         ("recipient", recipient.clone()),
         ("source", short("source")),
@@ -350,87 +416,170 @@ pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, S
             .cloned()
             .unwrap_or_default();
         events.push(Value::Object(event.clone()));
+        if events.len() > EVENTS_KEPT {
+            events.drain(..events.len() - EVENTS_KEPT);
+        }
+        let count = |k: &str| log.get(k).and_then(Value::as_i64).unwrap_or(0);
         let mut values = Map::new();
-        values.insert("events".into(), Value::Array(events.clone()));
+        values.insert("events".into(), Value::Array(events));
         if kind == "bounce" {
+            values.insert("bounces".into(), json!(count("bounces") + 1));
             values.insert("lastBounceAt".into(), json!(at));
-            let rcpt = attr_list(&part(&sv, MAIL).cloned().unwrap_or_default(), "recipients");
-            let bounced: Vec<String> = events
-                .iter()
-                .filter(|e| e.get("kind").and_then(Value::as_str) == Some("bounce"))
-                .filter_map(|e| e.get("recipient").and_then(Value::as_str))
-                .map(str::to_lowercase)
-                .collect();
-            if !rcpt.is_empty() && rcpt.iter().all(|r| bounced.contains(&r.to_lowercase())) {
+            let rcpt: Vec<String> =
+                attr_list(&part(&sv, MAIL).cloned().unwrap_or_default(), "recipients")
+                    .iter()
+                    .map(|r| r.to_lowercase())
+                    .collect();
+            let mut bounced: Vec<String> = log
+                .get("bouncedRecipients")
+                .and_then(Value::as_array)
+                .map(|l| {
+                    l.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(r) = &recipient
+                && rcpt.contains(r)
+                && !bounced.contains(r)
+            {
+                bounced.push(r.clone());
+            }
+            if !rcpt.is_empty() && rcpt.iter().all(|r| bounced.contains(r)) {
                 values.insert("bouncedAll".into(), json!(true));
             }
+            values.insert("bouncedRecipients".into(), json!(bounced));
+        } else {
+            values.insert("complaints".into(), json!(count("complaints") + 1));
         }
         let op = if crate::order::log_of(&sv).is_some() {
             json!({ "op": "update", "id": mail, "types": { crate::order::SEND_LOG: values } })
         } else {
             json!({ "op": "attach", "id": mail, "type": crate::order::SEND_LOG, "values": values })
         };
-        match host.order_as_system(&json!([op])) {
+        let order = match sv.get("_version").and_then(Value::as_i64) {
+            Some(v) => json!({ "ops": [op], "expectVersions": { mail.clone(): v } }),
+            None => json!([op]),
+        };
+        match host.order_as_system(&order) {
             Ok(_) => return Ok(json!({ "mail": mail, "recorded": "sendLog" })),
             Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("object.frozen") => {}
             Err(e) => return Err(e),
         }
     }
-    let room = crate::freeze::room_of_mail(host, &sv).ok_or_else(not_a_mail)?;
+    let room = crate::freeze::room_of_mail(host, &sv).ok_or_else(|| {
+        error(
+            "mail.room_unknown",
+            "the room of the frozen mail cannot be told, so the event has no place",
+            json!({ "id": mail, "hint": "the mail's mailbox lies in no room the module can tell; an administrator places the mailbox, then report again" }),
+        )
+    })?;
     let created = host.order_as_system(&json!([
         { "op": "create", "ref": "ev", "room": room, "types": { DELIVERY_EVENT: event } },
         { "op": "link", "reference": LINK_EVENT_MAIL, "from": "ev", "to": mail },
+        { "op": "freeze", "id": "ev" },
     ]))?;
     Ok(json!({ "mail": mail, "recorded": "event", "event": created.get("ev") }))
 }
 
-/// Items `upgrade_inbox` turns per kind and call.
+/// Items `upgrade_inbox` reads per page.
 pub const UPGRADE_PAGE: usize = 20;
+/// Uncut mails given up by an earlier version that `upgradeStock` counts (at most).
+pub const FAILED_CUTS_READ: usize = 100;
 
-/// The inbox and archive work of earlier versions turned into orders, one page of each kind, as
-/// the carrier, each item in an order of its own (one the kernel refuses, for example a task a
-/// worker of an earlier version holds, is counted in `failed` and tried again next time): every
-/// archive task becomes an open `mail:ArchivePdf` of its frozen mail (`state` `open`, `source`
-/// the mail) and is deleted, or, for a mail still open, a `mail:ArchiveOrder`; every open mail
-/// waiting for TNEF parts (`waitsFor`) gets a `mail:TnefOrder` at each TNEF attachment still to
-/// unpack (out of the work room `mail-work/tnef`, tries cleared) and loses `waitsFor`; every open
-/// received mail without `mail:Imported` gets it (`importedVia` `stock`), and its archive order
-/// when it has no other inbox work. The counters of earlier versions do not go along: the kernel
-/// counts anew. Answers `{archiveTasks, tnef, imported, failed, more}` (`more`: a page was full).
-pub fn upgrade_inbox(host: &dyn Host) -> Result<Value, String> {
-    let page = |t: &str, w: &str| -> Result<Vec<Value>, String> {
-        Ok(crate::import::items(
-            &host.query_as_system(t, &json!({ "where": w, "limit": UPGRADE_PAGE }))?,
-        )
-        .0)
-    };
-    let ids = |items: &[Value]| -> Vec<String> {
-        items
+/// Pages through the filter `where_` on `type_` as the carrier (pages of `UPGRADE_PAGE`, on with
+/// the cursor past items that fail), calling `each` per id until the filter ends or the budget is
+/// spent. Returns whether it stopped with items left.
+fn walk(
+    host: &dyn Host,
+    budget: &crate::work::Budget,
+    type_: &str,
+    where_: &str,
+    mut each: impl FnMut(&str) -> Result<(), String>,
+) -> Result<bool, String> {
+    let mut after: Option<String> = None;
+    loop {
+        let mut q = json!({ "where": where_, "limit": UPGRADE_PAGE });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let (items, next) = crate::import::items(&host.query_as_system(type_, &q)?);
+        for id in items
             .iter()
-            .filter_map(|i| i.get("id").and_then(Value::as_str).map(String::from))
-            .collect()
-    };
-    let (mut tasks, mut tnef, mut imported, mut failed) = (0, 0, 0, 0);
-    let mut try_order = |ops: Vec<Value>, n: &mut usize| {
+            .filter_map(|i| i.get("id").and_then(Value::as_str))
+        {
+            if budget.spent(host) {
+                return Ok(true);
+            }
+            each(id)?;
+        }
+        match next {
+            // a cursor that does not move on ends the walk (with items left)
+            Some(n) if after.as_deref() == Some(n.as_str()) => return Ok(true),
+            Some(n) => after = Some(n),
+            None => return Ok(false),
+        }
+    }
+}
+
+/// The inbox and archive work of earlier versions turned into orders, as the carrier, each item in
+/// an order of its own (one the kernel refuses, for example a task a worker of an earlier version
+/// holds, is counted in `failed`, passed over and tried again next time), paging on through each
+/// kind until it ends or the time budget is spent (`more`):
+///
+/// * every archive task of a frozen mail becomes an open `mail:ArchivePdf` of the mail (`state`
+///   `open`, `source` the mail) and is deleted; when the mail already has an archive PDF (open or
+///   made) the task is only deleted; when the room of the mail cannot be told the task stays and
+///   counts in `failed`. The archive task of a mail still open becomes its `mail:ArchiveOrder`;
+/// * every open mail waiting for TNEF parts (`waitsFor`) gets a `mail:TnefOrder` at each TNEF
+///   attachment still to unpack (out of the work room `mail-work/tnef`, tries cleared) and loses
+///   `waitsFor`; with none left to unpack it gets its archive order when it has no other inbox work;
+/// * with `imported` (only `upgradeStock`, which an administrator runs once after the upgrade):
+///   every open received mail without `mail:Imported` gets it (`importedVia` `stock`), and its
+///   archive order when it has no other inbox work. Mails of this version never match (an import
+///   attaches it, a draft has `sendStatus` `draft`).
+///
+/// The counters of earlier versions do not go along: the kernel counts anew. With `imported` it
+/// also counts the uncut mails an earlier version gave up (`cutStatus` `failed`, up to 100,
+/// `failedCuts`): they stay open until `retryCut` opens them again. Answers `{archiveTasks, tnef,
+/// imported, failed, firstFailure, failedCuts, more}`.
+pub fn upgrade_inbox(host: &dyn Host, imported: bool) -> Result<Value, String> {
+    let budget = crate::work::Budget::start(host);
+    let (mut tasks, mut tnef, mut done_imported, mut failed) = (0, 0, 0, 0);
+    let mut first: Option<Value> = None;
+    let mut try_order = |id: &str, ops: Vec<Value>, n: &mut usize| {
         if ops.is_empty() {
             return;
         }
         match host.order_as_system(&Value::Array(ops)) {
             Ok(_) => *n += 1,
-            Err(_) => failed += 1,
+            Err(e) => {
+                failed += 1;
+                if first.is_none() {
+                    first = Some(json!({ "id": id, "error": crate::mailbox::error_id(&e) }));
+                }
+            }
         }
     };
-    let task_items = page(crate::ARCHIVE_TASK, "status.exists()")?;
-    for t in ids(&task_items) {
-        let Ok(tv) = host.get_as_system(&t) else {
-            continue;
+    let mut no_room = 0;
+    let mut more = walk(host, &budget, crate::ARCHIVE_TASK, "status.exists()", |t| {
+        let Ok(tv) = host.get_as_system(t) else {
+            return Ok(());
         };
         let mut ops = vec![];
         if let Some(mail) = refs(&tv, "source").into_iter().next()
             && let Ok(mv) = host.get_as_system(&mail)
         {
             if is_frozen(&mv) {
-                if let Some(room) = crate::freeze::room_of_mail(host, &mv) {
+                let has_pdf =
+                    !refs(&mv, "archivePdf").is_empty() || !refs(&mv, "archiveCopies").is_empty();
+                if !has_pdf {
+                    let Some(room) = crate::freeze::room_of_mail(host, &mv) else {
+                        // the task stays until the room of the mail can be told
+                        no_room += 1;
+                        return Ok(());
+                    };
                     ops.push(json!({ "op": "create", "ref": "p", "room": room, "types": { crate::ARCHIVE: { "state": "open" } } }));
                     ops.push(json!({ "op": "link", "reference": crate::LINK_ARCHIVE_SOURCE, "from": "p", "to": mail }));
                 }
@@ -439,62 +588,93 @@ pub fn upgrade_inbox(host: &dyn Host) -> Result<Value, String> {
             }
         }
         ops.push(json!({ "op": "delete", "id": t }));
-        try_order(ops, &mut tasks);
-    }
+        try_order(t, ops, &mut tasks);
+        Ok(())
+    })?;
     let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF).ok();
-    let waiting = page(MAIL, "@tnefStock")?;
-    for m in ids(&waiting) {
-        let Ok(mv) = host.get_as_system(&m) else {
-            continue;
-        };
-        let mut ops =
-            vec![json!({ "op": "update", "id": m, "types": { MAIL: { "waitsFor": null } } })];
-        for (a, av) in crate::freeze::attachments_of(host, &m)? {
-            if !crate::tnef::stock_waits(&av) {
-                continue;
+    if !more {
+        more = walk(host, &budget, MAIL, "@tnefStock", |m| {
+            let Ok(mv) = host.get_as_system(m) else {
+                return Ok(());
+            };
+            let mut ops =
+                vec![json!({ "op": "update", "id": m, "types": { MAIL: { "waitsFor": null } } })];
+            let mut ordered = false;
+            for (a, av) in crate::freeze::attachments_of(host, m)? {
+                if !crate::tnef::stock_waits(&av) {
+                    continue;
+                }
+                ordered = true;
+                ops.push(order_op(host, &a, TNEF_ORDER));
+                ops.push(json!({ "op": "update", "id": a, "types": { crate::ATTACHMENT: { "tnefTries": null, "tnefRetryAfter": null, "tnefError": null } } }));
+                if let Some(r) = &tnef_room
+                    && crate::work::lies_in(&av, r)
+                {
+                    ops.push(json!({ "op": "remove", "id": a, "room": r }));
+                }
             }
-            ops.push(order_op(host, &a, TNEF_ORDER));
-            ops.push(json!({ "op": "update", "id": a, "types": { crate::ATTACHMENT: { "tnefTries": null, "tnefRetryAfter": null, "tnefError": null } } }));
-            if let Some(r) = &tnef_room
-                && crate::work::lies_in(&av, r)
-            {
-                ops.push(json!({ "op": "remove", "id": a, "room": r }));
+            if !is_imported(&mv) {
+                ops.push(imported_op(
+                    host,
+                    m,
+                    "stock",
+                    None,
+                    crate::freeze::mail_attr(&mv, "folder"),
+                ));
             }
-        }
-        if !is_imported(&mv) {
-            ops.push(imported_op(
+            if !ordered {
+                // nothing left to unpack: the mail goes on as its other inbox work allows
+                let others = inbox_pending(host, m, &mv, &[])?;
+                ops.extend(inbox_done_ops(host, m, &mv, others));
+            }
+            try_order(m, ops, &mut tnef);
+            Ok(())
+        })?;
+    }
+    if imported && !more {
+        more = walk(host, &budget, MAIL, "@importedStock", |m| {
+            let Ok(mv) = host.get_as_system(m) else {
+                return Ok(());
+            };
+            if is_imported(&mv) || is_frozen(&mv) {
+                return Ok(());
+            }
+            let mut ops = vec![imported_op(
                 host,
-                &m,
+                m,
                 "stock",
                 None,
                 crate::freeze::mail_attr(&mv, "folder"),
-            ));
-        }
-        try_order(ops, &mut tnef);
+            )];
+            let others = inbox_pending(host, m, &mv, &[])?;
+            ops.extend(inbox_done_ops(host, m, &mv, others));
+            try_order(m, ops, &mut done_imported);
+            Ok(())
+        })?;
     }
-    let open = page(MAIL, "@importedStock")?;
-    for m in ids(&open) {
-        let Ok(mv) = host.get_as_system(&m) else {
-            continue;
-        };
-        if is_imported(&mv) || is_frozen(&mv) {
-            continue;
-        }
-        let mut ops = vec![imported_op(
-            host,
-            &m,
-            "stock",
-            None,
-            crate::freeze::mail_attr(&mv, "folder"),
-        )];
-        let others = inbox_pending(host, &m, &mv, &[])?;
-        ops.extend(inbox_done_ops(host, &m, &mv, others));
-        try_order(ops, &mut imported);
+    failed += no_room;
+    // uncut mails an earlier version gave up (`cutStatus` `failed`): module code cannot report
+    // them to the kernel's failure list, so they are named here; `retryCut` opens one again
+    let failed_cuts = if imported {
+        crate::import::items(&host.query_as_system(
+            crate::CUT_RECORD,
+            &json!({ "where": "cutStatus = 'failed'", "limit": FAILED_CUTS_READ }),
+        )?)
+        .0
+        .len()
+    } else {
+        0
+    };
+    if failed > 0 {
+        eprintln!("mail: upgrading the inbox work left {failed} item(s) for a later run");
     }
-    let more = [task_items.len(), waiting.len(), open.len()]
-        .iter()
-        .any(|n| *n >= UPGRADE_PAGE);
-    Ok(
-        json!({ "archiveTasks": tasks, "tnef": tnef, "imported": imported, "failed": failed, "more": more }),
-    )
+    Ok(json!({
+        "archiveTasks": tasks,
+        "tnef": tnef,
+        "imported": done_imported,
+        "failed": failed,
+        "firstFailure": first,
+        "failedCuts": failed_cuts,
+        "more": more,
+    }))
 }

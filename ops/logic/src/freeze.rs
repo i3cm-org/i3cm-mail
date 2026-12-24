@@ -3,8 +3,10 @@
 //! pages. Only the top mail (no `carrier`) is named; its attachments, nested mails and deposit are
 //! parts and freeze with it. Freezing is always written as the carrier `system`.
 //!
-//! * A mail delivered in `Trash` or `Drafts` (compared without case and surrounding space) never
-//!   freezes. Every other folder, also an empty or unknown one, freezes (`Junk` too).
+//! * Every folder freezes (`Trash`, `Drafts` and `Junk` too, an empty or unknown one as well): the
+//!   folder is a free attribute and exempts nothing.
+//! * A mail whose archive PDF is wanted and not made is never frozen: it gets its archive order
+//!   instead, and freezes once the PDF is stored.
 //! * Before it freezes, a mail ends the links a frozen mail would hold for good (its letterhead,
 //!   its campaign).
 
@@ -14,8 +16,6 @@ use crate::import::part;
 use crate::work;
 use crate::{Host, MAIL, MAILBOX, error};
 
-/// Folders whose mails never freeze, lower case.
-pub const OPEN_FOLDERS: [&str; 2] = ["trash", "drafts"];
 /// The value of `waitsFor` while a mail waits for the TNEF worker.
 pub const WAITS_TNEF: &str = "tnef";
 /// How many levels `top_mail` climbs and `attachments_of` descends.
@@ -41,13 +41,6 @@ pub const LOCAL_FOLDERS: [(&str, &str); 10] = [
 pub fn known_folder(folder: &str) -> Option<&'static str> {
     let f = folder.trim().to_lowercase();
     LOCAL_FOLDERS.iter().find(|(l, _)| *l == f).map(|(_, k)| *k)
-}
-
-/// Whether a mail in `folder` stays open for good (`Trash`, `Drafts`).
-pub fn folder_stays_open(folder: Option<&str>) -> bool {
-    folder
-        .map(|f| f.trim().to_ascii_lowercase())
-        .is_some_and(|f| OPEN_FOLDERS.contains(&f.as_str()))
 }
 
 pub(crate) fn refs(view: &Value, end: &str) -> Vec<String> {
@@ -247,13 +240,16 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// previous answer): a mailbox administrator's tool for the transition. Per mail, in this order:
 /// deposits in `preview` or `confirmed` are deleted, `queued` ones become `failed` (and leave the
 /// depositing drone's work room); a link to a letterhead or a campaign is ended; the mail is
-/// frozen. Left alone: mails in `Trash` or `Drafts` (`open`), and mails the caller does not read,
+/// frozen. A mail whose archive PDF is wanted and not made gets its archive order instead
+/// (`archiveOrders`); it freezes once the PDF is stored. Every folder freezes (`open` is always 0,
+/// kept for callers of earlier versions). Left alone: mails the caller does not read,
 /// whose mailbox it may not write, or whose room cannot be told, and mails in a room where the
 /// module's carrier may not freeze (`skipped`, by reason in `skippedFor`). The caller must manage
 /// a mailbox (`rights.denied` otherwise); everything is written as the carrier in one order. With
 /// `dryRun: true` nothing is written and the counts say what a run would do. Unknown parameters
-/// are `mail.bad_params`. Answers `{frozen, waiting, open, skipped, deposits: {deleted,
-/// failed}, next, dryRun}` (`waiting`: mails whose send or archive order or inbox work hangs); call again with `after` = `next` until `next` is null. Running it again
+/// are `mail.bad_params`. Answers `{frozen, waiting, archiveOrders, open, skipped, deposits:
+/// {deleted, failed}, next, dryRun}` (`waiting`: mails whose send or archive order or inbox work
+/// hangs); call again with `after` = `next` until `next` is null. Running it again
 /// freezes nothing twice.
 pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(o) = params.as_object()
@@ -346,7 +342,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut stopped = false;
     let deposit_room = work::room_id(host, work::WORK_DEPOSIT)?;
     let mut writable: Map<String, Value> = Map::new();
-    let (mut frozen, mut waiting, mut open, mut skipped) = (0, 0, 0, 0);
+    let (mut frozen, mut waiting, mut skipped, mut archive_orders) = (0, 0, 0, 0);
     // why mails were skipped: not readable or their mailbox not writable by the caller, or in a
     // room where the module's carrier may not freeze
     let (mut not_writable, mut cannot, mut uncut) = (0, 0, 0);
@@ -392,20 +388,21 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             not_writable += 1;
             continue;
         }
-        // a localized drafts or trash folder that `prepareStock` did not rename (a spelling its
-        // filter does not name) stays open as well
-        if folder_stays_open(mail_attr(&sv, "folder"))
-            || mail_attr(&sv, "folder").and_then(known_folder).is_some()
-        {
-            open += 1;
-            continue;
-        }
         // a mail whose work hangs (its send or archive order, a TNEF attachment, its re-check)
-        // waits for it
-        if crate::inbox::work_left(host, id, &sv)? {
-            waiting += 1;
-            continue;
-        }
+        // waits for it; one whose archive PDF is wanted and not made gets its archive order
+        // instead of the freeze
+        let freeze = match crate::inbox::settle_for_freeze(host, id, &sv)? {
+            crate::inbox::Ready::Skip => {
+                waiting += 1;
+                continue;
+            }
+            crate::inbox::Ready::Order(o) => {
+                ops.extend(o);
+                archive_orders += 1;
+                continue;
+            }
+            crate::inbox::Ready::Freeze(f) => f,
+        };
         // a mail in a room the carrier may not freeze in is skipped, not the whole page
         if !host.may_as_system(id, "freeze")? {
             skipped += 1;
@@ -434,7 +431,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 _ => {}
             }
         }
-        ops.extend(crate::inbox::freeze_ops(id, &sv));
+        ops.extend(freeze);
         frozen += 1;
     }
     if !dry && !ops.is_empty() {
@@ -444,7 +441,8 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     Ok(json!({
         "frozen": frozen,
         "waiting": waiting,
-        "open": open,
+        "archiveOrders": archive_orders,
+        "open": 0,
         "skipped": skipped,
         "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot, "waiting": uncut },
         "deposits": { "deleted": deleted, "failed": failed },
@@ -461,7 +459,8 @@ fn bump(e: &mut Value, k: &str) {
 /// alone, without reading a mail's references: mails are grouped by the set of rooms they lie in
 /// (work rooms and `mail-private` aside), and for each set the caller's reading and writing and the
 /// carrier's freezing are asked once, at its first mail (writing at the mail, as the room of its
-/// mailbox gives it). Mails waiting for TNEF parts count as `frozen` (a run would let them wait);
+/// mailbox gives it). Mails whose work still hangs (a TNEF order, an archive order) count as
+/// `frozen` (the count does not read their references); every folder freezes (`open` is always 0);
 /// deposits are not counted. Answers `{frozen, open, skipped, skippedFor, byRoom: {<rooms>: {frozen,
 /// open, skipped}}, next, dryRun: true, count: true}`.
 fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<Value, String> {
@@ -476,7 +475,7 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
         aside.push(p);
     }
     let mut rights: Map<String, Value> = Map::new();
-    let (mut frozen, mut open, mut skipped, mut not_writable, mut cannot) = (0, 0, 0, 0, 0);
+    let (mut frozen, mut skipped, mut not_writable, mut cannot) = (0, 0, 0, 0);
     let mut by_room: Map<String, Value> = Map::new();
     let mut last: Option<String> = None;
     let mut stopped = false;
@@ -533,13 +532,6 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
             bump(entry, "skipped");
             continue;
         }
-        if folder_stays_open(mail_attr(item, "folder"))
-            || mail_attr(item, "folder").and_then(known_folder).is_some()
-        {
-            open += 1;
-            bump(entry, "open");
-            continue;
-        }
         if !matches!(mail_attr(item, "sendStatus"), None | Some("sent")) {
             continue;
         }
@@ -555,7 +547,7 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
     let next = if stopped { last } else { next };
     Ok(json!({
         "frozen": frozen,
-        "open": open,
+        "open": 0,
         "skipped": skipped,
         "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot },
         "byRoom": by_room,

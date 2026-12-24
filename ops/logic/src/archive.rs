@@ -649,8 +649,8 @@ pub fn attach_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Stri
 /// `delete` of `mail:CutRecord`, `mail:Imported`, `mail:TnefOrder`, `mail:ArchiveOrder` and
 /// `mail:RecheckOrder`, `update` and `content` of `mail:ArchivePdf`, `create`, `update`, `delete`
 /// and `link` of `mail:Campaign`, `create`, `update` and `delete` of `mail:SendOrder` and
-/// `mail:SendLog`, and `create` of the markers `mail:OwnMailbox`, `mail:SendRight` and
-/// `mail:CampaignWrite`): only the module writes them, as its carrier (`mail.module_only`). An
+/// `mail:SendLog`, and `create` of the markers `mail:OwnMailbox`, `mail:SendRight`,
+/// `mail:CampaignWrite` and `mail:DeliveryReport`): only the module writes them, as its carrier (`mail.module_only`). An
 /// order to send may be attached by others with `resendIfUnclear` at most and is detached by the
 /// module only (`withdrawSending`); the kernel, in its own identity, writes the processing types
 /// (discarding a failure detaches an order) and is let through. Placing and removing run no hook:
@@ -721,6 +721,9 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
         Some("mail:DeliveryEvent") => "delivery events are recorded by recordDeliveryEvent",
         Some("mail:CampaignWrite") => {
             "a marker is never stored: holding create on it is the right of the mailing module to change its mails"
+        }
+        Some("mail:DeliveryReport") => {
+            "a marker is never stored: holding create on it at a mail is the right to report its bounces and complaints with recordDeliveryEvent"
         }
         Some("mail:SendOrder") => {
             "an order to send is placed with send (or attached with resendIfUnclear at most), taken back with withdrawSending, and reported on by the sending drone with beginAttempt and recordAttempt"

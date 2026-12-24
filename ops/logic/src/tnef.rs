@@ -406,7 +406,9 @@ fn has_body(host: &dyn Host, id: &str) -> Result<bool, String> {
 /// continued call). `body.md` (the RTF body) becomes the text `md` of the TNEF
 /// attachment, and of the mail when it has none of `txt`, `html` and `md`. `outcome` (`ok`,
 /// `partial`, `skipped`) goes to `tnefStatus`, `note` to `tnefNote`; `ok` and `skipped` detach the
-/// attachment's `mail:TnefOrder`, `partial` keeps it. A new part that is TNEF itself (depth below
+/// attachment's `mail:TnefOrder`, `partial` keeps it; a `partial` report that adds no new part
+/// and no new body is refused with `mail.no_progress` (report that attempt with the kernel's
+/// `fail`). A new part that is TNEF itself (depth below
 /// 2) gets an order of its own. When no inbox work of the top mail is left, the same order gives
 /// it its archive order (`inboxDone`); the mail freezes later, by the module's schedule. `sha256` is the hash
 /// of the TNEF the parts come from; when the attachment's content has changed since, nothing is
@@ -591,8 +593,22 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
         .map(clean::text)
         .filter(|s| !s.trim().is_empty());
     let mut body_to_mail = false;
+    // the body counts as progress only when it is new at the attachment
+    let mut new_body = false;
     if let Some(md) = &md {
         let md = clean::cut_bytes(md, MAX_BODY).to_string();
+        new_body = match host.text(&id, TEXT_MD) {
+            Ok(old) => old != md,
+            Err(e)
+                if matches!(
+                    crate::mailbox::error_id(&e).as_deref(),
+                    Some("text.none" | "object.not_found")
+                ) =>
+            {
+                true
+            }
+            Err(e) => return Err(e),
+        };
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
         if !has_body(host, &mail)? {
             body_to_mail = true;
@@ -600,6 +616,15 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
         }
     }
 
+    // a partial report that adds nothing (no new part, no new body) is no progress: refused, so
+    // that the order is not kept waiting for ever; the worker reports the attempt to the kernel
+    if outcome == "partial" && made.is_empty() && !new_body && dropped == 0 {
+        return Err(error(
+            "mail.no_progress",
+            "the partial report adds no new part and no new body",
+            json!({ "id": id, "skipped": skipped, "hint": "report the failed attempt with the kernel's fail on mail:TnefOrder (final when nothing more can be unpacked), or report ok or skipped" }),
+        ));
+    }
     let now = host.now();
     // parts over the limit are not stored, now or later: the unpacking ends here, and says so
     let mut note = short(params, "note");
@@ -629,8 +654,7 @@ pub fn add_tnef_parts(host: &dyn Host, params: &Value) -> Result<Value, String> 
     a.insert("tnefError".into(), Value::Null);
     a.insert("tnefTries".into(), Value::Null);
     a.insert("tnefRetryAfter".into(), Value::Null);
-    // the attachment waits further while it is `partial`: its order stays (a partial report that
-    // adds nothing is no progress; the worker reports such an attempt to the kernel)
+    // the attachment waits further while it is `partial`: its order stays
     let still = outcome == "partial";
     ops.push(json!({ "op": "update", "id": id, "types": { ATTACHMENT: a } }));
     let (more, done) = after_report(host, &id, &owner, still, &new_waiting)?;
@@ -702,8 +726,8 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
     }
     // an attachment of a protected mail (received or sent and not frozen yet, of a campaign,
     // placed for sending, or waiting for a drone; also through a nested mail) is written only by
-    // the module: no update (but the key `dms` derives from the
-    // content), delete, new content, message text, or link at its own ends; a new attachment is
+    // the module: no update of its own attributes (`mail:MailAttachment`, `dms:Document`; but the
+    // key `dms` derives from the content; part types of other modules stay free), delete, new content, message text, or link at its own ends; a new attachment is
     // refused when it is linked to such a mail
     if phase == Some("before")
         && matches!(
@@ -712,7 +736,7 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
         )
         && !(on == Some("text")
             && !crate::guard::message_text(params.get("textType").and_then(Value::as_str)))
-        && !(on == Some("update") && crate::guard::only_content_hash(params))
+        && !(on == Some("update") && crate::guard::attachment_update_free(params))
         && !host.is_system()?
     {
         let mail =

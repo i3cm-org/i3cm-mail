@@ -377,7 +377,9 @@ pub fn status(id: &str) -> u16 {
         | "mail.report_to_kernel"
         | "mail.too_many_restarts"
         | "mail.not_sent"
-        | "mail.imported" => 409,
+        | "mail.imported"
+        | "mail.no_progress"
+        | "mail.room_unknown" => 409,
         "mail.not_a_mailbox"
         | "mail.not_a_mail"
         | "mail.not_dispatcher"

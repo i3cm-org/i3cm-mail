@@ -166,8 +166,9 @@ export class Campaign {
  * wanted. Until then a received or sent mail, and every mail of a campaign, is protected: only
  * the module changes its header data, content, texts, attachments, nested mails, links and the
  * flag `archive` (`checkMail`, `checkAttachment`); its folder, its flags on the server and the
- * attachable types stay free. Never frozen: drafts, mails whose sending failed, and received mails
- * delivered in the folder `Trash` or `Drafts`. Mails frozen by earlier versions stay frozen.
+ * attachable types stay free. Never frozen: drafts and mails whose sending failed; a received
+ * mail freezes in every folder (`Trash` and `Drafts` too). Mails frozen by earlier versions stay
+ * frozen.
  *
  * `archive` (missing counts as `true`; mails of a mailing `false`): before the mail freezes, the
  * archiving worker makes its archive PDF (`mail:ArchiveOrder`), which points to the mail
@@ -298,6 +299,9 @@ export class SendOrder {
   @indexed lane?: string;
   started?: Struct<{ attempt: Int; at: DateTime }>;
   resendIfUnclear?: boolean;
+  /** When this order sent again at once after an unclear attempt (`resendIfUnclear`): it does so
+   * only once; a second unclear attempt waits for a person. */
+  resentAt?: DateTime;
   @indexed unclearAt?: DateTime;
 }
 
@@ -311,7 +315,8 @@ export class SendOrder {
  * - `lastAttempt`: the number of the last attempt reported; numbers run on over every order of
  *   the mail, and `sendJob` hands out the next one.
  * - `entries`: one per attempt: its number, time, result (`sent`, `retry`, `failed`, `unclear`,
- *   `resent` for an unclear attempt sent again at once), the server's answer, the error id, a
+ *   `resent` for an unclear attempt sent again at once, `not_sent` for an attempt that ended
+ *   before the mail was handed over, which the kernel does not count), the server's answer, the error id, a
  *   short message, the result of the copy in the sent folder, and the recipients the server
  *   refused (`rejected`, comma-separated), when it took the mail for the others.
  */
@@ -328,7 +333,7 @@ export class SendLog {
   begun?: Struct<{ attempt: Int; at: DateTime }>;
   /** The recipients the server refused at the last attempt that it took the mail at. */
   rejected?: string[];
-  entries?: Struct<{ attempt: Int; at: DateTime; result: Enum<"sent" | "retry" | "failed" | "unclear" | "resent">; serverAnswer?: string; errorId?: string; message?: string; sentCopy?: Enum<"ok" | "failed" | "skipped">; rejected?: string }>[];
+  entries?: Struct<{ attempt: Int; at: DateTime; result: Enum<"sent" | "retry" | "failed" | "unclear" | "resent" | "not_sent">; serverAnswer?: string; errorId?: string; message?: string; sentCopy?: Enum<"ok" | "failed" | "skipped">; rejected?: string }>[];
   /** Set when the mail is reported sent: until then the mail waits for bounces (`bounceWait` of
    * its mailbox); the log is closed and the mail may freeze after it. */
   @indexed bounceUntil?: DateTime;
@@ -337,11 +342,18 @@ export class SendLog {
   @indexed bouncedAll?: boolean;
   /** When the last bounce of the open mail came in (filter `bounced`). */
   @indexed lastBounceAt?: DateTime;
-  /** Delivery events reported while the mail is open (`recordDeliveryEvent`): `kind` `bounce` or
-   * `complaint`, when, the recipient, where the event came from (`source`: `dsn`, a delivery
-   * status notification imported, or the reporting module) and the object reporting it. After the
-   * freeze the events are objects of their own (`mail:DeliveryEvent`). */
-  events?: Struct<{ kind: Enum<"bounce" | "complaint">; at: DateTime; recipient?: string; source?: string; report?: string }>[];
+  /** Delivery events reported while the mail is open (`recordDeliveryEvent`), the newest 200:
+   * `kind` `bounce` or `complaint`, when, the recipient, where the event came from (`source`: `dsn`,
+   * a delivery status notification imported, or the reporting module), the object reporting it
+   * and the reporting account. After the freeze the events are objects of their own
+   * (`mail:DeliveryEvent`). */
+  events?: Struct<{ kind: Enum<"bounce" | "complaint">; at: DateTime; recipient?: string; source?: string; report?: string; reportedBy?: string }>[];
+  /** How many bounces and complaints were reported while the mail was open (all, also those
+   * `events` no longer keeps). */
+  bounces?: Int;
+  complaints?: Int;
+  /** The envelope recipients of the mail that bounced, lower case. */
+  bouncedRecipients?: string[];
 }
 
 /**
@@ -379,22 +391,22 @@ export class ArchiveOrder {
 /**
  * The order to re-check an open mail stored from a stripped copy against its original, for the
  * cutting drone (`needsRecheck`, `readyToRecheck`; `recheckJob`, `recheckMail`; failed attempts
- * to the kernel). `since`: when it was attached; `recheckKey`: the idempotency key of the last
- * report. Frozen mails are re-checked through `mail:Recheck` instead. Written only by the module.
+ * to the kernel). `since`: when it was attached. Every report ends it (a repeated report finds
+ * no order, `mail.not_waiting`). Frozen mails are re-checked through `mail:Recheck` instead. Written only by the module.
  */
 @ns("mail") @requires(Mail) @noFreeze @retries(3) @failureContext("inbox")
 export class RecheckOrder {
   @indexed since?: DateTime;
-  recheckKey?: string;
 }
 
 /**
  * A bounce or complaint for a sent mail that came after the mail was frozen (before, it is an
  * entry of the mail's send log): it points to the mail (`mail`, the end at this object, so the
- * frozen mail is not written) and lies in the room of the mail. `kind`, `at`, `recipient`,
- * `source` and `report` as in the send log. Written only by the module (`recordDeliveryEvent`).
+ * frozen mail is not written), lies in the room of the mail and is frozen when it is created.
+ * `kind`, `at`, `recipient`, `source`, `report` and `reportedBy` as in the send log. Written only
+ * by the module (`recordDeliveryEvent`).
  */
-@ns("mail") @noFreeze
+@ns("mail")
 export class DeliveryEvent {
   mail?: Ref<Mail, "deliveryEvents">;
   @indexed kind!: Enum<"bounce" | "complaint">;
@@ -402,6 +414,7 @@ export class DeliveryEvent {
   recipient?: string;
   source?: string;
   report?: string;
+  reportedBy?: string;
 }
 
 /**
@@ -651,3 +664,11 @@ export class SendRight { note?: string; }
  */
 @ns("mail")
 export class CampaignWrite { note?: string; }
+
+/**
+ * Marker for delivery reports: nobody creates objects of this type (`checkModuleOnly`). Whoever
+ * holds `create` on it at a sent mail (profile `deliveryReporter`, which a reporting drone or
+ * module includes) may report its bounces and complaints (`recordDeliveryEvent`).
+ */
+@ns("mail")
+export class DeliveryReport { note?: string; }

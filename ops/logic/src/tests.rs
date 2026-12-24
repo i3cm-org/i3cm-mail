@@ -83,7 +83,7 @@ fn profile_rights(name: &str) -> Vec<(Vec<String>, Vec<String>, String)> {
 fn keeper_holds(art: &str, t: &str, path: &str) -> bool {
     profile_rights("keeper").iter().any(|(arts, types, room)| {
         arts.iter().any(|a| a == art)
-            && types.iter().any(|x| x == t)
+            && types.iter().any(|x| x == t || x == "*")
             && (room == path || room == "root")
     })
 }
@@ -98,7 +98,10 @@ fn the_carrier_may_freeze_every_type_a_finished_mail_carries() {
             "mail:Imported",
             "mail:SendLog",
             "mail:ArchivePdf",
+            "mail:DeliveryEvent",
             "dms:Document",
+            // part types of other modules at a mail or an attachment
+            "other:Note",
         ] {
             assert!(keeper_holds("freeze", t, room), "freeze {t} in {room}");
         }
@@ -140,6 +143,8 @@ struct Fake {
     /// an error `order_as_system` gives instead of applying; with `uploads_gone` the uploads are
     /// gone as well (deleted or expired meanwhile)
     fail_system_order: Option<String>,
+    /// ids whose orders of the carrier the fake kernel refuses (`rights.denied`)
+    refuse_ids: RefCell<Vec<String>>,
     /// `conflicts` the kernel names in the result of a carrier order
     conflicts: Option<Value>,
     uploads_gone: bool,
@@ -220,6 +225,7 @@ impl Fake {
             ],
             room_grants: vec![],
             fail_system_order: None,
+            refuse_ids: RefCell::new(vec![]),
             conflicts: None,
             uploads_gone: false,
             me: "acct-person".into(),
@@ -577,7 +583,13 @@ impl Host for Fake {
         self.queries
             .borrow_mut()
             .push((format!("system:{type_}"), filter.clone()));
-        let w = filter["where"].as_str().unwrap_or_default();
+        // the cursor joins the text the keys are looked for in (`<where> after=<cursor>`), so that a
+        // test can answer a later page with a key of its own
+        let w = match filter["after"].as_str() {
+            Some(a) => format!("{} after={a}", filter["where"].as_str().unwrap_or_default()),
+            None => filter["where"].as_str().unwrap_or_default().to_string(),
+        };
+        let w = w.as_str();
         let items = self
             .found
             .borrow()
@@ -641,6 +653,15 @@ impl Host for Fake {
                 self.uploads.as_ref().unwrap().borrow_mut().clear();
             }
             return Err(e.clone());
+        }
+        let text = ops.to_string();
+        if let Some(id) = self
+            .refuse_ids
+            .borrow()
+            .iter()
+            .find(|i| text.contains(&format!("\"id\":\"{i}\"")))
+        {
+            return Err(error("rights.denied", "refused", json!({ "id": id })));
         }
         // module code's uploads made in the caller's identity cannot be assigned by the carrier (only
         // handles of the request's parameters can)
@@ -5058,14 +5079,28 @@ fn add_tnef_parts_keeps_or_ends_the_order_and_attaches_the_archive_order() {
         }
         p
     };
-    // a partial report keeps the order (the kernel counts failed attempts, not the module)
+    // a partial report without progress (no new part, no new body) is refused: the worker reports
+    // that attempt to the kernel, which counts
     let h = tnef_host(true);
-    let out = add_tnef_parts(&h, &p(json!({}))).unwrap();
+    let e = add_tnef_parts(&h, &p(json!({}))).unwrap_err();
+    assert_eq!(err_id(&e), "mail.no_progress");
+    assert_eq!(crate::status("mail.no_progress"), 409);
+    assert!(h.system_orders.borrow().is_empty());
+    // a partial report with a new body keeps the order
+    let out = add_tnef_parts(&h, &p(json!({ "body": { "md": "the RTF body" } }))).unwrap();
     assert_eq!(out["inboxDone"], false);
     let ops = sys_ops(&h);
     assert!(!ops.iter().any(|o| o["op"] == "detach"));
     let u = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][ATTACHMENT];
     assert!(u.get("tnefTries").is_none_or(Value::is_null));
+    // the same body again is no progress
+    let mut b = tnef_host(true);
+    b.texts
+        .push(("t1".into(), crate::TEXT_MD.into(), "the RTF body".into()));
+    assert_eq!(
+        err_id(&add_tnef_parts(&b, &p(json!({ "body": { "md": "the RTF body" } }))).unwrap_err()),
+        "mail.no_progress"
+    );
     // the same upload twice
     let two = json!([
         tnef_part("u1", "x.pdf", &"33".repeat(32)),
@@ -5210,8 +5245,11 @@ fn add_tnef_parts_names_types_and_depth() {
         "q1",
         json!({ "id": "q1", "parts": [], "content": { "sha256": "22".repeat(32), "filename": "a_2.pdf" } }),
     );
-    let again = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [ { "upload": "u4", "filename": "a.pdf", "sha256": "22".repeat(32) } ] })).unwrap();
+    let again = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "ok", "parts": [ { "upload": "u4", "filename": "a.pdf", "sha256": "22".repeat(32) } ] })).unwrap();
     assert_eq!(again["skipped"], 1);
+    // as partial, the same call stores nothing new: no progress
+    let e = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [ { "upload": "u4", "filename": "a.pdf", "sha256": "22".repeat(32) } ] })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.no_progress");
 }
 
 #[test]
@@ -11039,15 +11077,15 @@ fn an_imported_mail_stays_open_with_its_marker_and_archive_order() {
 }
 
 #[test]
-fn trash_and_drafts_stay_open() {
+fn trash_and_drafts_are_handled_like_any_folder() {
     for folder in ["Trash", "Drafts"] {
         let h = Fake::new();
         let out = import_into(&h, Some(folder), PLAIN_MAIL).unwrap();
         assert_eq!(out["frozen"], false);
-        assert_eq!(out["waiting"], "folder");
+        assert_eq!(out["waiting"], "archive");
         assert!(!sys_ops(&h).iter().any(|o| o["op"] == "freeze"), "{folder}");
         assert!(
-            !sys_ops(&h).iter().any(|o| o["type"] == "mail:ArchiveOrder"),
+            sys_ops(&h).iter().any(|o| o["type"] == "mail:ArchiveOrder"),
             "{folder}"
         );
         assert!(
@@ -11063,12 +11101,12 @@ fn a_room_the_module_may_not_freeze_in_refuses_the_import() {
     h.system_may = false;
     let e = import_into(&h, None, PLAIN_MAIL).unwrap_err();
     assert_eq!(err_id(&e), "mail.cannot_freeze");
-    // in Trash nothing is frozen, so nothing is asked
+    // in Trash as well: every folder freezes
     let mut t = Fake::new();
     t.system_may = false;
     assert_eq!(
-        import_into(&t, Some("Trash"), PLAIN_MAIL).unwrap()["waiting"],
-        "folder"
+        err_id(&import_into(&t, Some("Trash"), PLAIN_MAIL).unwrap_err()),
+        "mail.cannot_freeze"
     );
 }
 
@@ -11191,7 +11229,8 @@ fn stock_mail(id: &str, attrs: Value, refs: Value) -> Value {
     for (k, v) in attrs.as_object().unwrap() {
         a[k] = v.clone();
     }
-    let mut r = json!({ "mailbox": ["mbA"] });
+    // its archive PDF made (a mail without one gets its archive order instead of the freeze)
+    let mut r = json!({ "mailbox": ["mbA"], "archivePdf": [format!("pdf-{id}")] });
     for (k, v) in refs.as_object().unwrap() {
         r[k] = v.clone();
     }
@@ -11258,14 +11297,15 @@ fn freeze_stock_freezes_waits_and_counts() {
     let out = freeze_stock(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 3, "waiting": 1, "open": 1, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0, "waiting": 0 }, "deposits": { "deleted": 1, "failed": 1 }, "next": "s8", "dryRun": false })
+        json!({ "frozen": 4, "waiting": 1, "archiveOrders": 0, "open": 0, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0, "waiting": 0 }, "deposits": { "deleted": 1, "failed": 1 }, "next": "s8", "dryRun": false })
     );
     assert_eq!(h.system_orders.borrow().len(), 1, "one order for the page");
     let ops = sys_ops(&h);
-    for m in ["s1", "s4", "s8"] {
+    // a mail in Trash freezes like any other
+    for m in ["s1", "s2", "s4", "s8"] {
         assert!(ops.contains(&json!({ "op": "freeze", "id": m })), "{m}");
     }
-    for m in ["s2", "s3", "s5", "s6", "s7"] {
+    for m in ["s3", "s5", "s6", "s7"] {
         assert!(!ops.contains(&json!({ "op": "freeze", "id": m })), "{m}");
     }
     // s3 waits for its TNEF attachment: nothing written for it
@@ -11303,7 +11343,7 @@ fn freeze_stock_dry_run_counts_without_writing() {
     let h = stock_host();
     let out = freeze_stock(&h, &json!({ "dryRun": true })).unwrap();
     assert_eq!(out["dryRun"], true);
-    assert_eq!(out["frozen"], 3);
+    assert_eq!(out["frozen"], 4);
     assert_eq!(out["deposits"], json!({ "deleted": 1, "failed": 1 }));
     assert!(h.system_orders.borrow().is_empty());
 }
@@ -11495,20 +11535,19 @@ fn a_refused_freeze_fails_the_import_after_its_store() {
 }
 
 #[test]
-fn only_the_whole_names_trash_and_drafts_stay_open() {
-    for folder in ["INBOX/Trash", "Trash/old", "Papierkorb", "INBOX.Drafts"] {
+fn no_folder_name_keeps_a_mail_open() {
+    for folder in [
+        "INBOX/Trash",
+        "Trash/old",
+        "Papierkorb",
+        "INBOX.Drafts",
+        "trash",
+        " DRAFTS ",
+    ] {
         let h = Fake::new();
         assert_eq!(
             import_into(&h, Some(folder), PLAIN_MAIL).unwrap()["waiting"],
             "archive",
-            "{folder}"
-        );
-    }
-    for folder in ["trash", " DRAFTS "] {
-        let h = Fake::new();
-        assert_eq!(
-            import_into(&h, Some(folder), PLAIN_MAIL).unwrap()["waiting"],
-            "folder",
             "{folder}"
         );
     }
@@ -11574,9 +11613,9 @@ fn freeze_stock_skips_mails_the_module_may_not_freeze() {
     assert_eq!(out["waiting"], 1);
     assert_eq!(
         out["skippedFor"],
-        json!({ "notWritable": 2, "cannotFreeze": 3, "waiting": 0 })
+        json!({ "notWritable": 2, "cannotFreeze": 4, "waiting": 0 })
     );
-    assert_eq!(out["skipped"], 5);
+    assert_eq!(out["skipped"], 6);
     assert!(h.system_orders.borrow().is_empty());
 }
 
@@ -12492,8 +12531,9 @@ fn freeze_stock_counts_from_the_page_alone() {
         json!({ "items": page, "next": "s9" }),
     ));
     let out = freeze_stock(&h, &json!({ "count": true, "after": "s0" })).unwrap();
-    assert_eq!(out["frozen"], 3, "{out}");
-    assert_eq!(out["open"], 1);
+    // a localized drafts folder freezes like any other
+    assert_eq!(out["frozen"], 4, "{out}");
+    assert_eq!(out["open"], 0);
     assert_eq!(out["skipped"], 1);
     assert_eq!(
         out["skippedFor"],
@@ -12501,7 +12541,7 @@ fn freeze_stock_counts_from_the_page_alone() {
     );
     assert_eq!(
         out["byRoom"],
-        json!({ "rA": { "frozen": 2, "open": 1, "skipped": 0 }, "rX": { "frozen": 0, "open": 0, "skipped": 1 }, "rQ": { "frozen": 1, "open": 0, "skipped": 0 } })
+        json!({ "rA": { "frozen": 3, "open": 0, "skipped": 0 }, "rX": { "frozen": 0, "open": 0, "skipped": 1 }, "rQ": { "frozen": 1, "open": 0, "skipped": 0 } })
     );
     assert_eq!(out["next"], "s9");
     assert_eq!(
@@ -12523,7 +12563,7 @@ fn freeze_stock_counts_from_the_page_alone() {
     // the carrier may not freeze there: skipped for that
     h.system_may = false;
     let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
-    assert_eq!(out["skippedFor"]["cannotFreeze"], 3, "{out}");
+    assert_eq!(out["skippedFor"]["cannotFreeze"], 4, "{out}");
     // count writes nothing: not with dryRun false; a count must be true or false
     for p in [
         json!({ "count": true, "dryRun": false }),
@@ -12553,9 +12593,10 @@ fn freeze_stock_counts_up_to_500_and_reads_what_the_page_lacks() {
         json!({ "items": [{ "id": "s1" }, s2], "next": null }),
     ));
     let out = freeze_stock(&h, &json!({ "count": true, "limit": 300 })).unwrap();
-    assert_eq!(out["open"], 1, "{out}");
+    // a mail in Trash freezes like any other
+    assert_eq!(out["open"], 0, "{out}");
     assert_eq!(out["skippedFor"]["notWritable"], 1);
-    assert_eq!(out["frozen"], 0);
+    assert_eq!(out["frozen"], 1);
     let qs = h.queries.borrow();
     let q = &qs.iter().rfind(|(t, _)| t == "system:mail:Mail").unwrap().1;
     assert_eq!(q["limit"], 300);
@@ -16435,7 +16476,7 @@ fn upgrade_stock_turns_the_queue_of_earlier_versions_into_orders() {
     let out = upgrade_stock(&h, &json!({ "limit": 5 })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "more": false } })
+        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false } })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 1, "one order per page");
@@ -16575,9 +16616,10 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
     assert!(m.contains(
         "\"mail:SendOrder\", \"mail:SendLog\", \"mail:SendOrderFailure\", \"mail:Imported\""
     ));
-    // the carrier freezes a finished mail with its log and marker (the orders are detached by then)
+    // the carrier freezes a finished mail with its log, marker and the part types of other modules
+    // (the orders are detached by then)
     assert_eq!(
-        m.matches("art: [\"freeze\"], types: [\"mail:Mail\", \"mail:MailAttachment\", \"mail:ArchivePdf\", \"mail:Deposit\", \"mail:SendLog\", \"mail:Imported\"")
+        m.matches("art: [\"freeze\"], types: [\"*\"], room: \"mail")
             .count(),
         2
     );
@@ -16816,7 +16858,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
     let out = convert_stock(&h, &json!({ "scheduled": true })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 2, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "more": false } })
+        json!({ "done": 2, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false } })
     );
     let ops = sys_ops(&h);
     assert!(attach_of(&ops, "w1", crate::order::SEND_ORDER).is_some());
@@ -16836,7 +16878,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
         .push(("inWindow = false".into(), json!([])));
     assert_eq!(
         convert_stock(&e, &json!({})).unwrap(),
-        json!({ "done": 0, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "more": false } })
+        json!({ "done": 0, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false } })
     );
     assert!(e.system_orders.borrow().is_empty());
 }
@@ -17136,6 +17178,15 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
         "mail.module_only"
     );
     h.system = true;
+    // their archive PDFs are made
+    for m in ["r1m", "s1m"] {
+        set_view(
+            &h,
+            m,
+            &["references", "archivePdf"],
+            json!([format!("p-{m}")]),
+        );
+    }
     // a mail with its archive order waits
     add_view(
         &h,
@@ -17148,17 +17199,24 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
         "l1",
         json!({ "id": "l1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "sent" } } ], "references": { "letterhead": ["lh1"] } }),
     );
+    // a mail in Trash whose archive PDF is wanted and not made: its archive order, no freeze
+    add_view(
+        &h,
+        "n1",
+        json!({ "id": "n1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "folder": "Trash" } }, { "type": "mail:Imported", "attributes": {} } ],
+            "content": { "sha256": "ef".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
+    );
     h.found.borrow_mut().push((
         "@readyToFreeze".into(),
-        json!([{ "id": "r1m" }, { "id": "s1m" }, { "id": "w1" }, { "id": "l1" }]),
+        json!([{ "id": "r1m" }, { "id": "s1m" }, { "id": "w1" }, { "id": "l1" }, { "id": "n1" }]),
     ));
     let out = freeze_ready(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 3, "failed": 0, "firstFailure": null })
+        json!({ "frozen": 3, "archiveOrders": 1, "failed": 0, "firstFailure": null, "more": false })
     );
     let orders = h.system_orders.borrow().clone();
-    assert_eq!(orders.len(), 3, "one order per mail");
+    assert_eq!(orders.len(), 4, "one order per mail");
     assert_eq!(orders[0], json!([{ "op": "freeze", "id": "r1m" }]));
     assert_eq!(orders[1], json!([{ "op": "freeze", "id": "s1m" }]));
     assert_eq!(orders[2].as_array().unwrap()[0]["op"], "unlink");
@@ -17166,6 +17224,9 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
         orders[2].as_array().unwrap()[1],
         json!({ "op": "freeze", "id": "l1" })
     );
+    assert_eq!(orders[3][0]["op"], "attach");
+    assert_eq!(orders[3][0]["type"], "mail:ArchiveOrder");
+    assert_eq!(orders[3][0]["id"], "n1");
     let q = h.queries.borrow().last().unwrap().1.clone();
     assert_eq!(q["where"], "@readyToFreeze");
     assert_eq!(q["limit"], 50);
@@ -17183,6 +17244,59 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     assert_eq!(
         out["firstFailure"],
         json!({ "mail": "r1m", "error": "rights.denied" })
+    );
+}
+
+#[test]
+fn freeze_ready_pages_past_mails_that_keep_failing() {
+    // a full first page of mails the kernel refuses does not hold back the page behind it
+    let mut h = Fake::new();
+    h.system = true;
+    let mail = |id: &str| {
+        json!({ "id": id, "room": "r1", "parts": [ { "type": MAIL, "attributes": {} }, { "type": "mail:Imported", "attributes": {} } ],
+            "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"], "archivePdf": ["p"] } })
+    };
+    let first: Vec<Value> = (0..50)
+        .map(|i| json!({ "id": format!("x{i:02}") }))
+        .collect();
+    for i in 0..50 {
+        let id = format!("x{i:02}");
+        add_view(&h, &id, mail(&id));
+        h.refuse_ids.borrow_mut().push(id);
+    }
+    add_view(&h, "y1", mail("y1"));
+    add_view(&h, "y2", mail("y2"));
+    // the later page first: the key of the first page stands in its text as well
+    h.found.borrow_mut().push((
+        "@readyToFreeze after=x49".into(),
+        json!({ "items": [ { "id": "y1" }, { "id": "y2" } ], "next": null }),
+    ));
+    h.found.borrow_mut().push((
+        "@readyToFreeze".into(),
+        json!({ "items": first, "next": "x49" }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 2, "{out}");
+    assert_eq!(out["failed"], 50);
+    assert_eq!(out["more"], false);
+    assert_eq!(out["firstFailure"]["mail"], "x00");
+    let ops = sys_ops(&h);
+    for m in ["y1", "y2"] {
+        assert!(ops.contains(&json!({ "op": "freeze", "id": m })), "{m}");
+    }
+    // a cursor that does not move on ends the run
+    let mut g = Fake::new();
+    g.system = true;
+    add_view(&g, "z1", mail("z1"));
+    g.refuse_ids.borrow_mut().push("z1".into());
+    g.found.borrow_mut().push((
+        "@readyToFreeze".into(),
+        json!({ "items": [ { "id": "z1" } ], "next": "z1" }),
+    ));
+    let out = freeze_ready(&g, &json!({})).unwrap();
+    assert_eq!(
+        (out["failed"].clone(), out["more"].clone()),
+        (json!(2), json!(true))
     );
 }
 
@@ -17245,33 +17359,56 @@ fn a_discarded_failure_marks_the_mail_incomplete_or_drops_the_archive_pdf() {
 fn delivery_events_go_into_the_send_log_or_beside_a_frozen_mail() {
     let mut h = open_mails_host();
     h.grants
-        .push(("s1m".into(), "create@mail:Mail".into(), true));
+        .push(("s1m".into(), "create@mail:DeliveryReport".into(), true));
     h.grants
-        .push(("r1m".into(), "create@mail:Mail".into(), true));
+        .push(("r1m".into(), "create@mail:DeliveryReport".into(), true));
+    set_view(&h, "s1m", &["_version"], json!(3));
     let out = record_delivery_event(&h, &json!({ "mail": "s1m", "kind": "bounce", "recipient": "Bob@example.com", "at": "2026-12-01T10:00:00Z", "source": "dsn" })).unwrap();
     assert_eq!(out, json!({ "mail": "s1m", "recorded": "sendLog" }));
     let u = &sys_ops(&h)[0]["types"][crate::order::SEND_LOG];
     assert_eq!(u["lastBounceAt"], "2026-12-01T10:00:00Z");
     assert_eq!(
         u["events"],
-        json!([{ "kind": "bounce", "at": "2026-12-01T10:00:00Z", "recipient": "bob@example.com", "source": "dsn" }])
+        json!([{ "kind": "bounce", "at": "2026-12-01T10:00:00Z", "recipient": "bob@example.com", "source": "dsn", "reportedBy": "acct-person" }])
     );
+    assert_eq!(u["bounces"], 1);
+    assert_eq!(u["bouncedRecipients"], json!(["bob@example.com"]));
     assert!(u.get("bouncedAll").is_none(), "eve has not bounced");
+    // the update expects the version read
+    let first = h.system_orders.borrow()[0].clone();
+    assert_eq!(first["expectVersions"]["s1m"], 3, "{first}");
     // the last recipient bounces: the log is closed
     {
         let mut v = h.views.borrow_mut();
         let m = &mut v.iter_mut().find(|(i, _)| i == "s1m").unwrap().1;
         m["parts"][1]["attributes"]["events"] = json!([{ "kind": "bounce", "at": "2026-12-01T10:00:00Z", "recipient": "bob@example.com" }]);
+        m["parts"][1]["attributes"]["bouncedRecipients"] = json!(["bob@example.com"]);
+        m["parts"][1]["attributes"]["bounces"] = json!(1);
     }
     record_delivery_event(
         &h,
         &json!({ "mail": "s1m", "kind": "bounce", "recipient": "eve@example.com" }),
     )
     .unwrap();
-    assert_eq!(
-        sys_ops(&h)[1]["types"][crate::order::SEND_LOG]["bouncedAll"],
-        true
-    );
+    let u = &sys_ops(&h)[1]["types"][crate::order::SEND_LOG];
+    assert_eq!(u["bouncedAll"], true);
+    assert_eq!(u["bounces"], 2);
+    // the log keeps the newest 200 events; the counters count all
+    {
+        let mut v = h.views.borrow_mut();
+        let m = &mut v.iter_mut().find(|(i, _)| i == "s1m").unwrap().1;
+        let many: Vec<Value> = (0..200)
+            .map(|i| json!({ "kind": "complaint", "at": format!("2026-12-01T10:{:02}:00Z", i % 60) }))
+            .collect();
+        m["parts"][1]["attributes"]["events"] = json!(many);
+        m["parts"][1]["attributes"]["complaints"] = json!(250);
+    }
+    record_delivery_event(&h, &json!({ "mail": "s1m", "kind": "complaint" })).unwrap();
+    let u = &sys_ops(&h)[2]["types"][crate::order::SEND_LOG];
+    assert_eq!(u["events"].as_array().unwrap().len(), 200);
+    assert_eq!(u["events"][199]["kind"], "complaint");
+    assert_eq!(u["events"][199]["reportedBy"], "acct-person");
+    assert_eq!(u["complaints"], 251);
     // a received mail was not sent
     assert_eq!(
         err_id(
@@ -17293,7 +17430,7 @@ fn delivery_events_go_into_the_send_log_or_beside_a_frozen_mail() {
     // frozen: an event of its own, pointing to the mail
     let mut f = open_mails_host();
     f.grants
-        .push(("s1m".into(), "create@mail:Mail".into(), true));
+        .push(("s1m".into(), "create@mail:DeliveryReport".into(), true));
     set_view(&f, "s1m", &["frozen"], json!(true));
     let out = record_delivery_event(&f, &json!({ "mail": "s1m", "kind": "complaint" })).unwrap();
     assert_eq!(out["recorded"], "event");
@@ -17305,25 +17442,43 @@ fn delivery_events_go_into_the_send_log_or_beside_a_frozen_mail() {
     assert!(ops.iter().any(|o| o["op"] == "link"
         && o["reference"] == "mail:DeliveryEvent.mail"
         && o["to"] == "s1m"));
+    // frozen at once, with the reporting account
+    assert!(ops.contains(&json!({ "op": "freeze", "id": "ev" })));
+    assert_eq!(
+        create(&ops, "ev")["types"]["mail:DeliveryEvent"]["reportedBy"],
+        "acct-person"
+    );
+    // a frozen mail whose room cannot be told: a clear error
+    let mut r = open_mails_host();
+    r.grants
+        .push(("s1m".into(), "create@mail:DeliveryReport".into(), true));
+    set_view(&r, "s1m", &["frozen"], json!(true));
+    set_view(&r, "s1m", &["room"], Value::Null);
+    set_view(&r, "s1m", &["rooms"], json!([ROOM_SMTP]));
+    set_view(&r, "s1m", &["references", "mailbox"], json!([]));
+    assert_eq!(
+        err_id(
+            &record_delivery_event(&r, &json!({ "mail": "s1m", "kind": "bounce" })).unwrap_err()
+        ),
+        "mail.room_unknown"
+    );
     // frozen meanwhile: the kernel refuses the log entry, the event is made instead
     let mut m = open_mails_host();
     m.grants
-        .push(("s1m".into(), "create@mail:Mail".into(), true));
+        .push(("s1m".into(), "create@mail:DeliveryReport".into(), true));
     m.fail_system_order = Some(error("object.frozen", "frozen", json!({ "id": "s1m" })));
     let e = record_delivery_event(&m, &json!({ "mail": "s1m", "kind": "bounce" }));
     // the fake refuses every order: the second (the event) fails as well, with the kernel's error
     assert_eq!(err_id(&e.unwrap_err()), "object.frozen");
     assert_eq!(m.system_orders.borrow().len(), 0);
-    // the mailing module's carrier may report too; a stranger may not
-    let mut c = open_mails_host();
-    c.grants
-        .push(("s1m".into(), "create@mail:Mail".into(), false));
-    c.grants
-        .push(("s1m".into(), "create@mail:CampaignWrite".into(), true));
-    record_delivery_event(&c, &json!({ "mail": "s1m", "kind": "bounce" })).unwrap();
+    // only the marker right lets report: storing mails there or the mailing module's marker does not
     let mut n = open_mails_host();
     n.grants
-        .push(("s1m".into(), "create@mail:Mail".into(), false));
+        .push(("s1m".into(), "create@mail:DeliveryReport".into(), false));
+    n.grants
+        .push(("s1m".into(), "create@mail:Mail".into(), true));
+    n.grants
+        .push(("s1m".into(), "create@mail:CampaignWrite".into(), true));
     assert_eq!(
         err_id(
             &record_delivery_event(&n, &json!({ "mail": "s1m", "kind": "bounce" })).unwrap_err()
@@ -17468,10 +17623,10 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     h.found
         .borrow_mut()
         .push(("@importedStock".into(), json!([{ "id": "om" }])));
-    let out = crate::inbox::upgrade_inbox(&h).unwrap();
+    let out = crate::inbox::upgrade_inbox(&h, true).unwrap();
     assert_eq!(
         out,
-        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "failed": 0, "more": false })
+        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 3, "each item in an order of its own");
@@ -17519,7 +17674,101 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
         .borrow_mut()
         .push(("@importedStock".into(), json!([{ "id": "om" }])));
     f.fail_system_order = Some(error("version.changed", "changed", json!({})));
-    assert_eq!(crate::inbox::upgrade_inbox(&f).unwrap()["failed"], 1);
+    assert_eq!(crate::inbox::upgrade_inbox(&f, true).unwrap()["failed"], 1);
+    // the schedule (convertStock) leaves the open received mails to upgradeStock
+    let c = Fake::new();
+    c.found
+        .borrow_mut()
+        .push(("@importedStock".into(), json!([{ "id": "om" }])));
+    let out = crate::inbox::upgrade_inbox(&c, false).unwrap();
+    assert_eq!(out["imported"], 0);
+    assert!(
+        !c.queries
+            .borrow()
+            .iter()
+            .any(|(_, q)| q["where"] == "@importedStock")
+    );
+}
+
+#[test]
+fn the_upgrade_keeps_a_task_it_cannot_place_and_passes_over_refused_ones() {
+    let mut h = Fake::new();
+    h.system = true;
+    // a frozen mail whose room cannot be told: its task stays, counted as failed
+    add_view(
+        &h,
+        "fa",
+        json!({ "id": "fa", "rooms": [ROOM_SMTP], "frozen": true, "parts": [ { "type": MAIL, "attributes": {} } ], "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    add_view(
+        &h,
+        "k1",
+        json!({ "id": "k1", "room": "r1", "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ], "references": { "source": ["fa"] } }),
+    );
+    // a frozen mail that has an archive PDF (open or made): the task is only deleted
+    add_view(
+        &h,
+        "fb",
+        json!({ "id": "fb", "room": "r1", "frozen": true, "parts": [ { "type": MAIL, "attributes": {} } ], "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "archiveCopies": ["pb"] } }),
+    );
+    add_view(
+        &h,
+        "k2",
+        json!({ "id": "k2", "room": "r1", "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ], "references": { "source": ["fb"] } }),
+    );
+    // a task the kernel refuses (a worker of an earlier version holds it), on a full page
+    add_view(
+        &h,
+        "k3",
+        json!({ "id": "k3", "room": "r1", "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ], "references": { "source": ["fb"] } }),
+    );
+    h.refuse_ids.borrow_mut().push("k3".into());
+    // the page after it
+    add_view(
+        &h,
+        "k4",
+        json!({ "id": "k4", "room": "r1", "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ], "references": { "source": ["fb"] } }),
+    );
+    h.found.borrow_mut().push((
+        "status.exists() after=k3".into(),
+        json!({ "items": [ { "id": "k4" } ], "next": null }),
+    ));
+    h.found.borrow_mut().push((
+        "status.exists()".into(),
+        json!({ "items": [ { "id": "k1" }, { "id": "k2" }, { "id": "k3" } ], "next": "k3" }),
+    ));
+    // a mail that waited for TNEF parts with none left to unpack: its archive order
+    add_view(
+        &h,
+        "wn",
+        json!({ "id": "wn", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "waitsFor": "tnef" } }, { "type": "mail:Imported", "attributes": {} } ], "content": { "sha256": "cd".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    h.found
+        .borrow_mut()
+        .push(("@tnefStock".into(), json!([{ "id": "wn" }])));
+    // an uncut mail an earlier version gave up is named
+    h.found
+        .borrow_mut()
+        .push(("cutStatus = 'failed'".into(), json!([{ "id": "u1" }])));
+    let out = crate::inbox::upgrade_inbox(&h, true).unwrap();
+    assert_eq!(out["archiveTasks"], 2, "{out}");
+    assert_eq!(out["failed"], 2);
+    assert_eq!(out["firstFailure"]["id"], "k3");
+    assert_eq!(out["failedCuts"], 1);
+    assert_eq!(out["more"], false);
+    assert_eq!(out["tnef"], 1);
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 3);
+    assert_eq!(orders[0], json!([{ "op": "delete", "id": "k2" }]));
+    assert_eq!(orders[1], json!([{ "op": "delete", "id": "k4" }]));
+    assert!(
+        orders[2]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["op"] == "attach" && o["id"] == "wn" && o["type"] == "mail:ArchiveOrder")
+    );
+    assert!(!sys_ops(&h).iter().any(|o| o["id"] == "k1"));
 }
 
 #[test]
@@ -17767,4 +18016,218 @@ fn a_sent_report_for_the_unclear_attempt_counts_the_mail_as_sent() {
         true
     );
     assert!(g.system_orders.borrow().is_empty());
+}
+
+// ---------------------------------------------------------------- review round: probes, attempts, guards
+
+#[test]
+fn delete_campaign_probe_only_looks() {
+    let params = json!({ "mailbox": "mb1", "campaign": "c1", "probe": true });
+    // no campaign: nothing to delete, no error
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    assert_eq!(
+        delete_campaign(&h, &params).unwrap(),
+        json!({ "probe": true, "campaign": null, "mailing": "c1", "mailbox": "mb1", "releasable": 0, "open": 0, "sent": 0, "failed": 0, "more": false, "until": null, "deletable": false })
+    );
+    // open mails and cancelled ones of the window: told, nothing written, no error
+    campaign_found(&h, false, true);
+    let open = "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false";
+    let release = "sendStatus = 'cancelled' and (inWindow.empty() or inWindow = true)";
+    h.found.borrow_mut().insert(
+        0,
+        (
+            release.into(),
+            json!({ "items": [ { "id": "q1", "_version": 5 } ], "next": null }),
+        ),
+    );
+    h.found.borrow_mut().push((
+        open.into(),
+        json!({ "items": [ { "id": "s1" }, { "id": "x1" } ], "next": "x1" }),
+    ));
+    let out = delete_campaign(&h, &params).unwrap();
+    assert_eq!(out["probe"], true);
+    assert_eq!(out["campaign"], "camp1");
+    assert_eq!(out["releasable"], 1);
+    assert_eq!(out["open"], 2);
+    assert_eq!(out["more"], true);
+    assert_eq!(out["deletable"], false);
+    assert!(h.system_orders.borrow().is_empty());
+    // nothing left: deletable, still nothing written
+    h.found
+        .borrow_mut()
+        .retain(|(k, _)| k != open && k != release);
+    h.found.borrow_mut().push((open.into(), json!([])));
+    let out = delete_campaign(&h, &params).unwrap();
+    assert_eq!(out["deletable"], true);
+    assert!(h.system_orders.borrow().is_empty());
+    // a probe that is no boolean is refused; the rights are asked as for a call
+    let mut p = params.clone();
+    p["probe"] = json!("yes");
+    assert_eq!(
+        err_id(&delete_campaign(&h, &p).unwrap_err()),
+        "mail.bad_params"
+    );
+    let d = drafter_host();
+    mailing_of(&d, "approved", "acct-other");
+    assert_eq!(
+        err_id(&delete_campaign(&d, &params).unwrap_err()),
+        "mail.not_campaign_dispatcher"
+    );
+}
+
+#[test]
+fn an_order_sends_again_at_once_only_once() {
+    // the first unclear attempt: sent again, and the order notes it
+    let h = ordered_host();
+    set_d1(&h, 1, "resendIfUnclear", json!(true));
+    let out = record_attempt(
+        &h,
+        &json!({ "id": "d1", "attempt": 1, "result": "unclear" }),
+    )
+    .unwrap();
+    assert_eq!(out["resend"], true);
+    let ops = sys_ops(&h);
+    assert_eq!(
+        op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"][crate::order::SEND_ORDER],
+        json!({ "started": null, "resentAt": "2026-11-29T18:00:00Z" })
+    );
+    // a second unclear attempt of the same order waits for a person
+    let g = ordered_host();
+    set_d1(&g, 1, "resendIfUnclear", json!(true));
+    set_d1(&g, 1, "resentAt", json!("2026-11-29T17:00:00Z"));
+    set_d1(&g, 2, "lastAttempt", json!(1));
+    set_d1(
+        &g,
+        2,
+        "entries",
+        json!([ { "attempt": 1, "at": "2026-11-29T17:00:00Z", "result": "resent" } ]),
+    );
+    let out = record_attempt(
+        &g,
+        &json!({ "id": "d1", "attempt": 2, "result": "unclear" }),
+    )
+    .unwrap();
+    assert_eq!(out["state"], "unclear");
+    assert!(out.get("resend").is_none());
+    let ops = sys_ops(&g);
+    assert_eq!(
+        op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"][crate::order::SEND_ORDER]
+            ["unclearAt"],
+        "2026-11-29T18:00:00Z"
+    );
+    assert!(!ops.iter().any(|o| o["op"] == "detach"), "the order stays");
+}
+
+#[test]
+fn an_attempt_that_never_handed_the_mail_over_is_not_counted() {
+    let h = ordered_host();
+    set_d1(
+        &h,
+        1,
+        "started",
+        json!({ "attempt": 1, "at": "2026-11-29T17:59:00Z" }),
+    );
+    set_d1(
+        &h,
+        2,
+        "begun",
+        json!({ "attempt": 1, "at": "2026-11-29T17:59:00Z" }),
+    );
+    let out = record_attempt(&h, &json!({ "id": "d1", "attempt": 1, "result": "not_sent", "errorId": "setup.login", "message": "authentication failed" })).unwrap();
+    assert_eq!(out["state"], "waiting");
+    let ops = sys_ops(&h);
+    let log =
+        &op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG];
+    assert_eq!(log["begun"], Value::Null);
+    assert_eq!(log["entries"][0]["result"], "not_sent");
+    assert_eq!(log["entries"][0]["errorId"], "setup.login");
+    assert!(log.get("outcome").is_none());
+    assert_eq!(
+        op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"][crate::order::SEND_ORDER],
+        json!({ "started": null })
+    );
+    assert!(!ops.iter().any(|o| o["op"] == "detach"), "the order waits");
+    // only for errors before the mail was handed over
+    for p in [
+        json!({ "id": "d1", "attempt": 1, "result": "not_sent" }),
+        json!({ "id": "d1", "attempt": 1, "result": "not_sent", "errorId": "smtp.temporary" }),
+    ] {
+        assert_eq!(
+            err_id(&record_attempt(&ordered_host(), &p).unwrap_err()),
+            "mail.bad_params",
+            "{p}"
+        );
+    }
+    // the same report again
+    let g = ordered_host();
+    set_d1(&g, 2, "lastAttempt", json!(1));
+    set_d1(
+        &g,
+        2,
+        "entries",
+        json!([ { "attempt": 1, "at": "2026-11-29T18:00:00Z", "result": "not_sent", "errorId": "setup.login" } ]),
+    );
+    assert_eq!(
+        record_attempt(
+            &g,
+            &json!({ "id": "d1", "attempt": 1, "result": "not_sent", "errorId": "setup.login" })
+        )
+        .unwrap()["repeated"],
+        true
+    );
+}
+
+#[test]
+fn part_types_of_other_modules_stay_free_on_a_protected_attachment() {
+    let h = open_mails_host();
+    let upd = |t: &str, a: Value| json!({ "phase": "before", "on": "update", "id": "a1", "op": { "op": "update", "id": "a1", "types": { t: a } } });
+    // the attachment's own attributes are the module's
+    for (t, a) in [
+        (ATTACHMENT, json!({ "inline": true })),
+        (DOCUMENT, json!({ "title": "other.pdf" })),
+    ] {
+        assert_eq!(
+            err_id(&check_attachment(&h, &upd(t, a.clone())).unwrap_err()),
+            "mail.module_only",
+            "{t} {a}"
+        );
+    }
+    // the key dms derives from the content, and part types of other modules, stay free
+    check_attachment(&h, &upd(DOCUMENT, json!({ "contentHash": "sha256:ab" }))).unwrap();
+    check_attachment(&h, &upd("other:Note", json!({ "text": "seen" }))).unwrap();
+    // mixed: refused
+    let mixed = json!({ "phase": "before", "on": "update", "id": "a1", "op": { "op": "update", "id": "a1", "types": { "other:Note": { "text": "x" }, DOCUMENT: { "title": "y" } } } });
+    assert_eq!(
+        err_id(&check_attachment(&h, &mixed).unwrap_err()),
+        "mail.module_only"
+    );
+}
+
+#[test]
+fn the_catalog_freezes_every_folder_and_open_sent_mails_of_earlier_versions() {
+    let m = include_str!("../../../i3cm/module.ts");
+    let t = include_str!("../../../i3cm/types/mail.ts");
+    let decl = m
+        .lines()
+        .find(|l| l.trim_start().starts_with("readyToFreeze:"))
+        .unwrap();
+    assert!(
+        !decl.contains("Trash") && !decl.contains("Drafts"),
+        "{decl}"
+    );
+    assert!(decl.contains("bounceUntil.empty() or bounceUntil <= now()"));
+    assert!(!m.contains("stockToFreeze"));
+    assert!(!t.contains("recheckKey"));
+    // delivery events freeze when they are made; reporting needs the marker of its own
+    assert!(t.contains("@ns(\"mail\")\nexport class DeliveryEvent"));
+    assert!(t.contains("export class DeliveryReport"));
+    assert!(m.contains("{ type: \"mail:DeliveryReport\", on: \"create\", phase: \"before\", op: \"checkModuleOnly\" }"));
+    assert!(m.contains(
+        "{ sign: \"+\", art: [\"create\"], types: [\"mail:DeliveryReport\"], room: \"mail\" }"
+    ));
+    assert!(m.contains("{ name: \"deliveryReporter\", rights: ["));
+    // the not counted attempt and the resend once
+    assert!(t.contains("\"resent\" | \"not_sent\""));
+    assert!(t.contains("resentAt?: DateTime;"));
 }

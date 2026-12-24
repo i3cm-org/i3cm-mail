@@ -687,7 +687,8 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
 /// `prepareStock {limit?, after?}`: brings mailboxes, mails, attachments and deposits stored by
 /// earlier versions into their rooms, as `placeWork` and `followMailbox` would have:
 /// first open received mails under a localized or prefixed drafts or trash folder (`Entwürfe`,
-/// `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash`, so `freezeStock` leaves them open;
+/// `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash` (the names the module writes; they
+/// freeze like every folder);
 /// mailboxes without a room get one; mailboxes without `dms:Channel` become channels of `dms`
 /// (phase `channel`: `dms:adoptChannel` with their room and the rooms their import creates in;
 /// those without a room are skipped and counted); mailboxes the depositing drone reaches
