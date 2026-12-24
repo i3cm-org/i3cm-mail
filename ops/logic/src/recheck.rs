@@ -67,10 +67,6 @@ fn attr_str<'a>(view: &'a Value, k: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-fn attr_u64(view: &Value, k: &str) -> u64 {
-    attr(view, k).and_then(Value::as_u64).unwrap_or(0)
-}
-
 fn sha_of(view: &Value) -> Option<String> {
     view.get("content")
         .and_then(|c| c.get("sha256"))
@@ -384,10 +380,10 @@ pub fn recheck_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         error(
             "mail.no_content",
             "the mail has no original",
-            json!({ "id": id, "mail": c.mail, "hint": "report the attempt to the kernel with final" }),
+            json!({ "final": true, "id": id, "mail": c.mail, "hint": "report the attempt to the kernel with final" }),
         )
     })?;
-    let task = json!({ "id": id, "mail": c.mail, "tries": attr_u64(&c.view, "tries"),
+    let task = json!({ "id": id, "mail": c.mail,
         "limits": limits_of(host, &c.mail_view), "stored": stored(host, &c.mail, &c.mail_view) });
     Ok(
         json!({ "worker": WORKER, "task": task, "inputs": [ { "name": "eml", "object": c.mail, "sha256": sha } ] }),

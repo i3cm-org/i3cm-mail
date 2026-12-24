@@ -768,7 +768,7 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 error(
                     "mail.no_content",
                     "an attachment has no content",
-                    json!({ "document": d, "hint": "attach objects with a file" }),
+                    json!({ "final": true, "document": d, "hint": "attach objects with a file" }),
                 )
             })?;
         let name = c

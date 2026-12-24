@@ -312,7 +312,7 @@ pub fn forward(host: &dyn Host, params: &Value) -> Result<Value, String> {
             return Err(error(
                 "mail.no_content",
                 "the mail has no original to attach",
-                json!({ "id": id, "hint": "forward it quoted (asAttachment false)" }),
+                json!({ "final": true, "id": id, "hint": "forward it quoted (asAttachment false)" }),
             ));
         }
         (new_text, vec![id.to_string()])
@@ -384,7 +384,7 @@ pub fn forward(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     return Err(error(
                         "mail.no_content",
                         "an attachment of the mail holds no file",
-                        json!({ "id": id, "attachment": a, "hint": "forward it as an attachment (asAttachment)" }),
+                        json!({ "final": true, "id": id, "attachment": a, "hint": "forward it as an attachment (asAttachment)" }),
                     ));
                 }
                 files.push(a.to_string());
@@ -468,7 +468,7 @@ pub fn check_forwarded(host: &dyn Host, params: &Value) -> Result<Value, String>
             return Err(error(
                 "mail.no_content",
                 "an object in forwarded holds no file",
-                json!({ "id": params.get("id"), "forwarded": x, "hint": "name documents with a file, or mails with their original" }),
+                json!({ "final": true, "id": params.get("id"), "forwarded": x, "hint": "name documents with a file, or mails with their original" }),
             ));
         }
     }

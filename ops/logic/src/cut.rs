@@ -192,7 +192,7 @@ pub fn cut_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         error(
             "mail.no_content",
             "the mail has no original",
-            json!({ "id": id, "hint": "report it with failCut failed" }),
+            json!({ "final": true, "id": id, "hint": "report it with failCut failed" }),
         )
     })?;
     let mut task = json!({ "id": id, "groups": attr_u64(&view, "cutGroups"),

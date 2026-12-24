@@ -333,6 +333,31 @@ together with the module.
   into such a mailbox without a right in the connection's room. Channels adopted by earlier
   versions with both rooms are set again by the phase `channel` of `prepareStock` (filter
   `withoutChannel`).
+- Local names of the module's orders are scoped per order (a suffix of their own): the kernel keeps
+  one set of them for the whole request, so another module may call `compose` (also with
+  `original`) twice in one request, and a hook may run twice.
+- A refused order aborts the whole request on kernel 0.13, also when module code goes on.
+  `freezeReady`, `freezeStock` and `upgradeStock`/`convertStock` therefore ask the kernel before
+  writing each item (`may` as the carrier: delete, write, create, freeze of the whole mail and its
+  parts) and pass over an item that would be refused; a lock another holds still fails the call.
+  `recordDeliveryEvent` on a mail that froze meanwhile fails with `version.changed`: report again.
+- A finished message stored unchanged (`prerendered`) is protected like a mail of a campaign until
+  it is sent.
+- `cancelCampaign` leaves orders whose last attempt was unclear (`unclear` in the answer) and marks
+  an order sent again after an unclear attempt unclear instead of taking it back;
+  `withdrawSending` refuses an unclear order (`mail.send_unclear`).
+- A drafter may delete a draft that carries its send log (a failed or withdrawn one).
+- A mailing without `status` lets its dispatcher send only who also may send from the mailbox
+  (`mail:SendRight`) or is the mailing module's carrier (`mail:CampaignWrite`).
+- `upgradeStock` and `convertStock` share one time budget between the queue and the inbox.
+- `recordAttempt` refuses a `not_sent` after 20 repeats in a row (`mail.report_to_kernel`).
+- `compose` with `original` takes exactly one `From` address, and a `Sender` header only with the
+  same address.
+- The phase `channel` of `prepareStock` asks before setting the lists of an existing channel again,
+  as before adopting a new one. `cancelCampaign` and `deleteCampaign` open to the mailing module's
+  carrier only for a mailing it can read.
+- `mail.no_content` carries `params.final: true`; `recheckJob` no longer hands out `tries` (the
+  kernel counts them).
 
 ### Upgrading to 0.16.0
 

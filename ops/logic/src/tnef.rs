@@ -266,7 +266,7 @@ pub fn tnef_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         error(
             "mail.no_content",
             "the attachment has no content",
-            json!({ "id": id, "hint": "only attachments with content can be unpacked" }),
+            json!({ "final": true, "id": id, "hint": "only attachments with content can be unpacked" }),
         )
     })?;
     Ok(

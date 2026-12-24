@@ -473,7 +473,7 @@ which holds `read` and `write` on `mail:RecheckOrder` and `mail:Recheck` in `mai
 and takes the work by lock from `@mail:readyToRecheck` (open mails) or `@mail:needsRecheckStock`
 (re-checks of frozen mails); poll as well.
 
-- `recheckJob {id}` (an open mail with its re-check order, a re-check, or a frozen mail) → `{worker: "mail-recheck", task: {id, mail, tries, limits,
+- `recheckJob {id}` (an open mail with its re-check order, a re-check, or a frozen mail) → `{worker: "mail-recheck", task: {id, mail, limits,
   stored}, inputs: [{name: "eml", object, sha256}]}`; `object` is the mail, `sha256` the hash of
   its original. It reads only. `stored` is what was stored of the mail, always with every field:
   `{contentHash, messageId, subject, from, to, sentAt, attachments, texts: {txt, html}}`.

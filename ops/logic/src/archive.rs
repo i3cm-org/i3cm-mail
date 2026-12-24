@@ -244,7 +244,7 @@ pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         error(
             "mail.no_content",
             "the mail has no original",
-            json!({ "id": mail, "hint": "only mails with their .eml can be archived" }),
+            json!({ "final": true, "id": mail, "hint": "only mails with their .eml can be archived" }),
         )
     })?;
     let mut out = json!({ "worker": "archive-pdf", "task": {}, "inputs": [ { "name": "eml", "object": mail, "sha256": sha } ] });

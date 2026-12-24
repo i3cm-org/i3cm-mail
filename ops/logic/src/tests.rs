@@ -4133,7 +4133,13 @@ fn compose_checks_the_callers_right_on_attachments() {
     let mut g = sending_host();
     g.may = true;
     add_view(&g, "doc2", json!({ "id": "doc2", "parts": [] }));
-    assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc2" } ] })).unwrap_err()), "mail.no_content");
+    let e = compose(&g, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc2" } ] })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.no_content");
+    // the same call never succeeds: a final refusal
+    assert_eq!(
+        serde_json::from_str::<Value>(&e).unwrap()["params"]["final"],
+        true
+    );
     assert_eq!(err_id(&compose(&g, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "attachments": [ { "document": "doc2", "upload": "u1" } ] })).unwrap_err()), "mail.bad_params");
     assert_eq!(
         err_id(&compose(&g, &json!({ "mailbox": "mb1" })).unwrap_err()),
@@ -14182,7 +14188,7 @@ fn recheck_job_hands_out_the_original_and_what_was_stored() {
     assert_eq!(
         job,
         json!({ "worker": "mail-recheck",
-            "task": { "id": "rc1", "mail": "o1", "tries": 0, "limits": "module", "stored": {
+            "task": { "id": "rc1", "mail": "o1", "limits": "module", "stored": {
                 "contentHash": "mailv2:abc", "messageId": "big@example.org", "subject": "Big",
                 "from": "anna@example.org", "to": ["bob@example.com", "carol@example.com"],
                 "sentAt": "2026-12-08T09:00:00Z", "attachments": 2,
@@ -14200,7 +14206,10 @@ fn recheck_job_hands_out_the_original_and_what_was_stored() {
         json!({ "txt": null, "html": null })
     );
     assert!(job["task"].get("lastKey").is_none());
-    assert_eq!(job["task"]["tries"], 1);
+    assert!(
+        job["task"].get("tries").is_none(),
+        "the kernel counts the tries"
+    );
     // not the drone
     let mut h = recheck_host(json!({}));
     h.may = false;
@@ -19094,6 +19103,26 @@ fn compose_with_original_checks_to_and_cc_against_the_header() {
     let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!(v["error_id"], "mail.header_mismatch");
     assert_eq!(v["params"]["header"], "From");
+}
+
+/// Every `mail.no_content` refusal says it is final.
+#[test]
+fn every_no_content_refusal_is_final() {
+    for (name, src) in MODULE_SOURCES {
+        let mut rest = *src;
+        while let Some(i) = rest.find("\"mail.no_content\",") {
+            let tail = &rest[i..];
+            let end = tail.find("))").unwrap_or(tail.len());
+            if tail[..end].contains("json!") {
+                assert!(
+                    tail[..end].contains("\"final\": true"),
+                    "{name}: {}",
+                    &tail[..end.min(200)]
+                );
+            }
+            rest = &tail[1..];
+        }
+    }
 }
 
 /// A finished message names exactly one author, the mailbox's sender, and a `Sender` header only

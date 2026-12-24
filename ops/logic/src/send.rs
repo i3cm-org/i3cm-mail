@@ -1259,7 +1259,7 @@ fn resend_rendered(
         return Err(error(
             "mail.no_content",
             "the mail holds no message to send again",
-            json!({ "id": id, "hint": "send the item again with sendRendered" }),
+            json!({ "final": true, "id": id, "hint": "send the item again with sendRendered" }),
         ));
     }
     let now = host.now();
@@ -1751,7 +1751,7 @@ pub fn compose(host: &dyn Host, params: &Value) -> Result<Value, String> {
                         error(
                             "mail.no_content",
                             "an attachment has no content",
-                            json!({ "document": d, "hint": "attach objects with a file" }),
+                            json!({ "final": true, "document": d, "hint": "attach objects with a file" }),
                         )
                     })?;
                 let name = a
