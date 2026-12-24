@@ -18544,9 +18544,28 @@ fn compose_with_original_in_a_campaign() {
     );
     assert!(h.system_orders.borrow().is_empty());
 
-    // not released to the caller
+    // prepared before the approval: a mailing in any status (or none) takes its mails
+    for status in ["draft", ""] {
+        let h = original_host(eml.as_bytes());
+        mailing_of(&h, status, "acct-person");
+        compose(&h, &p).unwrap();
+    }
+    // another dispatcher, or another mailbox: not released to the caller
     let h = original_host(eml.as_bytes());
-    mailing_of(&h, "draft", "acct-person");
+    mailing_of(&h, "approved", "acct-other");
+    assert_eq!(
+        err_id(&compose(&h, &p).unwrap_err()),
+        "mail.campaign_not_released"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    let h = original_host(eml.as_bytes());
+    mailing_of(&h, "approved", "acct-person");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "c1")
+        .unwrap()
+        .1["references"]["mailbox"] = json!(["mb9"]);
     assert_eq!(
         err_id(&compose(&h, &p).unwrap_err()),
         "mail.campaign_not_released"

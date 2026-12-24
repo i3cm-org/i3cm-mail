@@ -88,8 +88,10 @@ together with the module.
   (`mail.bad_params`); a missing `Date` is the one change mail makes (added at the call, in front
   of the header, `dateAdded: true`; `contentHash` from the stored bytes). The SHA-256 of the upload
   must match (`mail.bad_params`), the size at most 16 MiB (`mail.too_large`). With `campaign` and
-  `key` the mail belongs to the mailing as with `sendRendered` (same checks, same campaign, a key
-  stored before comes back with `existing`). Answers `{mail, messageId, contentHash, attachments,
+  `key` the mail belongs to the mailing as with `sendRendered` (same campaign, a key stored before
+  comes back with `existing`); the mailing must name the caller as dispatcher and point to the
+  mailbox, but its approval is not asked (the mailing module checks it when it attaches the
+  order). Answers `{mail, messageId, contentHash, attachments,
   embedded, dateAdded, sendStatus: "draft", state: "draft"}`. Addresses are compared without
   case (local part and domain); the first `From` address counts; `From`, `Sender`, `To`, `Cc`,
   `Bcc`, `Date` and `Message-ID` may occur once (`mail.header_mismatch` with `{header, count}`); an

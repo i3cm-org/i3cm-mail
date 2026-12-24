@@ -112,10 +112,22 @@ fn not_released(campaign: &str) -> String {
 /// cannot read, one of another mailbox or a missing mailing module, is
 /// `mail.campaign_not_released`.
 pub(crate) fn check_campaign(host: &dyn Host, campaign: &str, mailbox: &str) -> Result<(), String> {
+    check_mailing(host, campaign, mailbox, true)
+}
+
+/// `check_campaign` without the approval (`approved: false`): the mailing names the caller as its
+/// dispatcher and points to `mailbox`. `compose` with `original` stores the mails of a mailing
+/// while it is prepared; the mailing module checks the approval when it places them for sending.
+pub(crate) fn check_mailing(
+    host: &dyn Host,
+    campaign: &str,
+    mailbox: &str,
+    approved: bool,
+) -> Result<(), String> {
     let view = host.get(campaign).map_err(|_| not_released(campaign))?;
     let a = part(&view, MAILING).ok_or_else(|| not_released(campaign))?;
     let me = host.me()?;
-    let approved = a.get("status").and_then(Value::as_str) == Some("approved");
+    let approved = !approved || a.get("status").and_then(Value::as_str) == Some("approved");
     let dispatcher = a.get("dispatcher").and_then(Value::as_str);
     if !approved || dispatcher != Some(me.as_str()) {
         return Err(not_released(campaign));

@@ -498,7 +498,7 @@ export const filters: Record<string, FilterDef> = {
  *   the mailbox's address (its first address) and `To`/`Cc` the addresses of `to`/`cc` (without
  *   case), a `Bcc` header and headers of sender, recipients, date or id that occur twice are refused
  *   (`mail.header_mismatch`, 409); a `Message-ID` is required, a same one in the room is
- *   `mail.duplicate`; with `campaign` as `sendRendered`; no folder until it is sent;
+ *   `mail.duplicate`; with `campaign` the mailing names the caller as dispatcher and points to the mailbox (its approval is the mailing module's to check); no folder until it is sent;
  *   it places nothing for sending (the caller attaches `mail:SendOrder` or calls `send`);
  * - `draft {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, answering?, attachments?}` stores a draft
  *   (`sendStatus` `draft`, folder `Drafts`) in the room of the mailbox, its text as `md`, attachments

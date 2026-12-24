@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::import::part;
 use crate::import::{MAX_ORIGINAL, Placement, import_ops, parts_follow};
-use crate::rendered::{check_campaign, existing, item_key, literal_ok, slot};
+use crate::rendered::{check_mailing, existing, item_key, literal_ok, slot};
 use crate::send::{
     MAX_RECIPIENTS, addresses, bad, envelope, mailbox, no_sender, sender_of, str_param, too_large,
 };
@@ -184,8 +184,9 @@ fn stored_with_id(host: &dyn Host, room: &str, message_id: &str) -> Result<Optio
 /// `archive` and `sentCopy` as given: with `campaign` both default to false, without it `archive`
 /// to true and `sentCopy` to the mailbox's `appendSent`);
 /// nothing is placed for sending: the caller attaches `mail:SendOrder` or calls `send`. With
-/// `campaign` (the id of a mailing) the same holds as for `sendRendered`: the mailing is released
-/// to the caller for this mailbox, `key` is required, the mail points to the campaign (created with
+/// `campaign` (the id of a mailing) the mailing names the caller as its dispatcher and points to
+/// this mailbox (its approval is not asked: the mailing module stores its mails while it prepares
+/// the mailing and checks the approval when it places them for sending), `key` is required, the mail points to the campaign (created with
 /// its first mail), a cancelled campaign takes nothing, and a key stored before comes back with
 /// `existing`. Without a key a mail of the room with the same Message-ID is `mail.duplicate`.
 /// Returns `{mail, messageId, contentHash, attachments, embedded, dateAdded,
@@ -245,7 +246,8 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
     );
     let mut state = None;
     if let Some(c) = &campaign {
-        check_campaign(host, c, &mb)?;
+        // the approval is the mailing module's to check when it places the mails for sending
+        check_mailing(host, c, &mb, false)?;
         state = crate::campaign::find_campaign(host, c, &mb)?;
         if state.as_ref().is_some_and(|k| k.cancelled) {
             return Err(crate::campaign::cancelled_error(c, &mb));
