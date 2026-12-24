@@ -60,8 +60,9 @@ export const profiles: ProfileDef[] = [
   { name: "drafter", includes: ["mail:importer"],
     selfService: "drafters read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
     { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
-    // a draft moves with its parts: the kernel checks place and remove on each explicit type
-    { sign: "+", art: ["place", "remove"], types: ["mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure"], room: "mail" },
+    // only a plain draft moves: the kernel checks place and remove on each explicit type of the
+    // object and runs no hook on them, so a mail placed for sending (`mail:SendOrder`), sent or
+    // failed (`mail:SendLog`) or received (`mail:Imported`) stays where it is for a drafter
     // the archive PDF comes from the worker: a drafter has no right of its own to create or write it,
     // only to delete it and to move it with its mail (the write right on a mail still reaches its
     // archive PDF through @inheritsRights)

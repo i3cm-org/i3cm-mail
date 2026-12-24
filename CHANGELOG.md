@@ -305,6 +305,9 @@ together with the module.
 - A sent mail no longer warns `mail.cannot_freeze` while its order is still attached in the
   report's order (the right is asked on `mail:Mail`); it freezes through `freezeReady` once its
   bounce wait is over.
+- `drafter` places and removes only `mail:Mail`, attachments and documents in `mail`, as before:
+  a mail with an order, a send log or an import record is not moved by a drafter (the kernel
+  checks every explicit type and runs no hook on place and remove); plain drafts stay movable.
 - `cancelCampaign` and `deleteCampaign` filter on the new attribute `startedAt` of
   `mail:SendOrder` instead of the Struct `started`, which the kernel's filters do not reach.
   Orders placed by earlier pre-releases of 0.16 that the drone had begun before the update carry

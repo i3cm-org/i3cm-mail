@@ -19048,17 +19048,28 @@ fn keeper_moves_mails_and_attachments_with_every_part() {
             assert!(keeper_holds(a, t, "mail-work/tnef"), "{a} {t}");
         }
     }
-    // a drafter moves a draft with the parts a draft carries in the module room
+    // a drafter moves a plain draft in the module room, but no mail with a part of sending or of
+    // its import: the kernel checks place and remove on every explicit type and runs no hook
     let drafter = profile_rights("drafter");
-    for t in &mail_parts[..3] {
-        for a in ["place", "remove"] {
-            assert!(
-                drafter.iter().any(|(arts, types, room)| room == "mail"
-                    && arts.iter().any(|x| x == a)
-                    && types.iter().any(|x| x == t || x == "*")),
-                "drafter {a} {t}"
-            );
-        }
+    let moves = |parts: &[&str]| {
+        parts.iter().all(|t| {
+            ["place", "remove"].iter().all(|a| {
+                drafter.iter().any(|(arts, types, room)| {
+                    room == "mail"
+                        && arts.iter().any(|x| x == a)
+                        && types.iter().any(|x| x == t || x == "*")
+                })
+            })
+        })
+    };
+    assert!(moves(&[MAIL]), "a plain draft");
+    for t in [
+        crate::order::SEND_ORDER,
+        crate::order::SEND_LOG,
+        "mail:SendOrderFailure",
+        "mail:Imported",
+    ] {
+        assert!(!moves(&[MAIL, t]), "a mail with {t}");
     }
     // the Fake kernel refuses a placement short of one type, also one attached in the same order
     let mut h = ordered_host();
