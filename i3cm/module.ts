@@ -272,7 +272,7 @@ export const filters: Record<string, FilterDef> = {
   needsSend: { type: "mail:Mail", where: "sendStatus = 'queued' and (inWindow.empty() or inWindow = true)" },
   /** What the drone may report on: mails in `needsSend`, and mails of the window cancelled while it may have held them (`cancelCampaign`). */
   reportable: { type: "mail:Mail", where: "@needsSend or (sendStatus = 'cancelled' and (inWindow.empty() or inWindow = true))" },
-  readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now()) and (campaignRef.empty() or campaignRef.paused.empty() or campaignRef.paused = false)" },
+  readyToSend: { type: "mail:Mail", where: "@needsSend and (retryAfter.empty() or retryAfter <= now()) and not(campaignRef.paused = true)" },
   /**
    * The work list of the archiving worker: open archive tasks, one per frozen mail that needs an
    * archive PDF (made when the mail freezes). It serves events and puts the tasks into the work
@@ -460,9 +460,11 @@ export const filters: Record<string, FilterDef> = {
  *   `paused` of the campaign (`mail:Campaign`) of the mailing from the mailbox, and change nothing
  *   else (`resumeCampaign` then fills the send window); the caller must be allowed to create mails
  *   at the mailbox's room and be the mailing's dispatcher or hold `create@mail:SendRight` there
- *   (`mail.not_campaign_dispatcher`); `pauseCampaign` creates the campaign when there is none;
+ *   (`mail.not_campaign_dispatcher`); `pauseCampaign` creates the campaign when there is none, for the dispatcher or when a mail of
+ *   the mailing was queued from the mailbox (a campaign created by another order at the same moment
+ *   is `mail.campaign_busy`, retry);
  * - `deleteCampaign {mailbox, campaign}` deletes the campaign once no open (not frozen) mail of it is
- *   left, else `mail.campaign_in_use` with the number of open mails; rights as for `pauseCampaign`;
+ *   left, else `mail.campaign_in_use` with the number of open mails (`open`, `sent`, `until`); rights as for `pauseCampaign`;
  * - `sendRendered` with `campaign` creates the campaign with the first mails and links each mail to
  *   it (`campaignRef`, ended when the mail freezes); it queues nothing into a cancelled campaign
  *   (`mail.campaign_cancelled`), and the mails of a paused one wait outside the window;
@@ -475,7 +477,8 @@ export const filters: Record<string, FilterDef> = {
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
  *   (the stored message as base64, the envelope recipients as `send` fixed them, the mails per
  *   minute of the mailbox (default 30), `copy` when the mailbox has `appendSent`);
- *   it reads only;
+ *   it reads only; a mail of a paused campaign is `mail.campaign_paused` (retry later), of a
+ *   cancelled one `mail.campaign_cancelled`;
  * - `sent {id, status, error?, smtpResponse?, at?}` records the drone's report (`sent` or `done`, `failed`, or
  *   `retry` to keep the mail queued) as carrier `system`, after checking that the mail lies in the
  *   work room `mail-work/smtp` (`mail.not_waiting` otherwise) and that the caller holds the marker
@@ -731,7 +734,7 @@ export const hooks: HookDef[] = [
   { type: "mail:Mail", on: "unlink", end: "replaces", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "replacedBy", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "unlink", end: "replacedBy", phase: "before", op: "checkMail" },
-  // which campaign a mail belongs to is the module's; a queued mail keeps it
+  // which campaign a mail belongs to is the module's alone
   { type: "mail:Mail", on: "link", end: "campaignRef", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "unlink", end: "campaignRef", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "after", op: "followMailbox" },

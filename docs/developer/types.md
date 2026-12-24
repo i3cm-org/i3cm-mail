@@ -91,7 +91,7 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `letterhead?` | `Ref<Letterhead, "mails">` | only at a draft; removed once the mail is sent |
 | `letterheadName?` | `string` | name of the letterhead the message was built in |
 | `campaign?` | `string`, indexed | id of the mailing (an id, not a reference); module only |
-| `campaignRef?` | `Ref<Campaign, "mails">` | the campaign of the mailing from the mail's mailbox; linked by `sendRendered`, ended when the mail freezes; only the module links it, a queued mail keeps it (`checkMail`). Missing at mails queued before 0.16 |
+| `campaignRef?` | `Ref<Campaign, "mails">` | the campaign of the mailing from the mail's mailbox; linked by `sendRendered`, ended when the mail freezes; only the module links and unlinks it (`checkMail`). Missing at mails queued before 0.16 |
 | `campaignKey?` | `string`, indexed | key of the `sendRendered` item; module only |
 | `campaignSlot?` | `string`, indexed | `<campaign>\|<key>`; queued once per mailbox; module only |
 | `prerendered?` | `boolean` | queued by `sendRendered`, never rebuilt; module only |
@@ -266,7 +266,7 @@ mailing and needs no mailing module. Written only by the module (`checkModuleOnl
 | `mailing` | `string`, indexed | id of the mailing |
 | `queueMailbox` | `string`, indexed | id of the mailbox |
 | `slot` | `string`, unique, indexed | `<mailing>\|<mailbox>`: one campaign per mailing and mailbox |
-| `paused?` | `boolean` | its waiting mails stay out of the send window, and `readyToSend` offers none of its mails |
+| `paused?` | `boolean` | its waiting mails stay out of the send window, its mails in the window take no place, `readyToSend` offers none of them and `sendJob` refuses them (`mail.campaign_paused`) |
 | `cancelled?` | `boolean` | set by `cancelCampaign`; `sendRendered` queues nothing more into it; it stays so |
 
 Other end: `mails` (the open mails of the campaign, through their `campaignRef`).

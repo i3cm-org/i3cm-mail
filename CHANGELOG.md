@@ -45,20 +45,25 @@
   only the campaign; `resumeCampaign` fills the send window. Who may: whoever may create mails in
   the mailbox's room and is the mailing's dispatcher or holds `mail:sender` there (else
   `mail.not_campaign_dispatcher`). While paused, the window passes over its waiting mails and
-  `readyToSend` offers none of its mails (filter condition over `campaignRef.paused`); mails
-  already in the window keep their places.
+  `readyToSend` offers none of its mails (filter condition over `campaignRef.paused`); `sendJob`
+  refuses a mail of a paused campaign (`mail.campaign_paused`, 409, the mail stays queued) or a
+  cancelled one (`mail.campaign_cancelled`). Mails of a paused campaign already in the window
+  take no place; after a resume they count again, and the window may hold more than `sendWindow`
+  for a while. `pauseCampaign` creates a missing campaign only for the dispatcher or when a mail of
+  the mailing was queued from the mailbox (else `changed: false`). A campaign created at the same
+  moment by another call fails the call with `mail.campaign_busy` (409, retry).
 - New operation `deleteCampaign {mailbox, campaign}`: deletes the campaign once no open (not
   frozen) mail of it is left, sent ones included; until then `mail.campaign_in_use` (409) with the
-  number of open mails (`open`, read up to 100, and `more`). Rights as for `pauseCampaign`. It is
-  serialised with `sendRendered` through the mailbox's `queueSeq`.
+  number of open mails (`open`, read up to 100, `sent` of them sent, `until` the end of their last
+  waiting period, `null` for now, and `more`). Rights as for `pauseCampaign`. It reads the mailbox's
+  version before the count and is serialised with `sendRendered` through its `queueSeq`.
 - `cancelCampaign` marks the campaign `cancelled` (creating it when there is none) in the order of
   its first mails; a write of the campaign counts towards the 50 writes of a call. Once the
   campaign is cancelled, a sender of the mailbox may go on cancelling its mails as for a cancelled
   mailing. Its parameters and answer are unchanged.
 - A mail leaves its campaign when it freezes (`sent`, `freezeStock`): the link `campaignRef` ends
   in the order that freezes it, so a frozen mail never holds a campaign; `campaign` keeps the
-  mailing's id. Only the module links a mail to a campaign (`checkMail`, `mail.module_only`); a
-  queued mail keeps its link, an open one that is not queued may be unlinked.
+  mailing's id. Only the module links or unlinks a mail's campaign (`checkMail`, `mail.module_only`).
 
 ### Upgrading to 0.16.0
 

@@ -921,7 +921,13 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         refs.push((n, r, mid));
     }
     ops.push(json!({ "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": seq + 1 } } }));
-    let created = host.order_as_system(&json!({ "ops": ops, "expectVersions": expect }))?;
+    let created = crate::campaign::order_creating(
+        host,
+        &json!({ "ops": ops, "expectVersions": expect }),
+        campaign.is_some() && state.is_none(),
+        campaign.as_deref().unwrap_or_default(),
+        &mb,
+    )?;
     // a key queued at the same moment by another call: the order would fail at its end anyway
     if created
         .get("conflicts")
@@ -1038,7 +1044,13 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
                 Some((id, v)) => {
                     host.order_as_system(&json!({ "ops": state_ops, "expectVersions": { id: v } }))?
                 }
-                None => host.order_as_system(&Value::Array(state_ops))?,
+                None => crate::campaign::order_creating(
+                    host,
+                    &Value::Array(state_ops),
+                    true,
+                    &campaign,
+                    &mb,
+                )?,
             };
         }
         return Ok(json!({ "cancelled": 0, "more": more }));
@@ -1078,10 +1090,11 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         |id| json!({ "op": "update", "id": id, "types": { MAIL: { "sendStatus": "cancelled" } } }),
     ));
     ops.extend(fill.promoted);
-    if versions.is_empty() {
-        host.order_as_system(&Value::Array(ops))?;
+    let order = if versions.is_empty() {
+        Value::Array(ops)
     } else {
-        host.order_as_system(&json!({ "ops": ops, "expectVersions": versions }))?;
-    }
+        json!({ "ops": ops, "expectVersions": versions })
+    };
+    crate::campaign::order_creating(host, &order, state.is_none(), &campaign, &mb)?;
     Ok(json!({ "cancelled": ids.len(), "more": more }))
 }

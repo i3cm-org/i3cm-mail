@@ -346,6 +346,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_failed"
         | "mail.campaign_not_released"
         | "mail.campaign_cancelled"
+        | "mail.campaign_paused"
+        | "mail.campaign_busy"
         | "mail.campaign_in_use"
         | "mail.not_cut"
         | "mail.cut_failed"

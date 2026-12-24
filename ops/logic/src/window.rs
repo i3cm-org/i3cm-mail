@@ -1,8 +1,10 @@
 //! The send window of a mailbox: of its queued mails at most `sendWindow` (default 10) are
 //! `inWindow` and so stand in the filters of the sending drone; the others wait queued (`inWindow`
 //! `false`) until a place is free. Every mail in the window occupies a place, also one that waits
-//! for its `retryAfter`; the window never holds more than `sendWindow` mails (a soft limit: the
-//! count is not locked, so orders at the same moment may put a few more in).
+//! for its `retryAfter`, except the mails of a paused or cancelled campaign (the drone is not
+//! offered them); the window never holds more than `sendWindow` mails (a soft limit: the count is
+//! not locked, so orders at the same moment may put a few more in, and after a campaign is resumed
+//! its mails in the window count again, above `sendWindow` until enough of them are sent).
 //!
 //! A `retry` report takes the mail out of the window and puts it at the back of the queue
 //! (`queuedAt` now). It may wait for its `retryAfter` inside the window ("parked") only while fewer
@@ -115,15 +117,77 @@ fn mailbox_literal(mailbox: &str) -> Result<&str, String> {
     }
 }
 
-/// Ids of the mails occupying the window of a mailbox now (queued and in the window), at most
-/// `max`: enough to tell whether the window is full.
-pub fn occupied(host: &dyn Host, mailbox: &str, max: usize) -> Result<Vec<String>, String> {
+/// The mails in the window of a mailbox now, at most `max`, with their campaign (empty when none).
+fn in_window(host: &dyn Host, mailbox: &str, max: usize) -> Result<Vec<(String, String)>, String> {
     let mb = mailbox_literal(mailbox)?;
-    ids_upto(
-        host,
-        &format!("sendStatus = 'queued' and inWindow = true and queueMailbox = '{mb}'"),
-        max,
-    )
+    let where_ = format!("sendStatus = 'queued' and inWindow = true and queueMailbox = '{mb}'");
+    let mut out = Vec::new();
+    let mut after: Option<String> = None;
+    while out.len() < max {
+        let mut filter = json!({ "where": where_, "limit": (max - out.len()).min(500) });
+        if let Some(a) = &after {
+            filter["after"] = json!(a);
+        }
+        let page = host.query_as_system(MAIL, &filter)?;
+        for i in page
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            if let Some(id) = i.get("id").and_then(Value::as_str) {
+                let campaign = part(&i, MAIL)
+                    .or_else(|| i.get("attributes").and_then(Value::as_object))
+                    .and_then(|a| a.get("campaign"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                out.push((id.to_string(), campaign));
+            }
+        }
+        match page.get("next").and_then(Value::as_str) {
+            Some(n) => after = Some(n.to_string()),
+            None => break,
+        }
+    }
+    Ok(out)
+}
+
+/// How many places of the window are taken: the mails in it, without the `leaving` ones and
+/// without those of a campaign that holds them back (paused or cancelled: they are not offered to
+/// the drone, so they take no place). Reads up to twice the window (plus the leaving mails), so
+/// that held-back mails do not hide the others; at most `CAMPAIGN_READS` campaigns are looked up,
+/// the mails of further ones count, and so does a campaign whose lookup fails. After a campaign is
+/// resumed its mails take places again, so the window may hold more than `sendWindow` mails for a
+/// while; no new mail enters until it is below again.
+fn used_places(
+    host: &dyn Host,
+    mailbox: &str,
+    wsize: usize,
+    leaving: &[&str],
+) -> Result<usize, String> {
+    let mut known: Vec<(String, bool)> = Vec::new();
+    let mut used = 0;
+    for (id, campaign) in in_window(host, mailbox, 2 * wsize + leaving.len())? {
+        if leaving.contains(&id.as_str()) {
+            continue;
+        }
+        let held = if campaign.is_empty() {
+            false
+        } else if let Some((_, h)) = known.iter().find(|(c, _)| *c == campaign) {
+            *h
+        } else if known.len() < CAMPAIGN_READS {
+            let h = crate::campaign::holds_back(host, &campaign, mailbox).unwrap_or(false);
+            known.push((campaign, h));
+            h
+        } else {
+            false
+        };
+        if !held {
+            used += 1;
+        }
+    }
+    Ok(used)
 }
 
 /// A waiting mail: `queuedAt`, id, `retryAfter` and `campaign` (empty when missing).
@@ -243,7 +307,8 @@ pub fn parked(host: &dyn Host, mailbox: &str, max: usize) -> Result<Vec<String>,
 /// holds its waiting mails back; a read that fails (no right, or no such object) does not, so a
 /// carrier that cannot read mailings never stops the window.
 pub(crate) fn campaign_moves_on(host: &dyn Host, campaign: &str, mailbox: &str) -> bool {
-    if crate::campaign::holds_back(host, campaign, mailbox) {
+    // the campaign first: one that holds back (or cannot be read) needs no read of the mailing
+    if crate::campaign::holds_back(host, campaign, mailbox).unwrap_or(true) {
         return false;
     }
     match host.get_as_system(campaign) {
@@ -288,10 +353,7 @@ pub fn fill(
     skip_campaign: Option<&str>,
 ) -> Result<Fill, String> {
     let wsize = usize::try_from(window).unwrap_or(0);
-    let used = occupied(host, mailbox, wsize + leaving.len())?
-        .into_iter()
-        .filter(|i| !leaving.contains(&i.as_str()))
-        .count();
+    let used = used_places(host, mailbox, wsize, leaving)?;
     let mut free = wsize.saturating_sub(used);
     let cap = park_cap(window);
     let mut parked_now = parked(host, mailbox, cap + leaving.len())?

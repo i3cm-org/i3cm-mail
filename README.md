@@ -519,14 +519,17 @@ failures.
   (else `mail.not_sender`) and is the mailing's `dispatcher` (read in the caller's identity) or may
   send from the mailbox (`create@mail:SendRight`, profile `sender`), else
   `mail.not_campaign_dispatcher`. `pauseCampaign` creates the campaign when there is none (mails
-  queued before 0.16). While paused, its waiting mails stay out of the send window and the drone's
-  `readyToSend` offers none of its mails; mails already in the window keep their places until it is
-  resumed or cancelled (they are not sent meanwhile, but they occupy the window). `resumeCampaign`
-  fills the window at once.
+  queued before 0.16): for the dispatcher, or for a sender when a mail of the mailing was queued
+  from the mailbox; else it answers `changed: false`. While paused, its waiting mails stay out of
+  the send window, the drone's `readyToSend` offers none of its mails, and `sendJob` refuses them
+  (`mail.campaign_paused`, 409; the mail stays queued, try again later); mails already in the window take no place while it is paused (they are not offered), so other mails still enter; after `resumeCampaign` they count again, and the window may hold more than `sendWindow` mails until enough of them are sent. `resumeCampaign`
+  fills the window at once. A campaign created at the same moment by another call fails the call
+  with `mail.campaign_busy` (409): call again.
 - `deleteCampaign {mailbox, campaign}` deletes the campaign once no open (not frozen) mail of it is
   left, sent ones included: until then `mail.campaign_in_use` (409) names how many (`open`, read up
-  to 100, `more`). The mailing module deletes the mails not sent first (unlinking a mail from its
-  campaign is free while it is not queued); a sent mail leaves its campaign when it freezes. Rights
+  to 100, `more`; `sent` of them sent; `until`, the end of their last waiting period, `null` while
+  sent mails freeze at once). The mailing module deletes the mails not sent first; a sent mail
+  leaves its campaign when it freezes. Only the module links or unlinks `campaignRef`. Rights
   as for `pauseCampaign`. A cancelled campaign stays until it is deleted.
 - `cancelCampaign {mailbox, campaign}` stops a campaign: its mails from the mailbox that are still
   `queued` become `cancelled`. The caller may create mails in the room of the mailbox (as for

@@ -49,8 +49,7 @@ Guards the queue, the send window and mails waiting for TNEF.
 - **Module-only attributes.** `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow`,
   `queueMailbox`, `queuedAt` and `retryAfter` are written only by the module
   (`mail.module_only`). A value written back unchanged passes. Only the module links a mail to
-  its campaign (`campaignRef`); a protected mail keeps the link, an open one that is not queued may
-  be unlinked (before it is deleted).
+  its campaign or unlinks it (`campaignRef`).
 - **Queue states.** A `sendStatus` that sets or ends `queued` or `cancelled` is written only by the
   module: a mail is queued through `send`, `sendRendered` or a retry report, and cancelled through
   `cancelCampaign`.

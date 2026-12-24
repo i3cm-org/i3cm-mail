@@ -375,13 +375,16 @@ campaign operations take `{mailbox, campaign}`, `campaign` being the mailing's i
 
 | Operation | Effect | Who |
 |---|---|---|
-| `mail:pauseCampaign` | the campaign is `paused`: its waiting mails stay out of the send window and the drone is offered none of its mails; mails already in the window keep their places | may create mails in the mailbox's room, and the mailing's dispatcher or `mail:sender` there |
+| `mail:pauseCampaign` | the campaign is `paused`: its waiting mails stay out of the send window and the drone is offered none of its mails (`sendJob` answers `mail.campaign_paused`, 409, retry later); mails already in the window take no place while paused (the window may exceed `sendWindow` briefly after resume) | may create mails in the mailbox's room, and the mailing's dispatcher or `mail:sender` there |
 | `mail:resumeCampaign` | the pause ends; the window is filled at once | as `pauseCampaign` |
 | `mail:cancelCampaign` | the campaign is `cancelled` (for good), its queued mails become `cancelled`, 50 writes per call (repeat while `more`); `sendRendered` then refuses the campaign (`mail.campaign_cancelled`) | may create mails in the mailbox's room, and the mailing's dispatcher; anyone else with `mail:sender` there once the mailing or its campaign is cancelled |
-| `mail:deleteCampaign` | deletes the campaign once no open (not frozen) mail of it is left; else `mail.campaign_in_use` (409) with `open` and `more`: delete the mails not sent first, and call again after the sent ones froze | as `pauseCampaign` |
+| `mail:deleteCampaign` | deletes the campaign once no open (not frozen) mail of it is left; else `mail.campaign_in_use` (409) with `open`, `sent`, `until` (end of the last waiting period, `null` for now) and `more`: delete the mails not sent first, and call again after the sent ones froze | as `pauseCampaign` |
 
 To queue a mailing anew after it was cancelled, delete its campaign first (`deleteCampaign`, after
-its open mails are gone). The answers of `sendRendered` and `cancelCampaign` are unchanged.
+its open mails are gone). The answers of `sendRendered` and `cancelCampaign` are unchanged. A call that would create a
+campaign another call created at the same moment fails with `mail.campaign_busy` (409): call
+again. The sending drone treats `mail.campaign_paused` from `sendJob` like a retry: it leaves the
+mail queued.
 
 The contract with the mailing object, read by id (the module needs no mailing module installed and
 holds no reference to it; `campaign` is a plain id):
