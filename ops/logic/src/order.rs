@@ -632,10 +632,10 @@ fn at_param(host: &dyn Host, params: &Value) -> Result<String, String> {
 ///   a failure of the kernel (`FINAL_FAILURE_ENDS_ORDER`); the mail stays open and can be sent
 ///   again; without `final` as `retry`;
 /// * `not_sent` (with `errorId` `setup.*`, for example `setup.login`): the attempt ended before
-///   the mail was handed over; the entry `not_sent` (a further one under the same number replaces
-///   it and counts `repeats`), `started` and the send log's `begun` taken off, `lastAttempt` not
-///   moved (the number is handed out again), no failure of the kernel (the drone does not report
-///   it with `fail`); the order waits;
+///   the mail was handed over; the entry `not_sent` (it replaces a `not_sent` entry before it and
+///   counts `repeats`), `started` and the send log's `begun` taken off, the number used up
+///   (`lastAttempt`), no failure of the kernel (the drone does not report it with `fail`); the
+///   order waits;
 /// * `unclear`: with `resendIfUnclear` the entry `resent` and the next attempt at once (`{resend:
 ///   true, attempt}`: the drone sends again under that number), once per order (`resentAt` at the
 ///   order): a second unclear attempt of the same order waits for a person; else the outcome
@@ -798,15 +798,12 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
         // connection): recorded, not counted by the kernel; the order waits, and the attempt the
         // drone noted as begun is taken off
         "not_sent" => {
-            // not counted: the number stays free for the next attempt (`lastAttempt` does not
-            // move), and a run of such reports under that number is one entry with `repeats`
+            // the number is used up (`lastAttempt` moves on), but no kernel failure counts it; a
+            // run of such reports is one entry (the newest, with `repeats`)
             let mut entry = entry_of(host, params, attempt, "not_sent");
             let mut list = entries(&sv);
             match list.last() {
-                Some(l)
-                    if l.get("result").and_then(Value::as_str) == Some("not_sent")
-                        && l.get("attempt").and_then(Value::as_i64) == Some(attempt) =>
-                {
+                Some(l) if l.get("result").and_then(Value::as_str) == Some("not_sent") => {
                     let n = l.get("repeats").and_then(Value::as_i64).unwrap_or(0) + 1;
                     entry["repeats"] = json!(n);
                     *list.last_mut().unwrap() = entry;
@@ -815,6 +812,7 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
             }
             let mut log = Map::new();
             log.insert("entries".into(), Value::Array(list));
+            log.insert("lastAttempt".into(), json!(attempt));
             log.insert("begun".into(), Value::Null);
             out["state"] = json!("waiting");
             vec![

@@ -206,10 +206,10 @@ only by the module's operations below, as the carrier:
      it waits, a drone whose journal later shows that the server took the mail may report `sent`
      for that same attempt: the module takes it as `resolveUnclear` with `sent` would.
    - `not_sent` with `errorId` `setup.*` (for example `setup.login`, `setup.connect`): the attempt
-     ended before the mail was handed over (no `DATA`). The module records the entry (a further
-     `not_sent` under the same number replaces it and counts `repeats`), takes `started` and the
-     send log's `begun` off and leaves the order waiting; the attempt is not counted (`sendJob`
-     hands out the same number again): do not report it to the kernel, release the lock and take the mail again after a
+     ended before the mail was handed over (no `DATA`). The module records the entry (it replaces a
+     `not_sent` entry before it and counts `repeats`), takes `started` and the send log's `begun`
+     off and leaves the order waiting; the number is used up (`sendJob` hands out the next one),
+     but the attempt is not counted: do not report it to the kernel, release the lock and take the mail again after a
      pause of the drone's own (a lasting setup error, a wrong password, keeps recurring until it
      is fixed). An `errorId` of another kind is `mail.bad_params`.
 6. A report under another number than the one the order waits for is `mail.stale_attempt` (409):

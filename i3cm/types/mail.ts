@@ -319,8 +319,8 @@ export class SendOrder {
  *   the mail, and `sendJob` hands out the next one.
  * - `entries`: one per attempt: its number, time, result (`sent`, `retry`, `failed`, `unclear`,
  *   `resent` for an unclear attempt sent again at once, `not_sent` for an attempt that ended
- *   before the mail was handed over, which the kernel does not count; further ones under the same
- *   number replace it and count `repeats`), the server's answer, the error id, a
+ *   before the mail was handed over, which the kernel does not count; a further one replaces a
+ *   `not_sent` entry before it and counts `repeats`), the server's answer, the error id, a
  *   short message, the result of the copy in the sent folder, and the recipients the server
  *   refused (`rejected`, comma-separated), when it took the mail for the others.
  */

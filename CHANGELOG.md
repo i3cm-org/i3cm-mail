@@ -255,14 +255,14 @@ together with the module.
   `resendIfUnclear` an order sends again at once only once (`resentAt` at the order); a second
   unclear attempt waits for a person. New result `not_sent` (with `errorId` `setup.*`): the
   attempt ended before the mail was handed over; recorded, `started` and `begun` taken off, not
-  counted (the number is handed out again), no kernel failure, the order waits; further ones
-  under the same number replace the entry and count `repeats`. `sendJob` answers
+  counted by the kernel (the number is used up), the order waits; a further `not_sent` replaces
+  a `not_sent` entry before it and counts `repeats`. `sendJob` answers
   `resendIfUnclear: false` once the order has sent again. The `deleteCampaign` probe answers
   `deletable: false` while `more` is set.
 - The module's carrier places and removes mails and attachments in its rooms with all their parts
   (the kernel checks every explicit type of the object): `keeper` holds `place` and `remove` on
   every type in `mail`, `mail-private`, `mail-work/smtp` and `mail-work/tnef`, and on every part
-  type of a mail at the root room; `drafter` moves a mail with its parts. Without it, `send`,
+  type of a mail at the root room; `drafter` moves a draft with its order and send log. Without it, `send`,
   `sendRendered` and the report `sent` failed with `rights.denied`.
 - The kernel resolving a failure (discard or retry) writes the failure part first: `checkMail`,
   `checkAttachment` and `checkModuleOnly` let that and its detaches through in the kernel's own

@@ -18223,10 +18223,27 @@ fn an_attempt_that_never_handed_the_mail_over_is_not_counted() {
             "{p}"
         );
     }
-    // not counted: the number stays free (no lastAttempt), and the next not_sent under it
-    // replaces the entry and counts the repeats
-    assert!(log.get("lastAttempt").is_none(), "{log}");
+    // the number is used up; the same report again is recognised
+    assert_eq!(log["lastAttempt"], 1);
     let g = ordered_host();
+    set_d1(&g, 2, "lastAttempt", json!(1));
+    set_d1(
+        &g,
+        2,
+        "entries",
+        json!([ { "attempt": 1, "at": "2026-11-29T18:00:00Z", "result": "not_sent", "errorId": "setup.login" } ]),
+    );
+    assert_eq!(
+        record_attempt(
+            &g,
+            &json!({ "id": "d1", "attempt": 1, "result": "not_sent", "errorId": "setup.login" })
+        )
+        .unwrap()["repeated"],
+        true
+    );
+    // the next not_sent (a new number) replaces the entry and counts the repeats
+    let g = ordered_host();
+    set_d1(&g, 2, "lastAttempt", json!(1));
     set_d1(
         &g,
         2,
@@ -18235,7 +18252,7 @@ fn an_attempt_that_never_handed_the_mail_over_is_not_counted() {
     );
     record_attempt(
         &g,
-        &json!({ "id": "d1", "attempt": 1, "result": "not_sent", "errorId": "setup.connect" }),
+        &json!({ "id": "d1", "attempt": 2, "result": "not_sent", "errorId": "setup.connect" }),
     )
     .unwrap();
     let ops = sys_ops(&g);
@@ -18244,7 +18261,8 @@ fn an_attempt_that_never_handed_the_mail_over_is_not_counted() {
     assert_eq!(log["entries"].as_array().unwrap().len(), 1);
     assert_eq!(log["entries"][0]["repeats"], 3);
     assert_eq!(log["entries"][0]["errorId"], "setup.connect");
-    assert_eq!(log["entries"][0]["attempt"], 1);
+    assert_eq!(log["entries"][0]["attempt"], 2);
+    assert_eq!(log["lastAttempt"], 2);
 }
 
 #[test]
@@ -18388,9 +18406,9 @@ fn keeper_moves_mails_and_attachments_with_every_part() {
             assert!(keeper_holds(a, t, "mail-work/tnef"), "{a} {t}");
         }
     }
-    // a drafter moves a mail with its parts in the module room
+    // a drafter moves a draft with the parts a draft carries in the module room
     let drafter = profile_rights("drafter");
-    for t in &mail_parts[..7] {
+    for t in &mail_parts[..3] {
         for a in ["place", "remove"] {
             assert!(
                 drafter.iter().any(|(arts, types, room)| room == "mail"
