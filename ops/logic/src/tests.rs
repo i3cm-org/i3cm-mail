@@ -15422,6 +15422,7 @@ fn delete_campaign_reads_the_mailbox_before_the_count_and_names_the_sent_ones() 
     assert_eq!(v["error_id"], "mail.campaign_in_use");
     assert_eq!(v["params"]["open"], 3);
     assert_eq!(v["params"]["sent"], 2);
+    assert_eq!(v["params"]["failed"], 1);
     assert!(
         v["params"].as_object().unwrap().contains_key("until") && v["params"]["until"].is_null()
     );
@@ -15679,6 +15680,15 @@ fn a_campaign_created_at_the_same_moment_is_busy_and_a_changed_one_fails_the_cal
     let mut h = rendering_host();
     mailing_of(&h, "approved", "acct-person");
     h.fail_system_order = Some(error(
+        "integrity.not_unique",
+        "not unique",
+        json!({ "attribute": "connection" }),
+    ));
+    let e = pause_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap_err();
+    assert_eq!(err_id(&e), "integrity.not_unique");
+    let mut h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    h.fail_system_order = Some(error(
         "value.not_unique",
         "value must be unique",
         json!({ "constraint": "t_mail_mailbox_connection_u" }),
@@ -15823,4 +15833,93 @@ fn after_a_cancel_delete_campaign_releases_the_cancelled_mails_and_they_can_be_d
         err_id(&delete_campaign(&h, &params).unwrap_err()),
         "mail.campaign_in_use"
     );
+}
+
+#[test]
+fn a_retry_for_a_paused_campaign_counts_no_attempt_and_asks_for_no_place() {
+    let paused_mail = |h: &Fake| {
+        h.views
+            .borrow_mut()
+            .iter_mut()
+            .find(|(i, _)| i == "d1")
+            .unwrap()
+            .1["parts"][0]["attributes"]["campaign"] = json!("c1");
+    };
+    let report = json!({ "id": "d1", "status": "retry", "error": "mail.campaign_paused" });
+    // paused: no attempt, one minute, no error stored; it waits outside and a waiting mail takes
+    // the place it left
+    let h = queued_host(true);
+    paused_mail(&h);
+    campaign_found(&h, true, false);
+    h.found.borrow_mut().push((IN_WINDOW.into(), window_of(9)));
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([ { "id": "n1", "attributes": { "queuedAt": "2026-11-29T08:40:00Z" } } ]),
+    ));
+    let out = sent(&h, &report).unwrap();
+    assert_eq!(out["sendAttempts"], 1, "no try");
+    let m = window_update(&h, "d1").unwrap();
+    assert_eq!(m["inWindow"], false);
+    assert_eq!(m["sendAttempts"], 1);
+    assert!(m.get("sendError").is_none());
+    let wait = chrono::DateTime::parse_from_rfc3339(m["retryAfter"].as_str().unwrap()).unwrap()
+        - chrono::DateTime::parse_from_rfc3339(m["queuedAt"].as_str().unwrap()).unwrap();
+    assert!(
+        wait <= chrono::Duration::minutes(1) && wait > chrono::Duration::zero(),
+        "{wait}"
+    );
+    assert_eq!(window_update(&h, "n1").unwrap()["inWindow"], true);
+    // the same error id while the campaign runs again: an ordinary retry
+    let h = queued_host(true);
+    paused_mail(&h);
+    campaign_found(&h, false, false);
+    assert_eq!(sent(&h, &report).unwrap()["sendAttempts"], 2);
+    // a mail of a cancelled campaign retried for another reason: counted, and it waits outside
+    let h = queued_host(true);
+    paused_mail(&h);
+    campaign_found(&h, false, true);
+    let out = sent(
+        &h,
+        &json!({ "id": "d1", "status": "retry", "error": "451 try later" }),
+    )
+    .unwrap();
+    assert_eq!(out["sendAttempts"], 2);
+    assert_eq!(window_update(&h, "d1").unwrap()["inWindow"], false);
+}
+
+#[test]
+fn the_dispatcher_pauses_a_new_campaign_only_at_the_mailbox_of_its_mailing() {
+    let params = json!({ "mailbox": "mb1", "campaign": "c1" });
+    let d = drafter_host();
+    mailing_of(&d, "approved", "acct-person");
+    d.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "c1")
+        .unwrap()
+        .1["references"]["mailbox"] = json!(["mb2"]);
+    assert_eq!(
+        err_id(&pause_campaign(&d, &params).unwrap_err()),
+        "mail.campaign_not_released"
+    );
+    assert!(d.system_orders.borrow().is_empty());
+    // with mails of the mailing queued here it is created all the same
+    d.found.borrow_mut().push((
+        "campaign = 'c1' and queueMailbox = 'mb1'".into(),
+        json!([ { "id": "q1" } ]),
+    ));
+    assert_eq!(pause_campaign(&d, &params).unwrap()["changed"], true);
+}
+
+#[test]
+fn the_sending_drone_reads_the_campaigns_its_filter_follows() {
+    let way = include_str!("../../../ways/mail-smtp/i3cm/module.ts");
+    for room in ["mail", "mail-private"] {
+        assert!(
+            way.contains(&format!(
+                "{{ sign: \"+\", art: [\"read\"], types: [\"mail:Campaign\"], room: \"{room}\" }}"
+            )),
+            "{room}"
+        );
+    }
 }

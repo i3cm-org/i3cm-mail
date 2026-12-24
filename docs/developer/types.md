@@ -292,7 +292,7 @@ their objects into a work room on entering and take them out on leaving (filter 
 |---|---|---|
 | `needsSend` | `mail:Mail` | queued and in the send window (or queued before the window existed) |
 | `reportable` | `mail:Mail` | `needsSend`, or cancelled while in the window; work room `mail-work/smtp` |
-| `readyToSend` | `mail:Mail` | `needsSend`, no `retryAfter` ahead, and its campaign (`campaignRef`) not paused (uses `now()`: poll it) |
+| `readyToSend` | `mail:Mail` | `needsSend`, no `retryAfter` ahead, and its campaign (`campaignRef`) neither paused nor cancelled (uses `now()`: poll it; the drone needs read on `mail:Campaign`, which `mail-smtp:dispatcher` gives) |
 | `needsArchivePdf` | `mail:ArchiveTask` | `status = 'open'`; work room `mail-work/archive` |
 | `readyToArchive` | `mail:ArchiveTask` | `needsArchivePdf` and no `retryAfter` ahead (poll) |
 | `needsTnef` | `mail:MailAttachment` | TNEF by media type or as `winmail.dat`; not done; fewer than 3 tries; depth below 2 |
