@@ -1,4 +1,5 @@
-// Copied from i3cm-org/i3cm-base, tag v0.12.7, wit/module.wit (unchanged below).
+// Copied from i3cm-org/i3cm-base, tag v0.12.7, wit/module.wit (unchanged below); identical in tag
+// v0.13.0-alpha.1, which the module is built against.
 package i3cm:module@0.12.0;
 
 /// What the kernel offers module code: a handle on the open order, nothing more.
