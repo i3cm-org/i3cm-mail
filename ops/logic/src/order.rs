@@ -98,6 +98,16 @@ pub fn is_sent(view: &Value) -> bool {
             == Some("sent")
 }
 
+/// The end of the wait for bounces of a mail sent now: `bounceWait` of its mailbox (read as the
+/// carrier), else 30 days.
+fn bounce_until(host: &dyn Host, sv: &Value) -> String {
+    let mailbox = refs(sv, "mailbox")
+        .into_iter()
+        .next()
+        .and_then(|m| host.get_as_system(&m).ok());
+    crate::inbox::bounce_until(host, mailbox.as_ref())
+}
+
 fn last_attempt(view: &Value) -> i64 {
     log_of(view)
         .and_then(|l| l.get("lastAttempt"))
@@ -573,6 +583,7 @@ fn sent_ops(
         .map(|c| vec![("confirmedBy", json!(c))])
         .unwrap_or_default();
     extra.extend(more.iter().cloned());
+    extra.push(("bounceUntil", json!(bounce_until(host, sv))));
     let mut ops = vec![
         close_log_op(host, id, sv, "sent", entry, &extra),
         json!({ "op": "detach", "id": id, "type": SEND_ORDER }),
@@ -676,8 +687,10 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
                 // and the mail is not frozen while it hangs
                 out["state"] = json!("sent");
                 out["warnings"] = json!([ { "error_id": "mail.failure_open", "params": { "id": id, "hint": "discard the failure in the failure list; the send log says sent" } } ]);
+                let mut extra = rejected_attr(params);
+                extra.push(("bounceUntil", json!(bounce_until(host, &sv))));
                 vec![
-                    close_log_op(host, &id, &sv, "sent", Some(&entry), &rejected_attr(params)),
+                    close_log_op(host, &id, &sv, "sent", Some(&entry), &extra),
                     json!({ "op": "update", "id": id, "types": { MAIL: { "sentAt": at, "sendStatus": null } } }),
                     clear_started(),
                 ]
@@ -1021,6 +1034,13 @@ pub fn check_sending(host: &dyn Host, params: &Value) -> Result<Value, String> {
             continue;
         };
         if has_order(&view) {
+            if crate::inbox::is_imported(&view) {
+                return Err(error(
+                    "mail.imported",
+                    "a received mail is not sent",
+                    json!({ "id": id, "hint": "forward it, or edit it as new (clone) to send it" }),
+                ));
+            }
             if outcome(&view).as_deref() == Some("sent") {
                 return Err(error(
                     "mail.already_sent",
@@ -1099,7 +1119,8 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         limit,
         str_param(params, "after").as_deref(),
     )?;
-    Ok(json!({ "done": done, "passed": passed, "next": next }))
+    let inbox = crate::inbox::upgrade_inbox(host)?;
+    Ok(json!({ "done": done, "passed": passed, "next": next, "inbox": inbox }))
 }
 
 /// Every open mail of the queue of earlier versions.
@@ -1137,7 +1158,8 @@ pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> 
         ));
     }
     let (done, passed, _) = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None)?;
-    Ok(json!({ "done": done, "passed": passed }))
+    let inbox = crate::inbox::upgrade_inbox(host)?;
+    Ok(json!({ "done": done, "passed": passed, "inbox": inbox }))
 }
 
 /// One page of the queue of earlier versions turned into orders and send logs (`where` selects

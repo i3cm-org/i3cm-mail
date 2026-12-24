@@ -1491,15 +1491,11 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
-/// What makes a mail sent, after the report that it went out (`sent` of a queued mail of earlier
-/// versions, `recordAttempt` and `resolveUnclear` of a mail with a `mail:SendOrder`): the link to
-/// its letterhead ends (its name stays in `letterheadName`; a failed mail keeps it, so that sending
-/// it again builds it in the same frame); its TNEF attachments are not unpacked (`skipped`, before
-/// the freeze, so that it never stands in `tnefOpen`); it gets its archive task (not a mail of a
-/// mailing) and it is frozen with its parts, a deposit and its send log among them. A mail the
-/// carrier may not freeze is recorded sent and stays open, with a warning: a refused report would
-/// leave it waiting, and the drone would send it again. Returns the operations (to be written as
-/// the carrier, after the mail's own update) and the warnings.
+/// What every mail reported sent gets, as the carrier, in the order of the report: the link to
+/// its letterhead ends (the mail keeps the name in `letterheadName`), and its archive order is
+/// attached when its archive PDF is wanted (`inbox::archive_wanted`). The mail stays open until
+/// its send log is closed and its archive PDF is made (filter `readyToFreeze`). Returns the
+/// operations and the warnings (`mail.cannot_freeze` where the carrier may not freeze the mail).
 pub(crate) fn settle_sent_ops(
     host: &dyn Host,
     id: &str,
@@ -1511,20 +1507,16 @@ pub(crate) fn settle_sent_ops(
             json!({ "op": "unlink", "id": id, "end": "letterhead", "reference": LINK_LETTERHEAD }),
         );
     }
-    let mut warnings: Vec<Value> = vec![];
-    let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF)?;
-    for (a, av) in crate::freeze::waiting_tnef(host, id)? {
-        list.push(json!({ "op": "update", "id": a, "types": { crate::ATTACHMENT: { "tnefStatus": "skipped", "tnefNote": SENT_TNEF_NOTE, "tnefRetryAfter": null } } }));
-        if crate::work::lies_in(&av, &tnef_room) {
-            list.push(json!({ "op": "remove", "id": a, "room": tnef_room }));
-        }
+    if crate::inbox::archive_wanted(&sv) {
+        list.push(crate::inbox::order_op(
+            host,
+            id,
+            crate::inbox::ARCHIVE_ORDER,
+        ));
     }
-    if host.may_as_system(id, "freeze")? {
-        list.extend(crate::freeze::task_ops(host, id, &sv, false, "task")?);
-        // a frozen mail would hold its campaign for good: the link ends, the mailing's id stays
-        list.extend(crate::campaign::unlink_ops(id, &sv));
-        list.push(crate::freeze::freeze_op(id));
-    } else {
+    // the report is recorded either way; a mail the carrier may not freeze stays open for good
+    let mut warnings = vec![];
+    if !host.may_as_system(id, "freeze")? {
         warnings.push(crate::freeze::freeze_warning(id));
     }
     Ok((list, warnings))

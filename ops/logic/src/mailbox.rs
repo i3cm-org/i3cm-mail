@@ -1043,6 +1043,23 @@ pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Stri
                 json!({ "id": params.get("id"), "sendRate": r, "hint": "for example 30; leave it out for the default of 30" }),
             ));
         }
+        // days a sent mail waits for bounces: a whole number from 1 to 365 (null: 30)
+        let wait = params
+            .get("op")
+            .and_then(|o| o.get("types"))
+            .and_then(|t| t.get(MAILBOX))
+            .and_then(|m| m.get("bounceWait"))
+            .filter(|v| !v.is_null());
+        if let Some(w) = wait
+            && w.as_i64()
+                .is_none_or(|n| !(1..=crate::inbox::BOUNCE_WAIT_MAX).contains(&n))
+        {
+            return Err(error(
+                "mail.bad_bounce_wait",
+                "bounceWait must be a whole number of days, from 1 to 365",
+                json!({ "id": params.get("id"), "bounceWait": w, "hint": "for example 30; leave it out for the default of 30" }),
+            ));
+        }
         // the sender address: an address (null removes it, smtpAccount or account apply)
         let from = params
             .get("op")

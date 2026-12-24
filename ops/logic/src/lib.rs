@@ -15,8 +15,11 @@
 //! * `sendRendered` queues mails rendered elsewhere (a mailing), one per item, for the sending drone.
 //!   The mails of one mailing from one mailbox share a `mail:Campaign` (`campaign`), which
 //!   `pauseCampaign`, `resumeCampaign`, `cancelCampaign` and `deleteCampaign` steer.
-//! * `archiveJob`, `storeArchivePdf` and `failArchivePdf` hand a mail to the archiving worker and
-//!   store its PDF/A copy as `mail:ArchivePdf`, part of the mail.
+//! * `archiveJob` and `storeArchivePdf` hand a mail to the archiving worker and store its PDF/A
+//!   copy as `mail:ArchivePdf` (`attachArchivePdf` and `import` take one made elsewhere).
+//! * `inbox`: received and sent mails stay open until their work is done (`mail:Imported`, the
+//!   orders of the inbox and the archive) and are frozen by the schedule `freezeReady`;
+//!   `recordDeliveryEvent` records bounces and complaints.
 //! * `draft` and `send` prepare a mail for sending and place it as a finished message: `send`
 //!   attaches the order `mail:SendOrder`. `order`: `sendJob`, `beginAttempt` and `recordAttempt`
 //!   hand it to the sending drone and record each attempt in the mail's `mail:SendLog`;
@@ -45,6 +48,7 @@ pub mod forward;
 pub mod freeze;
 pub mod guard;
 pub mod import;
+pub mod inbox;
 pub mod letterhead;
 pub mod mailbox;
 pub mod order;
@@ -61,8 +65,7 @@ pub mod work;
 use serde_json::{Value, json};
 
 pub use archive::{
-    archive_job, check_archive_pdf, check_module_only, fail_archive_pdf, retry_archive,
-    store_archive_pdf,
+    archive_job, attach_archive_pdf, check_archive_pdf, check_module_only, store_archive_pdf,
 };
 pub use campaign::{delete_campaign, pause_campaign, resume_campaign};
 pub use deposit::{
@@ -73,6 +76,7 @@ pub use forward::{check_forwarded, forward};
 pub use freeze::freeze_stock;
 pub use guard::check_mail;
 pub use import::import;
+pub use inbox::{freeze_ready, on_order_detached, record_delivery_event};
 pub use letterhead::check_letterhead;
 pub use mailbox::{
     check_mailbox_room, create_connection_mailbox, create_mailbox, create_own_mailbox,
@@ -82,12 +86,12 @@ pub use order::{
     begin_attempt, check_sending, convert_stock, on_send_order_detached, place_send_order,
     record_attempt, resolve_unclear, send_job, upgrade_sending, upgrade_stock, withdraw_sending,
 };
-pub use recheck::{fail_recheck, recheck_job, recheck_mail};
+pub use recheck::{recheck_job, recheck_mail};
 pub use rendered::{cancel_campaign, send_rendered};
 pub use reply::{reply, reply_subject};
 pub use send::{cancel_send, compose, draft, send, sent};
 pub use source::add_source;
-pub use tnef::{add_tnef_parts, check_attachment, fail_tnef, tnef_job};
+pub use tnef::{add_tnef_parts, check_attachment, tnef_job};
 pub use window::fill_window;
 pub use work::{follow_mailbox, place_work, prepare_stock, setup};
 
@@ -369,7 +373,11 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_unclear"
         | "mail.already_sent"
         | "dms.channel_paused"
-        | "dms.channel_retired" => 409,
+        | "dms.channel_retired"
+        | "mail.report_to_kernel"
+        | "mail.too_many_restarts"
+        | "mail.not_sent"
+        | "mail.imported" => 409,
         "mail.not_a_mailbox"
         | "mail.not_a_mail"
         | "mail.not_dispatcher"

@@ -839,6 +839,7 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 received_at,
                 message_id: message_id.as_deref(),
             },
+            params,
         )
     };
     let original: Vec<u8> = match (upload, stripped, str_param(params, "base64")) {
@@ -942,21 +943,11 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         external,
         tnef,
     } = import_ops(host, &parsed, &placement)?;
-    let mut ops = if system {
+    let ops = if system {
         parts_follow(ops, &create_room, private.then_some(room.as_str()))
     } else {
         ops
     };
-    // a mail read from a stripped copy is checked once against its original by the cutting drone:
-    // its re-check is made in the same order (into a room, by the carrier right after the caller's
-    // order, since only the module writes re-checks)
-    let also = private.then_some(room.as_str());
-    if system
-        && stripped.is_some()
-        && let Value::Array(list) = &mut ops
-    {
-        list.extend(crate::recheck::create_ops("m", &create_room, also, "rc"));
-    }
     // The check above catches every duplicate stored before; an import of the same mail running
     // at the same moment is not seen (the key is not declared unique per room, as a mail also
     // lies in work rooms shared by mailboxes). Into a mailbox the module writes as the carrier,
@@ -986,75 +977,161 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .map(|w| json!({ "error_id": w.id, "params": { "detail": w.detail } }))
         .collect();
     let mail = id("m")?;
-    let recheck = match (stripped, system) {
-        (None, _) => None,
-        (Some(_), true) => Some(id("rc")?),
-        (Some(_), false) => host
-            .order_as_system(&Value::Array(crate::recheck::create_ops(
-                &mail,
-                &create_room,
-                None,
-                "rc",
-            )))?
-            .get("rc")
-            .and_then(Value::as_str)
-            .map(String::from),
-    };
     let tnef = tnef.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()?;
-    let (frozen, waiting) = settle(host, &mail, &create_room, folder.as_deref(), &tnef)?;
+    let settled = settle(
+        host,
+        params,
+        &Settle {
+            mail: &mail,
+            room: &create_room,
+            mailbox: mailbox.as_deref(),
+            folder: folder.as_deref(),
+            filename: &filename,
+            tnef: &tnef,
+            recheck: stripped.is_some(),
+            uncut: false,
+        },
+    )?;
     let mut out = json!({
         "mail": mail,
         "attachments": top.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()?,
         "embedded": embedded.iter().map(|r| id(r)).collect::<Result<Vec<_>, _>>()?,
         "duplicateOf": original_id,
-        "frozen": frozen,
-        "waiting": waiting,
+        "frozen": false,
+        "waiting": settled.waiting,
         "warnings": warnings,
     });
-    if let Some(r) = recheck {
-        out["recheck"] = json!(r);
+    if stripped.is_some() {
+        out["recheck"] = json!(mail);
+    }
+    if let Some(p) = settled.archive_pdf {
+        out["archivePdf"] = json!(p);
     }
     Ok(out)
 }
 
-/// After the import's order, as the carrier in a further order of the same operation. This is
-/// atomic with the store: an operation runs in one database transaction, the module's orders write
-/// into it, and any error the operation returns (or the kernel's deadline) aborts all of it. Every
-/// error here is returned with `?`, none is dropped, so a refused freeze leaves nothing stored. A
-/// mail delivered in `Trash` or `Drafts` stays open (`waiting: "folder"`); any other must be one
-/// the carrier may freeze (`mail.cannot_freeze` otherwise, which aborts the whole import); with a
-/// TNEF attachment it waits for the worker (`waitsFor`, the attachments into `mail-work/tnef`;
-/// `waiting: "tnef"`); otherwise it gets its archive task and is frozen. Answers `(frozen,
-/// waiting)`.
-fn settle(
-    host: &dyn Host,
-    mail: &str,
-    room: &str,
-    folder: Option<&str>,
-    tnef: &[String],
-) -> Result<(bool, Option<&'static str>), String> {
-    if crate::freeze::folder_stays_open(folder) {
-        return Ok((false, Some("folder")));
+/// What `settle` needs of an import.
+pub(crate) struct Settle<'a> {
+    pub mail: &'a str,
+    /// the room the mail was created in (its archive PDF, when one comes along, goes there too)
+    pub room: &'a str,
+    pub mailbox: Option<&'a str>,
+    pub folder: Option<&'a str>,
+    pub filename: &'a str,
+    /// the TNEF attachments the import stored (ids)
+    pub tnef: &'a [String],
+    /// read from a stripped copy: the mail is re-checked against its original
+    pub recheck: bool,
+    /// stored uncut, with its cut record
+    pub uncut: bool,
+}
+
+/// What `settle` did: what the mail waits for (`folder` for a mail in `Trash` or `Drafts`, which
+/// never freezes; `cut`, `tnef`, `recheck` or `archive` for its work), and the archive PDF the
+/// importer brought.
+pub(crate) struct Settled {
+    pub waiting: Option<&'static str>,
+    pub archive_pdf: Option<String>,
+}
+
+/// The ways an importer may name (`origin`); `import` when it names none.
+const ORIGINS: [&str; 3] = ["import", "imap", "client"];
+
+/// After the import's order, as the carrier in a further order of the same operation (atomic with
+/// the store: any error returned here aborts the whole import). The mail stays open (it freezes
+/// when its work is done, by the module's schedule) and gets: `mail:Imported` (the way `origin`,
+/// the mailbox's account, the folder or file name, the time); `archive` as the importer gives it
+/// (`archive: false`, else missing: wanted); a `mail:TnefOrder` at each TNEF attachment; a
+/// `mail:RecheckOrder` when it was read from a stripped copy; and, when no such work is left and
+/// it does not lie in `Trash` or `Drafts`, its `mail:ArchiveOrder`, unless the importer brought the
+/// archive PDF (`archivePdf {ticket, sha256}`), which is stored at once.
+pub(crate) fn settle(host: &dyn Host, params: &Value, s: &Settle<'_>) -> Result<Settled, String> {
+    let via = str_param(params, "origin")
+        .filter(|o| ORIGINS.contains(o))
+        .unwrap_or("import");
+    let account = s.mailbox.and_then(|mb| {
+        host.get_as_system(mb).ok().and_then(|v| {
+            part(&v, MAILBOX)
+                .and_then(|a| a.get("account"))
+                .and_then(Value::as_str)
+                .map(String::from)
+        })
+    });
+    let path = match s.folder {
+        Some(f) => f.to_string(),
+        None => s.filename.to_string(),
+    };
+    let archive_flag = match params.get("archive") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            return Err(bad(
+                "archive",
+                "archive must be true or false",
+                "leave it out to have an archive PDF made",
+            ));
+        }
+    };
+    let brought = crate::archive::brought_pdf(params)?;
+    // a mail that will freeze must lie where the carrier may freeze it, or it would stay open for
+    // good: refused, which aborts the whole import (nothing stays stored)
+    if !crate::freeze::folder_stays_open(s.folder) && !host.may_as_system(s.mail, "freeze")? {
+        return Err(crate::freeze::cannot_freeze(s.mail));
     }
-    if !host.may_as_system(mail, "freeze")? {
-        return Err(crate::freeze::cannot_freeze(mail));
+    let mut ops = vec![crate::inbox::imported_op(
+        host,
+        s.mail,
+        via,
+        account.as_deref(),
+        Some(&path),
+    )];
+    if archive_flag == Some(false) {
+        ops.push(json!({ "op": "update", "id": s.mail, "types": { MAIL: { "archive": false } } }));
     }
-    if !tnef.is_empty() {
-        let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF)?;
-        let mut ops = vec![
-            json!({ "op": "update", "id": mail, "types": { MAIL: { "waitsFor": crate::freeze::WAITS_TNEF } } }),
-        ];
-        ops.extend(
-            tnef.iter()
-                .map(|a| json!({ "op": "place", "id": a, "room": tnef_room })),
-        );
-        host.order_as_system(&Value::Array(ops))?;
-        return Ok((false, Some("tnef")));
+    for a in s.tnef {
+        ops.push(crate::inbox::order_op(host, a, crate::inbox::TNEF_ORDER));
     }
-    let mut ops = crate::freeze::task_create(host, mail, room, "task")?;
-    ops.push(crate::freeze::freeze_op(mail));
-    host.order_as_system(&Value::Array(ops))?;
-    Ok((true, None))
+    if s.recheck {
+        ops.push(crate::inbox::order_op(
+            host,
+            s.mail,
+            crate::inbox::RECHECK_ORDER,
+        ));
+    }
+    let open = crate::freeze::folder_stays_open(s.folder);
+    let pending = s.uncut || s.recheck || !s.tnef.is_empty();
+    let mut waiting = if s.uncut {
+        Some("cut")
+    } else if !s.tnef.is_empty() {
+        Some("tnef")
+    } else if s.recheck {
+        Some("recheck")
+    } else if open {
+        Some("folder")
+    } else {
+        None
+    };
+    // a mail stored now has its original and is neither frozen nor rendered: with nothing else
+    // to wait for, it gets its archive order in the same order (unless a PDF came along)
+    if brought.is_none() && !pending && !open && archive_flag != Some(false) {
+        ops.push(crate::inbox::order_op(
+            host,
+            s.mail,
+            crate::inbox::ARCHIVE_ORDER,
+        ));
+        waiting = Some("archive");
+    }
+    if let Some(b) = &brought {
+        ops.extend(crate::archive::brought_ops(host, s.mail, s.room, b)?);
+    }
+    let created = host.order_as_system(&Value::Array(ops))?;
+    let archive_pdf = brought
+        .as_ref()
+        .and_then(|_| created.get("ap").and_then(Value::as_str).map(String::from));
+    Ok(Settled {
+        waiting,
+        archive_pdf,
+    })
 }
 
 /// The operations of an import, followed by taking the attachments and nested mails (parts of the

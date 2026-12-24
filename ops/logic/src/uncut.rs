@@ -148,10 +148,10 @@ pub fn same_original(
     Ok(others.into_iter().next())
 }
 
-/// `import` of an uncut mail: stores it, checks stage 1 of the duplicates on the stored original
-/// and answers `{mail, cut: "pending", duplicateOf, attachments: [], embedded: [], frozen: false,
+/// `import` of an uncut mail: stores it with `mail:Imported` (as `import` settles a mail), checks
+/// stage 1 of the duplicates on the stored original and answers `{mail, cut: "pending", duplicateOf, attachments: [], embedded: [], frozen: false,
 /// waiting: "cut", warnings}`.
-pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
+pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>, params: &Value) -> Result<Value, String> {
     let ops = Value::Array(uncut_ops(host, u)?);
     let created = if u.system {
         host.order_as_system(&ops)?
@@ -172,9 +172,7 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
     if !u.system {
         // the carrier attaches the record: in a room where it may not (outside the module's
         // rooms) the mail could never be settled either, so the import aborts as a small one does
-        if !host.may_as_system(&mail, &format!("create@{CUT_RECORD}"))?
-            || !host.may_as_system(&mail, "freeze")?
-        {
+        if !host.may_as_system(&mail, &format!("create@{CUT_RECORD}"))? {
             return Err(crate::freeze::cannot_freeze(&mail));
         }
         host.order_as_system(&record_ops(&mail, u.received_at.is_some()))?;
@@ -202,6 +200,21 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>) -> Result<Value, String> {
             &json!([{ "op": "link", "reference": LINK_DUPLICATE, "from": mail, "to": o }]),
         )?;
     }
+    // where it came from; its archive order follows when it is cut
+    crate::import::settle(
+        host,
+        params,
+        &crate::import::Settle {
+            mail: &mail,
+            room: u.create_room,
+            mailbox: u.mailbox,
+            folder: u.folder,
+            filename: u.filename,
+            tnef: &[],
+            recheck: false,
+            uncut: true,
+        },
+    )?;
     Ok(json!({
         "mail": mail,
         "cut": "pending",

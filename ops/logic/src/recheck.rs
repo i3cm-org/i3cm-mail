@@ -1,30 +1,31 @@
-//! The one-time re-check of mails that earlier importers sent as a stripped copy (the original
-//! without the bodies of its large parts) with the large parts uploaded separately. Such a mail
-//! was read from the stripped copy and frozen; the cutting drone now reads its real original once
-//! and reports whether that gives what was stored.
+//! The one-time re-check of mails read from a stripped copy (the original without the bodies of
+//! its large parts, which earlier importers sent with the large parts uploaded separately): the
+//! cutting drone reads the real original once and reports whether that gives what was stored.
 //!
-//! The state of the re-check cannot lie on the frozen mail (a frozen object refuses new parts), so
-//! it is an object of its own, `mail:Recheck`, beside the mail: it points to the mail (`mail`, the
-//! datum end at the re-check, so the frozen mail is not written) and lies in the mail's rooms.
-//! `import` makes one for every mail it stores from a stripped copy, `prepareStock` (phase
-//! `recheck`) for the mails earlier versions stored that way.
+//! An open mail carries the order `mail:RecheckOrder` (attached by `import`, or by the phase
+//! `recheck` of `prepareStock` for an open mail of earlier versions) and freezes after it. A frozen
+//! mail takes no new part, so its re-check is an object of its own, `mail:Recheck`, beside the mail:
+//! it points to the mail (`mail`, the datum end at the re-check) and lies in the mail's rooms; the
+//! phase `recheck` of `prepareStock` makes it, or the first `recheckJob` on the frozen mail.
 //!
 //! * `recheckJob {id}` hands out the job: the mail's original and what was stored of it.
 //! * `recheckMail {id, sha256, idempotencyKey, key?, matches}` takes the drone's report (idempotent
-//!   on `idempotencyKey`; `key`, the mail key the drone read, is information only): `matches` closes the
-//!   re-check; a difference stores the same original again as a new uncut mail (as `import` stores
-//!   one for the cutting drone) that `replaces` the old one, and names it as `replacement`.
-//! * `failRecheck {id, status, errorId?, description?}` counts a failed try.
+//!   on `idempotencyKey` for a re-check object; `key`, the mail key the drone read, is information
+//!   only): `matches` closes the re-check; a difference stores the same original again as a new
+//!   uncut mail (as `import` stores one for the cutting drone) that `replaces` the old one.
+//! * Failed attempts the drone reports to the kernel (`fail` on `mail:RecheckOrder` or
+//!   `mail:Recheck`), which counts them.
 //!
 //! Every write is the module's own, as carrier `system`, after checking that the caller may write
 //! the re-check (profile `cutter`, which holds that right only to lock it); each report expects
 //! the re-check unchanged since it was read.
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::freeze::refs;
 use crate::import::part;
+use crate::inbox::RECHECK_ORDER;
 use crate::stored::{self, Stored};
 use crate::uncut::{Uncut, uncut_ops};
 use crate::{
@@ -32,8 +33,6 @@ use crate::{
     TEXT_HTML, TEXT_TXT, clean, error,
 };
 
-/// Failed tries before a re-check is given up (`status: "failed"`).
-pub const MAX_TRIES: u64 = 3;
 /// The name of the job `recheckJob` hands out.
 pub const WORKER: &str = "mail-recheck";
 
@@ -119,6 +118,13 @@ pub fn stock_ops(
     {
         return Ok(None);
     }
+    // an open mail gets the order instead (it freezes after its re-check)
+    if !crate::freeze::is_frozen(view) {
+        if part(view, RECHECK_ORDER).is_some() {
+            return Ok(None);
+        }
+        return Ok(Some(vec![crate::inbox::order_op(host, id, RECHECK_ORDER)]));
+    }
     let (room, also) = rooms_for(host, view).ok_or_else(|| {
         error(
             "mail.not_a_mail",
@@ -129,12 +135,14 @@ pub fn stock_ops(
     Ok(Some(create_ops(id, &room, also.as_deref(), r)))
 }
 
-/// A re-check with its mail, read as the carrier.
+/// A re-check with its mail, read as the carrier: a `mail:Recheck` of a frozen mail, or (`order`)
+/// an open mail carrying `mail:RecheckOrder` (then `id` is the mail).
 struct Check {
     id: String,
     view: Value,
     mail: String,
     mail_view: Value,
+    order: bool,
 }
 
 fn not_waiting(id: &str) -> String {
@@ -160,15 +168,23 @@ fn id_param(params: &Value) -> Result<String, String> {
 /// does not depend on what the caller reads; `mail.not_waiting` when it is no re-check.
 fn check_of(host: &dyn Host, id: &str) -> Result<Check, String> {
     let view = host.get_as_system(id).map_err(|_| not_waiting(id))?;
+    if part(&view, MAIL).is_some() && part(&view, RECHECK_ORDER).is_some() {
+        if !host.may(id, &format!("write@{RECHECK_ORDER}"))? {
+            return Err(not_cutter(id));
+        }
+        return Ok(Check {
+            id: id.to_string(),
+            view: view.clone(),
+            mail: id.to_string(),
+            mail_view: view,
+            order: true,
+        });
+    }
     if part(&view, RECHECK).is_none() {
         return Err(not_waiting(id));
     }
     if !host.may(id, &format!("write@{RECHECK}"))? {
-        return Err(error(
-            "mail.not_cutter",
-            "the re-check does not wait for a report from you",
-            json!({ "id": id, "hint": "report only re-checks taken from the filter readyToRecheck, as the cutting drone" }),
-        ));
+        return Err(not_cutter(id));
     }
     let mail = refs(&view, "mail")
         .into_iter()
@@ -180,11 +196,48 @@ fn check_of(host: &dyn Host, id: &str) -> Result<Check, String> {
         view,
         mail,
         mail_view,
+        order: false,
     })
 }
 
+fn not_cutter(id: &str) -> String {
+    error(
+        "mail.not_cutter",
+        "the re-check does not wait for a report from you",
+        json!({ "id": id, "hint": "report only re-checks taken from readyToRecheck or needsRecheckStock, as the cutting drone" }),
+    )
+}
+
+/// The re-check of a frozen mail `id` that has none yet: made open as the carrier (as the run
+/// `recheck` of `prepareStock` makes them), for a caller who may lock re-checks at the mail.
+fn make_stock(host: &dyn Host, id: &str) -> Result<Option<String>, String> {
+    let Ok(view) = host.get_as_system(id) else {
+        return Ok(None);
+    };
+    if part(&view, MAIL).is_none() || !crate::freeze::is_frozen(&view) {
+        return Ok(None);
+    }
+    if let Some(r) = refs(&view, "recheck").into_iter().next() {
+        return Ok(Some(r));
+    }
+    if !host.may(id, &format!("write@{RECHECK}"))? {
+        return Err(not_cutter(id));
+    }
+    let Some(ops) = stock_ops(host, id, &view, "rc")? else {
+        return Ok(None);
+    };
+    Ok(host
+        .order_as_system(&Value::Array(ops))?
+        .get("rc")
+        .and_then(Value::as_str)
+        .map(String::from))
+}
+
 fn status(view: &Value) -> &str {
-    attr_str(view, "status").unwrap_or("open")
+    part(view, RECHECK)
+        .and_then(|a| a.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("open")
 }
 
 /// Only an open re-check takes a job or a new report: a failed one is `mail.recheck_failed`, a
@@ -318,13 +371,20 @@ pub const LIMITS_CUT: &str = "cut";
 /// reads only.
 pub fn recheck_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params)?;
-    let c = check_of(host, &id)?;
+    let c = match check_of(host, &id) {
+        Ok(c) => c,
+        Err(e) => match make_stock(host, &id)? {
+            Some(r) => check_of(host, &r)?,
+            None => return Err(e),
+        },
+    };
+    let id = c.id.clone();
     open(&c)?;
     let sha = sha_of(&c.mail_view).ok_or_else(|| {
         error(
             "mail.no_content",
             "the mail has no original",
-            json!({ "id": id, "mail": c.mail, "hint": "report it with failRecheck failed" }),
+            json!({ "id": id, "mail": c.mail, "hint": "report the attempt to the kernel with final" }),
         )
     })?;
     let task = json!({ "id": id, "mail": c.mail, "tries": attr_u64(&c.view, "tries"),
@@ -376,7 +436,16 @@ fn replacement_ops(host: &dyn Host, mail: &str, view: &Value) -> Result<Vec<Valu
         .map(|t| t.with_timezone(&Utc));
     let (folder, message_id) = (s("folder"), s("messageId"));
     let mailbox = refs(view, "mailbox").into_iter().next();
-    uncut_ops(
+    let account = mailbox
+        .as_ref()
+        .and_then(|mb| host.get_as_system(mb).ok())
+        .and_then(|v| {
+            part(&v, crate::MAILBOX)
+                .and_then(|a| a.get("account"))
+                .and_then(Value::as_str)
+                .map(String::from)
+        });
+    let mut ops = uncut_ops(
         host,
         &Uncut {
             create_room: &create_room,
@@ -391,7 +460,16 @@ fn replacement_ops(host: &dyn Host, mail: &str, view: &Value) -> Result<Vec<Valu
             received_at,
             message_id: message_id.as_deref(),
         },
-    )
+    )?;
+    // a received mail like the one it replaces: where it came from (the re-check)
+    ops.push(crate::inbox::imported_op(
+        host,
+        "m",
+        "recheck",
+        account.as_deref(),
+        folder.as_deref(),
+    ));
+    Ok(ops)
 }
 
 /// `recheckMail {id, sha256, idempotencyKey, key?, matches}`: the drone's report on a re-check,
@@ -441,6 +519,9 @@ pub fn recheck_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 "give the sha256 from recheckJob",
             )
         })?;
+    if c.order {
+        return order_report(host, &c, &ikey, &sha, matches, key_matches);
+    }
     // the same report again: the answer it got, nothing more
     if attr_str(&c.view, "lastKey") == Some(ikey.as_str()) {
         let mut a = answer(&id, &c.view);
@@ -483,62 +564,44 @@ pub fn recheck_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     Ok(json!({ "id": id, "status": "differs", "replacement": new, "keyMatches": key_matches }))
 }
 
-/// `failRecheck {id, status: "failed" | "retry", errorId?, description?, error?}`: counts a failed
-/// try of the drone and keeps its error; `retry` lets the re-check wait 1 minute after the first
-/// try and 5 minutes after the second, `failed` and the third try make it `failed`. Answers `{id,
-/// status, tries, waiting}`.
-pub fn fail_recheck(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = id_param(params)?;
-    let reported = match str_param(params, "status").as_deref() {
-        Some(s @ ("failed" | "retry")) => s.to_string(),
-        _ => {
-            return Err(bad(
-                "status",
-                "status must be failed or retry",
-                "report failed (giving up) or retry (trying again later)",
-            ));
-        }
-    };
-    let c = check_of(host, &id)?;
-    open(&c)?;
-    let message = match (
-        crate::archive::short(params, "errorId"),
-        crate::archive::short(params, "description"),
-        crate::archive::short(params, "error"),
-    ) {
-        (Some(i), Some(d), _) => Some(format!("{i}: {d}")),
-        (Some(i), None, e) => Some(e.map(|e| format!("{i}: {e}")).unwrap_or(i)),
-        (None, Some(d), _) => Some(d),
-        (None, None, e) => e,
-    };
-    let tries = attr_u64(&c.view, "tries");
-    let n = if reported == "failed" {
-        (tries + 1).max(MAX_TRIES)
-    } else {
-        tries + 1
-    };
-    let mut a = Map::new();
-    a.insert("tries".into(), json!(n));
-    if let Some(m) = &message {
-        a.insert("error".into(), json!(clean::cut_bytes(m, 2000)));
+/// `recheckMail` on an open mail carrying `mail:RecheckOrder`: the order is detached; a
+/// difference stores the original again as a new uncut mail that `replaces` the old one (which
+/// stays open and freezes later). When no inbox work of the mail is left, it gets its archive
+/// order. A repeated report finds no order (`mail.not_waiting`). Expects the mail's version.
+fn order_report(
+    host: &dyn Host,
+    c: &Check,
+    ikey: &str,
+    sha: &str,
+    matches: bool,
+    key_matches: Value,
+) -> Result<Value, String> {
+    let _ = ikey;
+    if sha_of(&c.mail_view).as_deref() != Some(sha) {
+        return Err(error(
+            "mail.content_changed",
+            "the original changed since the job was handed out",
+            json!({ "id": c.id, "hint": "take the job again with recheckJob" }),
+        ));
     }
-    let failed = n >= MAX_TRIES;
-    if failed {
-        a.insert("status".into(), json!("failed"));
-        a.insert("retryAfter".into(), Value::Null);
-    } else {
-        a.insert(
-            "retryAfter".into(),
-            json!(stamp(host.now() + crate::send::retry_wait(n))),
+    let mut ops = vec![json!({ "op": "detach", "id": c.mail, "type": RECHECK_ORDER })];
+    let others = crate::uncut::is_uncut(&c.mail_view)
+        || !crate::freeze::waiting_tnef(host, &c.mail)?.is_empty();
+    ops.extend(crate::inbox::inbox_done_ops(
+        host,
+        &c.mail,
+        &c.mail_view,
+        others,
+    ));
+    if matches {
+        crate::archive::order_checked(host, &c.view, &c.id, ops)?;
+        return Ok(
+            json!({ "id": c.id, "status": "matches", "replacement": null, "keyMatches": key_matches }),
         );
     }
-    crate::archive::order_checked(
-        host,
-        &c.view,
-        &id,
-        vec![json!({ "op": "update", "id": id, "types": { RECHECK: a } })],
-    )?;
-    Ok(
-        json!({ "id": id, "status": if failed { "failed" } else { "open" }, "tries": n, "waiting": !failed }),
-    )
+    ops.extend(replacement_ops(host, &c.mail, &c.mail_view)?);
+    ops.push(json!({ "op": "link", "reference": LINK_REPLACES, "from": "m", "to": c.mail }));
+    let created = crate::archive::order_checked(host, &c.view, &c.id, ops)?;
+    let new = created.get("m").and_then(Value::as_str);
+    Ok(json!({ "id": c.id, "status": "differs", "replacement": new, "keyMatches": key_matches }))
 }

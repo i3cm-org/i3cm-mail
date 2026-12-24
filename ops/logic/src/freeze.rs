@@ -1,24 +1,18 @@
-//! Freezing: a received mail is frozen in the order of `import`, a sent one when the drone reports
-//! it sent, a mail that waited for the TNEF worker when the last of its TNEF attachments is
-//! reported, and mails stored by earlier versions by `freezeStock`. Only the top mail (no
-//! `carrier`) is named; its attachments, nested mails and deposit are parts and freeze with it.
-//! Freezing is always written as the carrier `system`, in the same operation as the change that
-//! causes it (the kernel freezes at the end of the order).
+//! Freezing (since 0.16 last, see `inbox`): the module's schedule `freezeReady` freezes the mails
+//! of the filter `readyToFreeze`, and `freezeStock` does the same for a mailbox administrator, in
+//! pages. Only the top mail (no `carrier`) is named; its attachments, nested mails and deposit are
+//! parts and freeze with it. Freezing is always written as the carrier `system`.
 //!
-//! * The folder comes first: a mail delivered in `Trash` or `Drafts` (compared without case and
-//!   surrounding space) never freezes and never waits for TNEF. Every other folder, also an empty
-//!   or unknown one, freezes (`Junk` too).
-//! * A received mail with a TNEF attachment that the worker has not finished (`needsTnef`) waits:
-//!   `waitsFor = "tnef"`, its waiting attachments lie in `mail-work/tnef`, and it freezes with the
-//!   worker's last report.
-//! * With the freeze, a top mail with its original gets an archive task (`mail:ArchiveTask`) when it
-//!   has no archive PDF yet, or only one stored by an earlier version while it waited for TNEF.
+//! * A mail delivered in `Trash` or `Drafts` (compared without case and surrounding space) never
+//!   freezes. Every other folder, also an empty or unknown one, freezes (`Junk` too).
+//! * Before it freezes, a mail ends the links a frozen mail would hold for good (its letterhead,
+//!   its campaign).
 
 use serde_json::{Map, Value, json};
 
 use crate::import::part;
-use crate::work::{self, WORK_ARCHIVE, WORK_TNEF};
-use crate::{ARCHIVE_TASK, DOCUMENT, Host, LINK_TASK_SOURCE, MAIL, MAILBOX, error};
+use crate::work;
+use crate::{Host, MAIL, MAILBOX, error};
 
 /// Folders whose mails never freeze, lower case.
 pub const OPEN_FOLDERS: [&str; 2] = ["trash", "drafts"];
@@ -144,62 +138,6 @@ pub fn room_of_mail(host: &dyn Host, view: &Value) -> Option<String> {
     work::home_room(host, view)
 }
 
-/// Whether a top mail gets an archive task when it freezes: it has its original (`contentHash`
-/// and content), is not a mail of a mailing (`prerendered`), has no task, and has no archive PDF,
-/// or only one stored by an earlier version (`archivePdf`) while it `waited` for TNEF parts the
-/// old PDF does not know.
-pub fn needs_task(view: &Value, waited: bool) -> bool {
-    let a = part(view, MAIL).cloned().unwrap_or_default();
-    // `contentHash` belongs to the document part (`dms:Document`), as the kernel's view shows it
-    let hash = |t: &str| {
-        part(view, t)
-            .and_then(|p| p.get("contentHash"))
-            .and_then(Value::as_str)
-            .is_some()
-    };
-    let original =
-        (hash(MAIL) || hash(DOCUMENT)) && view.get("content").is_some_and(Value::is_object);
-    let prerendered = a.get("prerendered").and_then(Value::as_bool) == Some(true);
-    original
-        && !prerendered
-        && refs(view, "carrier").is_empty()
-        && refs(view, "archiveTask").is_empty()
-        && refs(view, "archiveCopies").is_empty()
-        && (refs(view, "archivePdf").is_empty() || waited)
-}
-
-/// The operations that create an archive task `r` for `mail` in `room` and put it into the work
-/// room of the archiving worker.
-pub fn task_create(host: &dyn Host, mail: &str, room: &str, r: &str) -> Result<Vec<Value>, String> {
-    let archive = work::room_id(host, WORK_ARCHIVE)?;
-    Ok(vec![
-        json!({ "op": "create", "ref": r, "room": room, "types": { ARCHIVE_TASK: { "status": "open" } } }),
-        json!({ "op": "link", "reference": LINK_TASK_SOURCE, "from": r, "to": mail }),
-        json!({ "op": "place", "id": r, "room": archive }),
-    ])
-}
-
-/// `task_create` for a stored mail when `needs_task` says so (nothing otherwise).
-pub fn task_ops(
-    host: &dyn Host,
-    mail: &str,
-    view: &Value,
-    waited: bool,
-    r: &str,
-) -> Result<Vec<Value>, String> {
-    if !needs_task(view, waited) {
-        return Ok(vec![]);
-    }
-    let room = room_of_mail(host, view).ok_or_else(|| {
-        error(
-            "mail.not_a_mail",
-            "the mail has no room",
-            json!({ "id": mail, "hint": "give the id of a mail in a room of the module" }),
-        )
-    })?;
-    task_create(host, mail, &room, r)
-}
-
 /// The operation that ends the link of a mail to its letterhead, when it has one. A frozen mail
 /// would hold the link for good, and the letterhead could then never be deleted; the mail keeps
 /// the name `send` recorded in `letterheadName`.
@@ -215,42 +153,6 @@ pub fn letterhead_ops(mail: &str, view: &Value) -> Vec<Value> {
 /// The operation that freezes a top mail with its parts.
 pub fn freeze_op(mail: &str) -> Value {
     json!({ "op": "freeze", "id": mail })
-}
-
-/// The operations that end the waiting of a top mail and freeze it: `waitsFor` cleared, an
-/// archive task when one is needed (the mail waited when `waitsFor` was set), `freeze`.
-pub fn end_wait_ops(host: &dyn Host, top: &str, view: &Value) -> Result<Vec<Value>, String> {
-    let waited = mail_attr(view, "waitsFor").is_some();
-    let mut ops = vec![];
-    if waited {
-        ops.push(json!({ "op": "update", "id": top, "types": { MAIL: { "waitsFor": null } } }));
-    }
-    ops.extend(task_ops(host, top, view, waited, "task")?);
-    ops.push(freeze_op(top));
-    Ok(ops)
-}
-
-/// The operations that let a received top mail wait for the TNEF worker: `waitsFor` and its waiting
-/// attachments placed in `mail-work/tnef` (those that lie there already are left).
-pub fn wait_ops(
-    host: &dyn Host,
-    top: &str,
-    view: &Value,
-    waiting: &[(String, Value)],
-) -> Result<Vec<Value>, String> {
-    let tnef = work::room_id(host, WORK_TNEF)?;
-    let mut ops = vec![];
-    if mail_attr(view, "waitsFor") != Some(WAITS_TNEF) {
-        ops.push(
-            json!({ "op": "update", "id": top, "types": { MAIL: { "waitsFor": WAITS_TNEF } } }),
-        );
-    }
-    for (a, av) in waiting {
-        if !work::lies_in(av, &tnef) {
-            ops.push(json!({ "op": "place", "id": a, "room": tnef }));
-        }
-    }
-    Ok(ops)
 }
 
 /// The refusal of `import` into a room where the carrier may not freeze.
@@ -291,11 +193,9 @@ pub const STOCK_DEFAULT: usize = 50;
 const MAILBOX_PAGE: usize = 500;
 const MAILBOX_PAGES: usize = 2;
 const MAILBOX_CHECKS: usize = MAILBOX_PAGE * MAILBOX_PAGES;
-/// The candidates of `freezeStock`: top mails with their original, received or sent, not frozen and
-/// not waiting for TNEF parts (those freeze with the worker's report).
-/// (the named filter `stockToFreeze`: `carrier.empty()` follows a reference, which a query of module
-/// code may do only through a named filter alone)
-pub const STOCK_WHERE: &str = "@stockToFreeze";
+/// The candidates of `freezeStock`: the mails ready to freeze (the named filter `readyToFreeze`,
+/// as the schedule `freezeReady` takes them).
+pub const STOCK_WHERE: &str = "@readyToFreeze";
 /// The parameters `freezeStock` knows.
 const STOCK_PARAMS: [&str; 4] = ["limit", "after", "dryRun", "count"];
 /// Mails `freezeStock` counts per call with `count: true`, and pages of mailboxes it reads for
@@ -341,21 +241,19 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
     Ok(false)
 }
 
-/// `freezeStock {limit?, after?, dryRun?}`: freezes mails stored before freezing existed, in pages
-/// of top mails ordered by id (`limit`, default 50, at most 100; a larger one counts as 100;
-/// `after` the `next` of the previous answer). Candidates are received or sent mails with their
-/// original that are not frozen and do not wait for TNEF parts. Per mail, in this order: deposits
-/// in `preview` or `confirmed` are deleted, `queued` ones become `failed` (and leave the depositing
-/// drone's work room); a received mail with a TNEF attachment the worker has not finished gets
-/// `waitsFor` and waits (its attachments into `mail-work/tnef`), not frozen; a sent mail's
-/// unfinished TNEF attachments become `skipped`; the archive task is made when needed; a link to a
-/// letterhead is ended; the mail is frozen. Left alone: mails in `Trash` or `Drafts` (`open`), and mails the caller does not read,
+/// `freezeStock {limit?, after?, dryRun?}`: freezes the mails ready to freeze (the filter
+/// `readyToFreeze`, as the module's schedule `freezeReady` does), in pages of top mails ordered by
+/// id (`limit`, default 50, at most 100; a larger one counts as 100; `after` the `next` of the
+/// previous answer): a mailbox administrator's tool for the transition. Per mail, in this order:
+/// deposits in `preview` or `confirmed` are deleted, `queued` ones become `failed` (and leave the
+/// depositing drone's work room); a link to a letterhead or a campaign is ended; the mail is
+/// frozen. Left alone: mails in `Trash` or `Drafts` (`open`), and mails the caller does not read,
 /// whose mailbox it may not write, or whose room cannot be told, and mails in a room where the
 /// module's carrier may not freeze (`skipped`, by reason in `skippedFor`). The caller must manage
 /// a mailbox (`rights.denied` otherwise); everything is written as the carrier in one order. With
 /// `dryRun: true` nothing is written and the counts say what a run would do. Unknown parameters
-/// are `mail.bad_params`. Answers `{frozen, waiting, open, skipped, deposits: {deleted, failed},
-/// next, dryRun}`; call again with `after` = `next` until `next` is null. Running it again
+/// are `mail.bad_params`. Answers `{frozen, waiting, open, skipped, deposits: {deleted,
+/// failed}, next, dryRun}` (`waiting`: mails whose send or archive order or inbox work hangs); call again with `after` = `next` until `next` is null. Running it again
 /// freezes nothing twice.
 pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(o) = params.as_object()
@@ -447,7 +345,6 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut last: Option<String> = None;
     let mut stopped = false;
     let deposit_room = work::room_id(host, work::WORK_DEPOSIT)?;
-    let tnef_room = work::room_id(host, WORK_TNEF)?;
     let mut writable: Map<String, Value> = Map::new();
     let (mut frozen, mut waiting, mut open, mut skipped) = (0, 0, 0, 0);
     // why mails were skipped: not readable or their mailbox not writable by the caller, or in a
@@ -455,7 +352,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (mut not_writable, mut cannot, mut uncut) = (0, 0, 0);
     let (mut deleted, mut failed) = (0, 0);
     let mut ops: Vec<Value> = vec![];
-    for (n, item) in page.iter().enumerate() {
+    for item in page.iter() {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
         };
@@ -503,9 +400,10 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             open += 1;
             continue;
         }
-        let status = mail_attr(&sv, "sendStatus");
-        // a mail placed for sending is never frozen while its order hangs
-        if !matches!(status, None | Some("sent")) || crate::order::has_order(&sv) {
+        // a mail whose work hangs (its send or archive order, a TNEF attachment, its re-check)
+        // waits for it
+        if crate::inbox::work_left(host, id, &sv)? {
+            waiting += 1;
             continue;
         }
         // a mail in a room the carrier may not freeze in is skipped, not the whole page
@@ -536,24 +434,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 _ => {}
             }
         }
-        let unfinished = waiting_tnef(host, id)?;
-        if status.is_none() && !unfinished.is_empty() {
-            ops.extend(wait_ops(host, id, &sv, &unfinished)?);
-            waiting += 1;
-            continue;
-        }
-        for (a, av) in &unfinished {
-            ops.push(json!({ "op": "update", "id": a, "types": { crate::ATTACHMENT: { "tnefStatus": "skipped", "tnefNote": crate::send::SENT_TNEF_NOTE, "tnefRetryAfter": null } } }));
-            if work::lies_in(av, &tnef_room) {
-                ops.push(json!({ "op": "remove", "id": a, "room": tnef_room }));
-            }
-        }
-        ops.extend(task_ops(host, id, &sv, false, &format!("task{n}"))?);
-        // a mail sent by an earlier version may still point to its letterhead, one of a campaign to
-        // its campaign
-        ops.extend(letterhead_ops(id, &sv));
-        ops.extend(crate::campaign::unlink_ops(id, &sv));
-        ops.push(freeze_op(id));
+        ops.extend(crate::inbox::freeze_ops(id, &sv));
         frozen += 1;
     }
     if !dry && !ops.is_empty() {

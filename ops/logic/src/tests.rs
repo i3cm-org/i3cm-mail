@@ -89,11 +89,17 @@ fn keeper_holds(art: &str, t: &str, path: &str) -> bool {
 }
 
 #[test]
-fn the_carrier_may_freeze_a_mail_that_still_carries_its_cut_record() {
-    // the kernel asks `freeze` on every type of the mail; the last cut report asks while the
-    // record is still attached
+fn the_carrier_may_freeze_every_type_a_finished_mail_carries() {
+    // the kernel asks `freeze` on every type of the mail: its markers and logs stay with it, the
+    // orders (no freeze) are detached before
     for room in ["mail", "mail-private"] {
-        for t in ["mail:Mail", "mail:CutRecord", "dms:Document"] {
+        for t in [
+            "mail:Mail",
+            "mail:Imported",
+            "mail:SendLog",
+            "mail:ArchivePdf",
+            "dms:Document",
+        ] {
             assert!(keeper_holds("freeze", t, room), "freeze {t} in {room}");
         }
     }
@@ -4095,16 +4101,24 @@ fn retry_waits_grow() {
 fn archive_host(may: bool) -> Fake {
     let mut h = Fake::with_uploads(&[("pdf1", b"%PDF-1.7 archive"), ("txt1", b"hello")]);
     h.may = may;
+    // m1: frozen before its PDF was made, with its open archive PDF k1
     add_view(
         &h,
         "m1",
         json!({ "id": "m1", "room": "r1", "frozen": true, "parts": [ { "type": MAIL, "attributes": { "subject": "Hi", "contentHash": "mailv2:ab" } } ],
-        "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "archiveTask": ["k1"], "mailbox": ["mb1"] } }),
+        "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "archiveCopies": ["k1"], "mailbox": ["mb1"] } }),
     );
     add_view(
         &h,
         "k1",
-        json!({ "id": "k1", "room": "r1", "_version": 3, "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ], "references": { "source": ["m1"] } }),
+        json!({ "id": "k1", "room": "r1", "_version": 3, "parts": [ { "type": ARCHIVE, "attributes": { "state": "open" } } ], "references": { "source": ["m1"] } }),
+    );
+    // o1: an open mail with its archive order
+    add_view(
+        &h,
+        "o1",
+        json!({ "id": "o1", "room": "r1", "_version": 5, "parts": [ { "type": MAIL, "attributes": { "subject": "Hi", "contentHash": "mailv2:ab" } }, { "type": "mail:Imported", "attributes": {} }, { "type": "mail:ArchiveOrder", "attributes": { "since": "2026-11-29T17:00:00Z" } } ],
+        "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
     );
     h
 }
@@ -4118,18 +4132,29 @@ fn set_view(h: &Fake, id: &str, path: &[&str], v: Value) {
     *at = v;
 }
 
-fn set_task_attr(h: &Fake, key: &str, v: Value) {
+fn set_pdf_state(h: &Fake, v: Value) {
     let mut views = h.views.borrow_mut();
-    views.iter_mut().find(|(i, _)| i == "k1").unwrap().1["parts"][0]["attributes"][key] = v;
+    views.iter_mut().find(|(i, _)| i == "k1").unwrap().1["parts"][0]["attributes"]["state"] = v;
 }
 
 #[test]
-fn archive_job_takes_the_task_or_the_mail() {
-    let h = archive_host(false);
-    let want = json!({ "worker": "archive-pdf", "task": {}, "archiveTask": "k1", "inputs": [ { "name": "eml", "object": "m1", "sha256": "ab".repeat(32) } ] });
-    assert_eq!(archive_job(&h, &json!({ "id": "k1" })).unwrap(), want);
-    assert_eq!(archive_job(&h, &json!({ "id": "m1" })).unwrap(), want);
-    // a mail without a task (archived, or not frozen yet) waits for nothing
+fn archive_job_takes_the_order_the_open_pdf_or_the_frozen_mail() {
+    let mut h = archive_host(false);
+    h.grants
+        .push(("k1".into(), format!("write@{ARCHIVE}"), true));
+    h.grants
+        .push(("m1".into(), format!("write@{ARCHIVE}"), true));
+    h.grants
+        .push(("o1".into(), "write@mail:ArchiveOrder".into(), true));
+    let stock = json!({ "worker": "archive-pdf", "task": {}, "archivePdf": "k1", "inputs": [ { "name": "eml", "object": "m1", "sha256": "ab".repeat(32) } ] });
+    assert_eq!(archive_job(&h, &json!({ "id": "k1" })).unwrap(), stock);
+    assert_eq!(archive_job(&h, &json!({ "id": "m1" })).unwrap(), stock);
+    assert_eq!(
+        archive_job(&h, &json!({ "id": "o1" })).unwrap(),
+        json!({ "worker": "archive-pdf", "task": {}, "archiveOrder": "o1", "inputs": [ { "name": "eml", "object": "o1", "sha256": "ab".repeat(32) } ] })
+    );
+    assert!(h.system_orders.borrow().is_empty(), "the job only reads");
+    // an open mail without an order waits for nothing
     add_view(
         &h,
         "m2",
@@ -4139,44 +4164,70 @@ fn archive_job_takes_the_task_or_the_mail() {
         err_id(&archive_job(&h, &json!({ "id": "m2" })).unwrap_err()),
         "mail.not_waiting"
     );
-    set_task_attr(&h, "status", json!("failed"));
+    // a PDF made already
+    set_pdf_state(&h, json!("done"));
     assert_eq!(
         err_id(&archive_job(&h, &json!({ "id": "k1" })).unwrap_err()),
         "mail.not_waiting"
     );
+    // a frozen mail without any archive PDF: the first job makes the open one, as the carrier
+    let f = archive_host(true);
+    add_view(
+        &f,
+        "m3",
+        json!({ "id": "m3", "room": "r1", "frozen": true, "parts": [ { "type": MAIL, "attributes": {} } ],
+        "content": { "sha256": "ef".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    let out = archive_job(&f, &json!({ "id": "m3" })).unwrap();
+    assert_eq!(out["archivePdf"], "id-p");
+    let ops = sys_ops(&f);
+    assert_eq!(create(&ops, "p")["types"][ARCHIVE]["state"], "open");
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "link" && o["reference"] == LINK_ARCHIVE_SOURCE && o["to"] == "m3")
+    );
+    // without the right on archive PDFs there: not the worker, nothing made
+    let mut n = archive_host(false);
+    n.may = false;
+    add_view(
+        &n,
+        "m3",
+        json!({ "id": "m3", "room": "r1", "frozen": true, "parts": [ { "type": MAIL, "attributes": {} } ],
+        "content": { "sha256": "ef".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    assert_eq!(
+        err_id(&archive_job(&n, &json!({ "id": "m3" })).unwrap_err()),
+        "mail.not_archiver"
+    );
+    assert!(n.system_orders.borrow().is_empty());
 }
 
 #[test]
-fn store_archive_pdf_makes_a_frozen_copy_beside_the_mail_and_ends_the_task() {
+fn store_archive_pdf_fills_the_open_pdf_of_a_frozen_mail() {
     let h = archive_host(true);
     let out = store_archive_pdf(&h, &json!({ "id": "k1", "status": "done", "upload": "pdf1", "tool": "archive-pdf", "toolVersion": "0.1", "pdfA": "2b", "pages": 2, "warnings": ["no cid:x"], "sha256": "ab".repeat(32) })).unwrap();
-    assert_eq!(
-        out,
-        json!({ "mail": "m1", "archivePdf": "id-p", "archiveTask": "k1" })
-    );
+    assert_eq!(out, json!({ "mail": "m1", "archivePdf": "k1" }));
     let so = h.system_orders.borrow();
     assert_eq!(so.len(), 1);
-    // two workers holding the task: the second finds it changed
+    // two workers holding the PDF: the second finds it changed
     assert_eq!(so[0]["expectVersions"], json!({ "k1": 3 }));
     let ops = so[0]["ops"].as_array().unwrap();
-    let p = create(ops, "p");
-    assert_eq!(p["room"], "r1", "in the room of the mail");
-    let a = &p["types"][ARCHIVE];
+    let u = ops
+        .iter()
+        .find(|o| o["op"] == "update" && o["id"] == "k1")
+        .unwrap();
+    let a = &u["types"][ARCHIVE];
+    assert_eq!(a["state"], "done");
     assert_eq!(a["fromSha256"], "ab".repeat(32));
     assert_eq!(a["pages"], 2);
     assert_eq!(a["warnings"], json!(["no cid:x"]));
-    assert!(ops.iter().any(|o| o["op"] == "link"
-        && o["reference"] == LINK_ARCHIVE_SOURCE
-        && o["from"] == "p"
-        && o["to"] == "m1"));
     assert!(
         ops.iter()
-            .any(|o| o["op"] == "content" && o["id"] == "p" && o["upload"] == "pdf1")
+            .any(|o| o["op"] == "content" && o["id"] == "k1" && o["upload"] == "pdf1")
     );
-    assert!(ops.iter().any(|o| o["op"] == "delete" && o["id"] == "k1"));
-    // the frozen mail is not written: the PDF freezes by its type, nobody calls freeze
+    assert!(ops.contains(&json!({ "op": "freeze", "id": "k1" })));
+    // the frozen mail is not written
     assert!(!ops.iter().any(|o| o["id"] == "m1"), "{ops:?}");
-    assert!(!ops.iter().any(|o| o["op"] == "freeze"));
     drop(so);
     // by the mail's id, as an importer of archive PDFs knows it
     let g = archive_host(true);
@@ -4185,24 +4236,35 @@ fn store_archive_pdf_makes_a_frozen_copy_beside_the_mail_and_ends_the_task() {
         &json!({ "id": "m1", "status": "done", "upload": "pdf1" }),
     )
     .unwrap();
-    assert!(
-        sys_ops(&g)
-            .iter()
-            .any(|o| o["op"] == "delete" && o["id"] == "k1")
-    );
+    assert!(sys_ops(&g).contains(&json!({ "op": "freeze", "id": "k1" })));
 }
 
 #[test]
-fn store_archive_pdf_needs_a_frozen_mail_and_its_original() {
+fn store_archive_pdf_makes_a_frozen_copy_beside_an_open_mail_and_ends_its_order() {
     let h = archive_host(true);
-    set_view(&h, "m1", &["frozen"], json!(false));
-    let e = store_archive_pdf(
+    let out = store_archive_pdf(
         &h,
-        &json!({ "id": "k1", "status": "done", "upload": "pdf1" }),
+        &json!({ "id": "o1", "status": "done", "upload": "pdf1", "sha256": "ab".repeat(32) }),
     )
-    .unwrap_err();
-    assert_eq!(err_id(&e), "mail.not_frozen");
-    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
+    .unwrap();
+    assert_eq!(out, json!({ "mail": "o1", "archivePdf": "id-p" }));
+    let so = h.system_orders.borrow();
+    assert_eq!(so[0]["expectVersions"], json!({ "o1": 5 }));
+    let ops = so[0]["ops"].as_array().unwrap();
+    let p = create(ops, "p");
+    assert_eq!(p["room"], "r1", "in the room of the mail");
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == LINK_ARCHIVE_SOURCE
+        && o["from"] == "p"
+        && o["to"] == "o1"));
+    assert!(ops.contains(&json!({ "op": "freeze", "id": "p" })));
+    assert!(ops.contains(&json!({ "op": "detach", "id": "o1", "type": "mail:ArchiveOrder" })));
+    // the mail itself is not frozen here: the schedule does that
+    assert!(!ops.contains(&json!({ "op": "freeze", "id": "o1" })));
+}
+
+#[test]
+fn store_archive_pdf_needs_the_original_it_was_made_from() {
     let g = archive_host(true);
     let e = store_archive_pdf(
         &g,
@@ -4221,14 +4283,24 @@ fn store_archive_pdf_needs_a_frozen_mail_and_its_original() {
 }
 
 #[test]
-fn store_archive_pdf_checks_caller_task_and_file() {
-    // a clerk who may write the mail holds no marker in the work room
+fn store_archive_pdf_checks_caller_work_and_file() {
+    // a clerk who may write the mail holds no right on the open archive PDF
     let h = archive_host(false);
     assert_eq!(
         err_id(
             &store_archive_pdf(
                 &h,
                 &json!({ "id": "k1", "status": "done", "upload": "pdf1" })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_archiver"
+    );
+    assert_eq!(
+        err_id(
+            &store_archive_pdf(
+                &h,
+                &json!({ "id": "o1", "status": "done", "upload": "pdf1" })
             )
             .unwrap_err()
         ),
@@ -4259,9 +4331,9 @@ fn store_archive_pdf_checks_caller_task_and_file() {
     assert!(h.system_orders.borrow().is_empty());
     // a media type with parameters is a PDF still
     store_archive_pdf(&h, &json!({ "id": "k1", "status": "done", "upload": "pdf1", "mediaType": "application/pdf; version=1.7" })).unwrap();
-    // a task that failed, or one that left the work room, waits for no report
+    // a PDF made already waits for no report
     let g = archive_host(true);
-    set_task_attr(&g, "status", json!("failed"));
+    set_pdf_state(&g, json!("done"));
     assert_eq!(
         err_id(
             &store_archive_pdf(
@@ -4272,27 +4344,15 @@ fn store_archive_pdf_checks_caller_task_and_file() {
         ),
         "mail.not_waiting"
     );
-    let mut w = archive_host(true);
-    w.work.clear();
-    assert_eq!(
-        err_id(
-            &store_archive_pdf(
-                &w,
-                &json!({ "id": "m1", "status": "done", "upload": "pdf1" })
-            )
-            .unwrap_err()
-        ),
-        "mail.not_waiting"
-    );
 }
 
 #[test]
 fn store_archive_pdf_takes_pages_from_metrics_and_drops_odd_ones() {
     let h = archive_host(true);
-    store_archive_pdf(&h, &json!({ "id": "k1", "status": "done", "upload": "pdf1", "metrics": { "pages": 4, "bytes": 1200 } })).unwrap();
+    store_archive_pdf(&h, &json!({ "id": "o1", "status": "done", "upload": "pdf1", "metrics": { "pages": 4, "bytes": 1200 } })).unwrap();
     assert_eq!(create(&sys_ops(&h), "p")["types"][ARCHIVE]["pages"], 4);
     let g = archive_host(true);
-    store_archive_pdf(&g, &json!({ "id": "k1", "status": "done", "upload": "pdf1", "pages": 1.5, "metrics": { "pages": 99_999_999_999u64 } })).unwrap();
+    store_archive_pdf(&g, &json!({ "id": "o1", "status": "done", "upload": "pdf1", "pages": 1.5, "metrics": { "pages": 99_999_999_999u64 } })).unwrap();
     assert!(
         create(&sys_ops(&g), "p")["types"][ARCHIVE]
             .get("pages")
@@ -4344,7 +4404,7 @@ fn store_archive_pdf_takes_a_pdf_too_large_to_read_unread() {
     let h = archive_host(true);
     let out = store_archive_pdf(
         &h,
-        &json!({ "id": "k1", "status": "done", "upload": "huge" }),
+        &json!({ "id": "o1", "status": "done", "upload": "huge" }),
     )
     .unwrap();
     assert_eq!(out["archivePdf"], "id-p");
@@ -4369,106 +4429,24 @@ fn store_archive_pdf_takes_a_pdf_too_large_to_read_unread() {
 }
 
 #[test]
-fn a_repeated_store_finds_no_task() {
-    // the first store deleted the task: the mail no longer names one
+fn a_repeated_store_finds_no_work() {
+    // the first store detached the order: the mail carries none
     let h = archive_host(true);
-    set_view(&h, "m1", &["references", "archiveTask"], json!([]));
+    {
+        let mut v = h.views.borrow_mut();
+        let o = &mut v.iter_mut().find(|(i, _)| i == "o1").unwrap().1;
+        o["parts"].as_array_mut().unwrap().pop();
+    }
     assert_eq!(
         err_id(
             &store_archive_pdf(
                 &h,
-                &json!({ "id": "m1", "status": "done", "upload": "pdf1" })
+                &json!({ "id": "o1", "status": "done", "upload": "pdf1" })
             )
             .unwrap_err()
         ),
         "mail.not_waiting"
     );
-}
-
-#[test]
-fn fail_archive_pdf_waits_then_fails_the_task() {
-    let h = archive_host(true);
-    let out = fail_archive_pdf(&h, &json!({ "id": "k1", "status": "retry", "errorId": "render.timeout", "description": "took too long" })).unwrap();
-    assert_eq!(
-        out,
-        json!({ "mail": "m1", "archiveTask": "k1", "archiveTries": 1, "waiting": true })
-    );
-    {
-        let so = h.system_orders.borrow();
-        assert_eq!(so[0]["expectVersions"], json!({ "k1": 3 }));
-        let a = &so[0]["ops"][0]["types"][ARCHIVE_TASK];
-        assert_eq!(a["tries"], 1);
-        assert_eq!(a["error"], "render.timeout: took too long");
-        assert_eq!(a["retryAfter"], "2026-11-29T18:01:00Z");
-        assert!(a.get("status").is_none(), "still open");
-    }
-    // the third try fails the task: it leaves the work list and the work room
-    let g = archive_host(true);
-    set_task_attr(&g, "tries", json!(2));
-    let out = fail_archive_pdf(&g, &json!({ "id": "m1", "status": "retry" })).unwrap();
-    assert_eq!(out["archiveTries"], 3);
-    assert_eq!(out["waiting"], false);
-    let ops = sys_ops(&g);
-    assert_eq!(ops[0]["types"][ARCHIVE_TASK]["status"], "failed");
-    assert!(ops[0]["types"][ARCHIVE_TASK]["retryAfter"].is_null());
-    assert!(
-        ops.iter()
-            .any(|o| o["op"] == "remove" && o["id"] == "k1" && o["room"] == ROOM_ARCHIVE)
-    );
-    // failed at once
-    let f = archive_host(true);
-    let out = fail_archive_pdf(&f, &json!({ "id": "k1", "status": "failed" })).unwrap();
-    assert_eq!(out["waiting"], false);
-    assert_eq!(sys_ops(&f)[0]["types"][ARCHIVE_TASK]["status"], "failed");
-    // a failed task takes no further report; a clerk reports nothing
-    let d = archive_host(true);
-    set_task_attr(&d, "status", json!("failed"));
-    assert_eq!(
-        err_id(&fail_archive_pdf(&d, &json!({ "id": "k1", "status": "retry" })).unwrap_err()),
-        "mail.not_waiting"
-    );
-    let c = archive_host(false);
-    assert_eq!(
-        err_id(&fail_archive_pdf(&c, &json!({ "id": "k1", "status": "retry" })).unwrap_err()),
-        "mail.not_archiver"
-    );
-    assert_eq!(
-        err_id(&fail_archive_pdf(&c, &json!({ "id": "k1", "status": "done" })).unwrap_err()),
-        "mail.bad_params"
-    );
-}
-
-#[test]
-fn retry_archive_opens_a_failed_task_for_the_mailbox_admin() {
-    let h = archive_host(false);
-    set_task_attr(&h, "status", json!("failed"));
-    set_task_attr(&h, "tries", json!(3));
-    set_view(&h, "k1", &["rooms"], json!(["r1"]));
-    // without write at the mailbox
-    assert_eq!(
-        err_id(&retry_archive(&h, &json!({ "id": "k1" })).unwrap_err()),
-        "rights.denied"
-    );
-    let mut h = h;
-    h.grants
-        .push(("mb1".into(), "write@mail:Mailbox".into(), true));
-    let out = retry_archive(&h, &json!({ "id": "m1" })).unwrap();
-    assert_eq!(out["status"], "open");
-    let ops = sys_ops(&h);
-    let a = &ops[0]["types"][ARCHIVE_TASK];
-    assert_eq!(a["status"], "open");
-    assert!(a["tries"].is_null() && a["error"].is_null() && a["retryAfter"].is_null());
-    assert!(
-        ops.iter()
-            .any(|o| o["op"] == "place" && o["id"] == "k1" && o["room"] == ROOM_ARCHIVE)
-    );
-    // an open task has not failed
-    let mut g = archive_host(false);
-    g.grants
-        .push(("mb1".into(), "write@mail:Mailbox".into(), true));
-    let e = retry_archive(&g, &json!({ "id": "k1" })).unwrap_err();
-    assert_eq!(err_id(&e), "mail.not_failed");
-    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
 }
 
 #[test]
@@ -4854,7 +4832,7 @@ fn tnef_host(may: bool) -> Fake {
         &h,
         "t1",
         json!({ "id": "t1", "room": "r1", "_version": 4,
-        "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false, "tnefTries": 1 } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat", "documentDate": "2026-12-01" } } ],
+        "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat", "documentDate": "2026-12-01" } }, { "type": "mail:TnefOrder", "attributes": { "since": "2026-12-01T00:00:00Z" } } ],
         "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef", "filename": "winmail.dat" },
         "references": { "mail": ["m1"], "tnefParts": ["p0"] } }),
     );
@@ -5062,7 +5040,7 @@ fn add_tnef_parts_checks_caller_content_and_params() {
     add_view(
         &h,
         "t4",
-        json!({ "id": "t4", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/octet-stream" }, "references": { "mail": ["m1"] } }),
+        json!({ "id": "t4", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } }, { "type": "mail:TnefOrder", "attributes": {} } ], "content": { "sha256": "cd".repeat(32), "mediaType": "application/octet-stream" }, "references": { "mail": ["m1"] } }),
     );
     add_tnef_parts(
         &h,
@@ -5072,37 +5050,7 @@ fn add_tnef_parts_checks_caller_content_and_params() {
 }
 
 #[test]
-fn fail_tnef_counts_and_waits() {
-    let h = tnef_host(true);
-    let out = fail_tnef(&h, &json!({ "id": "t1", "status": "retry", "errorId": "tnef.io", "description": "read failed" })).unwrap();
-    assert_eq!(
-        out,
-        json!({ "id": "t1", "tnefTries": 2, "waiting": true, "frozen": false })
-    );
-    let so = h.system_orders.borrow();
-    let u = &so[0]["ops"][0]["types"][ATTACHMENT];
-    assert_eq!(u["tnefError"], "tnef.io: read failed");
-    assert!(u["tnefRetryAfter"].is_string());
-    drop(so);
-    let g = tnef_host(true);
-    assert_eq!(
-        fail_tnef(&g, &json!({ "id": "t1", "status": "failed" })).unwrap()["tnefTries"],
-        3
-    );
-    assert_eq!(
-        err_id(
-            &fail_tnef(&tnef_host(false), &json!({ "id": "t1", "status": "retry" })).unwrap_err()
-        ),
-        "mail.not_tnef_worker"
-    );
-    assert_eq!(
-        err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "done" })).unwrap_err()),
-        "mail.bad_params"
-    );
-}
-
-#[test]
-fn add_tnef_parts_waits_counts_and_rearchives() {
+fn add_tnef_parts_keeps_or_ends_the_order_and_attaches_the_archive_order() {
     let p = |extra: Value| {
         let mut p = json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [] });
         for (k, v) in extra.as_object().unwrap() {
@@ -5110,19 +5058,14 @@ fn add_tnef_parts_waits_counts_and_rearchives() {
         }
         p
     };
-    // a partial report that adds nothing is a try and waits
+    // a partial report keeps the order (the kernel counts failed attempts, not the module)
     let h = tnef_host(true);
-    add_tnef_parts(&h, &p(json!({}))).unwrap();
-    let so = h.system_orders.borrow();
-    let u = &so[0]["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|o| o["op"] == "update")
-        .unwrap()["types"][ATTACHMENT];
-    assert_eq!(u["tnefTries"], 2);
-    assert!(u["tnefRetryAfter"].is_string());
-    drop(so);
+    let out = add_tnef_parts(&h, &p(json!({}))).unwrap();
+    assert_eq!(out["inboxDone"], false);
+    let ops = sys_ops(&h);
+    assert!(!ops.iter().any(|o| o["op"] == "detach"));
+    let u = &ops.iter().find(|o| o["op"] == "update").unwrap()["types"][ATTACHMENT];
+    assert!(u.get("tnefTries").is_none_or(Value::is_null));
     // the same upload twice
     let two = json!([
         tnef_part("u1", "x.pdf", &"33".repeat(32)),
@@ -5144,66 +5087,57 @@ fn add_tnef_parts_waits_counts_and_rearchives() {
         err_id(&add_tnef_parts(&d, &p(json!({}))).unwrap_err()),
         "mail.not_waiting"
     );
-    // the last report on the mail's only TNEF attachment: the mail stops waiting, gets its
-    // archive task and freezes with the new part, in one order
+    // the last report on the mail's only TNEF attachment: the order is detached and the mail gets
+    // its archive order, in one order; nothing freezes (the schedule does, later)
     let r = tnef_host(true);
-    set_view(&r, "t1", &["rooms"], json!(["r1", ROOM_TNEF]));
     set_view(&r, "m1", &["_version"], json!(9));
-    r.views
-        .borrow_mut()
-        .iter_mut()
-        .find(|(i, _)| i == "m1")
-        .unwrap()
-        .1["parts"][0]["attributes"]["waitsFor"] = json!("tnef");
     let out = add_tnef_parts(
         &r,
         &p(json!({ "outcome": "ok", "parts": [ tnef_part("u2", "b.xlsx", &"22".repeat(32)) ] })),
     )
     .unwrap();
-    assert_eq!(out["frozen"], true);
-    assert!(out.get("rearchive").is_none());
+    assert_eq!(out["frozen"], false);
+    assert_eq!(out["inboxDone"], true);
     let so = r.system_orders.borrow();
     assert_eq!(so.len(), 1);
-    assert_eq!(so[0]["expectVersions"]["m1"], 9);
     let ops = so[0]["ops"].as_array().unwrap();
-    let pos = |f: &dyn Fn(&Value) -> bool| ops.iter().position(f);
-    let part = pos(&|o| o["op"] == "create" && o["ref"] == "t1").unwrap();
-    let cleared =
-        pos(&|o| o["op"] == "update" && o["id"] == "m1" && o["types"][MAIL]["waitsFor"].is_null())
-            .unwrap();
-    let task = pos(&|o| o["op"] == "create" && o["types"].get(ARCHIVE_TASK).is_some()).unwrap();
-    let freeze = pos(&|o| o["op"] == "freeze" && o["id"] == "m1").unwrap();
-    assert!(part < freeze && cleared < freeze && task < freeze);
+    assert!(ops.iter().any(|o| o["op"] == "create" && o["ref"] == "t1"));
     assert!(
         ops.iter()
-            .any(|o| o["op"] == "link" && o["reference"] == LINK_TASK_SOURCE && o["to"] == "m1")
+            .any(|o| o["op"] == "detach" && o["id"] == "t1" && o["type"] == "mail:TnefOrder")
     );
     assert!(
         ops.iter()
-            .any(|o| o["op"] == "remove" && o["id"] == "t1" && o["room"] == ROOM_TNEF)
+            .any(|o| o["op"] == "attach" && o["id"] == "m1" && o["type"] == "mail:ArchiveOrder")
     );
+    assert!(!ops.iter().any(|o| o["op"] == "freeze"));
     drop(so);
-    // partial with a new part: the attachment waits further, nothing freezes
+    // partial with a new part: the attachment waits further, no archive order
     let w = tnef_host(true);
     let out = add_tnef_parts(
         &w,
         &p(json!({ "parts": [ tnef_part("u2", "b.xlsx", &"22".repeat(32)) ] })),
     )
     .unwrap();
-    assert_eq!(out["frozen"], false);
-    assert!(!sys_ops(&w).iter().any(|o| o["op"] == "freeze"));
-    // a TNEF part of the TNEF attachment waits itself: into the work room, no freeze
+    assert_eq!(out["inboxDone"], false);
+    assert!(
+        !sys_ops(&w)
+            .iter()
+            .any(|o| o["op"] == "attach" || o["op"] == "detach")
+    );
+    // a TNEF part of the TNEF attachment gets an order of its own
     let n = tnef_host(true);
     let mut inner = tnef_part("u2", "winmail.dat", &"22".repeat(32));
     inner["mediaType"] = json!("application/ms-tnef");
     let out = add_tnef_parts(&n, &p(json!({ "outcome": "ok", "parts": [inner] }))).unwrap();
-    assert_eq!(out["frozen"], false);
+    assert_eq!(out["inboxDone"], false);
+    let ops = sys_ops(&n);
     assert!(
-        sys_ops(&n)
-            .iter()
-            .any(|o| o["op"] == "place" && o["id"] == "t1" && o["room"] == ROOM_TNEF)
+        ops.iter()
+            .any(|o| o["op"] == "attach" && o["id"] == "t1" && o["type"] == "mail:TnefOrder")
     );
-    // another TNEF attachment of the mail still waits: no freeze
+    assert!(!ops.iter().any(|o| o["type"] == "mail:ArchiveOrder"));
+    // another TNEF attachment of the mail still waits: no archive order
     let o = tnef_host(true);
     set_view(
         &o,
@@ -5214,42 +5148,12 @@ fn add_tnef_parts_waits_counts_and_rearchives() {
     add_view(
         &o,
         "t2",
-        json!({ "id": "t2", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } } ],
+        json!({ "id": "t2", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } }, { "type": "mail:TnefOrder", "attributes": {} } ],
         "content": { "mediaType": "application/vnd.ms-tnef" }, "references": { "mail": ["m1"] } }),
     );
     let out = add_tnef_parts(&o, &p(json!({ "outcome": "skipped" }))).unwrap();
-    assert_eq!(out["frozen"], false);
-}
-
-#[test]
-fn add_tnef_parts_counts_a_repeated_body_and_fail_tnef_skips_drafts() {
-    let mut h = tnef_host(true);
-    h.texts.push(("t1".into(), TEXT_MD.into(), "# Same".into()));
-    add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "partial", "parts": [], "body": { "md": "# Same" } })).unwrap();
-    let so = h.system_orders.borrow();
-    let u = &so[0]["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|o| o["op"] == "update" && o["id"] == "t1")
-        .unwrap()["types"][ATTACHMENT];
-    assert_eq!(u["tnefTries"], 2, "the same body again is no progress");
-    drop(so);
-    let d = tnef_host(true);
-    d.views.borrow_mut().retain(|(i, _)| i != "m1");
-    add_view(
-        &d,
-        "m1",
-        json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued" } } ] }),
-    );
-    assert_eq!(
-        err_id(&fail_tnef(&d, &json!({ "id": "t1", "status": "failed" })).unwrap_err()),
-        "mail.not_waiting"
-    );
-    assert_eq!(
-        err_id(&tnef_job(&d, &json!({ "id": "t1" })).unwrap_err()),
-        "mail.not_waiting"
-    );
+    assert_eq!(out["inboxDone"], false);
+    assert!(!sys_ops(&o).iter().any(|o| o["type"] == "mail:ArchiveOrder"));
 }
 
 fn tnef_order(h: &Fake) -> Vec<Value> {
@@ -5271,7 +5175,7 @@ fn add_tnef_parts_names_types_and_depth() {
         &h,
         "t1",
         json!({ "id": "t1", "room": "r1", "_version": 4,
-        "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1 } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } } ],
+        "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1 } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } }, { "type": "mail:TnefOrder", "attributes": {} } ],
         "content": { "sha256": "cd".repeat(32), "mediaType": "application/x-tnef" }, "references": { "mail": ["m1"], "tnefParts": ["p0"] } }),
     );
     let out = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [
@@ -5298,7 +5202,7 @@ fn add_tnef_parts_names_types_and_depth() {
         &h,
         "t1",
         json!({ "id": "t1", "room": "r1", "_version": 5,
-        "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1, "tnefStatus": "partial" } } ],
+        "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1, "tnefStatus": "partial" } }, { "type": "mail:TnefOrder", "attributes": {} } ],
         "content": { "sha256": "cd".repeat(32), "mediaType": "application/x-tnef" }, "references": { "mail": ["m1"], "tnefParts": ["p0", "q1"] } }),
     );
     add_view(
@@ -5346,7 +5250,7 @@ fn add_tnef_parts_stops_at_the_mail_limit() {
     add_view(
         &g,
         "t1",
-        json!({ "id": "t1", "room": "r1", "_version": 4, "parts": [ { "type": ATTACHMENT, "attributes": {} } ],
+        json!({ "id": "t1", "room": "r1", "_version": 4, "parts": [ { "type": ATTACHMENT, "attributes": {} }, { "type": "mail:TnefOrder", "attributes": {} } ],
         "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef" }, "references": { "mail": ["m1"], "tnefParts": [] }, "referencesTruncated": ["tnefParts"] }),
     );
     assert_eq!(add_tnef_parts(&g, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [ tnef_part("u1", "b.pdf", &"22".repeat(32)) ] })).unwrap()["dropped"], 1);
@@ -5369,11 +5273,11 @@ fn add_tnef_parts_body_cases_and_non_tnef_with_mail() {
             .is_some_and(|c| c.len() == MAX_BODY_TEST)),
         "the body is cut at 4 MiB"
     );
-    // a mail without a body gets the body, before it freezes
+    // a mail without a body gets the body, with its archive order
     let g = tnef_host(true);
     let out = add_tnef_parts(&g, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "parts": [], "body": { "md": "# Hi" } })).unwrap();
     assert_eq!(
-        (out["bodyToMail"].clone(), out["frozen"].clone()),
+        (out["bodyToMail"].clone(), out["inboxDone"].clone()),
         (json!(true), json!(true))
     );
     // a PDF attachment of a mail is not TNEF
@@ -5400,37 +5304,6 @@ fn add_tnef_parts_body_cases_and_non_tnef_with_mail() {
 }
 
 const MAX_BODY_TEST: usize = 4 * 1024 * 1024;
-
-#[test]
-fn fail_tnef_third_try_ends_and_rights_per_object() {
-    let h = tnef_host(true);
-    h.views.borrow_mut().retain(|(i, _)| i != "t1");
-    add_view(
-        &h,
-        "t1",
-        json!({ "id": "t1", "room": "r1", "rooms": ["r1", ROOM_TNEF], "_version": 4, "parts": [ { "type": ATTACHMENT, "attributes": { "tnefTries": 2 } } ],
-        "content": { "sha256": "cd".repeat(32), "mediaType": "application/ms-tnef" }, "references": { "mail": ["m1"] } }),
-    );
-    assert_eq!(
-        fail_tnef(&h, &json!({ "id": "t1", "status": "retry" })).unwrap(),
-        json!({ "id": "t1", "tnefTries": 3, "waiting": false, "frozen": true })
-    );
-    // given up: the mail freezes in the same order, and the attachment leaves the work room
-    let ops = sys_ops(&h);
-    assert!(ops.iter().any(|o| o["op"] == "freeze" && o["id"] == "m1"));
-    assert!(
-        ops.iter()
-            .any(|o| o["op"] == "remove" && o["id"] == "t1" && o["room"] == ROOM_TNEF)
-    );
-    // the report right is asked at the work room the attachment lies in
-    let mut g = tnef_host(true);
-    g.grants
-        .push((ROOM_TNEF.into(), "create@mail:Report".into(), false));
-    assert_eq!(
-        err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "retry" })).unwrap_err()),
-        "mail.not_tnef_worker"
-    );
-}
 
 #[test]
 fn check_attachment_guards_the_worker() {
@@ -7870,13 +7743,23 @@ fn only_the_module_writes_campaign_fields_and_only_drafts_get_a_letterhead() {
         assert_eq!(err_id(&e), "mail.module_only", "{k}");
     }
     // written back unchanged (a client saving the whole object): passes
-    assert!(check_mail(&h, &json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "campaign": "c1", "prerendered": true, "inWindow": false, "campaignKey": null, "title": "x" } } } })).is_ok());
+    assert!(check_mail(&h, &json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "campaign": "c1", "prerendered": true, "inWindow": false, "campaignKey": null } } } })).is_ok());
     assert_eq!(err_id(&check_mail(&h, &json!({ "phase": "before", "op": { "op": "create", "types": { MAIL: { "prerendered": true } } } })).unwrap_err()), "mail.module_only");
     // a stored value that cannot be read fails the hook with that error
     h.system_hidden.push("m1".into());
     assert_eq!(err_id(&check_mail(&h, &json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "campaign": "c1" } } } })).unwrap_err()), "object.not_found");
     h.system_hidden.clear();
-    assert!(check_mail(&h, &json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "title": "x" } } } })).is_ok());
+    // a mail of a campaign is the mailing module's: other writers change nothing, its carrier may
+    let title = json!({ "phase": "before", "id": "m1", "op": { "op": "update", "types": { MAIL: { "title": "x" } } } });
+    h.grants
+        .push(("m1".into(), "create@mail:CampaignWrite".into(), false));
+    assert_eq!(
+        err_id(&check_mail(&h, &title).unwrap_err()),
+        "mail.module_only"
+    );
+    h.grants
+        .push(("m1".into(), "create@mail:CampaignWrite".into(), true));
+    assert!(check_mail(&h, &title).is_ok());
     h.system = true;
     assert!(check_mail(&h, &json!({ "phase": "before", "op": { "op": "create", "types": { MAIL: { "campaign": "c1", "prerendered": true } } } })).is_ok());
     add_view(&h, "d1", draft_view("draft"));
@@ -8917,9 +8800,19 @@ fn only_the_module_ends_a_cancellation() {
     add_view(
         &h,
         "m2",
-        json!({ "id": "m2", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "sent" } } ] }),
+        json!({ "id": "m2", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "failed" } } ] }),
     );
-    assert!(check_mail(&h, &json!({ "phase": "before", "id": "m2", "op": { "op": "update", "types": { MAIL: { "sendStatus": "failed" } } } })).is_ok());
+    assert!(check_mail(&h, &json!({ "phase": "before", "id": "m2", "op": { "op": "update", "types": { MAIL: { "sendStatus": "draft" } } } })).is_ok());
+    // a sent mail keeps its status: it is the module's until it freezes
+    add_view(
+        &h,
+        "m3",
+        json!({ "id": "m3", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "sent" } } ] }),
+    );
+    assert_eq!(
+        err_id(&check_mail(&h, &json!({ "phase": "before", "id": "m3", "op": { "op": "update", "types": { MAIL: { "sendStatus": "failed" } } } })).unwrap_err()),
+        "mail.module_only"
+    );
     // the report of a cancelled mail that went out is written as the carrier
     let q = queued_host(true);
     cancel_d1(&q, true);
@@ -9672,10 +9565,11 @@ fn place_work_puts_waiting_objects_into_their_work_rooms_and_out_again() {
     )
     .unwrap();
     assert_eq!(h.system_orders.borrow().len(), n);
-    // archive
+    // the archive order needs no work room: nothing placed
     add_view(&h, "m1", mail_in("m1", &["rA"], Some("mbA"), None));
+    let n = h.system_orders.borrow().len();
     place_work(&h, &hook("enter", "@mail:needsArchivePdf", "m1")).unwrap();
-    assert_eq!(last_sys(&h)[0]["room"], ROOM_ARCHIVE);
+    assert_eq!(h.system_orders.borrow().len(), n);
     // a mailbox the depositing drone reaches
     place_work(&h, &hook("enter", "@mail:reachedOverImap", "mbA")).unwrap();
     assert_eq!(
@@ -9775,38 +9669,6 @@ fn follow_mailbox_keeps_a_mail_in_the_room_of_its_mailbox() {
     assert_eq!(
         last_sys(&h),
         json!([{ "op": "place", "id": "x5", "room": "rA" }])
-    );
-}
-
-#[test]
-fn reports_need_the_work_room_and_the_marker() {
-    // the queued mail no longer lies in the sending drone's work room: nothing waits
-    let h = queued_host(true);
-    h.views
-        .borrow_mut()
-        .iter_mut()
-        .find(|(i, _)| i == "d1")
-        .unwrap()
-        .1["rooms"] = json!(["r1"]);
-    assert_eq!(
-        err_id(&sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err()),
-        "mail.not_waiting"
-    );
-    // it lies there, but the caller (a clerk who writes the mail) holds no marker
-    let mut h = queued_host(true);
-    h.grants
-        .push((ROOM_SMTP.into(), "create@mail:Report".into(), false));
-    assert_eq!(
-        err_id(&sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err()),
-        "mail.not_dispatcher"
-    );
-    // the archiving worker holds the marker at the mail (it waits for its PDF): no TNEF reports
-    let mut g = tnef_host(true);
-    g.grants
-        .push(("m1".into(), "create@mail:Report".into(), true));
-    assert_eq!(
-        err_id(&fail_tnef(&g, &json!({ "id": "t1", "status": "retry" })).unwrap_err()),
-        "mail.not_tnef_worker"
     );
 }
 
@@ -10600,51 +10462,6 @@ fn fixed_room(mut h: Fake, grants: &[(&str, &str)]) -> Fake {
 }
 
 #[test]
-fn the_report_checks_are_asked_at_the_work_rooms_for_fixed_room_profiles() {
-    // the depositing drone: `create@mail:Report` at its work room, where the deposit lies; asked
-    // at the deposit (a part of its mail) the kernel would answer a create beside it, never true
-    let h = fixed_room(
-        queued_deposit_host(),
-        &[(ROOM_DEPOSIT, "create@mail:Report")],
-    );
-    deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Entwürfe" })).unwrap();
-    for g in [vec![], vec![("dep1", "create@mail:Report")]] {
-        let h = fixed_room(queued_deposit_host(), &g);
-        assert_eq!(
-            err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Entwürfe" })).unwrap_err()),
-            "mail.not_depositor",
-            "{g:?}"
-        );
-    }
-    // its drafts folder report: the mailbox lies in the work room as well
-    let h = fixed_room(deposit_host(), &[(ROOM_DEPOSIT, "create@mail:Report")]);
-    drafts_folder_found(
-        &h,
-        &json!({ "mailbox": "mb1", "name": "Drafts", "uidValidity": 99 }),
-    )
-    .unwrap();
-    // the sending drone: at its work room
-    let h = fixed_room(queued_host(true), &[(ROOM_SMTP, "create@mail:Report")]);
-    sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
-    let h = fixed_room(queued_host(true), &[(ROOM_DEPOSIT, "create@mail:Report")]);
-    assert_eq!(
-        err_id(&sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err()),
-        "mail.not_dispatcher"
-    );
-    // the archiving worker: at its work room
-    let h = fixed_room(archive_host(false), &[(ROOM_ARCHIVE, "create@mail:Report")]);
-    fail_archive_pdf(&h, &json!({ "id": "m1", "status": "retry" })).unwrap();
-    let h = fixed_room(archive_host(false), &[("k1", "create@mail:Report")]);
-    assert_eq!(
-        err_id(&fail_archive_pdf(&h, &json!({ "id": "m1", "status": "retry" })).unwrap_err()),
-        "mail.not_archiver"
-    );
-    // the unpacking worker: at its work room (not at the attachment, a part of its mail)
-    let h = fixed_room(tnef_host(true), &[(ROOM_TNEF, "create@mail:Report")]);
-    fail_tnef(&h, &json!({ "id": "t1", "status": "retry" })).unwrap();
-}
-
-#[test]
 fn import_and_connection_mailbox_are_checked_at_objects_for_fixed_room_profiles() {
     // the fetching drone: create mails and attachments at the mailbox, reading no mail
     let h = fixed_room(
@@ -11169,40 +10986,74 @@ const PLAIN_MAIL: &str =
     "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\n\r\nhello\r\n";
 
 #[test]
-fn an_imported_mail_is_frozen_with_its_archive_task() {
+fn an_imported_mail_stays_open_with_its_marker_and_archive_order() {
     for folder in [None, Some("INBOX/Archiv"), Some("Junk")] {
         let h = Fake::new();
         let out = import_into(&h, folder, PLAIN_MAIL).unwrap();
-        assert_eq!(out["frozen"], true, "{folder:?}");
-        assert!(out["waiting"].is_null());
+        assert_eq!(out["frozen"], false, "{folder:?}");
+        assert_eq!(out["waiting"], "archive");
         let last = h.system_orders.borrow().last().cloned().unwrap();
         let ops = last.as_array().unwrap();
-        let task = ops
+        let imported = ops
             .iter()
-            .find(|o| o["op"] == "create" && o["types"].get(ARCHIVE_TASK).is_some())
+            .find(|o| o["op"] == "attach" && o["type"] == "mail:Imported")
             .unwrap();
-        assert_eq!(task["types"][ARCHIVE_TASK]["status"], "open");
-        assert!(ops.contains(
-            &json!({ "op": "link", "reference": LINK_TASK_SOURCE, "from": "task", "to": "id-m" })
-        ));
-        assert!(ops.contains(&json!({ "op": "place", "id": "task", "room": ROOM_ARCHIVE })));
-        assert_eq!(
-            ops.last().unwrap(),
-            &json!({ "op": "freeze", "id": "id-m" })
+        assert_eq!(imported["id"], "id-m");
+        assert_eq!(imported["values"]["importedVia"], "import");
+        assert!(imported["values"]["importedAt"].is_string());
+        assert!(
+            ops.iter().any(|o| o["op"] == "attach"
+                && o["id"] == "id-m"
+                && o["type"] == "mail:ArchiveOrder")
+        );
+        assert!(!ops.iter().any(|o| o["op"] == "freeze"));
+        assert!(
+            !sys_ops(&h)
+                .iter()
+                .any(|o| o["types"].get(ARCHIVE_TASK).is_some())
         );
     }
+    // archive false: no archive order, the flag is stored; the origin is named
+    let h = Fake::new();
+    let mut p = json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL) });
+    p["archive"] = json!(false);
+    p["origin"] = json!("imap");
+    let out = import(&h, &p).unwrap();
+    assert!(out["waiting"].is_null());
+    let ops = sys_ops(&h);
+    assert!(!ops.iter().any(|o| o["type"] == "mail:ArchiveOrder"));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "update" && o["types"][MAIL]["archive"] == false)
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["type"] == "mail:Imported" && o["values"]["importedVia"] == "imap")
+    );
+    let mut p = json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL) });
+    p["archive"] = json!("no");
+    assert_eq!(
+        err_id(&import(&Fake::new(), &p).unwrap_err()),
+        "mail.bad_params"
+    );
 }
 
 #[test]
 fn trash_and_drafts_stay_open() {
     for folder in ["Trash", "Drafts"] {
         let h = Fake::new();
-        let n = h.system_orders.borrow().len();
         let out = import_into(&h, Some(folder), PLAIN_MAIL).unwrap();
         assert_eq!(out["frozen"], false);
         assert_eq!(out["waiting"], "folder");
         assert!(!sys_ops(&h).iter().any(|o| o["op"] == "freeze"), "{folder}");
-        assert!(h.system_orders.borrow().len() <= n + 1);
+        assert!(
+            !sys_ops(&h).iter().any(|o| o["type"] == "mail:ArchiveOrder"),
+            "{folder}"
+        );
+        assert!(
+            sys_ops(&h).iter().any(|o| o["type"] == "mail:Imported"),
+            "{folder}"
+        );
     }
 }
 
@@ -11222,7 +11073,7 @@ fn a_room_the_module_may_not_freeze_in_refuses_the_import() {
 }
 
 #[test]
-fn a_mail_with_winmail_dat_waits_for_the_tnef_worker() {
+fn a_mail_with_winmail_dat_gets_a_tnef_order() {
     let eml = "From: a@example.org\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"M\"\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n--M\r\nContent-Type: application/ms-tnef\r\nContent-Disposition: attachment; filename=\"winmail.dat\"\r\nContent-Transfer-Encoding: base64\r\n\r\neJ8+IhAA\r\n--M--\r\n";
     let h = Fake::new();
     let out = import_into(&h, None, eml).unwrap();
@@ -11231,15 +11082,20 @@ fn a_mail_with_winmail_dat_waits_for_the_tnef_worker() {
     let att = out["attachments"][0].as_str().unwrap().to_string();
     let last = h.system_orders.borrow().last().cloned().unwrap();
     let ops = last.as_array().unwrap();
-    assert!(ops.contains(
-        &json!({ "op": "update", "id": "id-m", "types": { MAIL: { "waitsFor": "tnef" } } })
-    ));
-    assert!(ops.contains(&json!({ "op": "place", "id": att, "room": ROOM_TNEF })));
-    assert!(!ops.iter().any(|o| o["op"] == "freeze"));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "attach" && o["id"] == att && o["type"] == "mail:TnefOrder")
+    );
+    // no archive order yet: the TNEF parts come first
+    assert!(!ops.iter().any(|o| o["type"] == "mail:ArchiveOrder"));
+    assert!(
+        !ops.iter()
+            .any(|o| o["op"] == "place" || o["op"] == "freeze")
+    );
 }
 
 #[test]
-fn a_sent_mail_is_frozen_and_a_failed_one_is_not() {
+fn a_sent_mail_gets_its_archive_order_and_a_failed_one_does_not() {
     let h = queued_host(true);
     {
         let mut v = h.views.borrow_mut();
@@ -11249,12 +11105,12 @@ fn a_sent_mail_is_frozen_and_a_failed_one_is_not() {
     }
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
     let ops = sys_ops(&h);
-    assert_eq!(ops.last().unwrap(), &json!({ "op": "freeze", "id": "d1" }));
+    assert!(!ops.iter().any(|o| o["op"] == "freeze"));
     assert!(
         ops.iter()
-            .any(|o| o["op"] == "create" && o["types"].get(ARCHIVE_TASK).is_some())
+            .any(|o| o["op"] == "attach" && o["id"] == "d1" && o["type"] == "mail:ArchiveOrder")
     );
-    // a mail of a mailing has its archive PDF already: frozen without a task
+    // a mail of a mailing gets no archive PDF
     let p = queued_host(true);
     {
         let mut v = p.views.borrow_mut();
@@ -11264,12 +11120,7 @@ fn a_sent_mail_is_frozen_and_a_failed_one_is_not() {
         d["content"] = json!({ "sha256": "ab".repeat(32), "mediaType": "message/rfc822" });
     }
     sent(&p, &json!({ "id": "d1", "status": "sent" })).unwrap();
-    let ops = sys_ops(&p);
-    assert!(ops.iter().any(|o| o["op"] == "freeze"));
-    assert!(
-        !ops.iter()
-            .any(|o| o["op"] == "create" && o["types"].get(ARCHIVE_TASK).is_some())
-    );
+    assert!(!sys_ops(&p).iter().any(|o| o["type"] == "mail:ArchiveOrder"));
     for status in ["failed", "retry"] {
         let f = queued_host(true);
         sent(
@@ -11278,6 +11129,10 @@ fn a_sent_mail_is_frozen_and_a_failed_one_is_not() {
         )
         .unwrap();
         assert!(!sys_ops(&f).iter().any(|o| o["op"] == "freeze"), "{status}");
+        assert!(
+            !sys_ops(&f).iter().any(|o| o["type"] == "mail:ArchiveOrder"),
+            "{status}"
+        );
     }
 }
 
@@ -11373,7 +11228,7 @@ fn stock_host() -> Fake {
     add_view(
         &h,
         "ta",
-        json!({ "id": "ta", "rooms": ["rA"], "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } } ],
+        json!({ "id": "ta", "rooms": ["rA"], "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } }, { "type": "mail:TnefOrder", "attributes": {} } ],
         "content": { "mediaType": "application/ms-tnef" }, "references": { "mail": ["s3"] } }),
     );
     add_view(
@@ -11391,7 +11246,7 @@ fn stock_host() -> Fake {
         .map(|i| json!({ "id": i }))
         .collect();
     h.found.borrow_mut().push((
-        "@stockToFreeze".into(),
+        "@readyToFreeze".into(),
         json!({ "items": ids, "next": "s8" }),
     ));
     h
@@ -11413,18 +11268,11 @@ fn freeze_stock_freezes_waits_and_counts() {
     for m in ["s2", "s3", "s5", "s6", "s7"] {
         assert!(!ops.contains(&json!({ "op": "freeze", "id": m })), "{m}");
     }
-    assert!(ops.contains(
-        &json!({ "op": "update", "id": "s3", "types": { MAIL: { "waitsFor": "tnef" } } })
-    ));
-    assert!(ops.contains(&json!({ "op": "place", "id": "ta", "room": ROOM_TNEF })));
+    // s3 waits for its TNEF attachment: nothing written for it
+    assert!(!ops.iter().any(|o| o["id"] == "s3" || o["id"] == "ta"));
     assert!(ops.contains(&json!({ "op": "delete", "id": "d1" })));
     assert!(ops.contains(&json!({ "op": "remove", "id": "d2", "room": ROOM_DEPOSIT })));
-    assert_eq!(
-        ops.iter()
-            .filter(|o| o["op"] == "create" && o["types"].get(ARCHIVE_TASK).is_some())
-            .count(),
-        3
-    );
+    assert!(!ops.iter().any(|o| o["types"].get(ARCHIVE_TASK).is_some()));
     // the page asked: default limit, only mails not frozen and not waiting
     let q = h
         .queries
@@ -11436,16 +11284,17 @@ fn freeze_stock_freezes_waits_and_counts() {
         .1;
     assert_eq!(q["limit"], 50);
     // the named filter alone (a reference only so); the catalog declares what it holds
-    assert_eq!(q["where"], "@stockToFreeze");
+    assert_eq!(q["where"], "@readyToFreeze");
     let catalog = include_str!("../../../i3cm/module.ts");
     let decl = catalog
         .lines()
-        .find(|l| l.trim_start().starts_with("stockToFreeze:"))
+        .find(|l| l.trim_start().starts_with("readyToFreeze:"))
         .unwrap();
     assert!(
-        decl.contains("waitsFor.empty()")
+        decl.contains("_freezable = true")
             && decl.contains("carrier.empty()")
-            && decl.contains("cutRound.empty()")
+            && decl.contains("importedAt.exists()")
+            && decl.contains("bounceUntil <= now()")
     );
 }
 
@@ -11511,15 +11360,19 @@ fn freeze_stock_checks_its_parameters_and_the_caller() {
 }
 
 #[test]
-fn freeze_stock_skips_the_tnef_wait_of_a_sent_mail() {
+fn freeze_stock_leaves_a_mail_with_its_archive_order_waiting() {
     let h = stock_host();
-    set_view(&h, "s4", &["references", "attachments"], json!(["ta"]));
-    freeze_stock(&h, &json!({})).unwrap();
-    let ops = sys_ops(&h);
-    assert!(ops.iter().any(|o| o["op"] == "update"
-        && o["id"] == "ta"
-        && o["types"][ATTACHMENT]["tnefStatus"] == "skipped"));
-    assert!(ops.contains(&json!({ "op": "freeze", "id": "s4" })));
+    {
+        let mut v = h.views.borrow_mut();
+        let m = &mut v.iter_mut().find(|(i, _)| i == "s4").unwrap().1;
+        m["parts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "type": "mail:ArchiveOrder", "attributes": {} }));
+    }
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["waiting"], 2);
+    assert!(!sys_ops(&h).contains(&json!({ "op": "freeze", "id": "s4" })));
 }
 
 // ---------------------------------------------------------------- addSource
@@ -11634,7 +11487,11 @@ fn a_refused_freeze_fails_the_import_after_its_store() {
     let e = import_into(&h, Some("INBOX"), PLAIN_MAIL).unwrap_err();
     assert_eq!(err_id(&e), "mail.cannot_freeze");
     assert_eq!(h.system_orders.borrow().len() + h.orders.borrow().len(), 1);
-    assert!(!sys_ops(&h).iter().any(|o| o["op"] == "freeze"));
+    assert!(
+        !sys_ops(&h)
+            .iter()
+            .any(|o| o["op"] == "freeze" || o["op"] == "attach")
+    );
 }
 
 #[test]
@@ -11642,8 +11499,8 @@ fn only_the_whole_names_trash_and_drafts_stay_open() {
     for folder in ["INBOX/Trash", "Trash/old", "Papierkorb", "INBOX.Drafts"] {
         let h = Fake::new();
         assert_eq!(
-            import_into(&h, Some(folder), PLAIN_MAIL).unwrap()["frozen"],
-            true,
+            import_into(&h, Some(folder), PLAIN_MAIL).unwrap()["waiting"],
+            "archive",
             "{folder}"
         );
     }
@@ -11676,43 +11533,6 @@ fn a_sent_report_is_recorded_when_the_mail_cannot_freeze() {
             .unwrap()
             .get("warnings")
             .is_none()
-    );
-}
-
-#[test]
-fn a_tnef_report_ends_the_wait_unfrozen_when_the_mail_cannot_freeze() {
-    let mut r = tnef_host(true);
-    r.system_may = false;
-    r.views
-        .borrow_mut()
-        .iter_mut()
-        .find(|(i, _)| i == "m1")
-        .unwrap()
-        .1["parts"][0]["attributes"]["waitsFor"] = json!("tnef");
-    let out = add_tnef_parts(
-        &r,
-        &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "ok", "parts": [ tnef_part("u2", "b.xlsx", &"22".repeat(32)) ] }),
-    )
-    .unwrap();
-    assert_eq!(out["frozen"], false);
-    assert_eq!(out["warnings"][0]["error_id"], "mail.cannot_freeze");
-    let ops = sys_ops(&r);
-    assert!(!ops.iter().any(|o| o["op"] == "freeze"));
-    assert!(
-        ops.iter().any(|o| o["op"] == "update"
-            && o["id"] == "m1"
-            && o["types"][MAIL]["waitsFor"].is_null())
-    );
-    // failTnef giving up: the same
-    let mut f = tnef_host(true);
-    f.system_may = false;
-    let out = fail_tnef(&f, &json!({ "id": "t1", "status": "failed" })).unwrap();
-    assert_eq!(
-        (
-            out["frozen"].clone(),
-            out["warnings"][0]["error_id"].clone()
-        ),
-        (json!(false), json!("mail.cannot_freeze"))
     );
 }
 
@@ -11750,12 +11570,13 @@ fn freeze_stock_skips_mails_the_module_may_not_freeze() {
     h.system_may = false;
     let out = freeze_stock(&h, &json!({})).unwrap();
     assert_eq!(out["frozen"], 0);
-    assert_eq!(out["waiting"], 0);
+    // s3 waits for its TNEF attachment before the right is asked
+    assert_eq!(out["waiting"], 1);
     assert_eq!(
         out["skippedFor"],
-        json!({ "notWritable": 2, "cannotFreeze": 4, "waiting": 0 })
+        json!({ "notWritable": 2, "cannotFreeze": 3, "waiting": 0 })
     );
-    assert_eq!(out["skipped"], 6);
+    assert_eq!(out["skipped"], 5);
     assert!(h.system_orders.borrow().is_empty());
 }
 
@@ -11987,24 +11808,6 @@ fn queries_of_module_code_follow_no_reference() {
         let r = std::panic::catch_unwind(|| no_reference_path(&json!({ "where": w })));
         assert!(r.is_err(), "{w}");
     }
-}
-
-#[test]
-fn a_mail_needs_its_archive_task_with_the_key_on_the_document_part() {
-    // as the kernel shows a mail: `contentHash` lies on the document part, not on `mail:Mail`
-    let view = json!({ "id": "m1", "content": { "sha256": "ab", "mediaType": "message/rfc822" },
-        "parts": [
-            { "type": DOCUMENT, "attributes": { "contentHash": "mailv2:k", "title": "t" } },
-            { "type": MAIL, "attributes": { "subject": "t" } }
-        ], "references": {} });
-    assert!(crate::freeze::needs_task(&view, false));
-    // without the key, or with a task already, none
-    let mut no_key = view.clone();
-    no_key["parts"][0]["attributes"] = json!({ "title": "t" });
-    assert!(!crate::freeze::needs_task(&no_key, false));
-    let mut has_task = view.clone();
-    has_task["references"] = json!({ "archiveTask": ["t1"] });
-    assert!(!crate::freeze::needs_task(&has_task, false));
 }
 
 #[test]
@@ -12335,7 +12138,7 @@ fn cut_mail_in_one_group_stores_header_texts_parts_and_freezes() {
     r["parts"] = json!([{ "path": "2", "ticket": "tk-p", "filename": "plan.pdf", "mediaType": "application/pdf", "size": 30000000, "sha256": PART_SHA }]);
     let out = crate::cut::cut_mail(&h, &r).unwrap();
     assert_eq!(out["done"], true, "{out}");
-    assert_eq!(out["frozen"], true);
+    assert_eq!(out["frozen"], false);
     assert!(out["contentHash"].as_str().unwrap().starts_with("mailv2:"));
     let orders = h.system_orders.borrow();
     // the group's order expects the mail unchanged since it was read
@@ -12379,17 +12182,18 @@ fn cut_mail_in_one_group_stores_header_texts_parts_and_freezes() {
             .unwrap()
             .starts_with("mailv2:")
     );
-    // the work is done: the record is detached, before the freeze
-    let detach = ops
-        .iter()
-        .position(|o| o["op"] == "detach" && o["id"] == "u1" && o["type"] == CUT_RECORD)
-        .unwrap();
-    assert!(detach < ops.iter().position(|o| o["op"] == "freeze").unwrap());
+    // the work is done: the record is detached, the mail gets its archive order and stays open
+    // (the schedule freezes it)
     assert!(
         ops.iter()
-            .any(|o| o["op"] == "create" && o["types"][ARCHIVE_TASK]["status"] == "open")
+            .any(|o| o["op"] == "detach" && o["id"] == "u1" && o["type"] == CUT_RECORD)
     );
-    assert!(ops.iter().any(|o| o["op"] == "freeze" && o["id"] == "u1"));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "attach" && o["id"] == "u1" && o["type"] == "mail:ArchiveOrder")
+    );
+    assert!(!ops.iter().any(|o| o["op"] == "freeze"));
+    assert!(!ops.iter().any(|o| o["types"].get(ARCHIVE_TASK).is_some()));
 }
 
 #[test]
@@ -12460,31 +12264,16 @@ fn cut_mail_in_groups_keeps_totals_and_paths() {
 }
 
 #[test]
-fn fail_cut_retries_gives_up_and_restarts() {
-    let h = cut_host(json!({}));
-    let out = crate::cut::fail_cut(
-        &h,
-        &json!({ "id": "u1", "status": "retry", "errorId": "cut.io" }),
-    )
-    .unwrap();
-    assert_eq!(out["waiting"], true);
-    let a = &sys_ops(&h)[0]["types"][CUT_RECORD];
-    assert_eq!(a["cutTries"], 1);
-    assert!(a["cutRetryAfter"].is_string());
-    // the last try: failed, the parts made so far deleted
-    let h = cut_host(json!({ "cutTries": 2 }));
-    h.views
-        .borrow_mut()
-        .iter_mut()
-        .find(|(i, _)| i == "u1")
-        .unwrap()
-        .1["references"]["attachments"] = json!(["pa"]);
-    let out = crate::cut::fail_cut(&h, &json!({ "id": "u1", "status": "retry" })).unwrap();
-    assert_eq!(out["waiting"], false);
-    let ops = sys_ops(&h);
-    assert_eq!(ops[0]["types"][CUT_RECORD]["cutStatus"], "failed");
-    assert!(ops.iter().any(|o| o["op"] == "delete" && o["id"] == "pa"));
-    // restart: a new round, no try counted
+fn fail_cut_restarts_and_leaves_failed_attempts_to_the_kernel() {
+    // failed attempts are the kernel's to count
+    for status in ["retry", "failed"] {
+        let h = cut_host(json!({}));
+        let e = crate::cut::fail_cut(&h, &json!({ "id": "u1", "status": status })).unwrap_err();
+        assert_eq!(err_id(&e), "mail.report_to_kernel", "{status}");
+        assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["status"], 409);
+        assert!(h.system_orders.borrow().is_empty());
+    }
+    // restart: a new round
     let h = cut_host(json!({ "cutGroups": 2, "cutKey": "k" }));
     crate::cut::fail_cut(
         &h,
@@ -12499,10 +12288,12 @@ fn fail_cut_retries_gives_up_and_restarts() {
     assert_eq!(a["cutGroups"], Value::Null);
     assert_eq!(a["cutKey"], Value::Null);
     assert!(a.as_object().unwrap().contains_key("cutTotals"));
-    // the fourth restart counts as a try
+    // the fourth restart is refused: a failed attempt for the kernel
     let h = cut_host(json!({ "cutRestarts": 3 }));
-    let out = crate::cut::fail_cut(&h, &json!({ "id": "u1", "status": "restart" })).unwrap();
-    assert_eq!(out["status"], "retry");
+    assert_eq!(
+        err_id(&crate::cut::fail_cut(&h, &json!({ "id": "u1", "status": "restart" })).unwrap_err()),
+        "mail.too_many_restarts"
+    );
 }
 
 #[test]
@@ -12581,7 +12372,7 @@ fn freeze_stock_leaves_an_uncut_mail_to_the_drone() {
     let mut h = cut_host(json!({}));
     h.mailboxes = vec![json!({ "id": "mb1" })];
     h.found.borrow_mut().push((
-        "@stockToFreeze".into(),
+        "@readyToFreeze".into(),
         json!({ "items": [{ "id": "u1" }], "next": null }),
     ));
     let out = crate::freeze::freeze_stock(&h, &json!({})).unwrap();
@@ -12697,7 +12488,7 @@ fn freeze_stock_counts_from_the_page_alone() {
         add_view(&h, m["id"].as_str().unwrap(), m.clone());
     }
     h.found.borrow_mut().push((
-        "@stockToFreeze".into(),
+        "@readyToFreeze".into(),
         json!({ "items": page, "next": "s9" }),
     ));
     let out = freeze_stock(&h, &json!({ "count": true, "after": "s0" })).unwrap();
@@ -12758,7 +12549,7 @@ fn freeze_stock_counts_up_to_500_and_reads_what_the_page_lacks() {
     let mut s2 = stock_mail("s2", json!({}), json!({}));
     s2["rooms"] = json!([ROOM_SMTP]);
     h.found.borrow_mut().push((
-        "@stockToFreeze".into(),
+        "@readyToFreeze".into(),
         json!({ "items": [{ "id": "s1" }, s2], "next": null }),
     ));
     let out = freeze_stock(&h, &json!({ "count": true, "limit": 300 })).unwrap();
@@ -12979,30 +12770,6 @@ fn group_one_clears_what_the_header_does_not_give() {
     assert_eq!(a["subject"], "Big one");
     assert_eq!(a["messageId"], Value::Null, "{a}");
     assert_eq!(a["cc"], Value::Null);
-}
-
-#[test]
-fn the_tnef_phase_leaves_a_mail_being_cut_alone() {
-    // a winmail.dat stored by an earlier group: the mail keeps waiting for the drone
-    let h = cut_host(json!({}));
-    add_view(
-        &h,
-        "pa",
-        json!({ "id": "pa", "rooms": ["r1"], "parts": [ { "type": ATTACHMENT, "attributes": { "title": "winmail.dat" } } ],
-            "references": { "mail": ["u1"] } }),
-    );
-    h.found.borrow_mut().push((
-        "@needsTnef".into(),
-        json!({ "items": [{ "id": "pa" }], "next": null }),
-    ));
-    let out = prepare_stock(&h, &json!({ "after": "tnef:" })).unwrap();
-    assert_eq!(out["phase"], "tnef", "{out}");
-    let ops = sys_ops(&h);
-    assert!(
-        !ops.iter().any(|o| o["id"] == "u1" && o["op"] == "update"),
-        "{ops:?}"
-    );
-    assert!(!ops.iter().any(|o| o["room"] == ROOM_TNEF));
 }
 
 #[test]
@@ -13929,7 +13696,7 @@ fn prepare_stock_reports_mailboxes_dms_would_refuse_and_goes_on() {
 // ---------------------------------------------------------------- re-check of stripped imports
 
 #[test]
-fn stripped_import_makes_a_recheck_in_the_same_order() {
+fn stripped_import_gives_the_mail_its_recheck_order() {
     let (full, stripped, pdf) = large_and_stripped();
     let host = Fake::with_uploads(&[
         ("orig", full.as_bytes()),
@@ -13942,54 +13709,47 @@ fn stripped_import_makes_a_recheck_in_the_same_order() {
         &json!({ "mailbox": "mb1", "upload": "orig", "stripped": "strip", "parts": part }),
     )
     .unwrap();
-    assert_eq!(out["recheck"], "id-rc");
-    // in the order that stores the mail, as the carrier, in the mail's room
-    let first = host.system_orders.borrow()[0].clone();
-    let ops = first.as_array().unwrap();
-    let rc = create(ops, "rc");
-    assert_eq!(rc["types"][RECHECK], json!({ "status": "open" }));
-    assert_eq!(rc["room"], create(ops, "m")["room"]);
-    assert!(ops.iter().any(|o| o["op"] == "link"
-        && o["reference"] == LINK_RECHECK_MAIL
-        && o["from"] == "rc"
-        && o["to"] == "m"));
-    // the re-check is not taken out of the room as the mail's parts are
-    assert!(!ops.iter().any(|o| o["op"] == "remove" && o["id"] == "rc"));
-    // into a room (no mailbox): the carrier makes it after the caller's order
-    let host = Fake::with_uploads(&[
-        ("orig", full.as_bytes()),
-        ("strip", stripped.as_bytes()),
-        ("big", &pdf),
-    ]);
-    let out = import(
-        &host,
-        &json!({ "room": "r9", "upload": "orig", "stripped": "strip", "parts": part }),
-    )
-    .unwrap();
-    assert_eq!(out["recheck"], "id-rc");
+    // the mail is open and carries the order; it freezes after its re-check
+    assert_eq!(out["recheck"], "id-m");
+    assert_eq!(out["waiting"], "recheck");
     let ops = sys_ops(&host);
-    assert_eq!(create(&ops, "rc")["room"], "r9");
     assert!(
         ops.iter()
-            .any(|o| o["op"] == "link" && o["reference"] == LINK_RECHECK_MAIL && o["to"] == "id-m")
+            .any(|o| o["op"] == "attach" && o["id"] == "id-m" && o["type"] == "mail:RecheckOrder")
+    );
+    assert!(!ops.iter().any(|o| o["types"].get(RECHECK).is_some()));
+    assert!(
+        !ops.iter().any(|o| o["type"] == "mail:ArchiveOrder"),
+        "after the re-check"
     );
     // a mail read from its complete original gets none
     let host = Fake::new();
     let out = import_eml(&host, PLAIN).unwrap();
     assert!(out.get("recheck").is_none());
     assert!(!json!(host.ops()).to_string().contains(RECHECK));
+    assert!(
+        !sys_ops(&host)
+            .iter()
+            .any(|o| o["type"] == "mail:RecheckOrder")
+    );
 }
 
 #[test]
 fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
     let mut h = rooms_host();
-    add_view(&h, "s1", mail_in("s1", &["rA"], Some("mbA"), None));
+    let frozen = |mut v: Value| {
+        v["frozen"] = json!(true);
+        v
+    };
+    add_view(&h, "s1", frozen(mail_in("s1", &["rA"], Some("mbA"), None)));
     // a connection's mail: made in mail-private, placed in the mailbox's room as well
     add_view(
         &h,
         "s2",
-        mail_in("s2", &[ROOM_PRIVATE, "rP"], Some("mbP"), None),
+        frozen(mail_in("s2", &[ROOM_PRIVATE, "rP"], Some("mbP"), None)),
     );
+    // an open mail gets the order instead
+    add_view(&h, "s7", mail_in("s7", &["rA"], Some("mbA"), None));
     // has one already (seen only when read)
     let mut s3 = mail_in("s3", &["rA"], Some("mbA"), None);
     s3["references"]["recheck"] = json!(["rcOld"]);
@@ -14009,12 +13769,12 @@ fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
     h.found.borrow_mut().push((
         "@recheckStock".into(),
         json!({ "items": [{ "id": "s1" }, { "id": "s2" }, { "id": "s3" },
-            { "id": "s4", "references": { "recheck": ["rc4"] } }, { "id": "s5" }, { "id": "s6" }], "next": "s6" }),
+            { "id": "s4", "references": { "recheck": ["rc4"] } }, { "id": "s5" }, { "id": "s6" }, { "id": "s7" }], "next": "s7" }),
     ));
-    let out = prepare_stock(&h, &json!({ "after": "recheck:", "limit": 6 })).unwrap();
+    let out = prepare_stock(&h, &json!({ "after": "recheck:", "limit": 7 })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "recheck", "done": 2, "skipped": 1, "passed": 3, "next": "recheck:s6" })
+        json!({ "phase": "recheck", "done": 3, "skipped": 1, "passed": 3, "next": "recheck:s7" })
     );
     let q = h.queries.borrow().last().unwrap().1.clone();
     assert_eq!(q["where"], "@recheckStock");
@@ -14027,6 +13787,7 @@ fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
             { "op": "create", "ref": "rc1", "room": ROOM_PRIVATE, "types": { RECHECK: { "status": "open" } } },
             { "op": "link", "reference": LINK_RECHECK_MAIL, "from": "rc1", "to": "s2" },
             { "op": "place", "id": "rc1", "room": "rP" },
+            { "op": "attach", "id": "s7", "type": "mail:RecheckOrder", "values": { "since": "2026-11-29T18:00:00Z" } },
         ])
     );
     // the page after
@@ -14034,9 +13795,9 @@ fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
     h.found
         .borrow_mut()
         .push(("@recheckStock".into(), json!([])));
-    let out = prepare_stock(&h, &json!({ "after": "recheck:s6" })).unwrap();
+    let out = prepare_stock(&h, &json!({ "after": "recheck:s7" })).unwrap();
     assert_eq!(out["next"], Value::Null);
-    assert_eq!(h.queries.borrow().last().unwrap().1["after"], "s6");
+    assert_eq!(h.queries.borrow().last().unwrap().1["after"], "s7");
 }
 
 /// A host with the re-check `rc1` of the frozen mail `o1` (mailbox `mb1`, room `r1`); the caller
@@ -14404,71 +14165,6 @@ fn recheck_mail_that_differs_stores_the_original_again_as_an_uncut_replacement()
             .any(|o| o["op"] == "place" && o["id"] == "m" && o["room"] == "rP")
     );
     old_mail_untouched(&h);
-}
-
-#[test]
-fn fail_recheck_counts_tries_and_gives_up_at_the_third() {
-    let h = recheck_host(json!({}));
-    let out = crate::recheck::fail_recheck(
-        &h,
-        &json!({ "id": "rc1", "status": "retry", "errorId": "drone.timeout", "description": "slow" }),
-    )
-    .unwrap();
-    assert_eq!(
-        out,
-        json!({ "id": "rc1", "status": "open", "tries": 1, "waiting": true })
-    );
-    assert_eq!(
-        sys_ops(&h)[0]["types"][RECHECK],
-        json!({ "tries": 1, "error": "drone.timeout: slow", "retryAfter": "2026-11-29T18:01:00Z" })
-    );
-    let h = recheck_host(json!({ "tries": 1 }));
-    crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "retry" })).unwrap();
-    assert_eq!(
-        sys_ops(&h)[0]["types"][RECHECK]["retryAfter"],
-        "2026-11-29T18:05:00Z"
-    );
-    let h = recheck_host(json!({ "tries": 2 }));
-    let out = crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "retry" })).unwrap();
-    assert_eq!(out["status"], "failed");
-    assert_eq!(
-        sys_ops(&h)[0]["types"][RECHECK],
-        json!({ "tries": 3, "status": "failed", "retryAfter": null })
-    );
-    let h = recheck_host(json!({}));
-    let out =
-        crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "failed" })).unwrap();
-    assert_eq!(
-        out,
-        json!({ "id": "rc1", "status": "failed", "tries": 3, "waiting": false })
-    );
-    old_mail_untouched(&h);
-    // a failed one takes no more reports; a bad status; not the drone
-    let h = recheck_host(json!({ "status": "failed", "tries": 3 }));
-    assert_eq!(
-        err_id(
-            &crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "retry" }))
-                .unwrap_err()
-        ),
-        "mail.recheck_failed"
-    );
-    assert_eq!(
-        err_id(
-            &crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "restart" }))
-                .unwrap_err()
-        ),
-        "mail.bad_params"
-    );
-    let mut h = recheck_host(json!({}));
-    h.may = false;
-    assert_eq!(
-        err_id(
-            &crate::recheck::fail_recheck(&h, &json!({ "id": "rc1", "status": "retry" }))
-                .unwrap_err()
-        ),
-        "mail.not_cutter"
-    );
-    assert!(h.system_orders.borrow().is_empty());
 }
 
 #[test]
@@ -14957,6 +14653,7 @@ fn every_operation_declares_the_carriers_its_code_can_reach() {
         ("freeze", include_str!("freeze.rs")),
         ("guard", include_str!("guard.rs")),
         ("import", include_str!("import.rs")),
+        ("inbox", include_str!("inbox.rs")),
         ("letterhead", include_str!("letterhead.rs")),
         ("mailbox", include_str!("mailbox.rs")),
         ("order", include_str!("order.rs")),
@@ -15412,7 +15109,23 @@ fn a_mail_leaves_its_campaign_when_it_freezes_and_only_the_module_links_it() {
         d["content"] = json!({ "sha256": "ab".repeat(32), "mediaType": "message/rfc822" });
     }
     sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap();
-    let ops = sys_ops(&h);
+    // reported sent, the mail keeps its campaign while it waits for bounces
+    assert!(!sys_ops(&h).iter().any(|o| o["op"] == "unlink"));
+    // the schedule that freezes it ends the link first
+    let mut z = Fake::new();
+    z.system = true;
+    add_view(
+        &z,
+        "s1",
+        json!({ "id": "s1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "campaign": "c1" } }, { "type": crate::order::SEND_LOG, "attributes": { "outcome": "sent" } } ],
+            "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "campaignRef": ["camp1"] } }),
+    );
+    z.found
+        .borrow_mut()
+        .push(("@readyToFreeze".into(), json!([{ "id": "s1" }])));
+    let out = freeze_ready(&z, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1);
+    let ops = sys_ops(&z);
     let unlink = ops
         .iter()
         .position(|o| {
@@ -16116,12 +15829,16 @@ fn record_attempt_sent_ends_the_order_and_settles_the_mail() {
         json!([ { "attempt": 1, "at": "2026-11-29T18:00:00Z", "result": "sent", "serverAnswer": "250 2.0.0 Ok: queued as ABC",
             "sentCopy": "ok", "rejected": "eve@example.com, mallory@example.com" } ])
     );
-    let detach = ops
-        .iter()
-        .position(|o| o["op"] == "detach" && o["type"] == crate::order::SEND_ORDER)
-        .unwrap();
-    let freeze = ops.iter().position(|o| o["op"] == "freeze").unwrap();
-    assert!(detach < freeze, "never frozen while the order hangs");
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "detach" && o["type"] == crate::order::SEND_ORDER)
+    );
+    assert!(
+        !ops.iter().any(|o| o["op"] == "freeze"),
+        "frozen later, by the schedule"
+    );
+    // the wait for bounces: 30 days without bounceWait at the mailbox
+    assert_eq!(log["bounceUntil"], "2026-12-29T18:00:00Z");
     let m = &ops
         .iter()
         .find(|o| o["op"] == "update" && o["types"].get(MAIL).is_some())
@@ -16346,7 +16063,8 @@ fn resolve_unclear_resends_counts_as_sent_or_withdraws() {
     assert_eq!(log["outcome"], "sent");
     assert_eq!(log["confirmedBy"], "acct-person");
     assert!(ops.iter().any(|o| o["op"] == "detach"));
-    assert!(ops.iter().any(|o| o["op"] == "freeze"));
+    assert!(log["bounceUntil"].is_string());
+    assert!(!ops.iter().any(|o| o["op"] == "freeze"));
     let h = unclear();
     resolve_unclear(&h, &json!({ "id": "d1", "as": "withdraw" })).unwrap();
     let ops = sys_ops(&h);
@@ -16715,7 +16433,10 @@ fn upgrade_stock_turns_the_queue_of_earlier_versions_into_orders() {
         json!({ "items": [ { "id": "q1" }, { "id": "f1" }, { "id": "f2" }, { "id": "c1" }, { "id": "p1" } ], "next": "p1" }),
     ));
     let out = upgrade_stock(&h, &json!({ "limit": 5 })).unwrap();
-    assert_eq!(out, json!({ "done": 4, "passed": 1, "next": "p1" }));
+    assert_eq!(
+        out,
+        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "more": false } })
+    );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 1, "one order per page");
     assert_eq!(
@@ -16852,20 +16573,20 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
     ));
     assert!(m.contains("{ sign: \"+\", art: [\"read\"], types: [\"mail:SendOrderFailure\"], room: \"mail-private\" },"));
     assert!(m.contains(
-        "\"mail:SendOrder\", \"mail:SendLog\", \"mail:SendOrderFailure\"], room: \"mail\" },"
+        "\"mail:SendOrder\", \"mail:SendLog\", \"mail:SendOrderFailure\", \"mail:Imported\""
     ));
+    // the carrier freezes a finished mail with its log and marker (the orders are detached by then)
     assert_eq!(
-        m.matches("\"mail:CutRecord\", \"mail:SendOrder\", \"mail:SendLog\"")
+        m.matches("art: [\"freeze\"], types: [\"mail:Mail\", \"mail:MailAttachment\", \"mail:ArchivePdf\", \"mail:Deposit\", \"mail:SendLog\", \"mail:Imported\"")
             .count(),
-        2,
-        "the carrier may freeze while the order is still on the mail"
+        2
     );
     assert!(m.contains(
         "{ sign: \"+\", art: [\"create\"], types: [\"mail:SendOrder\"], room: \"mail\" }"
     ));
     assert!(m.contains("{ on: \"upgrade\", op: \"upgradeSending\" }"));
     assert!(m.contains("{ name: \"convertStock\", impersonates: [\"system\"] }"));
-    assert!(m.contains("export const schedules: ScheduleDef[] = [ { op: \"convertStock\", rrule: \"FREQ=MINUTELY;INTERVAL=10\" } ];"));
+    assert!(m.contains("export const schedules: ScheduleDef[] = [ { op: \"convertStock\", rrule: \"FREQ=MINUTELY;INTERVAL=10\" }, { op: \"freezeReady\", rrule: \"FREQ=MINUTELY;INTERVAL=10\" } ];"));
     assert!(t.contains("begun?: Struct<{ attempt: Int; at: DateTime }>;"));
     for op in [
         "beginAttempt",
@@ -17093,7 +16814,10 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
     assert!(h.system_orders.borrow().is_empty());
     h.system = true;
     let out = convert_stock(&h, &json!({ "scheduled": true })).unwrap();
-    assert_eq!(out, json!({ "done": 2, "passed": 0 }));
+    assert_eq!(
+        out,
+        json!({ "done": 2, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "more": false } })
+    );
     let ops = sys_ops(&h);
     assert!(attach_of(&ops, "w1", crate::order::SEND_ORDER).is_some());
     assert_eq!(
@@ -17112,7 +16836,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
         .push(("inWindow = false".into(), json!([])));
     assert_eq!(
         convert_stock(&e, &json!({})).unwrap(),
-        json!({ "done": 0, "passed": 0 })
+        json!({ "done": 0, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "more": false } })
     );
     assert!(e.system_orders.borrow().is_empty());
 }
@@ -17140,24 +16864,31 @@ fn an_order_reported_sent_is_never_sent_again() {
     assert_eq!(out["send"], false);
     assert!(out.get("eml").is_none(), "nothing to send");
     let ops = sys_ops(&h);
-    let detach = ops
-        .iter()
-        .position(|o| o["op"] == "detach" && o["type"] == crate::order::SEND_ORDER)
-        .unwrap();
-    let freeze = ops.iter().position(|o| o["op"] == "freeze").unwrap();
-    assert!(detach < freeze, "{ops:?}");
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "detach" && o["type"] == crate::order::SEND_ORDER),
+        "{ops:?}"
+    );
+    assert!(!ops.iter().any(|o| o["op"] == "freeze"), "{ops:?}");
 }
 
 #[test]
 fn a_discard_settles_a_mail_reported_sent_and_names_an_unreported_attempt() {
     let hook = json!({ "phase": "after", "on": "delete", "type": crate::order::SEND_ORDER, "id": "d1", "op": { "op": "detach", "id": "d1", "type": crate::order::SEND_ORDER } });
-    // reported sent while the failure hung: the kernel's detach settles it (frozen)
+    // reported sent while the failure hung: the kernel's detach settles it (its archive order)
     let mut h = ordered_host();
     h.me = crate::order::KERNEL_ACCOUNT.into();
     drop_part(&h, 1);
     set_d1(&h, 1, "outcome", json!("sent"));
+    set_view(
+        &h,
+        "d1",
+        &["content"],
+        json!({ "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }),
+    );
     on_send_order_detached(&h, &hook).unwrap();
-    assert!(sys_ops(&h).iter().any(|o| o["op"] == "freeze"));
+    assert!(sys_ops(&h).iter().any(|o| o["type"] == "mail:ArchiveOrder"));
+    assert!(!sys_ops(&h).iter().any(|o| o["op"] == "freeze"));
     // the module's own detach settled it in its order already: nothing
     let h = ordered_host();
     drop_part(&h, 1);
@@ -17208,5 +16939,736 @@ fn begin_attempt_notes_the_attempt_in_the_send_log_too() {
     assert_eq!(
         op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG],
         json!({ "begun": { "attempt": 1, "at": "2026-11-29T18:00:00Z" } })
+    );
+}
+
+// ---------------------------------------------------------------- freezing last
+
+/// A received mail `r1m` (imported, open) and a sent mail `s1m` (send log closed), both open.
+fn open_mails_host() -> Fake {
+    let h = Fake::new();
+    add_view(
+        &h,
+        "r1m",
+        json!({ "id": "r1m", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Hi", "folder": "INBOX" } }, { "type": DOCUMENT, "attributes": { "title": "Hi" } }, { "type": "mail:Imported", "attributes": { "importedVia": "import" } } ],
+            "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"], "attachments": ["a1"] } }),
+    );
+    add_view(
+        &h,
+        "a1",
+        json!({ "id": "a1", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} }, { "type": DOCUMENT, "attributes": { "title": "a.pdf" } } ], "references": { "mail": ["r1m"] } }),
+    );
+    add_view(
+        &h,
+        "s1m",
+        json!({ "id": "s1m", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Out", "recipients": ["bob@example.com", "eve@example.com"] } }, { "type": crate::order::SEND_LOG, "attributes": { "outcome": "sent", "bounceUntil": "2026-12-29T18:00:00Z" } } ],
+            "content": { "sha256": "cd".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
+    );
+    h
+}
+
+#[test]
+fn a_received_or_sent_mail_is_the_modules_until_it_freezes_but_folder_and_flags() {
+    let h = open_mails_host();
+    let upd = |id: &str, t: &str, a: Value| json!({ "phase": "before", "id": id, "op": { "op": "update", "types": { t: a } } });
+    for id in ["r1m", "s1m"] {
+        for a in [
+            json!({ "subject": "Changed" }),
+            json!({ "from": "x@example.org" }),
+            json!({ "archive": false }),
+            json!({ "sentCopy": "ok" }),
+        ] {
+            assert_eq!(
+                err_id(&check_mail(&h, &upd(id, MAIL, a.clone())).unwrap_err()),
+                "mail.module_only",
+                "{id} {a}"
+            );
+        }
+        // where it lies on the server stays free
+        check_mail(
+            &h,
+            &upd(
+                id,
+                MAIL,
+                json!({ "folder": "Archive", "flags": ["\\Seen"] }),
+            ),
+        )
+        .unwrap();
+        for p in [
+            json!({ "phase": "before", "on": "delete", "id": id }),
+            json!({ "phase": "before", "on": "content", "id": id }),
+            json!({ "phase": "before", "on": "text", "textType": "txt", "id": id }),
+        ] {
+            assert_eq!(
+                err_id(&check_mail(&h, &p).unwrap_err()),
+                "mail.module_only",
+                "{p}"
+            );
+        }
+    }
+    // the document part's own attributes too; the key dms derives stays free
+    assert_eq!(
+        err_id(&check_mail(&h, &upd("r1m", DOCUMENT, json!({ "title": "x" }))).unwrap_err()),
+        "mail.module_only"
+    );
+    check_mail(
+        &h,
+        &upd("r1m", DOCUMENT, json!({ "contentHash": "sha256:00" })),
+    )
+    .unwrap();
+    // attachable types of other modules stay free
+    check_mail(&h, &upd("r1m", "crm:Note", json!({ "text": "x" }))).unwrap();
+    // its attachments are the module's
+    let att = |on: &str| json!({ "phase": "before", "on": on, "id": "a1", "op": { "op": "update", "id": "a1", "types": { DOCUMENT: { "title": "x" } } } });
+    for on in ["update", "delete", "content"] {
+        assert_eq!(
+            err_id(&check_attachment(&h, &att(on)).unwrap_err()),
+            "mail.module_only",
+            "{on}"
+        );
+    }
+    // the module itself writes it
+    let mut s = open_mails_host();
+    s.system = true;
+    check_mail(&s, &upd("r1m", MAIL, json!({ "subject": "x" }))).unwrap();
+    // frozen: the kernel protects it, the hook does not ask
+    let f = open_mails_host();
+    set_view(&f, "r1m", &["frozen"], json!(true));
+    check_mail(
+        &f,
+        &json!({ "phase": "before", "on": "delete", "id": "r1m" }),
+    )
+    .unwrap();
+    // a draft is free
+    let d = Fake::new();
+    add_view(&d, "dr", plain_draft());
+    check_mail(&d, &upd("dr", MAIL, json!({ "subject": "x" }))).unwrap();
+}
+
+#[test]
+fn a_mail_of_a_campaign_is_the_mailing_modules_from_compose_on() {
+    let mut h = Fake::new();
+    add_view(
+        &h,
+        "c1m",
+        json!({ "id": "c1m", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "News", "campaign": "camp-1", "sendStatus": "draft" } } ],
+            "references": { "mailbox": ["mb1"], "attachments": ["ca1"] } }),
+    );
+    add_view(
+        &h,
+        "ca1",
+        json!({ "id": "ca1", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "references": { "mail": ["c1m"] } }),
+    );
+    h.grants
+        .push(("c1m".into(), "create@mail:CampaignWrite".into(), false));
+    let upd = |a: Value| json!({ "phase": "before", "id": "c1m", "op": { "op": "update", "types": { MAIL: a } } });
+    for a in [
+        json!({ "subject": "Other" }),
+        json!({ "to": ["x@example.org"] }),
+        json!({ "archive": true }),
+        json!({ "sentCopy": "none" }),
+    ] {
+        assert_eq!(
+            err_id(&check_mail(&h, &upd(a.clone())).unwrap_err()),
+            "mail.module_only",
+            "{a}"
+        );
+    }
+    for p in [
+        json!({ "phase": "before", "on": "content", "id": "c1m" }),
+        json!({ "phase": "before", "on": "text", "textType": "html", "id": "c1m" }),
+        json!({ "phase": "before", "on": "unlink", "end": "mailbox", "id": "c1m" }),
+    ] {
+        assert_eq!(
+            err_id(&check_mail(&h, &p).unwrap_err()),
+            "mail.module_only",
+            "{p}"
+        );
+    }
+    let att = json!({ "phase": "before", "on": "update", "id": "ca1", "op": { "op": "update", "id": "ca1", "types": { DOCUMENT: { "title": "x" } } } });
+    assert_eq!(
+        err_id(&check_attachment(&h, &att).unwrap_err()),
+        "mail.module_only"
+    );
+    // deleting an unsent mail of a campaign stays allowed, with its attachments
+    check_mail(
+        &h,
+        &json!({ "phase": "before", "on": "delete", "id": "c1m" }),
+    )
+    .unwrap();
+    check_attachment(
+        &h,
+        &json!({ "phase": "before", "on": "delete", "id": "ca1" }),
+    )
+    .unwrap();
+    // the mailing module's carrier (the marker at the mail) writes it
+    h.grants
+        .push(("c1m".into(), "create@mail:CampaignWrite".into(), true));
+    check_mail(&h, &upd(json!({ "subject": "Other" }))).unwrap();
+    check_attachment(&h, &att).unwrap();
+    // sent, it is protected against everybody but the module, also against deleting
+    let mut s = Fake::new();
+    add_view(
+        &s,
+        "c2m",
+        json!({ "id": "c2m", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "campaign": "camp-1", "sendStatus": "sent" } } ] }),
+    );
+    s.grants
+        .push(("c2m".into(), "create@mail:CampaignWrite".into(), true));
+    assert_eq!(
+        err_id(
+            &check_mail(
+                &s,
+                &json!({ "phase": "before", "on": "delete", "id": "c2m" })
+            )
+            .unwrap_err()
+        ),
+        "mail.module_only"
+    );
+}
+
+#[test]
+fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
+    let mut h = open_mails_host();
+    // only the schedule (the carrier) runs it
+    assert_eq!(
+        err_id(&freeze_ready(&h, &json!({})).unwrap_err()),
+        "mail.module_only"
+    );
+    h.system = true;
+    // a mail with its archive order waits
+    add_view(
+        &h,
+        "w1",
+        json!({ "id": "w1", "room": "r1", "parts": [ { "type": MAIL, "attributes": {} }, { "type": "mail:Imported", "attributes": {} }, { "type": "mail:ArchiveOrder", "attributes": {} } ] }),
+    );
+    // a mail whose letterhead link ends first
+    add_view(
+        &h,
+        "l1",
+        json!({ "id": "l1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "sent" } } ], "references": { "letterhead": ["lh1"] } }),
+    );
+    h.found.borrow_mut().push((
+        "@readyToFreeze".into(),
+        json!([{ "id": "r1m" }, { "id": "s1m" }, { "id": "w1" }, { "id": "l1" }]),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(
+        out,
+        json!({ "frozen": 3, "failed": 0, "firstFailure": null })
+    );
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 3, "one order per mail");
+    assert_eq!(orders[0], json!([{ "op": "freeze", "id": "r1m" }]));
+    assert_eq!(orders[1], json!([{ "op": "freeze", "id": "s1m" }]));
+    assert_eq!(orders[2].as_array().unwrap()[0]["op"], "unlink");
+    assert_eq!(
+        orders[2].as_array().unwrap()[1],
+        json!({ "op": "freeze", "id": "l1" })
+    );
+    let q = h.queries.borrow().last().unwrap().1.clone();
+    assert_eq!(q["where"], "@readyToFreeze");
+    assert_eq!(q["limit"], 50);
+    // a refusal (a type of another module the carrier may not freeze) is counted, the rest goes on
+    let mut f = open_mails_host();
+    f.system = true;
+    f.fail_system_order = Some(error("rights.denied", "no", json!({})));
+    f.found.borrow_mut().push((
+        "@readyToFreeze".into(),
+        json!([{ "id": "r1m" }, { "id": "s1m" }]),
+    ));
+    let out = freeze_ready(&f, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 0);
+    assert_eq!(out["failed"], 2);
+    assert_eq!(
+        out["firstFailure"],
+        json!({ "mail": "r1m", "error": "rights.denied" })
+    );
+}
+
+#[test]
+fn a_discarded_failure_marks_the_mail_incomplete_or_drops_the_archive_pdf() {
+    let hook = |t: &str, id: &str| json!({ "phase": "after", "on": "delete", "type": t, "id": id, "op": { "op": "detach", "id": id, "type": t } });
+    // the module's own detach: nothing
+    let h = open_mails_host();
+    assert_eq!(
+        on_order_detached(&h, &hook("mail:ArchiveOrder", "r1m")).unwrap(),
+        json!({})
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // the kernel's: the archive order gone, the mail freezes without its PDF
+    let mut k = open_mails_host();
+    k.me = crate::order::KERNEL_ACCOUNT.into();
+    on_order_detached(&k, &hook("mail:ArchiveOrder", "r1m")).unwrap();
+    assert_eq!(
+        sys_ops(&k),
+        vec![json!({ "op": "update", "id": "r1m", "types": { MAIL: { "archive": false } } })]
+    );
+    // a TNEF order at an attachment: the mail is incomplete and gets its archive order
+    let mut t = open_mails_host();
+    t.me = crate::order::KERNEL_ACCOUNT.into();
+    let out = on_order_detached(&t, &hook("mail:TnefOrder", "a1")).unwrap();
+    assert_eq!(out["incomplete"], "r1m");
+    let ops = sys_ops(&t);
+    assert_eq!(
+        ops[0],
+        json!({ "op": "update", "id": "r1m", "types": { "mail:Imported": { "incomplete": true, "incompleteReason": "tnef" } } })
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "attach" && o["type"] == "mail:ArchiveOrder")
+    );
+    // a re-check order of a mail of earlier versions: Imported comes with the mark
+    let mut r = open_mails_host();
+    r.me = crate::order::KERNEL_ACCOUNT.into();
+    {
+        let mut v = r.views.borrow_mut();
+        let m = &mut v.iter_mut().find(|(i, _)| i == "r1m").unwrap().1;
+        m["parts"].as_array_mut().unwrap().pop();
+    }
+    on_order_detached(&r, &hook("mail:RecheckOrder", "r1m")).unwrap();
+    let ops = sys_ops(&r);
+    assert_eq!(ops[0]["op"], "attach");
+    assert_eq!(ops[0]["type"], "mail:Imported");
+    assert_eq!(ops[0]["values"]["incompleteReason"], "recheck");
+    assert_eq!(ops[0]["values"]["importedVia"], "stock");
+    // another order: nothing
+    let mut o = open_mails_host();
+    o.me = crate::order::KERNEL_ACCOUNT.into();
+    assert_eq!(
+        on_order_detached(&o, &hook("mail:SendOrder", "s1m")).unwrap(),
+        json!({})
+    );
+}
+
+#[test]
+fn delivery_events_go_into_the_send_log_or_beside_a_frozen_mail() {
+    let mut h = open_mails_host();
+    h.grants
+        .push(("s1m".into(), "create@mail:Mail".into(), true));
+    h.grants
+        .push(("r1m".into(), "create@mail:Mail".into(), true));
+    let out = record_delivery_event(&h, &json!({ "mail": "s1m", "kind": "bounce", "recipient": "Bob@example.com", "at": "2026-12-01T10:00:00Z", "source": "dsn" })).unwrap();
+    assert_eq!(out, json!({ "mail": "s1m", "recorded": "sendLog" }));
+    let u = &sys_ops(&h)[0]["types"][crate::order::SEND_LOG];
+    assert_eq!(u["lastBounceAt"], "2026-12-01T10:00:00Z");
+    assert_eq!(
+        u["events"],
+        json!([{ "kind": "bounce", "at": "2026-12-01T10:00:00Z", "recipient": "bob@example.com", "source": "dsn" }])
+    );
+    assert!(u.get("bouncedAll").is_none(), "eve has not bounced");
+    // the last recipient bounces: the log is closed
+    {
+        let mut v = h.views.borrow_mut();
+        let m = &mut v.iter_mut().find(|(i, _)| i == "s1m").unwrap().1;
+        m["parts"][1]["attributes"]["events"] = json!([{ "kind": "bounce", "at": "2026-12-01T10:00:00Z", "recipient": "bob@example.com" }]);
+    }
+    record_delivery_event(
+        &h,
+        &json!({ "mail": "s1m", "kind": "bounce", "recipient": "eve@example.com" }),
+    )
+    .unwrap();
+    assert_eq!(
+        sys_ops(&h)[1]["types"][crate::order::SEND_LOG]["bouncedAll"],
+        true
+    );
+    // a received mail was not sent
+    assert_eq!(
+        err_id(
+            &record_delivery_event(&h, &json!({ "mail": "r1m", "kind": "bounce" })).unwrap_err()
+        ),
+        "mail.not_sent"
+    );
+    for p in [
+        json!({ "mail": "s1m", "kind": "spam" }),
+        json!({ "kind": "bounce" }),
+        json!({ "mail": "s1m", "kind": "bounce", "at": "yesterday" }),
+    ] {
+        assert_eq!(
+            err_id(&record_delivery_event(&h, &p).unwrap_err()),
+            "mail.bad_params",
+            "{p}"
+        );
+    }
+    // frozen: an event of its own, pointing to the mail
+    let mut f = open_mails_host();
+    f.grants
+        .push(("s1m".into(), "create@mail:Mail".into(), true));
+    set_view(&f, "s1m", &["frozen"], json!(true));
+    let out = record_delivery_event(&f, &json!({ "mail": "s1m", "kind": "complaint" })).unwrap();
+    assert_eq!(out["recorded"], "event");
+    let ops = sys_ops(&f);
+    assert_eq!(
+        create(&ops, "ev")["types"]["mail:DeliveryEvent"]["kind"],
+        "complaint"
+    );
+    assert!(ops.iter().any(|o| o["op"] == "link"
+        && o["reference"] == "mail:DeliveryEvent.mail"
+        && o["to"] == "s1m"));
+    // frozen meanwhile: the kernel refuses the log entry, the event is made instead
+    let mut m = open_mails_host();
+    m.grants
+        .push(("s1m".into(), "create@mail:Mail".into(), true));
+    m.fail_system_order = Some(error("object.frozen", "frozen", json!({ "id": "s1m" })));
+    let e = record_delivery_event(&m, &json!({ "mail": "s1m", "kind": "bounce" }));
+    // the fake refuses every order: the second (the event) fails as well, with the kernel's error
+    assert_eq!(err_id(&e.unwrap_err()), "object.frozen");
+    assert_eq!(m.system_orders.borrow().len(), 0);
+    // the mailing module's carrier may report too; a stranger may not
+    let mut c = open_mails_host();
+    c.grants
+        .push(("s1m".into(), "create@mail:Mail".into(), false));
+    c.grants
+        .push(("s1m".into(), "create@mail:CampaignWrite".into(), true));
+    record_delivery_event(&c, &json!({ "mail": "s1m", "kind": "bounce" })).unwrap();
+    let mut n = open_mails_host();
+    n.grants
+        .push(("s1m".into(), "create@mail:Mail".into(), false));
+    assert_eq!(
+        err_id(
+            &record_delivery_event(&n, &json!({ "mail": "s1m", "kind": "bounce" })).unwrap_err()
+        ),
+        "mail.not_a_mail"
+    );
+}
+
+#[test]
+fn a_sent_mail_waits_for_bounces_as_long_as_its_mailbox_says() {
+    let h = ordered_host();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "mb1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["bounceWait"] = json!(7);
+    record_attempt(&h, &json!({ "id": "d1", "attempt": 1, "result": "sent" })).unwrap();
+    let ops = sys_ops(&h);
+    let log =
+        &op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG];
+    assert_eq!(log["bounceUntil"], "2026-12-06T18:00:00Z");
+    // the mailbox takes 1 to 365 days
+    let mut a = Fake::new();
+    a.may = true;
+    let p = |v: Value| json!({ "phase": "before", "on": "update", "id": "mb1", "op": { "op": "update", "id": "mb1", "types": { MAILBOX: { "bounceWait": v } } } });
+    for v in [json!(0), json!(366), json!("30"), json!(1.5)] {
+        assert_eq!(
+            err_id(&check_mailbox_room(&a, &p(v.clone())).unwrap_err()),
+            "mail.bad_bounce_wait",
+            "{v}"
+        );
+    }
+    check_mailbox_room(&a, &p(json!(365))).unwrap();
+    check_mailbox_room(&a, &p(json!(null))).unwrap();
+}
+
+#[test]
+fn an_archive_pdf_made_elsewhere_is_attached_or_brought_along() {
+    let mut h = archive_host(false);
+    h.grants
+        .push(("o1".into(), "create@mail:Mail".into(), true));
+    let sha = crate::hash::sha256_hex(b"%PDF-1.7 archive");
+    let out = attach_archive_pdf(
+        &h,
+        &json!({ "mail": "o1", "ticket": "pdf1", "sha256": sha }),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "mail": "o1", "archivePdf": "id-p", "existing": false })
+    );
+    let ops = sys_ops(&h);
+    assert_eq!(create(&ops, "p")["types"][ARCHIVE]["tool"], "import");
+    assert!(ops.contains(&json!({ "op": "freeze", "id": "p" })));
+    assert!(ops.contains(&json!({ "op": "detach", "id": "o1", "type": "mail:ArchiveOrder" })));
+    // the frozen mail's open PDF is filled
+    let mut f = archive_host(false);
+    f.grants
+        .push(("m1".into(), "create@mail:Mail".into(), true));
+    let out = attach_archive_pdf(
+        &f,
+        &json!({ "mail": "m1", "ticket": "pdf1", "sha256": sha }),
+    )
+    .unwrap();
+    assert_eq!(out["archivePdf"], "k1");
+    // another PDF than the sha256 names, not a PDF, no right
+    let mut g = archive_host(false);
+    g.grants
+        .push(("o1".into(), "create@mail:Mail".into(), true));
+    assert_eq!(
+        err_id(
+            &attach_archive_pdf(
+                &g,
+                &json!({ "mail": "o1", "ticket": "pdf1", "sha256": "00".repeat(32) })
+            )
+            .unwrap_err()
+        ),
+        "mail.content_changed"
+    );
+    assert_eq!(
+        err_id(&attach_archive_pdf(&g, &json!({ "mail": "o1", "ticket": "txt1", "sha256": crate::hash::sha256_hex(b"hello") })).unwrap_err()),
+        "mail.not_a_pdf"
+    );
+    assert_eq!(
+        err_id(&attach_archive_pdf(&g, &json!({ "mail": "o1" })).unwrap_err()),
+        "mail.bad_params"
+    );
+    let n = archive_host(false);
+    assert_eq!(
+        err_id(
+            &attach_archive_pdf(
+                &n,
+                &json!({ "mail": "o1", "ticket": "pdf1", "sha256": sha })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_importer"
+    );
+    assert!(n.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_orders() {
+    let mut h = Fake::new();
+    h.system = true;
+    // an archive task of a frozen mail, and one of an open mail
+    add_view(
+        &h,
+        "fm",
+        json!({ "id": "fm", "room": "r1", "frozen": true, "parts": [ { "type": MAIL, "attributes": {} } ], "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    add_view(
+        &h,
+        "k1",
+        json!({ "id": "k1", "room": "r1", "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ], "references": { "source": ["fm"] } }),
+    );
+    // a mail waiting for TNEF parts the way of earlier versions
+    add_view(
+        &h,
+        "wm",
+        json!({ "id": "wm", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "waitsFor": "tnef", "folder": "INBOX" } } ], "references": { "attachments": ["wt"] } }),
+    );
+    add_view(
+        &h,
+        "wt",
+        json!({ "id": "wt", "rooms": ["r1", ROOM_TNEF], "parts": [ { "type": ATTACHMENT, "attributes": { "tnefTries": 2 } }, { "type": DOCUMENT, "attributes": { "title": "winmail.dat" } } ],
+            "content": { "mediaType": "application/ms-tnef" }, "references": { "mail": ["wm"] } }),
+    );
+    // an open received mail without the marker
+    add_view(
+        &h,
+        "om",
+        json!({ "id": "om", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "folder": "INBOX" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    h.found
+        .borrow_mut()
+        .push(("status.exists()".into(), json!([{ "id": "k1" }])));
+    h.found
+        .borrow_mut()
+        .push(("@tnefStock".into(), json!([{ "id": "wm" }])));
+    h.found
+        .borrow_mut()
+        .push(("@importedStock".into(), json!([{ "id": "om" }])));
+    let out = crate::inbox::upgrade_inbox(&h).unwrap();
+    assert_eq!(
+        out,
+        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "failed": 0, "more": false })
+    );
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 3, "each item in an order of its own");
+    let task = orders[0].as_array().unwrap();
+    assert_eq!(
+        create(task, "p")["types"][ARCHIVE],
+        json!({ "state": "open" })
+    );
+    assert!(task.contains(
+        &json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": "p", "to": "fm" })
+    ));
+    assert!(task.contains(&json!({ "op": "delete", "id": "k1" })));
+    let tnef = orders[1].as_array().unwrap();
+    assert!(
+        tnef.contains(
+            &json!({ "op": "update", "id": "wm", "types": { MAIL: { "waitsFor": null } } })
+        )
+    );
+    assert!(
+        tnef.iter()
+            .any(|o| o["op"] == "attach" && o["id"] == "wt" && o["type"] == "mail:TnefOrder")
+    );
+    assert!(tnef.contains(&json!({ "op": "remove", "id": "wt", "room": ROOM_TNEF })));
+    assert!(
+        tnef.iter()
+            .any(|o| o["op"] == "attach" && o["id"] == "wm" && o["type"] == "mail:Imported")
+    );
+    let imported = orders[2].as_array().unwrap();
+    assert_eq!(imported[0]["type"], "mail:Imported");
+    assert_eq!(imported[0]["values"]["importedVia"], "stock");
+    assert!(
+        imported
+            .iter()
+            .any(|o| o["op"] == "attach" && o["id"] == "om" && o["type"] == "mail:ArchiveOrder")
+    );
+    // a refused item is counted and tried again next time
+    let mut f = Fake::new();
+    f.system = true;
+    add_view(
+        &f,
+        "om",
+        json!({ "id": "om", "room": "r1", "parts": [ { "type": MAIL, "attributes": {} } ], "content": { "sha256": "cd".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    f.found
+        .borrow_mut()
+        .push(("@importedStock".into(), json!([{ "id": "om" }])));
+    f.fail_system_order = Some(error("version.changed", "changed", json!({})));
+    assert_eq!(crate::inbox::upgrade_inbox(&f).unwrap()["failed"], 1);
+}
+
+#[test]
+fn a_recheck_order_at_an_open_mail_is_reported_on_the_mail() {
+    let mut h = Fake::with_uploads(&[]);
+    h.may = true;
+    add_view(
+        &h,
+        "o1",
+        json!({ "id": "o1", "_version": 4, "room": "r1", "parts": [ { "type": MAIL, "attributes": { "contentHash": "mailv2:ab" } }, { "type": "mail:Imported", "attributes": {} }, { "type": "mail:RecheckOrder", "attributes": {} } ],
+            "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
+    );
+    let job = recheck_job(&h, &json!({ "id": "o1" })).unwrap();
+    assert_eq!(job["inputs"][0]["object"], "o1");
+    let out = recheck_mail(
+        &h,
+        &json!({ "id": "o1", "sha256": "ab".repeat(32), "idempotencyKey": "k-1", "matches": true }),
+    )
+    .unwrap();
+    assert_eq!(out["status"], "matches");
+    let so = h.system_orders.borrow().clone();
+    assert_eq!(so[0]["expectVersions"]["o1"], 4);
+    let ops = so[0]["ops"].as_array().unwrap();
+    assert!(ops.contains(&json!({ "op": "detach", "id": "o1", "type": "mail:RecheckOrder" })));
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "attach" && o["type"] == "mail:ArchiveOrder")
+    );
+    // not the cutting drone
+    let mut n = Fake::with_uploads(&[]);
+    n.may = false;
+    n.views = h.views.clone();
+    assert_eq!(
+        err_id(&recheck_job(&n, &json!({ "id": "o1" })).unwrap_err()),
+        "mail.not_cutter"
+    );
+    // an original changed meanwhile
+    assert_eq!(
+        err_id(&recheck_mail(&h, &json!({ "id": "o1", "sha256": "cd".repeat(32), "idempotencyKey": "k-2", "matches": true })).unwrap_err()),
+        "mail.content_changed"
+    );
+}
+
+#[test]
+fn the_new_processing_types_and_markers_are_the_modules() {
+    let h = Fake::new();
+    let p = |on: &str, t: &str| json!({ "phase": "before", "on": on, "type": t, "id": "x1" });
+    for t in [
+        "mail:Imported",
+        "mail:TnefOrder",
+        "mail:ArchiveOrder",
+        "mail:RecheckOrder",
+        "mail:DeliveryEvent",
+        "mail:CampaignWrite",
+        "mail:ArchivePdf",
+    ] {
+        for on in ["create", "update", "delete"] {
+            assert_eq!(
+                err_id(&check_module_only(&h, &p(on, t)).unwrap_err()),
+                "mail.module_only",
+                "{on} {t}"
+            );
+        }
+    }
+    // the kernel (a discard, its failures) writes the orders and the processing results
+    let mut k = Fake::new();
+    k.me = crate::order::KERNEL_ACCOUNT.into();
+    for t in [
+        "mail:TnefOrder",
+        "mail:ArchiveOrder",
+        "mail:RecheckOrder",
+        "mail:CutRecord",
+        "mail:ArchivePdf",
+        "mail:Recheck",
+    ] {
+        check_module_only(&k, &p("delete", t)).unwrap();
+    }
+    assert_eq!(
+        err_id(&check_module_only(&k, &p("create", "mail:Imported")).unwrap_err()),
+        "mail.module_only"
+    );
+    // the module's carrier writes all of them
+    let mut s = Fake::new();
+    s.system = true;
+    check_module_only(&s, &p("create", "mail:Imported")).unwrap();
+    // the catalog hooks them
+    let m = include_str!("../../../i3cm/module.ts");
+    for t in [
+        "mail:Imported",
+        "mail:TnefOrder",
+        "mail:ArchiveOrder",
+        "mail:RecheckOrder",
+        "mail:DeliveryEvent",
+    ] {
+        for on in ["create", "update", "delete"] {
+            assert!(
+                m.contains(&format!(
+                    "{{ type: \"{t}\", on: \"{on}\", phase: \"before\", op: \"checkModuleOnly\" }}"
+                )),
+                "{t} {on}"
+            );
+        }
+    }
+    for t in [
+        "mail:TnefOrder",
+        "mail:ArchiveOrder",
+        "mail:RecheckOrder",
+        "mail:CutRecord",
+    ] {
+        assert!(
+            m.contains(&format!(
+                "{{ type: \"{t}\", on: \"delete\", phase: \"after\", op: \"onOrderDetached\" }}"
+            )),
+            "{t}"
+        );
+    }
+    assert!(m.contains("{ name: \"freezeReady\", impersonates: [\"system\"] }"));
+}
+
+#[test]
+fn an_import_may_bring_the_archive_pdf_of_the_mail() {
+    let h = Fake::with_uploads(&[("pdf9", b"%PDF-1.7 brought")]);
+    let sha = crate::hash::sha256_hex(b"%PDF-1.7 brought");
+    let out = import(
+        &h,
+        &json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL), "archivePdf": { "ticket": "pdf9", "sha256": sha } }),
+    )
+    .unwrap();
+    assert_eq!(out["archivePdf"], "id-ap");
+    assert!(out["waiting"].is_null());
+    let last = h.system_orders.borrow().last().cloned().unwrap();
+    let ops = last.as_array().unwrap();
+    assert_eq!(create(ops, "ap")["room"], "r1");
+    assert!(ops.contains(
+        &json!({ "op": "link", "reference": LINK_ARCHIVE_SOURCE, "from": "ap", "to": "id-m" })
+    ));
+    assert!(ops.contains(&json!({ "op": "freeze", "id": "ap" })));
+    assert!(
+        !ops.iter().any(|o| o["type"] == "mail:ArchiveOrder"),
+        "no order when a PDF comes along"
+    );
+    // a ticket without its hash, or another PDF, is refused before anything is settled
+    let g = Fake::with_uploads(&[("pdf9", b"%PDF-1.7 brought")]);
+    assert_eq!(
+        err_id(&import(&g, &json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL), "archivePdf": { "ticket": "pdf9" } })).unwrap_err()),
+        "mail.bad_params"
+    );
+    assert_eq!(
+        err_id(&import(&Fake::with_uploads(&[("pdf9", b"%PDF-1.7 brought")]), &json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL), "archivePdf": { "ticket": "pdf9", "sha256": "00".repeat(32) } })).unwrap_err()),
+        "mail.content_changed"
     );
 }
