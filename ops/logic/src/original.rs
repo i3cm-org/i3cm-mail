@@ -156,23 +156,46 @@ fn flag(params: &Value, key: &str) -> Result<Option<bool>, String> {
     }
 }
 
-/// The mail of the mailbox's room with this Message-ID, stored before (read as the carrier).
+/// A value as a string literal of the filter language: backslash and quote escaped.
+fn quoted(v: &str) -> String {
+    format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Pages of mails with one Message-ID read at most, before the check gives up.
+const ID_PAGES: usize = 10;
+
+/// The mail of the mailbox's room with this Message-ID, stored before (read as the carrier). The
+/// hits are paged, so that mails with the same id in other rooms cannot hide one in this room; an
+/// item that names no rooms is read.
 fn stored_with_id(host: &dyn Host, room: &str, message_id: &str) -> Result<Option<String>, String> {
-    if !literal_ok(message_id) {
-        return Ok(None);
+    let w = format!("messageId = {}", quoted(message_id));
+    let mut after: Option<String> = None;
+    for _ in 0..ID_PAGES {
+        let mut q = json!({ "where": w, "limit": 100 });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let (items, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
+        for i in &items {
+            let Some(id) = i.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let in_room = if crate::work::rooms_of(i).is_empty() {
+                host.get_as_system(id)
+                    .is_ok_and(|v| crate::work::lies_in(&v, room))
+            } else {
+                crate::work::lies_in(i, room)
+            };
+            if in_room {
+                return Ok(Some(id.to_string()));
+            }
+        }
+        match next {
+            Some(n) => after = Some(n),
+            None => break,
+        }
     }
-    let w = format!("messageId = '{message_id}'");
-    let found = host.query_as_system(MAIL, &json!({ "where": w, "limit": 10 }))?;
-    Ok(found
-        .get("items")
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|i| crate::work::rooms_of(i).is_empty() || crate::work::lies_in(i, room))
-        })
-        .and_then(|i| i.get("id").and_then(Value::as_str))
-        .map(String::from))
+    Ok(None)
 }
 
 /// `compose {mailbox, original: {ticket, sha256}, to?, cc?, bcc?, campaign?, key?, archive?,

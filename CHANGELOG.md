@@ -307,6 +307,10 @@ together with the module.
   bounce wait is over.
 - `cancelCampaign` and `deleteCampaign` filter on the new attribute `startedAt` of
   `mail:SendOrder` instead of the Struct `started`, which the kernel's filters do not reach.
+  Orders placed by earlier pre-releases of 0.16 that the drone had begun before the update carry
+  `started` without `startedAt` (no backfill): the campaign operations count them as not begun
+  until the drone's next `beginAttempt` writes `startedAt`; let running attempts end (or stop the
+  sending drone) before updating.
 - Results that count refusals (`freezeReady`, `upgradeStock`, `convertStock`) are the record:
   the lines the module writes to its standard error need not be collected by the kernel.
 - `upgradeStock` and `convertStock` also turn the inbox and archive work of earlier versions into

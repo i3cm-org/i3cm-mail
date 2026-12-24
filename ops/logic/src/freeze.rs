@@ -249,7 +249,9 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// kept for callers of earlier versions). Left alone: mails the caller does not read,
 /// whose mailbox it may not write, or whose room cannot be told, and mails in a room where the
 /// module's carrier may not freeze (`skipped`, by reason in `skippedFor`). The caller must manage
-/// a mailbox (`rights.denied` otherwise); everything is written as the carrier in one order. With
+/// a mailbox (`rights.denied` otherwise); each mail is written as the carrier in an order of its
+/// own, and a mail whose order the kernel refuses (a part that may not freeze) is skipped as
+/// `cannotFreeze` while the others go on. With
 /// `dryRun: true` nothing is written and the counts say what a run would do. Unknown parameters
 /// are `mail.bad_params`. Answers `{frozen, waiting, archiveOrders, open, skipped, deposits:
 /// {deleted, failed}, next, dryRun}` (`waiting`: mails whose send or archive order or inbox work
@@ -351,7 +353,10 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // room where the module's carrier may not freeze
     let (mut not_writable, mut cannot, mut uncut) = (0, 0, 0);
     let (mut deleted, mut failed) = (0, 0);
-    let mut ops: Vec<Value> = vec![];
+    // each mail is written in an order of its own: a part of one mail the kernel will not freeze
+    // (or another refusal of its order) skips that mail (`cannotFreeze`), not the whole page
+    let write =
+        |ops: Vec<Value>| -> bool { dry || host.order_as_system(&Value::Array(ops)).is_ok() };
     for item in page.iter() {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
@@ -408,12 +413,18 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 continue;
             }
             crate::inbox::Ready::Order(o) => {
-                ops.extend(o);
-                archive_orders += 1;
+                if write(o) {
+                    archive_orders += 1;
+                } else {
+                    skipped += 1;
+                    cannot += 1;
+                }
                 continue;
             }
             crate::inbox::Ready::Freeze(f) => f,
         };
+        let mut ops: Vec<Value> = vec![];
+        let (mut del, mut fail) = (0, 0);
         for d in refs(&sv, "deposit") {
             let Ok(dv) = host.get_as_system(&d) else {
                 continue;
@@ -424,23 +435,27 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             match st {
                 Some("preview" | "confirmed") => {
                     ops.push(json!({ "op": "delete", "id": d }));
-                    deleted += 1;
+                    del += 1;
                 }
                 Some("queued") => {
                     ops.push(json!({ "op": "update", "id": d, "types": { crate::DEPOSIT: { "depositStatus": "failed", "retryAfter": null } } }));
                     if work::lies_in(&dv, &deposit_room) {
                         ops.push(json!({ "op": "remove", "id": d, "room": deposit_room }));
                     }
-                    failed += 1;
+                    fail += 1;
                 }
                 _ => {}
             }
         }
         ops.extend(freeze);
-        frozen += 1;
-    }
-    if !dry && !ops.is_empty() {
-        host.order_as_system(&Value::Array(ops))?;
+        if write(ops) {
+            frozen += 1;
+            deleted += del;
+            failed += fail;
+        } else {
+            skipped += 1;
+            cannot += 1;
+        }
     }
     let next = if stopped { last } else { next };
     Ok(json!({

@@ -596,7 +596,7 @@ holds no reference to it; `campaign` is a plain id):
 
 | Type | Attribute | Meaning to mail |
 |---|---|---|
-| `massmail:Mailing` | `status` (string, optional) | `approved`: mails may be queued and move into the window; missing (mailing modules from 0.4): mail asks no approval, the mailing module checks it in its own hook when it attaches `mail:SendOrder`; `cancelled`: anyone who may send from the mailbox (`mail:sender`) may cancel its mails; any other value holds waiting mails back |
+| `massmail:Mailing` | `status` (string, optional) | `approved`: mails may be queued and move into the window; missing (mailing modules from 0.4): mail trusts the mailing as approved and asks nothing, so the mailing module **must** check the approval in its own hook when `mail:SendOrder` is attached to a mail of its mailing; `cancelled`: anyone who may send from the mailbox (`mail:sender`) may cancel its mails; any other value holds waiting mails back |
 | `massmail:Mailing` | `dispatcher` (string) | the account id that sends it; `sendRendered` and the campaign operations compare it with the caller |
 | `massmail:Mailing` | `mailbox` (reference to `mail:Mailbox`) | the mailbox it is sent from; `sendRendered` with the mailing refuses any other mailbox (`mail.campaign_not_released`) |
 

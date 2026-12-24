@@ -117,8 +117,10 @@ rights first, then write the steps the caller may not write directly (orders, re
 drones and workers, freezing, rooms of mailboxes, imports into a mailbox, placements in rooms) as
 `system`. Every such write is listed in
 [developer/ops.md](developer/ops.md). The carrier's rights are kept small: per room it places and
-removes only the types placed there, and at the root room it reads and creates rooms (never writes
-them), reads mailboxes, places and removes `mail:Mailbox`, `dms:Channel` and `mail:Mail`, places
+removes only the types placed there (in the rooms of mails and attachments on every type, `*`,
+on purpose: a mail may carry parts of other modules), and at the root room it reads and creates
+rooms (never writes them), reads mailboxes, places and removes `mail:Mailbox`, `dms:Channel`,
+`mail:Mail` and the parts of a mail of this module only (never part types of other modules), places
 `mail:Recheck` and reads `base:Carrier`, because the rooms of connection mailboxes lie below the
 connections' rooms, outside the module's rooms. It also reads rooms in `mail` and `mail-private`
 (named there as well: a carrier's view lists only the rooms it may read, which the room checks of

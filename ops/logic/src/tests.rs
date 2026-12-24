@@ -11358,7 +11358,7 @@ fn freeze_stock_freezes_waits_and_counts() {
         out,
         json!({ "frozen": 4, "waiting": 1, "archiveOrders": 0, "open": 0, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0, "waiting": 0 }, "deposits": { "deleted": 1, "failed": 1 }, "next": "s8", "dryRun": false })
     );
-    assert_eq!(h.system_orders.borrow().len(), 1, "one order for the page");
+    assert_eq!(h.system_orders.borrow().len(), 4, "one order per mail");
     let ops = sys_ops(&h);
     // a mail in Trash freezes like any other
     for m in ["s1", "s2", "s4", "s8"] {
@@ -19171,4 +19171,67 @@ fn a_sent_mail_freezes_once_its_bounce_wait_is_over() {
             .iter()
             .any(|o| o["op"] == "freeze" && o["id"] == "d1")
     );
+}
+
+#[test]
+fn freeze_stock_skips_a_mail_whose_order_the_kernel_refuses() {
+    let h = stock_host();
+    h.refuse_ids.borrow_mut().push("s2".into());
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 3, "{out}");
+    assert_eq!(out["skippedFor"]["cannotFreeze"], 1, "{out}");
+    assert_eq!(out["skipped"], 3);
+    let ops = sys_ops(&h);
+    for m in ["s1", "s4", "s8"] {
+        assert!(ops.contains(&json!({ "op": "freeze", "id": m })), "{m}");
+    }
+    assert!(!ops.contains(&json!({ "op": "freeze", "id": "s2" })));
+}
+
+#[test]
+fn the_kernel_resolves_only_failures_and_work_of_this_module() {
+    use crate::guard::{is_failure_type, kernel_resolves};
+    assert!(is_failure_type("mail:SendOrderFailure"));
+    assert!(is_failure_type("mail:TnefOrderFailure"));
+    assert!(!is_failure_type("base:Failure"));
+    assert!(!is_failure_type("other:SendOrderFailure"));
+    assert!(!is_failure_type("mail:MailFailure"));
+    let mut h = ordered_host();
+    h.me = crate::order::KERNEL_ACCOUNT.into();
+    let detach = |t: &str| json!({ "phase": "before", "on": "update", "id": "d1", "op": { "op": "detach", "id": "d1", "type": t } });
+    assert!(kernel_resolves(&h, &detach("mail:SendOrderFailure")));
+    assert!(kernel_resolves(&h, &detach(crate::order::SEND_ORDER)));
+    assert!(!kernel_resolves(&h, &detach(crate::order::SEND_LOG)));
+    assert!(!kernel_resolves(&h, &detach("mail:Imported")));
+    assert!(!kernel_resolves(&h, &detach("other:Note")));
+}
+
+#[test]
+fn compose_with_original_finds_a_duplicate_id_with_quotes_and_without_rooms() {
+    let eml = finished_eml("", true, true).replace("<n-1@example.org>", "<n'1\\x@example.org>");
+    let h = original_host(eml.as_bytes());
+    // the query item names no rooms: the mail is read
+    h.found.borrow_mut().push((
+        "messageId = 'n\\'1\\\\x@example.org'".into(),
+        json!([ { "id": "m5" } ]),
+    ));
+    add_view(
+        &h,
+        "m5",
+        json!({ "id": "m5", "rooms": ["r1"], "parts": [ { "type": MAIL, "attributes": {} } ] }),
+    );
+    let e = compose(&h, &original_params(eml.as_bytes())).unwrap_err();
+    assert_eq!(err_id(&e), "mail.duplicate", "{e}");
+    // one in another room only is none
+    let h = original_host(eml.as_bytes());
+    h.found.borrow_mut().push((
+        "messageId = 'n\\'1\\\\x@example.org'".into(),
+        json!([ { "id": "m6" } ]),
+    ));
+    add_view(
+        &h,
+        "m6",
+        json!({ "id": "m6", "rooms": ["r9"], "parts": [ { "type": MAIL, "attributes": {} } ] }),
+    );
+    compose(&h, &original_params(eml.as_bytes())).unwrap();
 }

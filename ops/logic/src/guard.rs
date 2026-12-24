@@ -106,7 +106,11 @@ pub(crate) fn kernel_resolves(host: &dyn Host, params: &Value) -> bool {
     }
     let op = params.get("op");
     match op.and_then(|o| o.get("op")).and_then(Value::as_str) {
-        Some("detach") => true,
+        // the failure, and on a discard the work it belongs to; nothing else of the module
+        Some("detach") => op
+            .and_then(|o| o.get("type"))
+            .and_then(Value::as_str)
+            .is_some_and(|t| is_failure_type(t) || WORK_TYPES.contains(&t)),
         Some("update") => op
             .and_then(|o| o.get("types"))
             .and_then(Value::as_object)
@@ -115,9 +119,28 @@ pub(crate) fn kernel_resolves(host: &dyn Host, params: &Value) -> bool {
     }
 }
 
-/// A failure type the kernel generates for a processing type (`<Type>Failure`), or the base type.
+/// The processing types of this module (`@retries`): the kernel counts their failures and, on a
+/// discard, detaches them.
+pub const WORK_TYPES: [&str; 7] = [
+    "mail:SendOrder",
+    "mail:ArchiveOrder",
+    "mail:RecheckOrder",
+    "mail:CutRecord",
+    "mail:Recheck",
+    "mail:TnefOrder",
+    "mail:ArchivePdf",
+];
+
+/// A failure type the kernel generates for a processing type of this module
+/// (`mail:<Type>Failure`).
 pub(crate) fn is_failure_type(t: &str) -> bool {
-    t == "base:Failure" || t.ends_with("Failure")
+    t.strip_prefix("mail:")
+        .and_then(|r| r.strip_suffix("Failure"))
+        .is_some_and(|w| {
+            WORK_TYPES
+                .iter()
+                .any(|k| k.strip_prefix("mail:") == Some(w))
+        })
 }
 
 /// The marker of the mailing module's carrier at a mail of a campaign.

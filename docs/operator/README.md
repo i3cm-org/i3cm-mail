@@ -24,6 +24,13 @@ i3cm-server module install mail-<version>.tar.gz          # signature read from 
 i3cm-server module install mail@<version> --registry <url or file>
 ```
 
+**Mailings without a `status`.** mail trusts a mailing (`massmail:Mailing`) without a `status`
+attribute (mailing modules from 0.4) as approved: `sendRendered`, `send` of a mail of a mailing
+and the send window ask no approval of it. The mailing module must check the approval itself, in
+its own hook, when `mail:SendOrder` is attached to a mail of its mailing; install only a mailing
+module that does. Dispatcher, mailbox, cancelled campaign and retired mailbox are still checked
+by mail.
+
 The module is in force after the next start of the main containers; as a mandatory module it is
 active in every tenant. Activation creates the module rooms, the module's profiles and its carrier
 `system` (profile `keeper`), and runs the lifecycle hook `setup`, which does no work over the stock (mailboxes without a room

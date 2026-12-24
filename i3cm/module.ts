@@ -252,7 +252,8 @@ export const profiles: ProfileDef[] = [
     // `dms:Channel` part, and the kernel checks place and remove on every explicit type of the
     // object: a mailbox carries `dms:Channel`, a mail its orders, send log and the parts of other
     // modules, an attachment its TNEF order. In the module's rooms of mails and attachments the
-    // right is on every type; the module places and removes only its own objects there
+    // right is on every type (`*` is intended: parts of other modules a mail carries cannot be
+    // listed beforehand); the module places and removes only its own objects there
     { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail" },
     { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-private" },
     { sign: "+", art: ["place", "remove"], types: ["*"], room: "mail-work/smtp" },
@@ -283,7 +284,10 @@ export const profiles: ProfileDef[] = [
     // module), so the root room is the narrowest scope. The module places, removes and moves only
     // objects that carry `mail:Mailbox` (`only_mailbox`), never a channel of `dms` alone; the
     // channel's own room (`channelRoom`) only `dms:adoptChannel` changes. A mail that follows its
-    // mailbox carries its parts along: every part type of a mail is named, its failure types too
+    // mailbox carries its parts along: every part type of a mail is named, its failure types too.
+    // The list names this module's types and `dms:Channel` only, no part types of other modules
+    // (no `*` at the root room): a mail carrying such a part is refused when it would follow its
+    // mailbox, rather than the carrier holding a right on every type everywhere
     { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:SendOrder", "mail:SendLog", "mail:Imported", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:CutRecord", "mail:SendOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure"], room: "root" } ] },
   /**
    * Only for the carrier `owner`: hands on `mail:reader` and `mail:importer` at the room of a
