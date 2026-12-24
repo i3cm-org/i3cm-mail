@@ -192,8 +192,10 @@ content) is refused as well. Missing files are checked when a mail is built.
 `mail:SendOrder`: others may attach it with `resendIfUnclear` at most (the rights decide who:
 `create` on `mail:SendOrder`, profile `sender`); every other write is the module's, detaching too
 (`mail.module_only`, hint `withdrawSending`). The kernel discarding the order's failure runs this
-hook as well and has no mark yet: a detach is let through when the order's last attempt since it
-was placed failed or an attempt was begun and never reported. `mail:SendLog`: only the module.
+hook as well and marks no discard yet: a detach in the kernel's own identity (the nil account) is
+let through. That identity means "the kernel writes", not only a discard: its cleanup when a module
+is deactivated or removed runs without an account too. Every account with an id is refused,
+administrators included. `mail:SendLog`: only the module.
 
 Any create, update or delete of a `mail:ArchiveTask`, a `mail:Source`, a `mail:CutRecord` or a
 `mail:Recheck` (also linking a re-check), any create, update or delete of a `mail:Campaign` (also
@@ -208,11 +210,17 @@ of earlier versions): a mail leaving one stays while it matches the other.
 
 ## `upgradeSending`
 
-On the upgrade, as the carrier, in sections: one page of 50 of the queue of earlier versions that
-no drone can hold (failed mails, queued or cancelled ones outside the old send window) becomes
-orders and send logs as with `upgradeStock`. It answers `{upgraded, more: true, state: {after}}`
-only when the page turned a mail and another page follows; else `{upgraded, pendingStock}`
-(`pendingStock`: mails are left for `upgradeStock`). It never answers `more` without progress.
+On the upgrade, as the carrier: only reads. It answers `{pendingStock, pendingUnheld}`: whether
+mails of the queue of earlier versions are left, and whether some of them no drone can hold (the
+schedule `convertStock` turns those). It writes nothing over the stock (a drone's lock on one mail
+would hold the tenant's upgrade back) and never answers `more`.
+
+## Schedule `convertStock`
+
+Every 10 minutes, as the carrier (anyone else: `mail.module_only`): one page of 50 of the queue
+of earlier versions that no drone can hold (failed mails, queued or cancelled ones outside the old
+send window) becomes orders and send logs as with `upgradeStock`. Answers `{done, passed}`; once
+nothing is left it only reads. The mails in the old send window stay for `upgradeStock`.
 
 ## `placeSendOrder`
 
@@ -223,8 +231,11 @@ the send log), keeping `resendIfUnclear`. A refusal of `send` fails the order.
 ## `onSendOrderDetached`
 
 After `mail:SendOrder` is detached: the module's own operations write the outcome before they
-detach; a detach that arrives without one (`sent`, `failed`, `withdrawn`) is the kernel
-discarding the order's failure, and the hook writes `failed` as the carrier.
+detach, and settle a sent mail in the same order. A detach that arrives without an outcome is the
+kernel discarding the order's failure: the hook writes `failed` as the carrier, with an `unclear`
+entry when the send log's `begun` names an attempt later than `lastAttempt` (begun, never
+reported). When the kernel detaches an order whose send log says `sent` (a late report while the
+failure hung), the hook settles the mail as sent: archive task, frozen.
 
 ## `checkSending`
 

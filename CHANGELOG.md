@@ -55,16 +55,25 @@ together with the module.
   unclear (`mail.not_unclear` otherwise).
 - New `upgradeStock {limit?, after?}` for who manages mailboxes: turns queued mails of earlier
   versions into orders (`since` their `queuedAt`), failed and cancelled ones into send logs, and
-  clears their queue fields. The new lifecycle hook `upgradeSending` does the same on the upgrade
-  for the mails no drone can hold (failed, and queued or cancelled outside the old send window),
-  page by page, answering `more` only after a page that turned a mail; it reports
-  `pendingStock` when mails are left for `upgradeStock`.
+  clears their queue fields. The new schedule `convertStock` (every 10 minutes, as the carrier)
+  does the same for the mails no drone can hold (failed, and queued or cancelled outside the old
+  send window), 50 per run. The new lifecycle hook `upgradeSending` only reads: it reports
+  `pendingStock` and `pendingUnheld`, writes nothing and never answers `more`.
 - New hooks: `placeSendOrder` (an order attached directly is filled in as `send` does),
-  `onSendOrderDetached` (an order detached without an outcome, which is the kernel discarding its
-  failure, gets `failed`), the transaction hook
+  `onSendOrderDetached` (an order the kernel detached, discarding its failure, gets `failed`, with
+  an `unclear` entry for an attempt begun and never reported; a mail reported `sent` while the
+  failure hung is settled and frozen then), the transaction hook
   `checkSending` (`mail.already_sent`, `mail.deposit_queued`, `mail.send_log_missing`), and
   `checkModuleOnly` for both types: only the module detaches an order (`mail.module_only`,
-  hint `withdrawSending`), except where it may be the kernel discarding its failure.
+  hint `withdrawSending`); only the kernel's own identity (the nil account: the kernel writing,
+  when it discards a failure or cleans up a module) is let through, every account with an id is
+  refused, administrators included.
+- `beginAttempt` also notes the attempt in the send log (`begun`). An order whose send log says
+  `sent` already is never sent again: `beginAttempt` answers `mail.not_waiting`, and `sendJob`
+  ends the order itself (detached, mail settled and frozen) and answers `{state: "sent", send:
+  false}` without a message.
+- A report repeated after its order ended is checked against the drone's marker
+  `create@mail:Report` in `mail-work/smtp` (it holds it already).
 - The kernel's failures of orders are resolved in the tenant administrators' failure list. The
   carrier, `reader` and `ownerGrant` read `mail:SendOrderFailure`; while one hangs the order
   stays (`mail.failure_open`), and a late report `sent` is recorded without ending the order.
@@ -155,10 +164,12 @@ together with the module.
 - Update the kernel to 0.13.0 (or 0.13.0-alpha.1) first, and the way module `mail-smtp` and the
   sending drone together with `mail`: a drone of earlier versions finds no new mails (they carry
   orders, not `sendStatus` `queued`), and `sendJob` hands it none.
-- The upgrade turns the mails of the old queue outside its send window into orders
-  (`upgradeSending`). Then stop the sending drone of the earlier version and call `upgradeStock`
-  (as a mailbox administrator) while `next` is set: the mails that were in the window become
-  orders too. Until then they stay in the old queue (`readyToSendStock`).
+- The upgrade itself writes nothing over the old queue. After it, the schedule `convertStock`
+  turns the mails of the old queue outside its send window into orders, 50 every 10 minutes.
+  The mails in the old send window are not touched by it: **a mailbox administrator must stop the
+  sending drone of the earlier version and then call `upgradeStock` while `next` is set**; until
+  then they stay in the old queue (`readyToSendStock`) and only a drone of the earlier version
+  sends them.
 - A module that read `sendStatus` `queued`, `sent` or `failed` of new mails reads the filters
   `needsSend`, `sent` and `sendFailed` or the send log instead.
 

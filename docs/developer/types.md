@@ -314,6 +314,7 @@ when the order ends, frozen with the mail. Written only by the module.
 | `outcomeAt?` | `DateTime` | when |
 | `confirmedBy?` | `string` | who counted an unclear attempt as sent |
 | `lastAttempt?` | `Int` | the number of the last attempt, over all orders of the mail |
+| `begun?` | `Struct<{attempt: Int; at: DateTime}>` | the attempt the drone last noted as begun (`beginAttempt`); later than `lastAttempt` while unreported |
 | `rejected?` | `string[]` | the recipients the server refused at the last attempt that took the mail |
 | `entries?` | list of `Struct<{attempt, at, result, serverAnswer?, errorId?, message?, sentCopy?, rejected?}>` | one per report; `result` `sent`, `retry`, `failed`, `unclear` or `resent`; `rejected` the refused recipients, comma-separated |
 

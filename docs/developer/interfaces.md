@@ -206,21 +206,26 @@ that one hangs. While it hangs the order stays: `withdrawSending` answers `mail.
 `cancelCampaign` leaves the mail (`failing`), and a late `recordAttempt` with `sent` is recorded
 in the send log (outcome `sent`, `sentAt`) with the warning `mail.failure_open`, but the order
 stays and the mail is not frozen until the failure is discarded. Discarding it detaches the order;
-the module then records the outcome `failed` (a detach that arrives without an outcome).
+the module then settles such a mail as sent (frozen), and otherwise records the outcome `failed`,
+with an `unclear` entry when an attempt was begun (`begun` of the send log) and never reported.
+If the failure is resolved otherwise and the order is offered again, it is never sent twice:
+`beginAttempt` answers `mail.not_waiting`, and `sendJob` ends the order itself and answers
+`{mail, state: "sent", send: false, hint}` without a message (release the lock, send nothing).
 
 A report repeated after its order ended (`sent`, or `failed` with `final`) no longer finds the
-drone's right at the mail: the module then accepts the drone's `write` on `mail:SendOrder` in the
-work room `mail-work/smtp` and answers the repeated report as the first time (`repeated: true`),
+drone's right at the mail: the module then asks for the drone's marker `create@mail:Report` in
+the work room `mail-work/smtp` (profile `mail-smtp:dispatcher`) and answers the repeated report as the first time (`repeated: true`),
 or `mail.not_waiting` for a new number. A repeated `unclear` of an order that sends again answers
 `resend: true` and the next attempt again.
 
 Mails queued by earlier versions (`sendStatus` `queued`, no order) are not handed out by `sendJob`
-(`mail.not_waiting`). On the upgrade the lifecycle hook `upgradeSending` turns those no drone can
-hold (failed ones, and queued or cancelled ones outside the send window of earlier versions) into
-orders and send logs, a page at a time; it asks the kernel to call it again only after a page that
-turned at least one mail. The mails in the old send window it leaves: a drone of an earlier version
-may still send them from `readyToSendStock` and report with `sent`, as before; once it is stopped,
-`upgradeStock` (a mailbox administrator) turns the rest.
+(`mail.not_waiting`). The upgrade itself writes nothing over them (the lifecycle hook
+`upgradeSending` only reports `pendingStock` and `pendingUnheld`). The schedule `convertStock`
+(every 10 minutes, as the carrier) turns those no drone can hold (failed ones, and queued or
+cancelled ones outside the send window of earlier versions) into orders and send logs, 50 per
+run. The mails in the old send window it leaves: a drone of an earlier version may still send
+them from `readyToSendStock` and report with `sent`, as before. **A mailbox administrator must stop
+that drone and then run `upgradeStock` while `next` is set**; nothing else turns them.
 
 ### Sending for others: attaching the order
 
@@ -228,9 +233,11 @@ A module or a person with the profile `mail:sender` at the mailbox's room may al
 attaching `mail:SendOrder` to it directly, at most with `resendIfUnclear`. The module then does
 what `send` does: it checks the draft, builds the message and fills in the order (`placeSendOrder`).
 Only the module detaches the order: `withdrawSending` takes the mail back, a direct detach is
-refused (`mail.module_only`). The kernel discarding the order's failure is the one exception (the
-hook cannot tell it apart yet, so a detach is let through when the order's last attempt failed or
-an attempt was begun and never reported); the hook `onSendOrderDetached` then records `failed`. The transaction
+refused (`mail.module_only`), for administrators too. The one exception is the kernel's own
+identity (the nil account), in which it discards an order's failure: until the kernel marks a
+discard as such, every detach in that identity is let through. It means "the kernel writes", not
+only a discard: the kernel's cleanup when a module is deactivated or removed runs without an
+account too. The hook `onSendOrderDetached` then records the outcome. The transaction
 hook `checkSending` refuses an order at a mail sent already (`mail.already_sent`) or one whose
 deposit to the drafts folder is queued (`mail.deposit_queued`).
 
