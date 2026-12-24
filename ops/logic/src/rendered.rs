@@ -451,6 +451,8 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
     }
     extra.insert("recipients".into(), json!(envelope(&to, &cc, &bcc)));
     extra.insert("prerendered".into(), json!(true));
+    // a mail of a mailing gets no archive PDF
+    extra.insert("archive".into(), json!(false));
     if let Some(c) = c.campaign {
         extra.insert("campaign".into(), json!(c));
     }

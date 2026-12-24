@@ -23,7 +23,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::import::{items, part};
-use crate::{ARCHIVE_TASK, ATTACHMENT, DEPOSIT, Host, MAIL, MAILBOX, error};
+use crate::{DEPOSIT, Host, MAIL, MAILBOX, error};
 
 pub const MODULE_ROOM: &str = "mail";
 pub const PRIVATE_ROOM: &str = "mail-private";
@@ -178,16 +178,6 @@ pub fn report(host: &dyn Host, id: &str, room: &str) -> Result<Report, String> {
     })
 }
 
-/// `report` for an attachment in `mail-work/tnef`: the caller must not hold the marker at the mail
-/// itself, where it would come from another work room the mail lies in.
-pub fn report_attachment(host: &dyn Host, id: &str, mail: &str) -> Result<Report, String> {
-    let r = report(host, id, WORK_TNEF)?;
-    if r == Report::Ok && host.may(mail, MAY_REPORT)? {
-        return Ok(Report::Denied);
-    }
-    Ok(r)
-}
-
 /// The refusal of a report on an object that does not lie in the work room.
 pub fn not_waiting(id: &str, room: &str) -> String {
     error(
@@ -263,7 +253,6 @@ fn mailbox_room(host: &dyn Host, mailbox: &str) -> Option<(String, bool)> {
 fn work_room_of(host: &dyn Host, filter: &str, view: &Value) -> Option<&'static str> {
     match filter {
         "reportable" | "sendWork" => Some(WORK_SMTP),
-        "needsArchivePdf" => Some(WORK_ARCHIVE),
         "reachedOverImap" => Some(WORK_DEPOSIT),
         "needsDeposit" => attr(view, DEPOSIT, "way").and_then(way_room),
         _ => {
@@ -630,15 +619,13 @@ const ROOMS_MAX: usize = 50;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 11] = [
+const PHASES: [(&str, &str, &str); 9] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("channel", MAILBOX, "@withoutChannel"),
     ("mailboxes", MAILBOX, "@reachedOverImap"),
     ("rooms", MAIL, "@inMailbox"),
     ("smtp", MAIL, "@reportable"),
-    ("archive", ARCHIVE_TASK, "@needsArchivePdf"),
-    ("tnef", ATTACHMENT, "@needsTnef"),
     ("ways", DEPOSIT, "way.empty()"),
     ("deposits", DEPOSIT, "@needsDeposit"),
     ("recheck", MAIL, "@recheckStock"),
@@ -682,7 +669,7 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
     match t {
         MAILBOX => view.get("id").and_then(Value::as_str).map(String::from),
         MAIL => refs(view, "mailbox").into_iter().next(),
-        ARCHIVE_TASK => {
+        crate::ARCHIVE_TASK => {
             let mail = refs(view, "source").into_iter().next()?;
             refs(&host.get_as_system(&mail).ok()?, "mailbox")
                 .into_iter()
@@ -700,7 +687,8 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
 /// `prepareStock {limit?, after?}`: brings mailboxes, mails, attachments and deposits stored by
 /// earlier versions into their rooms, as `placeWork` and `followMailbox` would have:
 /// first open received mails under a localized or prefixed drafts or trash folder (`Entwürfe`,
-/// `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash`, so `freezeStock` leaves them open;
+/// `INBOX.Drafts`, `Papierkorb`, …) get `Drafts` or `Trash` (the names the module writes; they
+/// freeze like every folder);
 /// mailboxes without a room get one; mailboxes without `dms:Channel` become channels of `dms`
 /// (phase `channel`: `dms:adoptChannel` with their room and the rooms their import creates in;
 /// those without a room are skipped and counted); mailboxes the depositing drone reaches
@@ -780,7 +768,6 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut first_failure: Option<Value> = None;
     let mut ops: Vec<Value> = vec![];
     // top mails given `waitsFor` in this call
-    let mut waits_set: Vec<String> = vec![];
     for item in &page {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
@@ -1007,33 +994,6 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 }
             },
             "smtp" => place(WORK_SMTP)?,
-            "archive" => place(WORK_ARCHIVE)?,
-            // a TNEF attachment of a received mail that is not frozen and not in `Trash` or
-            // `Drafts` waits: into `mail-work/tnef`, and its top mail gets `waitsFor`
-            "tnef" => {
-                let Some(mail) = refs(&view, "mail").into_iter().next() else {
-                    continue;
-                };
-                let (top, tv) = crate::freeze::top_mail(host, &mail)?;
-                // a mail still being cut settles its TNEF parts with the drone's last report
-                if crate::freeze::mail_attr(&tv, "sendStatus").is_some()
-                    || crate::freeze::is_frozen(&tv)
-                    || crate::uncut::is_uncut(&tv)
-                    || crate::freeze::folder_stays_open(crate::freeze::mail_attr(&tv, "folder"))
-                {
-                    continue;
-                }
-                if !waits_set.contains(&top)
-                    && crate::freeze::mail_attr(&tv, "waitsFor") != Some(crate::freeze::WAITS_TNEF)
-                {
-                    ops.push(json!({ "op": "update", "id": top, "types": { MAIL: { "waitsFor": crate::freeze::WAITS_TNEF } } }));
-                    waits_set.push(top);
-                }
-                let rid = room_id(host, WORK_TNEF)?;
-                if !lies_in(&view, &rid) {
-                    ops.push(json!({ "op": "place", "id": id, "room": rid }));
-                }
-            }
             "recheck" => ops.extend(recheck),
             "ways" => {
                 let access = attr(&view, DEPOSIT, "access");

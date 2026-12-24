@@ -17,22 +17,27 @@ export const color = { start: 12 };
  * their mails: no profile of a person names it, so a drafter or reader of `mail` does not read them; the tenant administrator
  * assigns `mail:reader` at the room of such a mailbox to its owner. The work rooms lie beside them:
  * an object lies there in addition, while a drone or worker has work on it. Module rooms lie
- * directly below the root room; the `/` is part of the name. A drone or worker gets one profile
- * with rights to read in `mail` and `mail-private` and to write in its work room, assigned without
- * a room, so that each right acts at the room it names.
+ * directly below the root room; the `/` is part of the name. `mail-work/tnef` and `mail-work/archive`
+ * are no longer used (the orders of the inbox and the archive need no work room) and stay for
+ * the objects earlier versions put there. A drone or worker gets one profile assigned without a
+ * room, so that each right acts at the room it names: rights to read in `mail` and
+ * `mail-private`, and either to write in its work room (the sending and depositing drones) or to
+ * write the orders it works off (the TNEF and archiving workers, the cutting drone).
  */
 export const rooms: string[] = ["mail", "mail-private", "mail-work", "mail-work/smtp", "mail-work/imap-proposal", "mail-work/tnef", "mail-work/archive"];
 
 // Every right on mails names `dms:Document` as well: a right on `mail:Mail` does not cover the
 // inherited document part of a mail. Rights carry no conditions: who may report on what a drone or
-// worker handled is decided by the work room the object lies in and the marker type `mail:Report`,
-// which a drone or worker may create in its work room only; for the cutting drone by its right to
-// write the mail's `mail:CutRecord`.
+// worker handled is decided by its right to write (lock) the order it reports on
+// (`mail:SendOrder`, `mail:TnefOrder`, `mail:ArchiveOrder`, `mail:RecheckOrder`,
+// `mail:CutRecord`, an open `mail:ArchivePdf` or `mail:Recheck`), or, for the depositing drone
+// and mails queued by earlier versions, by the work room the object lies in and the marker type
+// `mail:Report`, which a drone may create in its work room only.
 export const profiles: ProfileDef[] = [
   /** Reads mailboxes, mails, attachments, deposits and archive PDFs below the room it is assigned
    * at. Assigned at the room of a mailbox, it reads that mailbox and what lies in its room. */
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure", "mail:Imported", "mail:TnefOrder", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:DeliveryEvent", "mail:TnefOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:ArchivePdfFailure", "mail:RecheckFailure"], room: "mail" },
     // loose parts of attachments (page images, unpacked parts) are documents and images of `dms`
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail" } ] },
   /** For importers: reads and creates mails; changes and deletes nothing. */
@@ -63,7 +68,8 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["delete"], types: ["mail:Deposit"], room: "mail" },
     // letterheads frame the drafts a drafter deposits and a sender sends
     { sign: "+", art: ["read"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
-    // the archive tasks show what the archiving worker still has to do
+    // archive tasks of earlier versions, until upgradeStock or convertStock turned them into
+    // open archive PDFs
     { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" } ] },
   /** Sends what a drafter writes: `send`, `withdrawSending` (`cancelSend`), `resolveUnclear` and
    * `sendRendered` without a mailing ask for `create@mail:SendRight` at the room of the mailbox.
@@ -77,7 +83,7 @@ export const profiles: ProfileDef[] = [
    * Assign `drafter` or `sender` instead. */
   { name: "clerk", includes: ["mail:sender"], rights: [] },
   /** Manages mailboxes and names their readers; may call `createMailbox`, `linkMailboxRoom`,
-   * `retryArchive` and `retryCut`. */
+   * `retryCut`, `freezeStock` and `upgradeStock`. */
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
@@ -87,7 +93,7 @@ export const profiles: ProfileDef[] = [
     // `linkMailboxRoom` finds the room a mailbox lies in through the caller's view, which shows
     // only rooms the caller may read
     { sign: "+", art: ["read"], types: ["base:Room"], room: "mail" },
-    // failed archive tasks are opened again with retryArchive
+    // archive tasks of earlier versions, until upgradeStock turned them into archive PDFs
     { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
@@ -98,77 +104,90 @@ export const profiles: ProfileDef[] = [
   { name: "mailboxUser", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
     { sign: "+", art: ["create"], types: ["mail:OwnMailbox"], room: "mail" } ] },
+  /**
+   * For whoever reports bounces and complaints of sent mails (a drone reading delivery status
+   * notifications, a mailing module): reads mails and may report on them (`recordDeliveryEvent`,
+   * by the marker `mail:DeliveryReport`). Include it in the reporter's profile, without a room.
+   */
+  { name: "deliveryReporter", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "dms:Document"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "dms:Document"], room: "mail-private" },
+    { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail" },
+    { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail-private" } ] },
   /** Writes letterheads and their files (`checkLetterhead` checks each frame, and refuses SVG files). */
   { name: "letterheadEditor", rights: [
     { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
   /**
-   * For the archiving worker: reads mailboxes, mails, attachments, archive PDFs and archive tasks,
-   * and reports on the tasks that lie in the work room `mail-work/archive` (`storeArchivePdf`,
-   * `failArchivePdf` ask for `create@mail:Report` at that work room, then write as carrier `system`).
-   * Assign it without a room. An importer of archive PDFs made elsewhere stores them with this
-   * profile too.
+   * For the archiving worker: reads mailboxes, mails, attachments and archive PDFs, and locks the
+   * orders to archive (`mail:ArchiveOrder`, filter `readyToArchive`) and, for mails frozen before
+   * their PDF was made, the open archive PDFs (`needsArchiveStock`) by `write`; `checkModuleOnly`
+   * keeps it from changing them directly. It reports with `archiveJob` and `storeArchivePdf`, and
+   * failed attempts to the kernel (`fail`). Assign it without a room.
    */
   { name: "archiver",
-    selfService: "the archiving worker ends the archive task it reported on; that it then may no longer write the task is intended", rights: [
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:ArchiveTask", "dms:Document", "dms:Image"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:ArchiveTask", "dms:Document", "dms:Image"], room: "mail-private" },
-    // write only for the write lock it takes the task by (`@mail:readyToArchive`); `checkModuleOnly`
-    // keeps it from changing the task directly
-    { sign: "+", art: ["read", "write"], types: ["mail:ArchiveTask"], room: "mail-work/archive" },
-    { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/archive" } ] },
+    selfService: "the archiving worker ends the order it reported on; that it then may no longer lock it is intended", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document", "dms:Image"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["read", "write"], types: ["mail:ArchiveOrder", "mail:ArchivePdf"], room: "mail" },
+    { sign: "+", art: ["read", "write"], types: ["mail:ArchiveOrder", "mail:ArchivePdf"], room: "mail-private" } ] },
   /**
    * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes, mails and attachments, and
-   * reports on the TNEF attachments that lie in the work room `mail-work/tnef` (`addTnefParts`,
-   * `failTnef` ask for `create@mail:Report` at that work room, then write as carrier `system`;
-   * `checkAttachment` keeps it from changing them directly). Assign it without a room.
+   * locks the orders to unpack (`mail:TnefOrder`, filter `readyToTnef`) by `write`
+   * (`checkModuleOnly` keeps it from changing them). It reports with `tnefJob` and `addTnefParts`,
+   * and failed attempts to the kernel (`fail`). Assign it without a room.
    */
   { name: "tnefReader",
-    selfService: "the unpacking worker ends the waiting of a TNEF attachment it unpacked; that it then may no longer write it is intended", rights: [
+    selfService: "the unpacking worker ends the order it unpacked; that it then may no longer lock it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail-private" },
-    // write only for the write lock it takes the attachment by (`@mail:readyForTnef`)
-    { sign: "+", art: ["read", "write"], types: ["mail:MailAttachment"], room: "mail-work/tnef" },
-    { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/tnef" } ] },
+    { sign: "+", art: ["read", "write"], types: ["mail:TnefOrder"], room: "mail" },
+    { sign: "+", art: ["read", "write"], types: ["mail:TnefOrder"], room: "mail-private" } ] },
   /**
    * For the cutting drone (mails the module could not read or cut itself): reads mailboxes, mails
-   * and attachments, and reports on uncut mails, those carrying `mail:CutRecord` (`cutMail`,
-   * `failCut` ask for `write@mail:CutRecord` at the mail, then write as carrier `system`). It
-   * holds no write on the mail; `write` on the record only lets it lock the mail
-   * (`@mail:readyToCut`), and `checkModuleOnly` keeps it from changing the record. It re-checks
-   * once the mails stored from a stripped copy (`recheckJob`, `recheckMail`, `failRecheck` ask for
-   * `write@mail:Recheck` at the re-check), with `write` on `mail:Recheck` only to lock it
-   * (`@mail:readyToRecheck`). Assign it without a room.
+   * and attachments, and locks by `write` the uncut mails (`mail:CutRecord`, `readyToCut`), the
+   * open mails to re-check (`mail:RecheckOrder`, `readyToRecheck`) and the re-checks of frozen
+   * mails (`mail:Recheck`, `needsRecheckStock`); `checkModuleOnly` keeps it from changing them. It
+   * reports with `cutJob`, `cutMail`, `failCut` (restart only), `recheckJob` and `recheckMail`,
+   * and failed attempts to the kernel (`fail`). Assign it without a room.
    */
   { name: "cutter",
     selfService: "the cutting drone ends the work on a mail it cut; that it then may no longer lock it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail-private" },
-    { sign: "+", art: ["read", "write"], types: ["mail:CutRecord"], room: "mail" },
-    { sign: "+", art: ["read", "write"], types: ["mail:CutRecord"], room: "mail-private" },
-    { sign: "+", art: ["read", "write"], types: ["mail:Recheck"], room: "mail" },
-    { sign: "+", art: ["read", "write"], types: ["mail:Recheck"], room: "mail-private" } ] },
+    { sign: "+", art: ["read", "write"], types: ["mail:CutRecord", "mail:RecheckOrder", "mail:Recheck"], room: "mail" },
+    { sign: "+", art: ["read", "write"], types: ["mail:CutRecord", "mail:RecheckOrder", "mail:Recheck"], room: "mail-private" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
    * points the mailbox to it (also for `linkMailboxRoom`); creates the mailbox of a mailbox
    * connection and its room below the connection's room; stores imported mails into mailboxes;
    * places objects in the work rooms and mails in the room of their mailbox;
-   * records the sending drone's report on a mail (`sent`); stores archive PDFs and
-   * records the archiving worker's reports on an archive task (`storeArchivePdf`, `failArchivePdf`);
-   * freezes received and sent mails, makes their archive tasks, and records their sources;
-   * makes and records the re-checks of mails stored from a stripped copy, and on a difference
-   * stores the original again as a new uncut mail (as at an import); creates, changes and deletes
-   * the campaigns of mailings.
+   * records the sending drone's reports; attaches and detaches the orders of the inbox and the
+   * archive (`mail:TnefOrder`, `mail:ArchiveOrder`, `mail:RecheckOrder`, `mail:CutRecord`) and
+   * `mail:Imported`; stores archive PDFs and freezes them with their PDF; freezes received and sent
+   * mails once their work is done (`freezeReady`, `freezeStock`); records delivery events and the
+   * sources of mails; makes and records the re-checks of mails stored from a stripped copy, and on
+   * a difference stores the original again as a new uncut mail (as at an import); turns archive
+   * tasks of earlier versions into open archive PDFs; creates, changes and deletes the campaigns
+   * of mailings.
    */
   { name: "keeper",
     selfService: "only the carrier system holds this profile; module code writes with it after its own checks", rights: [
     // received and sent mails freeze with their parts (attachments, nested mails, deposits, archive
-    // PDFs of earlier versions); the module writes no text at a frozen mail, so it holds no derive.
-    // `mail:CutRecord` too: the last cut report asks whether it may freeze the mail while the
-    // record is still on it (the kernel asks on every type the object carries); the same order
-    // removes the record before the freeze, so no record is ever frozen. `mail:SendOrder` likewise:
-    // the report `sent` asks while the order is still on the mail and detaches it before the freeze
-    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:CutRecord", "mail:SendOrder", "mail:SendLog", "dms:Document", "dms:Image"], room: "mail" },
-    { sign: "+", art: ["freeze"], types: ["mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "mail:Deposit", "mail:CutRecord", "mail:SendOrder", "mail:SendLog", "dms:Document", "dms:Image"], room: "mail-private" },
+    // PDFs of earlier versions) and the types they keep (`mail:SendLog`, `mail:Imported`, part
+    // types of other modules); the kernel asks `freeze` on every explicit type the object carries,
+    // so the right names all types. The orders (`@noFreeze`) are detached before a mail is ready
+    // to freeze. Archive PDFs are frozen with their PDF, delivery events when they are created.
+    // The module writes no text at a frozen mail, so it holds no derive
+    { sign: "+", art: ["freeze"], types: ["*"], room: "mail" },
+    { sign: "+", art: ["freeze"], types: ["*"], room: "mail-private" },
+    // the inbox work and the archive orders (attached at import, when a mail is cut or sent,
+    // detached with the worker's report), where received mails came from, and delivery events of
+    // frozen mails
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Imported", "mail:TnefOrder", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:DeliveryEvent"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Imported", "mail:TnefOrder", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:DeliveryEvent"], room: "mail-private" },
+    // the kernel's failures of the module's processing work: read only, to know that one hangs
+    { sign: "+", art: ["read"], types: ["mail:TnefOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:ArchivePdfFailure", "mail:RecheckFailure"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:TnefOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:ArchivePdfFailure", "mail:RecheckFailure"], room: "mail-private" },
     // orders to send and send logs: placed by `send` and `sendRendered`, written with the drone's
     // reports, detached when the order ends (the log stays and freezes with the mail)
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:SendOrder", "mail:SendLog"], room: "mail" },
@@ -177,7 +196,8 @@ export const profiles: ProfileDef[] = [
     // resolved in the tenant administrators' failure list)
     { sign: "+", art: ["read"], types: ["mail:SendOrderFailure"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:SendOrderFailure"], room: "mail-private" },
-    // archive tasks and the sources of mails
+    // archive tasks of earlier versions (deleted when they become open archive PDFs) and the
+    // sources of mails
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail-private" },
     { sign: "+", art: ["read", "create"], types: ["mail:Source"], room: "mail" },
@@ -185,8 +205,10 @@ export const profiles: ProfileDef[] = [
     // create: the mails of `sendRendered`, after the caller was found to create mails in the room
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail-private" },
-    { sign: "+", art: ["read", "create"], types: ["mail:ArchivePdf"], room: "mail" },
-    { sign: "+", art: ["read", "create"], types: ["mail:ArchivePdf"], room: "mail-private" },
+    // archive PDFs: made with their PDF and frozen, or (mails frozen before) made open and given
+    // their PDF later
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:ArchivePdf"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:ArchivePdf"], room: "mail-private" },
     // a sent mail no longer points to its letterhead (`sent`); a letterhead referenced by a draft
     // the caller cannot read is found as the carrier
     { sign: "+", art: ["read", "write"], types: ["mail:Letterhead"], room: "mail" },
@@ -245,7 +267,7 @@ export const profiles: ProfileDef[] = [
     // resumeCampaign, cancelCampaign, deleteCampaign)
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail-private" },
-    // a cut given up or restarted (failCut) deletes the attachments and nested mails the drone's
+    // a restarted cut (failCut) deletes the attachments and nested mails the drone's
     // earlier groups stored; they are never frozen yet, and the module deletes nothing else
     { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
     { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" },
@@ -268,7 +290,7 @@ export const profiles: ProfileDef[] = [
   { name: "ownerGrant",
     selfService: "only the carrier owner holds this profile; createOwnMailbox hands on reader and importer at the room of the caller's own mailbox, to the caller", rights: [
     { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "mail-private" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure", "mail:Imported", "mail:TnefOrder", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:DeliveryEvent", "mail:TnefOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:ArchivePdfFailure", "mail:RecheckFailure", "dms:Image"], room: "mail-private" },
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" } ] },
 ];
 
@@ -298,6 +320,33 @@ export const filters: Record<string, FilterDef> = {
   sendFailed: { type: "mail:Mail", where: "outcome = 'failed' and since.empty()" },
   sent: { type: "mail:Mail", where: "outcome = 'sent' or sendStatus = 'sent'" },
   /**
+   * Where a mail came from: `imported` the received mails (`mail:Imported`, or frozen by an
+   * earlier version without sending state and without a send log), `created` all others but the
+   * sent ones (drafts, mails placed for sending or whose sending failed).
+   */
+  imported: { type: "mail:Mail", where: "importedAt.exists() or (_frozen = true and sendStatus.empty() and outcome.empty() and carrier.empty())" },
+  created: { type: "mail:Mail", where: "not(@imported) and not(@sent)" },
+  /** Bounced mails: a bounce in the send log of the open mail (`lastBounceAt`), or, after the freeze, a `mail:DeliveryEvent` of the kind `bounce` pointing to it. */
+  bounced: { type: "mail:Mail", where: "lastBounceAt.exists() or deliveryEvents.kind = 'bounce'" },
+  /**
+   * The mails the schedule `freezeReady` (and `freezeStock`) freezes: top mails with their
+   * original, not frozen, no type of the mail or of a part of it that holds it open (an order,
+   * a failure, also of another module: `_freezable`), in any folder, and either received
+   * (`mail:Imported`) or sent with a closed send log (the wait for bounces over, or every envelope
+   * recipient bounced; a mail sent by an earlier version that is still open, with or without a
+   * send log, counts as closed). Without events (`_freezable`).
+   */
+  readyToFreeze: { type: "mail:Mail", where: "_freezable = true and _frozen = false and carrier.empty() and _content.exists() and (importedAt.exists() or (outcome = 'sent' and (bounceUntil.empty() or bounceUntil <= now() or bouncedAll = true)) or (sendStatus = 'sent' and outcome.empty()))" },
+  /**
+   * For `upgradeStock` and `convertStock`: `tnefStock` the open mails earlier versions let wait for
+   * the TNEF worker (`waitsFor`). For `upgradeStock` only: `importedStock` open received mails of
+   * earlier versions (no sending state, no send log, no campaign) without `mail:Imported`; open
+   * mails carrying a `mail:CutRecord` count too. Mails of this version never match: an import
+   * attaches `mail:Imported`, a draft has `sendStatus` `draft`.
+   */
+  tnefStock: { type: "mail:Mail", where: "waitsFor = 'tnef' and _frozen = false" },
+  importedStock: { type: "mail:Mail", where: "carrier.empty() and _frozen = false and sendStatus.empty() and outcome.empty() and importedAt.empty() and _content.exists() and campaign.empty()" },
+  /**
    * The queue of earlier versions, until `upgradeStock` turned it into orders: `queuedStock` the
    * mails queued in the send window of their mailbox (`inWindow`; mails queued before the window
    * have none and count as in it); with `reportable` (also mails cancelled in the window) it puts
@@ -309,44 +358,37 @@ export const filters: Record<string, FilterDef> = {
   reportable: { type: "mail:Mail", where: "@queuedStock or (sendStatus = 'cancelled' and (inWindow.empty() or inWindow = true))" },
   readyToSendStock: { type: "mail:Mail", where: "@queuedStock and (retryAfter.empty() or retryAfter <= now()) and not(campaignRef.paused = true) and not(campaignRef.cancelled = true)" },
   /**
-   * The work list of the archiving worker: open archive tasks, one per frozen mail that needs an
-   * archive PDF (made when the mail freezes). It serves events and puts the tasks into the work
-   * room `mail-work/archive`; `readyToArchive` is the same without tasks still waiting after a
-   * `retry`, polled for locks. The worker reads the mail through the task's `source`.
+   * The work list of the archiving worker: open mails carrying `mail:ArchiveOrder` (a processing
+   * type: a lock by `readyToArchive` leaves out orders whose failure hangs or that wait for their
+   * next attempt). `needsArchivePdf` (events) leaves out orders whose failure hangs. Mails frozen
+   * before their PDF was made: their open archive PDFs (`needsArchiveStock`, locked at the PDF),
+   * without a failure, open or discarded.
    */
-  needsArchivePdf: { type: "mail:ArchiveTask", where: "status = 'open'" },
-  readyToArchive: { type: "mail:ArchiveTask", where: "@needsArchivePdf and (retryAfter.empty() or retryAfter <= now())" },
-  /** Received mails waiting for the TNEF worker before they freeze: the operator's list. */
-  waitingForTnef: { type: "mail:Mail", where: "waitsFor = 'tnef'" },
+  needsArchivePdf: { type: "mail:ArchiveOrder", where: "since.exists() and failedAt.empty()" },
+  readyToArchive: { type: "mail:ArchiveOrder", where: "since.exists()" },
+  needsArchiveStock: { type: "mail:ArchivePdf", where: "state = 'open' and failedAt.empty()" },
+  /** TNEF attachments of received mails to unpack (`mail:TnefOrder`), as for archiving. */
+  needsTnef: { type: "mail:TnefOrder", where: "since.exists() and failedAt.empty()" },
+  readyToTnef: { type: "mail:TnefOrder", where: "since.exists()" },
   /**
-   * Uncut mails waiting for the cutting drone, by their `mail:CutRecord` (no work room, no queue):
-   * `needsCut` those it still tries, `readyToCut` (polled) those not waiting for a retry,
-   * `waitingForCut` all of them, failed ones too (the operator's list).
+   * Uncut mails waiting for the cutting drone, by their `mail:CutRecord` (a processing type):
+   * `needsCut` those without a failure, `readyToCut` (taken by lock) those the kernel offers,
+   * `waitingForCut` all of them (the operator's list). A record of earlier versions marked
+   * `cutStatus` `failed` waits for `retryCut`.
    */
-  needsCut: { type: "mail:CutRecord", where: "cutStatus.empty() and (cutTries.empty() or cutTries < 3)" },
-  readyToCut: { type: "mail:CutRecord", where: "@needsCut and (cutRetryAfter.empty() or cutRetryAfter <= now())" },
+  needsCut: { type: "mail:CutRecord", where: "cutStatus.empty() and failedAt.empty()" },
+  readyToCut: { type: "mail:CutRecord", where: "cutStatus.empty()" },
   waitingForCut: { type: "mail:CutRecord", where: "cutRound.exists()" },
   /**
-   * Re-checks of mails stored from a stripped copy, for the cutting drone: `needsRecheck` those
-   * still open with fewer than three failed tries, `readyToRecheck` (polled, taken by lock) those
-   * not waiting for a retry; `recheckDiffers` those whose original gave something else (each has a
-   * `replacement`), the operator's list.
+   * Re-checks of mails stored from a stripped copy, for the cutting drone: open mails by their
+   * `mail:RecheckOrder` (`needsRecheck`, `readyToRecheck`), frozen ones by their `mail:Recheck`
+   * with status `open` and no failure (`needsRecheckStock`, locked at the re-check);
+   * `recheckDiffers` those whose original gave something else (each has a `replacement`).
    */
-  needsRecheck: { type: "mail:Recheck", where: "status = 'open' and (tries.empty() or tries < 3)" },
-  readyToRecheck: { type: "mail:Recheck", where: "@needsRecheck and (retryAfter.empty() or retryAfter <= now())" },
+  needsRecheck: { type: "mail:RecheckOrder", where: "since.exists() and failedAt.empty()" },
+  readyToRecheck: { type: "mail:RecheckOrder", where: "since.exists()" },
+  needsRecheckStock: { type: "mail:Recheck", where: "status = 'open' and failedAt.empty()" },
   recheckDiffers: { type: "mail:Recheck", where: "status = 'differs'" },
-  /**
-   * TNEF attachments (`winmail.dat`) waiting for the unpacking worker: by media type, or sent as
-   * `application/octet-stream` under the name `winmail.dat`; not yet unpacked, or only in part,
-   * fewer than three failed tries, and not a TNEF part of a TNEF part (depth 2). It serves events
-   * (no path over references); `tnefOpen` adds that the mail is received (a sent mail's TNEF
-   * attachments are left at `sent`). `readyForTnef` (polled) is `tnefOpen` without the ones waiting
-   * after a `retry` report. No filter hook places them: `import`, `freezeStock` and `prepareStock`
-   * put waiting attachments into `mail-work/tnef`, the worker's reports take them out.
-   */
-  needsTnef: { type: "mail:MailAttachment", where: "(_content.mediaType = 'application/ms-tnef' or _content.mediaType = 'application/vnd.ms-tnef' or _content.mediaType = 'application/x-tnef' or (_content.mediaType = 'application/octet-stream' and (title = 'winmail.dat' or title = 'WINMAIL.DAT' or title = 'Winmail.dat'))) and (tnefStatus.empty() or tnefStatus = 'partial') and (tnefTries.empty() or tnefTries < 3) and (tnefDepth.empty() or tnefDepth < 2)" },
-  tnefOpen: { type: "mail:MailAttachment", where: "@needsTnef and mail.sendStatus.empty()" },
-  readyForTnef: { type: "mail:MailAttachment", where: "@tnefOpen and (tnefRetryAfter.empty() or tnefRetryAfter <= now())" },
   /**
    * The work list of the depositing drone. `needsDeposit`: deposits queued by `deposit`; it serves
    * events and puts deposits into the work room of their way. `readyToDeposit`: those whose wait
@@ -359,8 +401,7 @@ export const filters: Record<string, FilterDef> = {
    * For the module's own paging (`setup`, `freezeStock`, `prepareStock`): a query from module code
    * may follow no reference unless its `where` is one named filter alone, so these conditions over
    * references are declared here. `withoutRoom`: mailboxes not yet linked to a room of their own.
-   * `inMailbox`: mails linked to a mailbox. `stockToFreeze`: top mails with content and key, not
-   * frozen, not waiting, received or sent, as `freezeStock` takes them. `localFolder`: open received
+   * `inMailbox`: mails linked to a mailbox (`freezeStock` takes `readyToFreeze`). `localFolder`: open received
    * mails under a localized or prefixed name of the drafts or trash folder, which `prepareStock`
    * renames to `Drafts` or `Trash`; the filter has no case folding, so it names the spellings in
    * lower case, capitalized and upper case (prefix `INBOX`, `Inbox` or `inbox`, with `.` or `/`).
@@ -385,7 +426,6 @@ export const filters: Record<string, FilterDef> = {
    * its re-check already is looked at per mail (the end `recheck` is the re-check's).
    */
   recheckStock: { type: "mail:Mail", where: "carrier.empty() and _content.size > 16777216 and cutRound.empty() and sendStatus.empty() and replaces.empty()" },
-  stockToFreeze: { type: "mail:Mail", where: "carrier.empty() and contentHash.exists() and _content.exists() and _frozen = false and waitsFor.empty() and cutRound.empty() and (sendStatus.empty() or sendStatus = 'sent')" },
   /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   reachedOverImap: { type: "mail:Mailbox", where: "access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail'" },
@@ -409,6 +449,14 @@ export const filters: Record<string, FilterDef> = {
  *   is written, and duplicates are searched, as carrier `system` in the room of the mailbox; two
  *   imports of the same mail at the same time are not caught; `stripped?` and `parts?` (a mail
  *   over 16 MiB cut by the importer) are still taken from earlier importers, as a transition only;
+ *   `origin?` (`import`, `imap` or `client`) is recorded in `mail:Imported` with the mailbox
+ *   account and the folder; `archive?` (`false`: no archive PDF) is kept at the mail;
+ *   `archivePdf?: {ticket, sha256}` brings an archive PDF made elsewhere, stored beside the mail
+ *   and frozen in the same order (then no archive order); the mail stays open and gets its orders
+ *   (`mail:TnefOrder` at TNEF attachments, `mail:RecheckOrder` for a stripped copy, else
+ *   `mail:ArchiveOrder`), and the schedule `freezeReady` freezes it when they are done; a room in
+ *   which the carrier may not freeze is refused (`mail.cannot_freeze`), in every folder (mails in
+ *   `Trash` and `Drafts` freeze like all others);
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
  *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}` creates,
  *   for a caller who may create a mailbox with its channel part in `parent`
@@ -432,7 +480,8 @@ export const filters: Record<string, FilterDef> = {
  *   the room tree (where `system` cannot read it) may not be linked at all, nor may a mailbox be
  *   linked to a room whose room object `system` cannot read; attaching
  *   `mail:Mailbox` to an existing object is refused (`mail.no_attach`); before a mailbox is
- *   created or updated, a `sendRate` below 1 or not a whole number is refused (`mail.bad_send_rate`), and a
+ *   created or updated, a `sendRate` below 1 or not a whole number is refused (`mail.bad_send_rate`), a
+ *   `bounceWait` outside 1 to 365 days (`mail.bad_bounce_wait`), and a
  *   `sendFrom` that is not an address (`mail.bad_params`);
  * - `reply {id}` returns a reply draft (recipients, subject, In-Reply-To, References, start of the
  *   body, RFC 822 text from the sender address of the mail's mailbox, warnings); it writes nothing;
@@ -488,14 +537,16 @@ export const filters: Record<string, FilterDef> = {
  *   identity) must be approved with the caller as its dispatcher and point to the mailbox of the call
  *   (`mail.campaign_not_released`); without `campaign` the caller must also hold
  *   `create@mail:SendRight` at the mailbox's room (profile `sender`, `mail.not_sender`);
- * - `checkMail` (hook): `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and
+ * - `checkMail` (hook): `archive`, `sentCopy`, `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and
  *   `queueMailbox`, `queuedAt` and `retryAfter` of a mail are written only by the module
  *   (`mail.module_only`; a value written back unchanged passes), so is a `sendStatus` that sets or
- *   ends `cancelled` or `queued`; while a mail is queued, its recipients, sender, subject, content
- *   and `txt`/`html` texts are fixed (it cannot be withdrawn by editing); only a draft gets a
- *   letterhead (`mail.not_a_draft`); a queued mail (and one cancelled in the send window) is fixed
- *   as a whole, and keeps its mailbox: only the module writes it (`mail.module_only`, `cancelSend`
- *   first);
+ *   ends `cancelled` or `queued`; only a draft gets a letterhead (`mail.not_a_draft`); a mail placed
+ *   for sending or waiting for a drone is fixed as a whole; a received or sent mail until it is
+ *   frozen, and a mail of a campaign from compose on, keep their header data, content, message
+ *   texts, attachments, nested mails, links and `archive` (only the module writes them), while
+ *   folder, flags and attachable types stay free; the mailing module's carrier (marker
+ *   `create@mail:CampaignWrite` at the mail) still writes an unsent campaign mail, and such a mail
+ *   may be deleted; received and sent mails are deleted only by the module;
  * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
  *   `cancelled`, 50 per call (`{cancelled, more}`: call again while `more`); the caller must be
  *   allowed to create mails at the mailbox's room and be the mailing's dispatcher, or the mailing
@@ -536,31 +587,36 @@ export const filters: Record<string, FilterDef> = {
  *   `mail:Report` there (profile `mail-smtp:dispatcher`, `mail.not_dispatcher` otherwise),
  *   expecting the version it checked;
  *   `sent` and `failed` clear `retryAfter`, `sent` also an earlier `sendError` and `smtpResponse`;
- * - `archiveJob {id}` (an archive task or its mail) gives the archiving worker its job:
- *   `{worker: "archive-pdf", task, archiveTask, inputs: [{name: "eml", object, sha256}]}`; it reads
- *   only;
+ * - `archiveJob {id}` (an open mail with its archive order, an open archive PDF, or a frozen mail)
+ *   gives the archiving worker its job: `{worker: "archive-pdf", task, archiveOrder? | archivePdf?,
+ *   inputs: [{name: "eml", object, sha256}]}`; for a frozen mail without any archive PDF it first
+ *   makes the open one (`state` `open`) as the carrier; the caller must hold `write` on the order
+ *   or on archive PDFs at the mail (profile `archiver`, `mail.not_archiver`);
  * - `storeArchivePdf {id, status: "done", upload, mediaType?, filename?, tool?, toolVersion?, pdfA?,
  *   pages?, warnings?, metrics?, sha256?}` stores the worker's PDF as a new `mail:ArchivePdf` beside
- *   the frozen mail (`source`; frozen as it is made) and deletes the task, as carrier `system` after
- *   checking that the task is open, lies in `mail-work/archive` and the caller holds `mail:Report`
- *   there (profile `archiver`), and that the mail is frozen (`mail.not_frozen`); of `metrics` only
- *   `pages` is used, when `pages` is missing; `note` is ignored; with `sha256` (from the job) a PDF
- *   of another original is refused; the carrier assigns the worker's upload itself, which uses it
- *   up (kernel 0.12 or later, else `mail.kernel_too_old`);
- * - `failArchivePdf {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
- *   failed try at the task and keeps its error, as carrier `system` after the same check; `retry`
- *   lets the task wait 1 minute after the first try and 5 minutes after the second, `failed` and
- *   the third try make it `failed`; `hint` is ignored;
- * - `retryArchive {id}` opens a failed task again for a caller who may write the mail's mailbox
- *   (`mail.not_failed` for a task that is not failed);
- * - `freezeStock {limit?, after?, dryRun?}` freezes mails stored by earlier versions, in pages, for
- *   a caller who may write their mailboxes;
+ *   the open mail (`source`, frozen with its PDF) and detaches its archive order, or fills the open
+ *   archive PDF of a frozen mail (`state` `done`, frozen), as carrier `system` expecting the version
+ *   it checked; of `metrics` only `pages` is used, when `pages` is missing; with `sha256` (from the
+ *   job) a PDF of another original is refused; the carrier assigns the worker's upload itself,
+ *   which uses it up (kernel 0.12 or later, else `mail.kernel_too_old`); failed attempts the worker
+ *   reports to the kernel (`fail` on the order or the open archive PDF);
+ * - `attachArchivePdf {mail, ticket, sha256}` attaches an archive PDF made elsewhere to a stored
+ *   mail, also a frozen one, for a caller who may import into its room (`mail.not_importer`);
+ * - `freezeReady` (schedule, every 10 minutes, carrier only) freezes a page of 50 mails of
+ *   `readyToFreeze`, each in an order of its own (letterhead and campaign links end first);
+ * - `freezeStock {limit?, after?, dryRun?}` does the same in pages for a caller who may write the
+ *   mailboxes (`waiting` counts mails whose work still hangs);
+ * - `recordDeliveryEvent {mail, kind, recipient?, at?, source?, report?}` records a bounce or
+ *   complaint of a sent mail: in its send log while it is open (a bounce of every envelope
+ *   recipient closes the log), as `mail:DeliveryEvent` once it is frozen; for importers of its
+ *   room and the mailing module's carrier;
+ * - `onOrderDetached` (hook): when the kernel detaches an inbox order (an administrator discarded
+ *   its failure), the mail is marked `incomplete` in `mail:Imported` and goes on to its archive
+ *   order; a discarded archive order sets `archive` to `false`;
  * - `addSource {mail, origin, account, path?}` records a further origin of a stored mail
  *   (`mail:Source`), also at a frozen mail;
- * - `import` freezes a received mail (not in `Trash` or `Drafts`; a mail with a TNEF attachment
- *   waits for the worker first), `sent` a sent one, each with its archive task;
  * - `tnefJob {id}` gives the TNEF unpacking worker its job: `{worker: "tnef", task, inputs: [{name:
- *   "tnef", object, sha256}]}` for a TNEF attachment; it reads only;
+ *   "tnef", object, sha256}]}` for a TNEF attachment carrying `mail:TnefOrder`; it reads only;
  * - `addTnefParts {id, status: "done", sha256, outcome, parts: [{upload, filename, mediaType?, size?,
  *   sha256}], body?: {md}, note?, toolVersion?}` stores the unpacked files as attachments of the
  *   same mail (`fromTnef` names the TNEF attachment, `tnefDepth` how deep they lie), skipping a
@@ -569,12 +625,12 @@ export const filters: Record<string, FilterDef> = {
  *   in `dropped` and end the unpacking; `body.md` (the RTF body as
  *   Markdown) goes to the TNEF attachment, and to the mail when it has no body of its own;
  *   `outcome` (`ok`, `partial` or `skipped`) is kept in `tnefStatus`, `note` in `tnefNote`;
- *   `toolVersion` is ignored; as carrier `system` after checking that the TNEF attachment lies in `mail-work/tnef` and the
- *   caller holds `mail:Report` there (profile `tnefReader`), refused when its content changed since the job
- *   (`mail.content_changed`); at most 100 parts per call;
- * - `failTnef {id, status: "failed" | "retry", errorId?, description?, error?, hint?}` counts a
- *   failed try of the unpacking worker like `failArchivePdf`; the report that ends the waiting of
- *   the mail's last TNEF attachment freezes the mail (`frozen`).
+ *   `toolVersion` is ignored; as carrier `system` after checking that the TNEF attachment carries
+ *   its order and the caller may lock it (`write@mail:TnefOrder`, profile `tnefReader`), refused
+ *   when its content changed since the job (`mail.content_changed`); at most 100 parts per call;
+ *   `ok` and `skipped` detach the order (`partial` keeps it), a new TNEF part gets an order of its
+ *   own, and the report that ends the mail's last inbox work attaches its archive order
+ *   (`inboxDone`); failed attempts the worker reports to the kernel;
  * - `import` stores an original the module cannot read or cut itself (larger than 16 MiB, too
  *   many parts, too deep or unreadable for its own reading) uncut: content from the ticket (an
  *   original given as `base64` gets an upload of its own), header data empty, with the part
@@ -586,18 +642,19 @@ export const filters: Record<string, FilterDef> = {
  *   nested?, warnings?}` takes one group of the drone's report (header data, texts and totals in
  *   group 1; at most 100 parts and 20 nested mails per group); the last group checks the totals,
  *   sets the key and the duplicate of stage 2, detaches `mail:CutRecord` and settles the mail as
- *   the import does (open folder, TNEF, else archive task and freeze);
- * - `failCut {id, status: "failed" | "retry" | "restart", errorId?, description?, error?}` counts a
- *   failed try (three, then `cutStatus: "failed"`), or starts the cut again in a new round
- *   (`restart`, at most three without a finished cut); a given-up or restarted cut deletes the
- *   parts stored so far;
+ *   the import does (`mail:Imported`, TNEF orders, else the archive order; the mail stays open);
+ * - `failCut {id, status: "restart", errorId?, description?, error?}` starts the cut again in a new
+ *   round (at most three without a finished cut, then `mail.too_many_restarts`) and deletes the
+ *   parts stored so far; `failed` and `retry` are `mail.report_to_kernel`: failed attempts go to
+ *   the kernel (`fail` on `mail:CutRecord`);
  * - `retryCut {id}` opens a mail whose cutting failed, for whoever may write its mailbox
  *   (`mailboxAdmin`; the mail, when it has no mailbox), else `mail.not_mailbox_admin` before
  *   anything about the mail; it reads the mail as carrier `system`;
- * - `import` with `stripped` makes the mail's re-check (`mail:Recheck`, `open`) in the same
- *   operation; `prepareStock` (phase `recheck`) makes one for every mail of `recheckStock` without
- *   one;
- * - `recheckJob {id}` (a re-check) gives the cutting drone its job: `{worker: "mail-recheck",
+ * - `import` with `stripped` attaches `mail:RecheckOrder` to the mail; `prepareStock` (phase
+ *   `recheck`) does so for an open mail of `recheckStock`, and makes a `mail:Recheck` (`open`) for
+ *   a frozen one without it;
+ * - `recheckJob {id}` (an open mail with its re-check order, a re-check, or a frozen mail, for
+ *   which it makes the open re-check first) gives the cutting drone its job: `{worker: "mail-recheck",
  *   task: {id, mail, tries, limits, stored: {contentHash, messageId, subject, from, to, sentAt,
  *   attachments, texts: {txt, html}}}, inputs: [{name: "eml", object, sha256}]}` (`limits`:
  *   `module` or `cut`, the limits of `mail_read::parse::Limits` the stored values were read with,
@@ -613,10 +670,8 @@ export const filters: Record<string, FilterDef> = {
  *   (`matches`), false makes it `differs` and stores the same original as a new uncut mail with
  *   `mail:CutRecord` in the mail's rooms that `replaces` the old one (`replacement`); answers
  *   `{id, status, replacement, keyMatches}`; a failed re-check is `mail.recheck_failed`, a done one
- *   `mail.not_waiting`;
- * - `failRecheck {id, status: "failed" | "retry", errorId?, description?, error?}` counts a failed
- *   try like `failCut` (three, then `failed`); like `failCut` and `failArchivePdf` it is not
- *   idempotent: each report counts another try, so the drone sends each failure once;
+ *   `mail.not_waiting`; on an open mail the report detaches its re-check order (and attaches its
+ *   archive order when no inbox work is left); failed attempts the drone reports to the kernel;
  *
  * - `createConnectionMailbox {connection}` makes the mailbox of a mailbox connection for the
  *   owner or drone of the connection (it must read the connection and be allowed to create a
@@ -713,12 +768,19 @@ export const operations: OperationDef[] = [
   // writes the mails as the carrier, after its own checks
   { name: "sendRendered", impersonates: ["system"] },
   { name: "sent", impersonates: ["system"] },
+  // the archiving worker's job and PDF; for a frozen mail the job makes its open archive PDF
   { name: "archiveJob", impersonates: ["system"] },
   { name: "storeArchivePdf", impersonates: ["system"] },
-  { name: "failArchivePdf", impersonates: ["system"] },
+  // an archive PDF made elsewhere, for a mail already stored, for a caller who may import there
+  { name: "attachArchivePdf", impersonates: ["system"] },
   { name: "tnefJob", impersonates: ["system"] },
   { name: "addTnefParts", impersonates: ["system"] },
-  { name: "failTnef", impersonates: ["system"] },
+  // the schedule: freezes, as the carrier, a page of the mails ready to freeze; refuses anyone else
+  { name: "freezeReady", impersonates: ["system"] },
+  // a bounce or complaint for a sent mail: into its send log while it is open, else an event object
+  { name: "recordDeliveryEvent", impersonates: ["system"] },
+  // what discarding the failure of an order leaves at the mail (incomplete, no archive)
+  { name: "onOrderDetached", impersonates: ["system"], hookOnly: true },
   { name: "cutJob", impersonates: ["system"] },
   { name: "cutMail", impersonates: ["system"] },
   { name: "failCut", impersonates: ["system"] },
@@ -727,7 +789,6 @@ export const operations: OperationDef[] = [
   // original again as a new mail, as the carrier
   { name: "recheckJob", impersonates: ["system"] },
   { name: "recheckMail", impersonates: ["system"] },
-  { name: "failRecheck", impersonates: ["system"] },
   { name: "checkAttachment", impersonates: ["system"] },
   { name: "depositPreview", impersonates: ["system"] },
   { name: "confirmDeposit", impersonates: ["system"] },
@@ -761,8 +822,6 @@ export const operations: OperationDef[] = [
   { name: "prepareStock", impersonates: ["system"] },
   // freezes the mails of earlier versions, in batches, for a caller who manages mailboxes
   { name: "freezeStock", impersonates: ["system"] },
-  // opens a failed archive task again, for a caller who may write the mailbox
-  { name: "retryArchive", impersonates: ["system"] },
   // archive tasks, sources, cut records, re-checks, orders to send and send logs are written only
   // by the module
   { name: "checkModuleOnly", impersonates: ["system"], hookOnly: true },
@@ -818,8 +877,6 @@ export const hooks: HookDef[] = [
   { filter: "@sendWork", on: "leave", op: "placeWork" },
   { filter: "@needsDeposit", on: "enter", op: "placeWork" },
   { filter: "@needsDeposit", on: "leave", op: "placeWork" },
-  { filter: "@needsArchivePdf", on: "enter", op: "placeWork" },
-  { filter: "@needsArchivePdf", on: "leave", op: "placeWork" },
   { filter: "@reachedOverImap", on: "enter", op: "placeWork" },
   { filter: "@reachedOverImap", on: "leave", op: "placeWork" },
   // a new tenant, and a new version of the module in a tenant
@@ -902,12 +959,43 @@ export const hooks: HookDef[] = [
   { type: "mail:ArchiveTask", on: "unlink", end: "source", phase: "before", op: "checkModuleOnly" },
   { type: "mail:Source", on: "link", end: "mail", phase: "before", op: "checkModuleOnly" },
   { type: "mail:Source", on: "unlink", end: "mail", phase: "before", op: "checkModuleOnly" },
+  // the inbox work, the archive orders, the record of an import and delivery events: written only
+  // by the module (the kernel discarding a failure detaches an order, then the module records
+  // what that leaves at the mail)
+  { type: "mail:Imported", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Imported", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:Imported", on: "delete", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:TnefOrder", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:TnefOrder", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:TnefOrder", on: "delete", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:TnefOrder", on: "delete", phase: "after", op: "onOrderDetached" },
+  { type: "mail:ArchiveOrder", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:ArchiveOrder", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:ArchiveOrder", on: "delete", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:ArchiveOrder", on: "delete", phase: "after", op: "onOrderDetached" },
+  { type: "mail:RecheckOrder", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:RecheckOrder", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:RecheckOrder", on: "delete", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:RecheckOrder", on: "delete", phase: "after", op: "onOrderDetached" },
+  { type: "mail:CutRecord", on: "delete", phase: "after", op: "onOrderDetached" },
+  { type: "mail:DeliveryEvent", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:DeliveryEvent", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:DeliveryEvent", on: "delete", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:DeliveryEvent", on: "link", end: "mail", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:DeliveryEvent", on: "unlink", end: "mail", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:CampaignWrite", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:DeliveryReport", on: "create", phase: "before", op: "checkModuleOnly" },
+  // an archive PDF is written only by the module (the archiving worker holds write on it only to
+  // lock it)
+  { type: "mail:ArchivePdf", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:ArchivePdf", on: "content", phase: "before", op: "checkModuleOnly" },
   // an archive PDF points to exactly one mail
   { type: "mail:ArchivePdf", on: "create", phase: "commit", op: "checkArchivePdf" },
   { type: "mail:ArchivePdf", on: "link", end: "source", phase: "commit", op: "checkArchivePdf" },
   { type: "mail:ArchivePdf", on: "link", end: "mail", phase: "commit", op: "checkArchivePdf" },
 ];
 
-/** Every 10 minutes, as the carrier: the queue of earlier versions outside its send window becomes
- * orders, a page at a time (`convertStock`); nothing to do once it is gone. */
-export const schedules: ScheduleDef[] = [ { op: "convertStock", rrule: "FREQ=MINUTELY;INTERVAL=10" } ];
+/** Every 10 minutes, as the carrier: what earlier versions left (their send queue outside its
+ * window, archive tasks, mails waiting for TNEF) becomes orders, a page at a time (`convertStock`);
+ * and a page of the mails ready to freeze is frozen (`freezeReady`). */
+export const schedules: ScheduleDef[] = [ { op: "convertStock", rrule: "FREQ=MINUTELY;INTERVAL=10" }, { op: "freezeReady", rrule: "FREQ=MINUTELY;INTERVAL=10" } ];

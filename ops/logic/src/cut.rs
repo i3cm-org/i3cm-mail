@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::import::{Duplicates, duplicates_unreplaced, mail_attributes, part};
 use crate::parse::{Header, Mail};
 use crate::uncut::{WAITS_CUT, is_uncut};
-use crate::work::{home_room, room_id, rooms_of, work_ids};
+use crate::work::{home_room, rooms_of, work_ids};
 use crate::{
     ATTACHMENT, CUT_RECORD, Host, LINK_ATTACHMENT, LINK_CARRIER, LINK_DUPLICATE, MAIL, TEXT_HTML,
     TEXT_MD, TEXT_TXT, clean, error, hash,
@@ -85,10 +85,6 @@ fn sha_of(view: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(String::from)
-}
-
-fn stamp(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// What was stored of a cut so far, kept as JSON text in `cutTotals`.
@@ -803,8 +799,8 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
 
 /// The end of a cut (`room`: where its objects are made, `home`: where duplicates are looked
 /// for): `md` of the top mail, the key, stage 2 of the duplicates, then as the import
-/// settles a mail (open folder, TNEF, else archive task and freeze; a freeze the carrier may not do
-/// leaves the mail open with a warning).
+/// settles a mail (its TNEF orders, else its archive order; it freezes later, by the module's
+/// schedule).
 fn finish(
     host: &dyn Host,
     id: &str,
@@ -967,24 +963,34 @@ fn finish(
     // the answer names the link the mail has
     let duplicate = earlier.or(duplicate);
     let folder = get("folder");
-    let (frozen, waiting) = if crate::freeze::folder_stays_open(folder.as_deref()) {
-        (false, Some("folder"))
-    } else if !tnef.is_empty() {
-        upd.insert("waitsFor".into(), json!(crate::freeze::WAITS_TNEF));
-        let tnef_room = room_id(host, crate::work::WORK_TNEF)?;
-        ops.extend(
-            tnef.iter()
-                .map(|a| json!({ "op": "place", "id": a, "room": tnef_room })),
-        );
-        (false, Some("tnef"))
-    } else if !host.may_as_system(id, "freeze")? {
-        warnings.push(json!({ "error_id": "mail.cannot_freeze", "params": { "id": id } }));
-        (false, None)
+    // the mail stays open: its TNEF attachments get their orders, else (no other inbox work left)
+    // its archive order; the module's schedule freezes it when its work is done
+    if !crate::inbox::is_imported(&view) {
+        ops.push(crate::inbox::imported_op(
+            host,
+            id,
+            "stock",
+            None,
+            folder.as_deref(),
+        ));
+    }
+    for a in tnef.iter() {
+        ops.push(crate::inbox::order_op(host, a, crate::inbox::TNEF_ORDER));
+    }
+    let recheck = part(&view, crate::inbox::RECHECK_ORDER).is_some();
+    let archive = crate::inbox::inbox_done_ops(host, id, &view, !tnef.is_empty() || recheck);
+    let waiting = if !tnef.is_empty() {
+        Some("tnef")
+    } else if recheck {
+        Some("recheck")
+    } else if !archive.is_empty() {
+        Some("archive")
     } else {
-        ops.extend(crate::freeze::task_create(host, id, room, "task")?);
-        ops.push(crate::freeze::freeze_op(id));
-        (true, None)
+        None
     };
+    ops.extend(archive);
+    let frozen = false;
+    let _ = room;
     let mut all = vec![];
     if !upd.is_empty() {
         all.push(json!({ "op": "update", "id": id, "types": { MAIL: upd } }));
@@ -1024,26 +1030,40 @@ fn reset_ops(host: &dyn Host, id: &str, view: &Value) -> Vec<Value> {
     ops
 }
 
-/// `failCut {id, status: "failed" | "retry" | "restart", errorId?, description?, error?}`.
+/// `failCut {id, status: "restart", errorId?, description?, error?}`: starts the cut again in a new
+/// round (`cutRound`), deleting the parts stored so far; at most three restarts without a finished
+/// cut (`mail.too_many_restarts` after that: report the failed attempt to the kernel). A failed
+/// attempt (`failed`, `retry`) is no report to the module since 0.16: the drone reports it to the
+/// kernel (`fail` on `mail:CutRecord`, `final` for one that cannot succeed), which counts and lists
+/// the failure; `mail.report_to_kernel` (409) says so.
 pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params)?;
-    let status = match str_param(params, "status").as_deref() {
-        Some(s @ ("failed" | "retry" | "restart")) => s.to_string(),
+    match str_param(params, "status").as_deref() {
+        Some("restart") => {}
+        Some("failed" | "retry") => {
+            return Err(error(
+                "mail.report_to_kernel",
+                "failed attempts are reported to the kernel",
+                json!({ "id": id, "hint": "report the attempt with the kernel's fail on mail:CutRecord (final for one that cannot succeed); the kernel counts it" }),
+            ));
+        }
         _ => {
             return Err(bad(
                 "status",
-                "status must be failed, retry or restart",
-                "report failed (giving up), retry (trying again later) or restart (from group 1)",
+                "status must be restart",
+                "report restart to cut again from group 1; report failed attempts to the kernel",
             ));
         }
-    };
+    }
     let view = waiting_mail(host, &id)?;
     let restarts = attr_u64(&view, "cutRestarts");
-    let status = if status == "restart" && restarts >= MAX_RESTARTS {
-        "retry".to_string()
-    } else {
-        status
-    };
+    if restarts >= MAX_RESTARTS {
+        return Err(error(
+            "mail.too_many_restarts",
+            "the cut was restarted too often",
+            json!({ "id": id, "restarts": restarts, "hint": "report the failed attempt to the kernel (fail on mail:CutRecord)" }),
+        ));
+    }
     let message = match (
         crate::archive::short(params, "errorId"),
         crate::archive::short(params, "description"),
@@ -1058,52 +1078,18 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(m) = &message {
         a.insert("cutError".into(), json!(clean::cut_bytes(m, 2000)));
     }
-    let tries = attr_u64(&view, "cutTries");
-    let mut ops = vec![];
-    // a restart and a given-up cut start again from group 1, also when no part was stored yet
-    let mut reset = false;
-    let (n, waiting) = match status.as_str() {
-        "restart" => {
-            ops = reset_ops(host, &id, &view);
-            reset = true;
-            a.insert(
-                "cutRound".into(),
-                json!(attr_u64(&view, "cutRound").max(1) + 1),
-            );
-            a.insert("cutRestarts".into(), json!(restarts + 1));
-            (tries, true)
-        }
-        s => {
-            let n = if s == "failed" {
-                (tries + 1).max(MAX_TRIES)
-            } else {
-                tries + 1
-            };
-            a.insert("cutTries".into(), json!(n));
-            if n >= MAX_TRIES {
-                a.insert("cutStatus".into(), json!("failed"));
-                a.insert("cutRetryAfter".into(), Value::Null);
-                ops = reset_ops(host, &id, &view);
-                reset = true;
-                (n, false)
-            } else {
-                a.insert(
-                    "cutRetryAfter".into(),
-                    json!(stamp(host.now() + crate::send::retry_wait(n))),
-                );
-                (n, true)
-            }
-        }
-    };
-    if reset {
-        a.insert("cutGroups".into(), Value::Null);
-        a.insert("cutKey".into(), Value::Null);
-        a.insert("cutTotals".into(), Value::Null);
-    }
+    a.insert(
+        "cutRound".into(),
+        json!(attr_u64(&view, "cutRound").max(1) + 1),
+    );
+    a.insert("cutRestarts".into(), json!(restarts + 1));
+    a.insert("cutGroups".into(), Value::Null);
+    a.insert("cutKey".into(), Value::Null);
+    a.insert("cutTotals".into(), Value::Null);
     let mut all = vec![json!({ "op": "update", "id": id, "types": { CUT_RECORD: a } })];
-    all.extend(ops);
+    all.extend(reset_ops(host, &id, &view));
     crate::archive::order_checked(host, &view, &id, all)?;
-    Ok(json!({ "id": id, "status": status, "cutTries": n, "waiting": waiting }))
+    Ok(json!({ "id": id, "status": "restart", "waiting": true }))
 }
 
 /// `retryCut {id}`: opens a mail whose cutting failed for good, for whoever may write its mailbox

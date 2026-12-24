@@ -98,6 +98,16 @@ pub fn is_sent(view: &Value) -> bool {
             == Some("sent")
 }
 
+/// The end of the wait for bounces of a mail sent now: `bounceWait` of its mailbox (read as the
+/// carrier), else 30 days.
+fn bounce_until(host: &dyn Host, sv: &Value) -> String {
+    let mailbox = refs(sv, "mailbox")
+        .into_iter()
+        .next()
+        .and_then(|m| host.get_as_system(&m).ok());
+    crate::inbox::bounce_until(host, mailbox.as_ref())
+}
+
 fn last_attempt(view: &Value) -> i64 {
     log_of(view)
         .and_then(|l| l.get("lastAttempt"))
@@ -338,7 +348,11 @@ fn drone_mail(host: &dyn Host, id: &str) -> Result<Value, String> {
 /// server's sent folder). It writes nothing. The caller needs `write` on the order (else
 /// `mail.not_dispatcher`); a mail without one is `mail.not_waiting`, a retired mailbox
 /// `mail.mailbox_retired`, a mail of a cancelled campaign `mail.campaign_cancelled` and of a paused
-/// one `mail.campaign_paused` (the drone releases its lock and reports nothing).
+/// one `mail.campaign_paused` (the drone releases its lock and reports nothing). A refusal that is
+/// final for the mail (`mail.no_recipient`, `mail.no_sender`) carries `params.attempt` (the next
+/// attempt) and `params.final: true`: the drone reports `recordAttempt {attempt, result: "failed",
+/// final: true}` under that number, without `beginAttempt` and without the kernel's `fail`; on a
+/// refusal without `final` it releases its lock and reports nothing.
 pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params, "give the id of the mail whose order you locked")?;
     let sv = drone_mail(host, &id)?;
@@ -369,13 +383,15 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ));
     }
     let attrs = part(&sv, MAIL).cloned().unwrap_or_default();
+    // a refusal final for the mail names the attempt the drone reports it failed under
+    let next = last_attempt(&sv) + 1;
     let mb = attr_str(order, "lane")
         .or_else(|| refs(&sv, "mailbox").into_iter().next())
         .ok_or_else(|| {
             error(
                 "mail.no_sender",
                 "the mail belongs to no mailbox",
-                json!({ "id": id, "hint": "withdraw the order" }),
+                json!({ "id": id, "attempt": next, "final": true, "hint": "report recordAttempt with this attempt, result failed and final, without beginAttempt" }),
             )
         })?;
     let mbv = host.get_as_system(&mb).map_err(|_| {
@@ -417,7 +433,7 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         return Err(error(
             "mail.no_recipient",
             "the mail has no recipient",
-            json!({ "id": id, "hint": "report it failed with final" }),
+            json!({ "id": id, "attempt": next, "final": true, "hint": "report recordAttempt with this attempt, result failed and final, without beginAttempt" }),
         ));
     }
     let eml = host.content(&id)?;
@@ -434,7 +450,7 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .unwrap_or(!rendered);
     let wanted = mb_attrs.get("appendSent").and_then(Value::as_bool) == Some(true) && copy;
     let mut out = json!({
-        "attempt": last_attempt(&sv) + 1,
+        "attempt": next,
         "eml": B64.encode(&eml),
         "messageId": attr_str(&attrs, "messageId"),
         "rcpt": rcpt,
@@ -578,6 +594,7 @@ fn sent_ops(
         .map(|c| vec![("confirmedBy", json!(c))])
         .unwrap_or_default();
     extra.extend(more.iter().cloned());
+    extra.push(("bounceUntil", json!(bounce_until(host, sv))));
     let mut ops = vec![
         close_log_op(host, id, sv, "sent", entry, &extra),
         json!({ "op": "detach", "id": id, "type": SEND_ORDER }),
@@ -588,19 +605,47 @@ fn sent_ops(
     Ok((ops, warnings))
 }
 
+/// `at` of a report (RFC 3339), else now.
+fn at_param(host: &dyn Host, params: &Value) -> Result<String, String> {
+    Ok(match str_param(params, "at") {
+        None => stamp(host.now()),
+        Some(s) => stamp(
+            chrono::DateTime::parse_from_rfc3339(&s)
+                .map_err(|_| {
+                    bad(
+                        "at",
+                        "at is not an RFC 3339 time",
+                        "for example 2026-12-24T19:00:00Z",
+                    )
+                })?
+                .with_timezone(&chrono::Utc),
+        ),
+    })
+}
+
 /// `recordAttempt {id, attempt, result, serverAnswer?, errorId?, message?, final?, sentCopy?,
 /// rejected?, at?}`: the drone's report of one attempt, recorded in the send log as the carrier
 /// (each report takes `started` off):
 /// * `sent`: the outcome `sent` (`rejected` names recipients the server refused while it took
 ///   the mail for the others), the order detached, `sentAt` (`at`, else now), and the mail settled
-///   as sent (archive task, frozen);
+///   as sent (letterhead unlinked, archive order; frozen later by the schedule);
 /// * `retry`: only the entry; the drone then reports the failed attempt to the kernel (`fail`);
 /// * `failed` with `final`: the outcome `failed` and the order detached in the same call, without
 ///   a failure of the kernel (`FINAL_FAILURE_ENDS_ORDER`); the mail stays open and can be sent
 ///   again; without `final` as `retry`;
+/// * `not_sent` (with `errorId` `setup.*`, for example `setup.login`): the attempt ended before
+///   the mail was handed over; the entry `not_sent`, `started` and the send log's `begun` taken
+///   off, no failure of the kernel (the drone does not report it with `fail`); the order waits;
 /// * `unclear`: with `resendIfUnclear` the entry `resent` and the next attempt at once (`{resend:
-///   true, attempt}`: the drone sends again under that number); else the outcome `unclear`, and the
-///   order waits for a person (`resolveUnclear`).
+///   true, attempt}`: the drone sends again under that number), once per order (`resentAt` at the
+///   order): a second unclear attempt of the same order waits for a person; else the outcome
+///   `unclear`, and the
+///   order waits for a person (`resolveUnclear`); while it waits, `sent` for that unclear attempt
+///   (the drone's journal says the server took the mail) counts the mail as sent, as
+///   `resolveUnclear` with `sent` would.
+///
+/// `failed` with `final` needs no `beginAttempt` before it: a refusal of `sendJob` that is final for
+/// the mail names the attempt to report it under.
 ///
 /// The same report again answers as the first time (`repeated`); another attempt than the one the
 /// mail waits for is `mail.stale_attempt`. Returns `{mail, attempt, result, state}`.
@@ -608,18 +653,51 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let id = id_param(params, "give the id of the mail whose order you locked")?;
     let attempt = attempt_param(params)?;
     let result = match str_param(params, "result").as_deref() {
-        Some(r @ ("sent" | "retry" | "failed" | "unclear")) => r.to_string(),
+        Some(r @ ("sent" | "retry" | "failed" | "unclear" | "not_sent")) => r.to_string(),
         _ => {
             return Err(bad(
                 "result",
-                "result must be sent, retry, failed or unclear",
-                "report the attempt as sent, retry (a temporary failure), failed (with final for a 5xx) or unclear",
+                "result must be sent, retry, failed, unclear or not_sent",
+                "report the attempt as sent, retry (a temporary failure), failed (with final for a 5xx), unclear, or not_sent (it ended before the mail was handed over, errorId setup.*)",
             ));
         }
     };
+    if result == "not_sent"
+        && !str_param(params, "errorId").is_some_and(|e| e.starts_with("setup."))
+    {
+        return Err(bad(
+            "errorId",
+            "not_sent needs an errorId of the kind setup.*",
+            "name what failed before the mail was handed over, for example setup.login; an attempt that reached the data of the mail is retry, failed or unclear",
+        ));
+    }
     let fin = params.get("final").and_then(Value::as_bool) == Some(true);
     let sv = drone_mail(host, &id)?;
     let last = last_attempt(&sv);
+    // the drone's journal says the server took the mail of the attempt reported unclear, while the
+    // order waits for a person: counted as sent, as resolveUnclear (sent) would
+    let unclear = order_of(&sv)
+        .and_then(|o| o.get("unclearAt"))
+        .is_some_and(|v| !v.is_null());
+    if unclear && result == "sent" && attempt == last && !failure_open(&sv) {
+        let entry = entry_of(host, params, attempt, "sent");
+        let at = at_param(host, params)?;
+        let (ops, warnings) = sent_ops(
+            host,
+            &id,
+            &sv,
+            Some(&entry),
+            None,
+            &at,
+            &rejected_attr(params),
+        )?;
+        order_expecting(host, &id, &sv, ops)?;
+        let mut out = json!({ "mail": id, "attempt": attempt, "result": result, "state": "sent" });
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        return Ok(out);
+    }
     if attempt <= last {
         // the same report again: answered as the first time, nothing written
         let same = entries(&sv).iter().any(|e| {
@@ -651,38 +729,32 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
     if attempt != last + 1 {
         return Err(stale(&id, attempt, last + 1));
     }
+    // an order sends again at once after an unclear attempt only once: a second unclear attempt
+    // of the same order waits for a person
     let resend = order_of(&sv)
         .and_then(|o| o.get("resendIfUnclear"))
         .and_then(Value::as_bool)
-        == Some(true);
+        == Some(true)
+        && order_of(&sv)
+            .and_then(|o| o.get("resentAt"))
+            .is_none_or(Value::is_null);
     let clear_started =
         || json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null } } });
     let mut out = json!({ "mail": id, "attempt": attempt, "result": result });
     let ops = match result.as_str() {
         "sent" => {
             let entry = entry_of(host, params, attempt, "sent");
-            let at = match str_param(params, "at") {
-                None => stamp(host.now()),
-                Some(s) => stamp(
-                    chrono::DateTime::parse_from_rfc3339(&s)
-                        .map_err(|_| {
-                            bad(
-                                "at",
-                                "at is not an RFC 3339 time",
-                                "for example 2026-12-24T19:00:00Z",
-                            )
-                        })?
-                        .with_timezone(&chrono::Utc),
-                ),
-            };
+            let at = at_param(host, params)?;
             if failure_open(&sv) {
                 // a late report while the kernel's failure hangs: the mail went out. Recorded, but
                 // the order stays until the failure is discarded (the module may not end it then),
                 // and the mail is not frozen while it hangs
                 out["state"] = json!("sent");
                 out["warnings"] = json!([ { "error_id": "mail.failure_open", "params": { "id": id, "hint": "discard the failure in the failure list; the send log says sent" } } ]);
+                let mut extra = rejected_attr(params);
+                extra.push(("bounceUntil", json!(bounce_until(host, &sv))));
                 vec![
-                    close_log_op(host, &id, &sv, "sent", Some(&entry), &rejected_attr(params)),
+                    close_log_op(host, &id, &sv, "sent", Some(&entry), &extra),
                     json!({ "op": "update", "id": id, "types": { MAIL: { "sentAt": at, "sendStatus": null } } }),
                     clear_started(),
                 ]
@@ -718,6 +790,20 @@ pub fn record_attempt(host: &dyn Host, params: &Value) -> Result<Value, String> 
             out["state"] = json!("waiting");
             out["resend"] = json!(true);
             out["attempt"] = json!(attempt + 1);
+            vec![
+                json!({ "op": "update", "id": id, "types": { SEND_LOG: log } }),
+                json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "resentAt": stamp(host.now()) } } }),
+            ]
+        }
+        // the attempt ended before the mail was handed over (no data sent: the login, the
+        // connection): recorded, not counted by the kernel; the order waits, and the attempt the
+        // drone noted as begun is taken off
+        "not_sent" => {
+            let entry = entry_of(host, params, attempt, "not_sent");
+            let mut log = Map::new();
+            add_entry(&mut log, &sv, &entry);
+            log.insert("begun".into(), Value::Null);
+            out["state"] = json!("waiting");
             vec![
                 json!({ "op": "update", "id": id, "types": { SEND_LOG: log } }),
                 clear_started(),
@@ -938,7 +1024,7 @@ pub fn place_send_order(host: &dyn Host, params: &Value) -> Result<Value, String
 /// order's failure. For such a detach the hook writes, as the carrier: the outcome `failed` when
 /// none is closed, with an `unclear` entry when an attempt was begun (`begun` of the send log) and
 /// never reported; and when a late report said `sent` while the failure hung, it settles the mail
-/// as sent (archive task, frozen), which it could not be while the order hung.
+/// as sent (its archive order), which it could not be while the order hung.
 pub fn on_send_order_detached(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) != Some("after") {
         return Ok(json!({}));
@@ -1026,6 +1112,13 @@ pub fn check_sending(host: &dyn Host, params: &Value) -> Result<Value, String> {
             continue;
         };
         if has_order(&view) {
+            if crate::inbox::is_imported(&view) {
+                return Err(error(
+                    "mail.imported",
+                    "a received mail is not sent",
+                    json!({ "id": id, "hint": "forward it, or edit it as new (clone) to send it" }),
+                ));
+            }
             if outcome(&view).as_deref() == Some("sent") {
                 return Err(error(
                     "mail.already_sent",
@@ -1104,7 +1197,8 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         limit,
         str_param(params, "after").as_deref(),
     )?;
-    Ok(json!({ "done": done, "passed": passed, "next": next }))
+    let inbox = crate::inbox::upgrade_inbox(host, true)?;
+    Ok(json!({ "done": done, "passed": passed, "next": next, "inbox": inbox }))
 }
 
 /// Every open mail of the queue of earlier versions.
@@ -1142,7 +1236,8 @@ pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> 
         ));
     }
     let (done, passed, _) = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None)?;
-    Ok(json!({ "done": done, "passed": passed }))
+    let inbox = crate::inbox::upgrade_inbox(host, false)?;
+    Ok(json!({ "done": done, "passed": passed, "inbox": inbox }))
 }
 
 /// One page of the queue of earlier versions turned into orders and send logs (`where` selects

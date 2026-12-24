@@ -1,4 +1,4 @@
-import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, autoFreeze, noFreeze, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct } from "@i3cm/lib";
+import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Channel, Document } from "@i3cm/dms";
 
@@ -64,6 +64,10 @@ export class Mailbox {
   @unique @indexed connection?: string;
   sendRate?: Int;
   sendWindow?: Int;
+  /** How many days a sent mail of the mailbox waits for bounces before it is frozen (1 to 365,
+   * else `mail.bad_bounce_wait`; 30 when missing). Read when the mail is reported sent: the mail's
+   * send log keeps the end of its wait (`bounceUntil`). */
+  bounceWait?: Int;
   /** Counted up by `sendRendered` in every order that queues mails into the mailbox, so that two
    * calls at the same moment cannot both queue the same key. Written only by the module. */
   queueSeq?: Int;
@@ -154,17 +158,22 @@ export class Campaign {
  * `campaignRef` its `mail:Campaign` and `campaignKey` the item. Such mails are never rebuilt, get no copy in the IMAP sent folder and no
  * archive PDF.
  *
- * A received mail is frozen when it is imported, a sent one when the drone reports it sent: it,
- * its attachments, nested mails and deposit can no longer change or be deleted; derived texts
- * (`md`, `mdplain`) may still be written. Not frozen: drafts, queued, failed and cancelled mails,
- * and mails delivered in the folder `Trash` or `Drafts`. A received mail with a TNEF attachment
- * waits for the unpacking worker (`waitsFor`) and freezes with its last report.
+ * Mails freeze last (since 0.16), by the module's schedule `freezeReady` (filter `readyToFreeze`):
+ * a received mail (one carrying `mail:Imported`) once no work and no failure hangs at it or its
+ * parts (`mail:CutRecord`, `mail:TnefOrder`, `mail:ArchiveOrder`, `mail:RecheckOrder`, failures of
+ * other modules too); a sent one once its send log is closed (the wait for bounces, `bounceWait`
+ * of its mailbox, is over, or every envelope recipient bounced) and its archive PDF is made or not
+ * wanted. Until then a received or sent mail, and every mail of a campaign, is protected: only
+ * the module changes its header data, content, texts, attachments, nested mails, links and the
+ * flag `archive` (`checkMail`, `checkAttachment`); its folder, its flags on the server and the
+ * attachable types stay free. Never frozen: drafts and mails whose sending failed; a received
+ * mail freezes in every folder (`Trash` and `Drafts` too). Mails frozen by earlier versions stay
+ * frozen.
  *
- * A frozen mail with its original gets an archive task (`archiveTask`), and the archiving worker
- * then stores an archive PDF pointing to it (`archiveCopies`, the newest counts). Archive PDFs of
- * earlier versions stay parts of their mail (`archivePdf`); `archivePdfAt`, `archiveTries`,
- * `archiveError` and `archiveRetryAfter` are what earlier versions recorded and are no longer
- * written. Further places the same message was found are its `sources` (`addSource`).
+ * `archive` (missing counts as `true`; mails of a mailing `false`): before the mail freezes, the
+ * archiving worker makes its archive PDF (`mail:ArchiveOrder`), which points to the mail
+ * (`archiveCopies`, the newest counts). Archive PDFs of earlier versions stay parts of their mail
+ * (`archivePdf`). Further places the same message was found are its `sources` (`addSource`).
  *
  * A mail stored from a stripped copy (an earlier importer's transition) is checked once against its
  * original (`mail:Recheck`, end `recheck`); when the original gives something else, a new mail is
@@ -200,14 +209,12 @@ export class Mail extends Document {
   /** After a `retry` report of a mail queued by an earlier version: the earliest time of the next
    * try (filter `readyToSendStock`; the kernel's waiting times serve orders). */
   retryAfter?: DateTime;
-  /** When the archive PDF was stored (`storeArchivePdf`); the mail then leaves `needsArchivePdf`. */
-  archivePdfAt?: DateTime;
-  /** Failed tries of the archiving worker; at 3 the mail leaves `needsArchivePdf` (a `failed` report sets it to 3). */
-  archiveTries?: Int;
-  /** The last error the archiving worker reported; cleared when an archive PDF is stored. */
-  archiveError?: string;
-  /** After a `retry` report of the archiving worker: the earliest time of the next try (filter `readyToArchive`). */
-  archiveRetryAfter?: DateTime;
+  /** Whether the archiving worker makes an archive PDF of the mail before it freezes (missing:
+   * yes, but not for a mail of a mailing or rendered elsewhere). `import` takes it as `archive`,
+   * mails of `sendRendered` get `false`, `compose` with a finished original takes it as `archive`
+   * (with a campaign `false` unless given). Discarding the failure of the archive order sets it to
+   * `false`. Written only by the module. */
+  archive?: boolean;
   /** How often the sending drone reported on a mail queued by an earlier version (since 0.16 the
    * kernel counts the attempts of an order, the send log lists them). */
   sendAttempts?: Int;
@@ -243,13 +250,10 @@ export class Mail extends Document {
   /** Set by `sendRendered`: the stored message is sent as it is, never rebuilt from `md`. Written
    * only by the module. */
   prerendered?: boolean;
-  /** Whether the mail gets an archive PDF once it freezes. Set by `compose` with a finished
-   * original (with a campaign false unless given); missing at other mails, where a mail rendered
-   * elsewhere gets none and every other mail with its original gets one. */
-  archive?: boolean;
   /** Whether the sending drone puts a copy into the IMAP sent folder (with the mailbox's
    * `appendSent`). Set by `compose` with a finished original (with a campaign false unless given,
-   * else as `appendSent`); missing at other mails, where a mail rendered elsewhere gets none. */
+   * else as `appendSent`); missing at other mails, where a mail rendered elsewhere gets none.
+   * Written only by the module. */
   sentCopy?: boolean;
   /** A mail queued by an earlier version is in the send window of its mailbox (`true`) or waits
    * for a place (`false`); missing at mails queued before the window, which count as in it. Orders
@@ -302,6 +306,9 @@ export class SendOrder {
   @indexed lane?: string;
   started?: Struct<{ attempt: Int; at: DateTime }>;
   resendIfUnclear?: boolean;
+  /** When this order sent again at once after an unclear attempt (`resendIfUnclear`): it does so
+   * only once; a second unclear attempt waits for a person. */
+  resentAt?: DateTime;
   @indexed unclearAt?: DateTime;
 }
 
@@ -315,7 +322,8 @@ export class SendOrder {
  * - `lastAttempt`: the number of the last attempt reported; numbers run on over every order of
  *   the mail, and `sendJob` hands out the next one.
  * - `entries`: one per attempt: its number, time, result (`sent`, `retry`, `failed`, `unclear`,
- *   `resent` for an unclear attempt sent again at once), the server's answer, the error id, a
+ *   `resent` for an unclear attempt sent again at once, `not_sent` for an attempt that ended
+ *   before the mail was handed over, which the kernel does not count), the server's answer, the error id, a
  *   short message, the result of the copy in the sent folder, and the recipients the server
  *   refused (`rejected`, comma-separated), when it took the mail for the others.
  */
@@ -332,29 +340,113 @@ export class SendLog {
   begun?: Struct<{ attempt: Int; at: DateTime }>;
   /** The recipients the server refused at the last attempt that it took the mail at. */
   rejected?: string[];
-  entries?: Struct<{ attempt: Int; at: DateTime; result: Enum<"sent" | "retry" | "failed" | "unclear" | "resent">; serverAnswer?: string; errorId?: string; message?: string; sentCopy?: Enum<"ok" | "failed" | "skipped">; rejected?: string }>[];
+  entries?: Struct<{ attempt: Int; at: DateTime; result: Enum<"sent" | "retry" | "failed" | "unclear" | "resent" | "not_sent">; serverAnswer?: string; errorId?: string; message?: string; sentCopy?: Enum<"ok" | "failed" | "skipped">; rejected?: string }>[];
+  /** Set when the mail is reported sent: until then the mail waits for bounces (`bounceWait` of
+   * its mailbox); the log is closed and the mail may freeze after it. */
+  @indexed bounceUntil?: DateTime;
+  /** Set when every envelope recipient of the sent mail bounced: the log is closed before
+   * `bounceUntil`. */
+  @indexed bouncedAll?: boolean;
+  /** When the last bounce of the open mail came in (filter `bounced`). */
+  @indexed lastBounceAt?: DateTime;
+  /** Delivery events reported while the mail is open (`recordDeliveryEvent`), the newest 200:
+   * `kind` `bounce` or `complaint`, when, the recipient, where the event came from (`source`: `dsn`,
+   * a delivery status notification imported, or the reporting module), the object reporting it
+   * and the reporting account. After the freeze the events are objects of their own
+   * (`mail:DeliveryEvent`). */
+  events?: Struct<{ kind: Enum<"bounce" | "complaint">; at: DateTime; recipient?: string; source?: string; report?: string; reportedBy?: string }>[];
+  /** How many bounces and complaints were reported while the mail was open (all, also those
+   * `events` no longer keeps). */
+  bounces?: Int;
+  complaints?: Int;
+  /** The envelope recipients of the mail that bounced, lower case. */
+  bouncedRecipients?: string[];
+}
+
+/**
+ * Where a received mail was first found, attached when it is imported (since 0.16; open mails of
+ * earlier versions get it from `upgradeStock`, frozen ones never: their origin is read from the
+ * stock rules of the filter `imported`). `importedVia` the way (`import`, `imap`, `client`, or
+ * `stock` for a mail of an earlier version), `importedAccount` the mailbox account, `importedPath`
+ * the folder or file name, `importedAt` when. `incomplete` is set when an administrator discarded
+ * the failure of the inbox work on it (cutting, unpacking TNEF, re-checking): the mail then freezes
+ * as it is. It freezes with the mail. Written only by the module (`checkModuleOnly`).
+ */
+@ns("mail") @requires(Mail)
+export class Imported {
+  importedVia?: string;
+  importedAccount?: string;
+  importedPath?: string;
+  @indexed importedAt?: DateTime;
+  @indexed incomplete?: boolean;
+  incompleteReason?: string;
+}
+
+/**
+ * The order to make the archive PDF of an open mail, attached when a received mail is complete
+ * (imported, cut, unpacked) and when a mail is reported sent, if its `archive` is not `false`. The
+ * archiving worker finds it by `needsArchivePdf` and `readyToArchive`, locks it by `write` on this
+ * type (profile `archiver`), takes the job (`archiveJob`) and stores the PDF (`storeArchivePdf`),
+ * which detaches it; failed attempts it reports to the kernel (`fail`). Discarding its failure sets
+ * `archive` of the mail to `false`. `since`: when it was attached. Written only by the module.
+ */
+@ns("mail") @requires(Mail) @noFreeze @retries(3) @failureContext("archive")
+export class ArchiveOrder {
+  @indexed since?: DateTime;
+}
+
+/**
+ * The order to re-check an open mail stored from a stripped copy against its original, for the
+ * cutting drone (`needsRecheck`, `readyToRecheck`; `recheckJob`, `recheckMail`; failed attempts
+ * to the kernel). `since`: when it was attached. Every report ends it (a repeated report finds
+ * no order, `mail.not_waiting`). Frozen mails are re-checked through `mail:Recheck` instead. Written only by the module.
+ */
+@ns("mail") @requires(Mail) @noFreeze @retries(3) @failureContext("inbox")
+export class RecheckOrder {
+  @indexed since?: DateTime;
+}
+
+/**
+ * A bounce or complaint for a sent mail that came after the mail was frozen (before, it is an
+ * entry of the mail's send log): it points to the mail (`mail`, the end at this object, so the
+ * frozen mail is not written), lies in the room of the mail and is frozen when it is created.
+ * `kind`, `at`, `recipient`, `source`, `report` and `reportedBy` as in the send log. Written only
+ * by the module (`recordDeliveryEvent`).
+ */
+@ns("mail")
+export class DeliveryEvent {
+  mail?: Ref<Mail, "deliveryEvents">;
+  @indexed kind!: Enum<"bounce" | "complaint">;
+  at!: DateTime;
+  recipient?: string;
+  source?: string;
+  report?: string;
+  reportedBy?: string;
 }
 
 /**
  * Work on an uncut mail, attached to it while the cutting drone has to cut it: a mail the module
  * could not read or cut itself (larger than module code reads, beyond its limits, or unreadable)
  * is stored with only its original and this part, and the drone finds it by the filters
- * `needsCut` and `readyToCut` on this type. With the drone's last report the module detaches it,
- * settles the mail and freezes it. Written only by the module (`checkModuleOnly`); the drone holds
+ * `needsCut` and `readyToCut` on this type. With the drone's last report the module detaches it and
+ * settles the mail (its TNEF orders, else its archive order); the mail freezes later, by the
+ * schedule `freezeReady`. Failed attempts the drone reports to the kernel (`fail`), which counts
+ * them; discarding the failure marks the mail `incomplete` (`mail:Imported`). Written only by the module (`checkModuleOnly`); the drone holds
  * `write` on it only to lock the mail.
  * - `cutRound`: from 1; a restart or `retryCut` counts it up. `cutGroups`: groups reported in this
  *   round; `cutKey`: the idempotency key of the last one; `cutTotals`: as JSON text the totals of
  *   group 1 (`{parts, nested, groups}`) the last report is checked against, with what was stored.
- * - `cutTries`, `cutRetryAfter`, `cutError`: failed tries (`failCut`), when the drone may try
- *   again, and the last error; `cutStatus` is `failed` after the last try or a final failure;
- *   `cutRestarts`: restarts without a finished cut.
+ * - `cutTries`, `cutRetryAfter`, `cutError`, `cutStatus`: the try counting of earlier versions,
+ *   no longer written (the kernel counts); `cutStatus` `failed` of earlier versions still holds a
+ *   mail back until `retryCut`. `cutRestarts`: restarts without a finished cut (`failCut` with
+ *   `restart`).
  * - `cutReceivedGiven`: whether the importer gave `receivedAt`; when not (`false`), the mail holds
  *   the time of its import and the cut replaces it by the date the drone reads. A record without
  *   it (stored by earlier versions) counts as given when the mail has `receivedAt`.
  * The names carry `cut` because filters of a mail name them alone (a filter at `mail:Mail` reaches
  * the attributes of an attachable type; a view path does not).
  */
-@ns("mail") @requires(Mail)
+@ns("mail") @requires(Mail) @noFreeze @retries(3) @failureContext("inbox")
 export class CutRecord {
   cutRound!: Int;
   cutGroups?: Int;
@@ -371,20 +463,20 @@ export class CutRecord {
 /**
  * The one-time re-check of a mail stored from a stripped copy (the original without the bodies of
  * its large parts, which earlier importers sent with the large parts uploaded separately): the
- * cutting drone reads the real original once and reports whether it gives what was stored. A
- * frozen mail takes no new part, so the re-check is an object of its own beside the mail: it
- * points to the mail (`mail`; the link is held here, so the frozen mail is not written), lies in
- * the mail's rooms and is never frozen. `import` makes one for each mail it reads from a stripped
- * copy, `prepareStock` (phase `recheck`) for those earlier versions stored.
+ * cutting drone reads the real original once and reports whether it gives what was stored. An open
+ * mail carries the order `mail:RecheckOrder` instead; a frozen mail takes no new part, so its
+ * re-check is an object of its own beside the mail: it points to the mail (`mail`; the link is
+ * held here, so the frozen mail is not written), lies in the mail's rooms and is never frozen.
+ * `prepareStock` (phase `recheck`) or the first `recheckJob` on the frozen mail makes it.
  * - `status`: `open` while it waits for the drone (filters `needsRecheck`, `readyToRecheck`),
  *   `matches` or `differs` after its report (`checkedAt`), `failed` after the last try.
  * - `replacement`: on a difference, the new mail stored from the same original, uncut, for the
  *   cutting drone; it `replaces` the old one.
- * - `tries`, `retryAfter`, `error`: failed tries (`failRecheck`), when the drone may try again,
- *   and the last error; `lastKey`: the idempotency key of the last report.
+ * - `tries`, `retryAfter`, `error`: the try counting of earlier versions, no longer written (failed
+ *   attempts go to the kernel, `fail`); `lastKey`: the idempotency key of the last report.
  * Written only by the module (`checkModuleOnly`); the drone holds `write` on it only to lock it.
  */
-@ns("mail") @noFreeze
+@ns("mail") @noFreeze @retries(3) @failureContext("inbox")
 export class Recheck {
   mail?: Ref<Mail, "recheck", "0..1">;
   @indexed status!: Enum<"open" | "matches" | "differs" | "failed">;
@@ -415,11 +507,12 @@ export class MailAttachment extends Document {
   tnefStatus?: Enum<"ok" | "partial" | "skipped">;
   /** When the unpacking worker last stored parts (`addTnefParts`). */
   tnefAt?: DateTime;
-  /** Failed tries of the unpacking worker; at 3 the attachment leaves `needsTnef`. */
+  /** Failed tries of the unpacking worker in earlier versions; no longer written (the kernel counts
+   * the attempts on `mail:TnefOrder`). */
   tnefTries?: Int;
   /** The last error the unpacking worker reported; cleared when parts are stored. */
   tnefError?: string;
-  /** After a `retry` report: the earliest time of the next try (filter `readyForTnef`). */
+  /** Earlier versions: the earliest time of the next try; no longer written. */
   tnefRetryAfter?: DateTime;
   /** The sha256 of the TNEF content the parts were unpacked from. */
   tnefFromSha256?: string;
@@ -431,18 +524,30 @@ export class MailAttachment extends Document {
 }
 
 /**
- * The archive copy of a mail: one PDF/A file with the header, the body (inline images resolved) and
- * the list of attachments, made by an archiving worker from the frozen mail's original. It is not a
- * document of `dms`, so document renderers leave it alone. It is frozen when it is made. It lies
- * in the room of its mail and points to it through `source`; it is read with the profiles that
- * read archive PDFs in that room (not through other rooms the mail lies in). Archive PDFs stored
- * by earlier versions are parts of their mail instead (`mail`) and freeze with it. Exactly one of
- * the two is set (`checkArchivePdf`, `mail.bad_archive_ref`). `storeArchivePdf` makes it; nobody
- * else does. `tool`, `toolVersion`, `pdfA` (the PDF/A level) and `pages` are what the worker
- * reports. `fromSha256` is the hash of the original it was made from; `warnings` name what could
- * not be shown (for example an inline image that no part holds).
+ * The order to unpack a TNEF attachment (`winmail.dat`), attached to the attachment of a received
+ * mail when it is imported or cut. The unpacking worker finds it by the filters `needsTnef` and
+ * `readyToTnef`, locks it by `write` on this type (profile `tnefReader`), takes the job
+ * (`tnefJob`), and stores the parts (`addTnefParts`), which detaches it; failed attempts it
+ * reports to the kernel (`fail`). `since`: when it was attached. Written only by the module.
  */
-@ns("mail") @hasContent("application/pdf") @autoFreeze
+@ns("mail") @requires(MailAttachment) @noFreeze @retries(3) @failureContext("inbox")
+export class TnefOrder {
+  @indexed since?: DateTime;
+}
+
+/**
+ * The archive copy of a mail: one PDF/A file with the header, the body (inline images resolved) and
+ * the list of attachments, made by an archiving worker from the mail's original. It is not a
+ * document of `dms`, so document renderers leave it alone. It lies in the room of its mail and
+ * points to it through `source`; it is read with the profiles that read archive PDFs in that room.
+ * Archive PDFs stored by earlier versions are parts of their mail instead (`mail`). Exactly one of
+ * the two is set (`checkArchivePdf`, `mail.bad_archive_ref`). Only the module writes it
+ * (`storeArchivePdf`, `attachArchivePdf`, `import` with `archivePdf`, `archiveJob` for a frozen
+ * mail), and freezes it with its PDF. `tool`, `toolVersion`, `pdfA` (the PDF/A level) and `pages`
+ * are what the worker reports. `fromSha256` is the hash of the original it was made from;
+ * `warnings` name what could not be shown (for example an inline image that no part holds).
+ */
+@ns("mail") @hasContent("application/pdf") @retries(3) @failureContext("archive")
 export class ArchivePdf {
   /** Archive PDFs stored by earlier versions: part of the mail. */
   @partOf @inheritsRights mail?: Ref<Mail, "archivePdf", "0..1">;
@@ -454,6 +559,10 @@ export class ArchivePdf {
   pages?: Int;
   fromSha256?: string;
   warnings?: string[];
+  /** For the archive PDF of a mail frozen before it was made (stock): `open` while it waits for
+   * the archiving worker (`needsArchiveStock`; the worker locks `write` on it and reports failed
+   * attempts on it to the kernel), `done` once its PDF is stored. Missing at PDFs stored at once. */
+  @indexed state?: Enum<"open" | "done">;
 }
 
 /**
@@ -499,11 +608,9 @@ export class Deposit {
 }
 
 /**
- * The work of the archiving worker on one frozen mail (`source`): `open` while it waits for its
- * archive PDF (then it lies in the work room `mail-work/archive` too), `failed` after the third
- * failed try or a `failed` report, until `retryArchive` opens it again. `tries`, `error` and
- * `retryAfter` record the worker's failed tries. It lies in the room of its mail and is deleted
- * when the PDF is stored. Written only by the module (`checkModuleOnly`).
+ * The work of the archiving worker on one frozen mail of earlier versions (`source`). Since 0.16
+ * nothing makes it: `upgradeStock` (and the schedule `convertStock`) turn each open one into a
+ * `mail:ArchivePdf` with `state` `open` and delete it. Written only by the module.
  */
 @ns("mail")
 export class ArchiveTask {
@@ -555,3 +662,20 @@ export class OwnMailbox { note?: string; }
  */
 @ns("mail")
 export class SendRight { note?: string; }
+
+/**
+ * Marker for the carrier of the mailing module: nobody creates objects of this type
+ * (`checkModuleOnly`). Whoever holds `create` on it at the room of a mail of a campaign may still
+ * change that mail before it is sent (`checkMail`, `checkAttachment`); everybody else may only
+ * delete it while it is unsent.
+ */
+@ns("mail")
+export class CampaignWrite { note?: string; }
+
+/**
+ * Marker for delivery reports: nobody creates objects of this type (`checkModuleOnly`). Whoever
+ * holds `create` on it at a sent mail (profile `deliveryReporter`, which a reporting drone or
+ * module includes) may report its bounces and complaints (`recordDeliveryEvent`).
+ */
+@ns("mail")
+export class DeliveryReport { note?: string; }

@@ -246,17 +246,24 @@ impl Guest for Mail {
             "storeArchivePdf" => {
                 mail_logic::store_archive_pdf(&host, &params).map(|v| v.to_string())
             }
-            "failArchivePdf" => mail_logic::fail_archive_pdf(&host, &params).map(|v| v.to_string()),
+            "attachArchivePdf" => {
+                mail_logic::attach_archive_pdf(&host, &params).map(|v| v.to_string())
+            }
+            "freezeReady" => mail_logic::freeze_ready(&host, &params).map(|v| v.to_string()),
+            "recordDeliveryEvent" => {
+                mail_logic::record_delivery_event(&host, &params).map(|v| v.to_string())
+            }
+            "onOrderDetached" => {
+                mail_logic::on_order_detached(&host, &params).map(|v| v.to_string())
+            }
             "tnefJob" => mail_logic::tnef_job(&host, &params).map(|v| v.to_string()),
             "addTnefParts" => mail_logic::add_tnef_parts(&host, &params).map(|v| v.to_string()),
-            "failTnef" => mail_logic::fail_tnef(&host, &params).map(|v| v.to_string()),
             "cutJob" => mail_logic::cut::cut_job(&host, &params).map(|v| v.to_string()),
             "cutMail" => mail_logic::cut::cut_mail(&host, &params).map(|v| v.to_string()),
             "failCut" => mail_logic::cut::fail_cut(&host, &params).map(|v| v.to_string()),
             "retryCut" => mail_logic::cut::retry_cut(&host, &params).map(|v| v.to_string()),
             "recheckJob" => mail_logic::recheck_job(&host, &params).map(|v| v.to_string()),
             "recheckMail" => mail_logic::recheck_mail(&host, &params).map(|v| v.to_string()),
-            "failRecheck" => mail_logic::fail_recheck(&host, &params).map(|v| v.to_string()),
             "beginAttempt" => mail_logic::begin_attempt(&host, &params).map(|v| v.to_string()),
             "recordAttempt" => mail_logic::record_attempt(&host, &params).map(|v| v.to_string()),
             "resolveUnclear" => mail_logic::resolve_unclear(&host, &params).map(|v| v.to_string()),
@@ -295,7 +302,6 @@ impl Guest for Mail {
             "cancelSend" => mail_logic::cancel_send(&host, &params).map(|v| v.to_string()),
             "prepareStock" => mail_logic::prepare_stock(&host, &params).map(|v| v.to_string()),
             "freezeStock" => mail_logic::freeze_stock(&host, &params).map(|v| v.to_string()),
-            "retryArchive" => mail_logic::retry_archive(&host, &params).map(|v| v.to_string()),
             "checkModuleOnly" => {
                 mail_logic::check_module_only(&host, &params).map(|v| v.to_string())
             }

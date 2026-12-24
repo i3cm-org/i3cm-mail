@@ -1,10 +1,14 @@
 //! `checkMail`: hook on mails. Before every create and update, attributes only the module writes
-//! (those of `sendRendered` and of the send window) are refused, when they change the stored value, unless the order is the module's own, written as its
-//! carrier (`mail.module_only`); so is a `sendStatus` that sets or ends `cancelled` or `queued`, and any change of
-//! what a queued mail is sent as (recipients, subject, sender, content, the texts `txt` and `html`). At the end of an order that links a letterhead to a mail, the mail
-//! must be a draft (`mail.not_a_draft`): a letterhead frames only what is still to be built. While a
-//! mail is queued (or cancelled from the send window), only the module changes any of its
-//! attributes or links or unlinks its `mailbox`.
+//! (those of `sendRendered` and of the send window) are refused, when they change the stored
+//! value, unless the order is the module's own, written as its carrier (`mail.module_only`); so is
+//! a `sendStatus` that sets or ends `cancelled` or `queued`. Until it is frozen, a mail is
+//! protected against every writer but the module (`Guard`): a mail held for a drone (placed for
+//! sending, uncut, queued by earlier versions) as a whole; a received or sent mail, and a mail of
+//! a campaign, in its header data, content, message texts, attachments, nested mails, links and
+//! `archive`, while its folder, its flags on the server and attachable types stay free; the
+//! mailing module's carrier still writes an unsent mail of a campaign, and such a mail may be
+//! deleted. At the end of an order that links a letterhead to a mail, the mail must be a draft
+//! (`mail.not_a_draft`).
 
 use serde_json::{Map, Value, json};
 
@@ -12,8 +16,10 @@ use crate::import::part;
 use crate::{Host, MAIL, error};
 
 /// Attributes of a mail written only by the module, as its carrier.
-pub const MODULE_ONLY: [&str; 9] = [
+pub const MODULE_ONLY: [&str; 11] = [
     "waitsFor",
+    "archive",
+    "sentCopy",
     "campaign",
     "campaignKey",
     "campaignSlot",
@@ -43,12 +49,12 @@ pub const MAIL_ENDS: [&str; 4] = ["mailbox", "carrier", "concerns", "duplicateOf
 pub(crate) fn fixed(id: &Value, what: &str) -> String {
     error(
         "mail.module_only",
-        "a queued mail, or one that waits for its TNEF parts or for being cut, is written only by the module",
-        json!({ "id": id, "attribute": what, "hint": "a queued mail cannot be withdrawn by editing it (take it back with withdrawSending); a mail waiting for its TNEF parts or for the cutting drone is frozen when the worker or drone is done" }),
+        "a received or sent mail (until it is frozen), a mail of a campaign, and a mail placed for sending or waiting for a drone are written only by the module",
+        json!({ "id": id, "attribute": what, "hint": "a mail placed for sending is taken back with withdrawSending; a received or sent mail keeps what it is (its folder and flags stay free); edit a copy as new to change it" }),
     )
 }
 
-/// Whether a mail's attributes make it protected: queued, cancelled while in the send window
+/// Whether a mail's attributes make it held: queued, cancelled while in the send window
 /// (filter `reportable`), where the sending drone may still hold it, or waiting for the TNEF
 /// worker (`waitsFor`).
 fn protected_attrs(a: &Map<String, Value>) -> bool {
@@ -65,20 +71,77 @@ fn protected_attrs(a: &Map<String, Value>) -> bool {
     }
 }
 
-fn protected(view: &Value) -> bool {
-    // an uncut mail (its `mail:CutRecord`) changes only through the cutting drone's reports; a
-    // mail placed for sending (its `mail:SendOrder`) or sent but not yet frozen is fixed as well
+/// Whether a mail is held for a drone (strict: nothing but the module writes it): uncut, placed
+/// for sending, or queued or waiting for TNEF parts in the ways of earlier versions.
+fn held(view: &Value) -> bool {
     crate::uncut::is_uncut(view)
         || crate::order::has_order(view)
-        || crate::order::outcome(view).as_deref() == Some("sent")
         || part(view, MAIL).is_some_and(protected_attrs)
 }
 
-/// Whether a mail is protected: itself, or (a nested mail) its top mail, following `carrier`, read
-/// as the carrier. A mail the carrier cannot read is not.
-pub(crate) fn protected_mail(host: &dyn Host, id: &str) -> bool {
-    crate::freeze::top_mail(host, id).is_ok_and(|(_, v)| protected(&v))
+/// How a mail is protected against writers other than the module, until it is frozen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Guard {
+    /// not protected (a draft, a mail whose sending failed or was withdrawn, a frozen mail, which
+    /// the kernel protects)
+    None,
+    /// a mail of a campaign, not sent: protected like a sent one, but it may be deleted, and the
+    /// mailing module's carrier (`create@mail:CampaignWrite` at the mail) still writes it
+    Campaign,
+    /// received (`mail:Imported`) or sent, not frozen yet: header data, content, message texts,
+    /// attachments, nested mails, links and `archive` are the module's; folder, flags on the server
+    /// and attachable types stay free; not deleted but by the module
+    Open,
+    /// held for a drone (`held`): nothing but the module writes it
+    Held,
 }
+
+/// The marker of the mailing module's carrier at a mail of a campaign.
+pub const CAMPAIGN_WRITE: &str = "create@mail:CampaignWrite";
+
+/// The protection of a mail view, without the exemption of the mailing module.
+pub(crate) fn guard_view(view: &Value) -> Guard {
+    if crate::freeze::is_frozen(view) {
+        return Guard::None;
+    }
+    if held(view) {
+        return Guard::Held;
+    }
+    if crate::inbox::is_imported(view) || crate::order::is_sent(view) {
+        return Guard::Open;
+    }
+    if part(view, MAIL).is_some_and(|a| {
+        a.get("campaign")
+            .and_then(Value::as_str)
+            .is_some_and(|c| !c.is_empty())
+    }) {
+        return Guard::Campaign;
+    }
+    Guard::None
+}
+
+/// The protection of a mail: itself, or (a nested mail) its top mail, following `carrier`, read
+/// as the carrier; a mail of a campaign is not protected against the mailing module's carrier. A
+/// mail the carrier cannot read is not protected.
+pub(crate) fn guard_of(host: &dyn Host, id: &str) -> Guard {
+    let Ok((top, v)) = crate::freeze::top_mail(host, id) else {
+        return Guard::None;
+    };
+    let g = guard_view(&v);
+    if g == Guard::Campaign && host.may(&top, CAMPAIGN_WRITE).unwrap_or(false) {
+        return Guard::None;
+    }
+    g
+}
+
+/// Whether a mail is protected (any `Guard` but `None`).
+pub(crate) fn protected_mail(host: &dyn Host, id: &str) -> bool {
+    guard_of(host, id) != Guard::None
+}
+
+/// Attributes of a received or sent mail that stay free until it freezes: where it lies on the
+/// server.
+pub const FREE: [&str; 2] = ["folder", "flags"];
 
 /// Whether a text type is one of the message's texts (content, `txt` or `html`); the derived texts
 /// (`md`, `mdplain`) stay writable, as on a frozen mail.
@@ -101,15 +164,18 @@ pub(crate) fn foreign_change(params: &Value, own: &str) -> Option<String> {
         .cloned()
 }
 
-/// Whether an update writes nothing but `contentHash`, in any type.
-pub(crate) fn only_content_hash(params: &Value) -> bool {
+/// Whether an update of an attachment writes only attributes the guard leaves free: `contentHash`
+/// (the key `dms` derives from the content) and the attributes of part types of other modules
+/// (anything but `mail:MailAttachment` and `dms:Document`).
+pub(crate) fn attachment_update_free(params: &Value) -> bool {
     params
         .get("op")
         .and_then(|o| o.get("types"))
         .and_then(Value::as_object)
         .is_some_and(|t| {
-            t.values()
-                .filter_map(Value::as_object)
+            t.iter()
+                .filter(|(k, _)| matches!(k.as_str(), crate::ATTACHMENT | crate::DOCUMENT))
+                .filter_map(|(_, v)| v.as_object())
                 .flat_map(|a| a.keys())
                 .all(|k| k == "contentHash")
         })
@@ -157,9 +223,14 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 }
                 return Ok(json!({}));
             }
-            // a protected mail is not deleted but by the module (a nested one follows its top mail)
+            // a protected mail is not deleted but by the module (a nested one follows its top
+            // mail); an unsent mail of a campaign may be deleted
             if on == Some("delete") {
-                if !host.is_system()? && id.as_str().is_some_and(|i| protected_mail(host, i)) {
+                if !host.is_system()?
+                    && id
+                        .as_str()
+                        .is_some_and(|i| matches!(guard_of(host, i), Guard::Open | Guard::Held))
+                {
                     return Err(fixed(&id, "delete"));
                 }
                 return Ok(json!({}));
@@ -185,6 +256,7 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             }
             // the other parts of a protected mail (its document part: title, date) are fixed too;
             // only the duplicate key `dms` derives from the content passes
+            // (attachable types of a received or sent mail stay free: modules record their work there)
             if params
                 .get("op")
                 .and_then(|o| o.get("op"))
@@ -192,9 +264,23 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 == Some("update")
                 && let Some(t) = foreign_change(params, MAIL)
                 && !host.is_system()?
-                && id.as_str().is_some_and(|i| protected_mail(host, i))
+                && let Some(i) = id.as_str()
             {
-                return Err(fixed(&id, &t));
+                let g = guard_of(host, i);
+                let document = params
+                    .get("op")
+                    .and_then(|o| o.get("types"))
+                    .and_then(|t| t.get(crate::DOCUMENT))
+                    .and_then(Value::as_object)
+                    .and_then(|a| a.keys().find(|k| k.as_str() != "contentHash").cloned());
+                if g == Guard::Held {
+                    return Err(fixed(&id, &t));
+                }
+                if g != Guard::None
+                    && let Some(k) = document
+                {
+                    return Err(fixed(&id, &k));
+                }
             }
             let Some(m) = params
                 .get("op")
@@ -259,14 +345,27 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             // a queued mail (and one cancelled from the window, which the drone may still hold, and
             // one waiting for its TNEF parts, or a mail nested in such a one) changes only through
             // the module
-            let nested_protected =
-                !stored.is_empty() && id.as_str().is_some_and(|i| protected_mail(host, i));
-            if (protected_attrs(&stored) || nested_protected)
+            let g = match id.as_str() {
+                Some(i) if !stored.is_empty() => guard_of(host, i),
+                _ => Guard::None,
+            };
+            if (protected_attrs(&stored) || g == Guard::Held)
                 && let Some(k) = QUEUED_FIXED
                     .iter()
                     .copied()
                     .find(|k| changes(k))
                     .or_else(|| m.keys().map(String::as_str).find(|k| changes(k)))
+            {
+                return Err(fixed(&id, k));
+            }
+            // a received or sent mail (and one of a campaign) keeps what it is until it freezes;
+            // where it lies on the server stays free
+            if matches!(g, Guard::Open | Guard::Campaign)
+                && let Some(k) = m
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|k| !FREE.contains(k))
+                    .find(|k| changes(k))
             {
                 return Err(fixed(&id, k));
             }

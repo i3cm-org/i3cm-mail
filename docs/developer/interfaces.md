@@ -12,14 +12,15 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
 
 - A module that relates its objects to a mail or an attachment uses a reference of its own type
   (an attribute that points to the mail). `concerns` of `dms:Document` works only until the mail
-  freezes, which is at once for received and sent mail; `mail` writes neither and offers no
-  operation for it.
+  freezes; `mail` writes neither and offers no operation for it. Attachable types of other
+  modules stay free at a received or sent mail until it freezes.
 - Workers of `dms` that make texts of documents (Markdown, text recognition) also reach
   attachments, as far as their profile reaches the rooms the mails lie in (`mail` with the mailbox
   rooms below it, and `mail-private` for mailboxes of mailbox connections). Received and sent mails
-  are frozen with their attachments as soon as they are stored; the workers of `dms` write the
-  derived texts (`md`, `mdplain`) of frozen attachments with their own profiles (`derive`). The
-  module waits for no renderer or unpacker of `dms`.
+  freeze last, once the module's own work on them is done (see "Freezing" below); the workers of
+  `dms` write the derived texts (`md`, `mdplain`) of attachments, also frozen ones, with their own
+  profiles (`derive`). The module waits for no renderer or unpacker of `dms`; a failure of another
+  module hanging at a mail or its parts holds the freeze back until it is resolved.
 - Page images and unpacked archive parts of a frozen attachment are loose objects of `dms` 0.5,
   objects of their own beside the attachment (`looseImages`, `looseParts`); they do not freeze with
   it.
@@ -75,11 +76,25 @@ mailbox (`duplicateOf`) is found only among the mails the caller reads, so a fet
 After `mail.duplicate` the importer records where it found the mail as well with `addSource {mail,
 origin, account, path?}` (also at a frozen mail; the same origin twice writes nothing).
 
-`folder` decides about freezing: a mail delivered into `Trash` or `Drafts` (the whole name, case
-ignored) stays open
-(`waiting: "folder"`), every other mail is frozen in the same operation (`frozen: true`) or, with a
-TNEF attachment, waits for the TNEF worker (`waiting: "tnef"`). Name the folder as the server
-does; a mail program's localised folder names other than these are frozen.
+A stored mail stays open (`frozen: false`) and is frozen later by the module's schedule, once its
+work is done. `waiting` names what it waits for: `cut` (the cutting drone), `tnef` (the TNEF
+worker), `recheck` (a re-check of a stripped copy), `archive` (its archive PDF) or `null`
+(nothing: it freezes at the next run). Every folder freezes, `Trash` and `Drafts` too: the folder
+is free and exempts nothing.
+
+Further parameters for importers:
+
+- `origin` (`import`, `imap` or `client`): the way the mail came, kept in `mail:Imported` with the
+  mailbox account, the folder or file name and the time of the import.
+- `archive: false`: the mail gets no archive PDF (for example a mail program's own copy that is
+  archived elsewhere).
+- `archivePdf: {ticket, sha256}`: an archive PDF made elsewhere (an importer of a mail archive)
+  goes along; it is stored beside the mail, frozen, in the same order, and the answer names it in
+  `archivePdf`. For a mail already stored, `attachArchivePdf {mail, ticket, sha256}` does the same
+  (also at a frozen mail; the caller needs the rights of `import` at its room).
+
+A received mail is not sent: an order to send at a mail carrying `mail:Imported` is refused
+(`mail.imported`); forward it, or make a new draft of it.
 
 Imports into one mailbox are not serialised: two imports of the same mail at the same moment can
 both be stored. A fetching drone must not import the same message twice in parallel (for example
@@ -106,7 +121,7 @@ Every answer of `import` falls into one class, which tells an importer what to d
 | `module.content_too_large` (kernel) | | `skip` | yes | as `mail.too_large` |
 | `mail.not_a_mailbox` | 404 | `stop` | yes | stops for this mailbox: the id is not a mailbox, or the mailbox has no room |
 | `mail.not_importer` | 404 | `stop` | yes | stops for this mailbox: no right to store mails there |
-| `mail.cannot_freeze` | 422 | `stop` | yes | stops: the target room lies where the module cannot settle mails (outside its rooms) |
+| `mail.cannot_freeze` | 422 | `stop` | yes | stops: the target room lies where the module cannot freeze mails (outside its rooms) |
 | `rights.denied`, `object.not_found` (kernel) | 404 | `skip` | yes | leaves this message; many in a row mean a configuration error: stop |
 | `auth.invalid_token` (kernel) | 401 | `stop` | no | renews the token once, then stops |
 | `module.timeout` (kernel) | | `retry` | no | tries again two or three times with a growing pause, then `skip` (the server never repeats it) |
@@ -161,7 +176,11 @@ only by the module's operations below, as the carrier:
    sendRate, started?}`: the number of this attempt, the stored message (base64), the envelope
    recipients, the mailbox's SMTP settings and pace (mails per minute), whether to append the sent
    message to the IMAP sent folder (`folder` null: the server's sent folder). `started` is present
-   when an earlier holder noted an attempt it never reported.
+   when an earlier holder noted an attempt it never reported. A refusal that is final for the mail
+   (`mail.no_recipient`, `mail.no_sender`) carries `params.attempt` (the next attempt) and
+   `params.final: true`: report `recordAttempt {id, attempt, result: "failed", final: true}` under
+   that number, without `beginAttempt` and without a report to the kernel; the order ends. A
+   refusal without `final` (for example `mail.campaign_paused`): release the lock, report nothing.
 3. `mail:beginAttempt {id, attempt}` before talking to the server: the module notes the attempt at
    the order (`started`). A drone that finds `started` in the job and has no journal of its own
    that tells what became of that attempt reports it `unclear` (step 5) instead of sending.
@@ -172,7 +191,8 @@ only by the module's operations below, as the carrier:
    rejected?, at?}` with `result`:
    - `sent`: the server took the mail (`rejected` names recipients it refused while it took the
      mail for the others; `sentCopy` `ok`, `failed` or `skipped`). The module closes the send log
-     `sent`, detaches the order, sets `sentAt` and freezes the mail.
+     `sent`, detaches the order, sets `sentAt`, sets the end of the wait for bounces
+     (`bounceUntil`) and attaches the mail's archive order; the schedule freezes the mail later.
    - `retry` (a 4xx answer, a connection error): recorded; then report the failed attempt to the
      kernel with `POST /v1/objects/{id}/fail` on `mail:SendOrder` (message, `final: false`), and
      release the lock. The kernel decides when the order is offered again.
@@ -181,7 +201,16 @@ only by the module's operations below, as the carrier:
      `retry`.
    - `unclear`: the module either answers `{resend: true, attempt}` (the order asks to send again
      without asking, `resendIfUnclear`): send again under that number, from step 3; or holds the
-     order for a person (`resolveUnclear`), and it leaves `needsSend`.
+     order for a person (`resolveUnclear`), and it leaves `needsSend`. An order sends again at
+     once only once: a second unclear attempt of the same order always waits for a person. While
+     it waits, a drone whose journal later shows that the server took the mail may report `sent`
+     for that same attempt: the module takes it as `resolveUnclear` with `sent` would.
+   - `not_sent` with `errorId` `setup.*` (for example `setup.login`, `setup.connect`): the attempt
+     ended before the mail was handed over (no `DATA`). The module records the entry, takes
+     `started` and the send log's `begun` off and leaves the order waiting; the attempt is not
+     counted: do not report it to the kernel, release the lock and take the mail again after a
+     pause of the drone's own (a lasting setup error, a wrong password, keeps recurring until it
+     is fixed). An `errorId` of another kind is `mail.bad_params`.
 6. A report under another number than the one the order waits for is `mail.stale_attempt` (409):
    ask `sendJob` again. The same report again answers as the first time (`repeated: true`).
    `mail.not_waiting` means the mail carries no order (taken back, or reported already).
@@ -206,7 +235,7 @@ that one hangs. While it hangs the order stays: `withdrawSending` answers `mail.
 `cancelCampaign` leaves the mail (`failing`), and a late `recordAttempt` with `sent` is recorded
 in the send log (outcome `sent`, `sentAt`) with the warning `mail.failure_open`, but the order
 stays and the mail is not frozen until the failure is discarded. Discarding it detaches the order;
-the module then settles such a mail as sent (frozen), and otherwise records the outcome `failed`,
+the module then settles such a mail as sent, and otherwise records the outcome `failed`,
 with an `unclear` entry when an attempt was begun (`begun` of the send log) and never reported.
 If the failure is resolved otherwise and the order is offered again, it is never sent twice:
 `beginAttempt` answers `mail.not_waiting`, and `sendJob` ends the order itself and answers
@@ -238,8 +267,9 @@ identity (the nil account), in which it discards an order's failure: until the k
 discard as such, every detach in that identity is let through. It means "the kernel writes", not
 only a discard: the kernel's cleanup when a module is deactivated or removed runs without an
 account too. The hook `onSendOrderDetached` then records the outcome. The transaction
-hook `checkSending` refuses an order at a mail sent already (`mail.already_sent`) or one whose
-deposit to the drafts folder is queued (`mail.deposit_queued`).
+hook `checkSending` refuses an order at a mail sent already (`mail.already_sent`), at a received
+mail (`mail.imported`), or at one whose deposit to the drafts folder is queued
+(`mail.deposit_queued`).
 
 What other modules may read (profile `mail:reader`):
 
@@ -255,7 +285,23 @@ What other modules may read (profile `mail:reader`):
 `mail:SendLog`: `placedBy`, `placedAt`, `outcome` (`sent`, `failed`, `withdrawn`, `unclear`),
 `outcomeAt`, `confirmedBy` (who counted an unclear attempt as sent), `lastAttempt`, `entries`
 (`attempt`, `at`, `result` `sent`, `retry`, `failed`, `unclear` or `resent`, `serverAnswer`,
-`errorId`, `message`, `sentCopy`, `rejected`).
+`errorId`, `message`, `sentCopy`, `rejected`), `bounceUntil`, `bouncedAll`, `lastBounceAt`,
+`events` (bounces and complaints while the mail is open).
+
+### Delivery events
+
+A module or importer that learns of a bounce or complaint (a delivery status notification it
+imported, a feedback loop) records it with `recordDeliveryEvent {mail, kind, recipient?, at?,
+source?, report?}` (`kind` `bounce` or `complaint`). The caller reads the mail and holds the
+marker right `create@mail:DeliveryReport` at it: its profile includes `mail:deliveryReporter`
+(else `mail.not_a_mail`); the reporting account is kept with the event (`reportedBy`). While the
+mail is open the event goes into its send log, expecting the version read (`version.changed`:
+call again); the log keeps the newest 200 events and counts all (`bounces`, `complaints`); a
+bounce of every envelope recipient closes the log, so the mail freezes before `bounceUntil`.
+After the freeze the event becomes a `mail:DeliveryEvent` pointing to the mail, frozen at once;
+a frozen mail whose room cannot be told is `mail.room_unknown` (409). The
+filter `bounced` lists bounced mails either way. A mail sent waits for bounces for `bounceWait`
+days of its mailbox (1 to 365, default 30) before it freezes.
 
 ## The depositing drone
 
@@ -288,50 +334,58 @@ or DavMail (filter `reachedOverImap`).
 
 ## Workers: archive PDF and TNEF
 
-Both workers follow the same pattern: events of a `needs…` filter, locks from a `ready…` filter,
-a job operation that reads only, and two report operations. Only reports count as tries. Each has
-one profile, assigned without a room: it reads in `mail` and `mail-private` and holds `write` on
-the archive task (archive) or attachment (TNEF) in its work room, where the module puts every object it
-may report on. The write right is there only for the write lock it takes objects by; the module
-records its reports as the carrier. A report on an object outside the work
-room is `mail.not_waiting`.
+Both workers follow the pattern of the sending drone: their work is an order the kernel counts (a
+processing type with `@retries(3)`), events of a `needs…` filter, locks from a `ready…` filter, a
+job operation, and one report operation for success. Failed attempts go to the kernel (`POST
+/v1/objects/{id}/fail` on the order's type), which lets the order wait between attempts and, after
+the third, attaches its failure (`<Type>Failure`) for the administrators' failure list. Each worker
+has one profile, assigned without a room: it reads in `mail` and `mail-private` and holds `write`
+on its order types there, only for the write lock it takes them by; the module records its reports
+as the carrier. There is no work room.
 
 | | Archive PDF | TNEF |
 |---|---|---|
 | Profile | `mail:archiver` | `mail:tnefReader` |
-| Work room | `mail-work/archive` (open archive tasks) | `mail-work/tnef` (TNEF attachments of received mails that wait) |
-| Filters | `@mail:needsArchivePdf`, `@mail:readyToArchive` | `@mail:needsTnef`, `@mail:tnefOpen`, `@mail:readyForTnef` |
-| Job | `archiveJob {id}` (the task or its mail) → `{worker: "archive-pdf", task: {}, archiveTask, inputs: [{name: "eml", object, sha256}]}` | `tnefJob {id}` → `{worker: "tnef", task: {}, inputs: [{name: "tnef", object, sha256}]}` |
+| Order | `mail:ArchiveOrder` at an open mail; for a mail frozen before its PDF was made, the open `mail:ArchivePdf` (`state` `open`) | `mail:TnefOrder` at a TNEF attachment of a received mail |
+| Filters | `@mail:needsArchivePdf`, `@mail:readyToArchive`; `@mail:needsArchiveStock` | `@mail:needsTnef`, `@mail:readyToTnef` |
+| Job | `archiveJob {id}` (the mail, the open archive PDF, or a frozen mail without any) → `{worker: "archive-pdf", task: {}, archiveOrder? \| archivePdf?, inputs: [{name: "eml", object, sha256}]}` | `tnefJob {id}` → `{worker: "tnef", task: {}, inputs: [{name: "tnef", object, sha256}]}` |
 | Success | `storeArchivePdf {id, status: "done", upload, sha256, tool?, toolVersion?, pdfA?, pages?, warnings?}` | `addTnefParts {id, status: "done", sha256, outcome, parts, body?, note?}` |
-| Failure | `failArchivePdf {id, status: "failed" \| "retry", errorId?, description?, error?}` | `failTnef {id, status: "failed" \| "retry", …}` |
+| Failure | kernel `fail` on `mail:ArchiveOrder` or `mail:ArchivePdf` | kernel `fail` on `mail:TnefOrder` |
 
 - Pass the `sha256` of the job back: a changed original is refused (`mail.content_changed`);
-  report it as `retry` so the next job takes the new one.
-- The archiving worker takes `mail:ArchiveTask` objects by lock from `readyToArchive` and reads the
-  mail through the task's `source`; it writes the task only through its reports. The PDF it stores
-  is a new frozen `mail:ArchivePdf` beside the mail (`source`); the mail does not change.
+  report the attempt as failed to the kernel so the next job takes the new one.
+- The archiving worker locks the order (or the open archive PDF) and reads the mail. The PDF it
+  stores is a new `mail:ArchivePdf` beside the mail (`source`), frozen with its PDF, and the order
+  is detached; for a frozen mail the open archive PDF gets the PDF (`state` `done`) and freezes.
+  `archiveJob` on a frozen mail without any archive PDF makes the open one first and names it in
+  `archivePdf`: lock and report on that one.
 - `mail.not_waiting` needs no report. `mail.kernel_too_old` from `storeArchivePdf` is the
-  operator's to fix: release the task without a report and stop archiving.
-- `lock.held`, `version.changed` and `order.retry` are not tries: release the object and take it
-  again after a while.
-- Poll `readyForTnef` as well as following events. A received mail with a TNEF attachment waits
-  for the TNEF worker (`waitsFor`) and freezes with the report that ends the waiting of its last
-  TNEF attachment; until then it is written only by the module. TNEF attachments of sent mails are
-  not unpacked (`skipped` when the mail freezes).
+  operator's to fix: release the lock without a report and stop archiving.
+- `lock.held`, `version.changed` and `order.retry` are not attempts: release the object and take
+  it again after a while.
+- `addTnefParts` with `ok` or `skipped` detaches the TNEF order; `partial` keeps it, but only when
+  it stores a new part or a new body: a `partial` report without progress is `mail.no_progress`
+  (409), and the worker reports that attempt to the kernel with `fail` instead. TNEF parts it
+  stores (below depth 2) get orders of their own. The report that ends the mail's last inbox work
+  attaches its archive order (`inboxDone: true`). TNEF attachments of sent mails are not unpacked.
+- When an administrator discards a failure, the mail freezes as it is: without its archive PDF
+  (`archive` becomes `false`), or, for TNEF, marked `incomplete` in `mail:Imported`.
 
 ## The cutting drone
 
 A mail the module cannot read or cut itself is stored uncut ([decision 0012](../decisions/0012-large-mails-are-cut-by-a-drone.md)):
 its original as content, header data empty, and the part `mail:CutRecord` attached. The record
 marks the mail as unfinished work; it is not a job in a queue, and there is no work room. The record holds
-the state of the cut (`cutRound`, `cutGroups`, `cutKey`, `cutTotals`, `cutTries`,
-`cutRetryAfter`, `cutError`, `cutStatus`, `cutRestarts`, `cutReceivedGiven`); only the module writes it
-(`checkModuleOnly`), and the drone's last report detaches it.
+the state of the cut (`cutRound`, `cutGroups`, `cutKey`, `cutTotals`, `cutRestarts`,
+`cutReceivedGiven`; `cutTries`, `cutRetryAfter`, `cutError` and `cutStatus` only from earlier
+versions); only the module writes it (`checkModuleOnly`), and the drone's last report detaches it.
+It is a processing type (`@retries(3)`, failure context `inbox`): failed attempts go to the
+kernel (`fail` on `mail:CutRecord`).
 The cutting drone gets the profile `mail:cutter`, assigned without a room: it reads in `mail` and
 `mail-private` and holds `write` on `mail:CutRecord` only, so that it can lock the mail; it has no
 write on the mail. The module writes its reports as the carrier. It follows `@mail:needsCut` and
-takes mails by lock from `@mail:readyToCut` (both on `mail:CutRecord`; `readyToCut` leaves out
-those waiting after a `retry`; poll it, it uses `now()`).
+takes mails by lock from `@mail:readyToCut` (both on `mail:CutRecord`; the kernel leaves out
+records whose failure hangs or that wait after a failed attempt; poll it as well).
 
 - `cutJob {id}` → `{worker: "mail-cut", task: {id, groups, round, lastKey?, receivedAt?}, inputs:
   [{name: "eml", object, sha256}]}`. `groups` counts the groups already stored in this round and
@@ -356,16 +410,19 @@ those waiting after a `retry`; poll it, it uses `now()`).
     a nested mail stored before, is `mail.bad_params` (`nested.path`, `parts.path`).
   - The group with `more` absent or `false` is the last: the stored parts must match `totals`
     (`mail.cut_incomplete`). It writes the key, the duplicate of stage 2, ends the waiting and
-    settles the mail as `import` does (open folder, TNEF, or archive task and freezing).
-- `failCut {id, status, errorId?, description?, error?}`: `retry` counts a try (after three the
-  cut fails, `cutStatus: "failed"`); `failed` gives up at once; `restart` starts a new round
-  (the drone's reading changed, the groups so far are void; at most three restarts, then it counts
-  as a try). A given-up or restarted cut deletes the parts stored so far.
+    settles the mail as `import` does (`mail:Imported`, TNEF orders, else the archive order); the
+    mail stays open (`frozen: false`) and freezes later.
+- `failCut {id, status: "restart", errorId?, description?, error?}` starts a new round (the
+  drone's reading changed, the groups so far are void) and deletes the parts stored so far; after
+  three restarts without a finished cut it is `mail.too_many_restarts` (409). `failed` and `retry`
+  are `mail.report_to_kernel` (409): report a failed attempt to the kernel (`fail` on
+  `mail:CutRecord`) instead.
 - `retryCut {id}`, for whoever may write the mailbox (profile `mailboxAdmin`; the mail, when it has
-  no mailbox): opens a failed cut again in a new round. The mail is read as the carrier, so the
+  no mailbox): opens a cut that failed under an earlier version (`cutStatus` `failed`) again in a
+  new round. The mail is read as the carrier, so the
   administrator needs no read on mails; a caller without the right gets `mail.not_mailbox_admin`
   (also for an id that is not found), before `mail.not_failed` for a cut that has not failed.
-- `lock.held`, `version.changed` and `order.retry` are not tries: send the same group again (with
+- `lock.held`, `version.changed` and `order.retry` are not attempts: send the same group again (with
   the same key); a group that was stored meanwhile answers `{id, group, repeated: true, done:
   false}`. The last group ends the waiting: sent again, it answers `mail.not_waiting` (409), which
   then means the cut is done (`cutJob` answers the same).
@@ -375,14 +432,18 @@ those waiting after a `retry`; poll it, it uses `now()`).
 Earlier importers sent a large mail as a stripped copy (the original without the bodies of its
 large parts) and the large parts separately; the module read the mail from the stripped copy and
 froze it. Each such mail is checked once against its real original by the cutting drone: does
-reading the original give what was stored? The state lies in a `mail:Recheck` beside the mail
-(not on the frozen mail); `import` makes one for each mail it still reads from a stripped copy,
-`prepareStock` (phase `recheck`) for the mails earlier versions stored (see `recheckStock` in
-[types.md](types.md)). The drone (profile `mail:cutter`, which holds `read` and `write` on
-`mail:Recheck` in `mail` and `mail-private`, `write` only to lock) follows `@mail:needsRecheck`
-and takes re-checks by lock from `@mail:readyToRecheck` (it uses `now()`: poll it).
+reading the original give what was stored? For an open mail the work is a `mail:RecheckOrder` at
+the mail (`import` attaches it for each mail it still reads from a stripped copy); for a frozen
+mail it is a `mail:Recheck` beside the mail (the frozen mail takes no part), which `prepareStock`
+(phase `recheck`, see `recheckStock` in [types.md](types.md)) makes for the mails earlier versions
+stored, and `recheckJob` on such a mail without one. Both are processing types (`@retries(3)`,
+failure context `inbox`): failed attempts go to the kernel. The drone (profile `mail:cutter`,
+which holds `read` and `write` on `mail:RecheckOrder` and `mail:Recheck` in `mail` and
+`mail-private`, `write` only to lock) follows `@mail:needsRecheck` and `@mail:needsRecheckStock`
+and takes the work by lock from `@mail:readyToRecheck` (open mails) or `@mail:needsRecheckStock`
+(re-checks of frozen mails); poll as well.
 
-- `recheckJob {id}` (the re-check) → `{worker: "mail-recheck", task: {id, mail, tries, limits,
+- `recheckJob {id}` (an open mail with its re-check order, a re-check, or a frozen mail) → `{worker: "mail-recheck", task: {id, mail, tries, limits,
   stored}, inputs: [{name: "eml", object, sha256}]}`; `object` is the mail, `sha256` the hash of
   its original. It reads only. `stored` is what was stored of the mail, always with every field:
   `{contentHash, messageId, subject, from, to, sentAt, attachments, texts: {txt, html}}`.
@@ -433,16 +494,15 @@ and takes re-checks by lock from `@mail:readyToRecheck` (it uses `now()`: poll i
   names it as `replacement`. The drone then cuts the new mail like any other
   (`@mail:readyToCut`); when its cut ends, the duplicate check of stage 2 passes over replaced
   mails, so the new mail does not point to the old one as a duplicate. Answers `{id, status,
-  replacement, keyMatches}`.
-- `failRecheck {id, status, errorId?, description?, error?}`: `retry` counts a try (it waits 1
-  minute after the first, 5 after the second; the third makes it `failed`); `failed` gives up at
-  once. Answers `{id, status, tries, waiting}`. Like `failCut` and `failArchivePdf` it is not
-  idempotent: it takes no key, and a repeated report counts another try, so the drone sends each
-  failure once.
-- A caller who may not write the re-check gets `mail.not_cutter` (404); a re-check that is done
-  `mail.not_waiting` (409), one that failed `mail.recheck_failed` (409). `lock.held`,
-  `version.changed` and `order.retry` are not tries: send the same report again with the same
-  `idempotencyKey`.
+  replacement, keyMatches}`. On an open mail the report detaches the re-check order and, when no
+  other inbox work is left, attaches the archive order; a difference stores the new mail that
+  `replaces` the open one, which stays as it is and freezes later. A repeated report finds no order
+  (`mail.not_waiting`).
+- Failed attempts: report them to the kernel (`fail` on `mail:RecheckOrder` or `mail:Recheck`).
+- A caller who may not write the order or re-check gets `mail.not_cutter` (404); work that is done
+  `mail.not_waiting` (409), a re-check that failed under an earlier version `mail.recheck_failed`
+  (409). `lock.held`, `version.changed` and `order.retry` are not attempts: send the same report
+  again with the same `idempotencyKey`.
 
 ## Modules that send their own letters
 
@@ -482,6 +542,12 @@ mailbox's room. `mail:send` of a failed mail of a mailing (it queues the stored 
 right to send from the mailing's dispatcher; anyone else stops the mails of a cancelled mailing
 (or of a campaign the dispatcher cancelled) only with it.
 
+Mails of a campaign are protected from compose on: only the module changes their header data,
+content, texts, attachments and links, except for the mailing module's carrier, which holds
+`create` on the marker `mail:CampaignWrite` at the mails' room and so may still change an unsent
+campaign mail. Anyone who may delete an unsent campaign mail may delete it. Rendered mails get
+`archive: false` (no archive PDF); once sent they freeze when their wait for bounces is over.
+
 The mails of one mailing from one mailbox share a `mail:Campaign` in the mailbox's room, which mail
 creates with the first mails `sendRendered` queues and which the mails point to (`campaignRef`)
 until they freeze; it names the mailing by id only and holds nothing of the mailing module. All
@@ -493,7 +559,7 @@ campaign operations take `{mailbox, campaign}`, `campaign` being the mailing's i
 | `mail:pauseCampaign` | the campaign is `paused`: its waiting mails stay out of the send window and the drone is offered none of its mails (`sendJob` answers `mail.campaign_paused`, 409, with `retryAfter`); mails already in the window take no place while paused (the window may exceed `sendWindow` briefly after resume) | may create mails in the mailbox's room, and the mailing's dispatcher or `mail:sender` there |
 | `mail:resumeCampaign` | the pause ends; the window is filled at once | as `pauseCampaign` |
 | `mail:cancelCampaign` | the campaign is `cancelled` (for good); the orders of its mails are taken back first (send log `withdrawn`, order detached, 25 per call; mails whose failure hangs stay for the failure list and are counted in `failing`, mails whose attempt the drone began stay for its report and are counted in `started`, both in every answer and never stopping the call), then mails queued by earlier versions become `cancelled`, 50 writes per call (repeat while `more`); `sendRendered` then refuses the campaign (`mail.campaign_cancelled`) | may create mails in the mailbox's room, and the mailing's dispatcher; anyone else with `mail:sender` there once the mailing or its campaign is cancelled |
-| `mail:deleteCampaign` | releases the cancelled mails of the campaign still counted in the send window (`inWindow: false`, 50 per call; `{deleted: false, released, more: true}` while more are left; `lock.held` while the drone holds one: call again later), then deletes the campaign once no open (neither frozen nor cancelled) mail of it is left; else `mail.campaign_in_use` (409) with `open`, `sent`, `failed`, `until` (end of the last waiting period, `null` for now) and `more`: delete or cancel the mails not sent, and call again after the sent ones froze | as `pauseCampaign` |
+| `mail:deleteCampaign` | releases the cancelled mails of the campaign still counted in the send window (`inWindow: false`, 50 per call; `{deleted: false, released, more: true}` while more are left; `lock.held` while the drone holds one: call again later), then deletes the campaign once no open (neither frozen nor cancelled) mail of it is left; else `mail.campaign_in_use` (409) with `open`, `sent`, `failed`, `until` (end of the last waiting period, `null` for now) and `more`: delete or cancel the mails not sent, and call again after the sent ones froze. With `probe: true` it only looks, writes nothing and never refuses for the campaign's state: `{probe: true, campaign, mailing, mailbox, releasable, open, sent, failed, more, until, deletable}` | as `pauseCampaign` |
 
 To queue a mailing anew after it was cancelled, delete its campaign first (`deleteCampaign`, after
 its open mails are gone). The answers of `sendRendered` and `cancelCampaign` are unchanged. A call that would create a
@@ -555,6 +621,21 @@ the rights at the connection's room, which the mailbox's room lies below.
 | `generation` | the sign-in generation; a deposit preview is stale after a new sign-in |
 
 The connection module guards these attributes; `mail` writes `connection` at a mailbox only itself.
+
+## Freezing
+
+Mails freeze last. The schedule `freezeReady` (every 10 minutes, as the carrier) freezes a page of
+the filter `readyToFreeze`: received mails once no work and no failure hangs at them or their
+parts (cut, TNEF, re-check, archive, and processing types of other modules: the kernel's
+`_freezable`), sent mails once their send log is closed (`bounceUntil` passed, or every envelope
+recipient bounced). A mail whose archive PDF is wanted and not made is never frozen: it gets its
+archive order instead. Drafts and mails whose sending failed never freeze; received mails freeze
+in every folder (`Trash` and `Drafts` too). The carrier may freeze every type, so the types other
+modules attach to a mail or its attachments freeze with it. Until a mail freezes, other modules
+may still attach their types to it (and to its attachments) and write them, and change its folder
+and flags; everything else is the module's (`mail.module_only`). A module that wants its own work on a mail finished before
+the freeze attaches a processing type of its own: the mail waits for it. `freezeStock` does the
+same in pages for a mailbox administrator.
 
 ## Planned
 
