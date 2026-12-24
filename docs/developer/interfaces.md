@@ -357,7 +357,10 @@ upload handles.
 A mailing module renders its messages itself and queues them with `mail:sendRendered`, up to 50
 items per call, in batches of at most 2 MB; on a timeout or kernel error it repeats the same batch
 with the same keys (keys already queued come back as `existing`) and halves the batch after two
-failures. `mail:cancelCampaign` stops a campaign.
+failures. `mail:cancelCampaign` stops a campaign. The caller (the mailing's dispatcher) needs the
+right to create mails in the mailbox's room (`mail:importer` or above); with a `campaign` it needs
+no right to send (`mail:SendRight`, profile `mail:sender`): the approved mailing names who sends
+it. Without a `campaign`, `sendRendered` asks for that right as `send` does.
 
 The contract with the mailing object, read by id (the module needs no mailing module installed and
 holds no reference to it; `campaign` is a plain id):

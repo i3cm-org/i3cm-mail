@@ -88,7 +88,7 @@ instead of `mail:fetcher`.
 
 A drone or worker may report only on an object that lies in its work room (`mail.not_waiting`
 otherwise) and only while it may create the marker type `mail:Report` in that work room, which its
-profile allows there only. A clerk who may write the same object holds no such right,
+profile allows there only. A drafter or sender who may write the same object holds no such right,
 so it cannot report in a program's place. Give the drone and worker profiles only to their
 programs all the same: within its work room a program's write right is a plain one.
 

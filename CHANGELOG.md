@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.16.0 (unreleased)
+
+- Writing and sending are separate profiles. The new `drafter` holds what `clerk` held (writes,
+  moves and deletes mails, attachments and drafts, deletes deposits, reads letterheads and archive
+  tasks) and may not send. The new `sender` is `drafter` with the right to send: `create` of the
+  new marker type `mail:SendRight` at the module room `mail` (assigned at the room of a mailbox, at
+  that room only). Nobody creates objects of the marker (`checkModuleOnly`).
+- `send` and `cancelSend` ask, besides their earlier checks, for `create@mail:SendRight` at the room
+  of the mailbox (for a mailbox of a mailbox connection, there or in `mail-private`); without it
+  they answer `mail.not_sender` (404), whose hint names the profile `sender`. `sendRendered` asks
+  the same when it is called without `campaign`; with a campaign the approved mailing names who
+  sends it, and the call needs nothing new.
+- `clerk` stays, deprecated: it includes `sender` and has no rights of its own, so existing
+  assignments keep working. Assign `drafter` or `sender` instead.
+- The hints of `mail.not_sender` for creating mails in a mailbox's room (`sendRendered`,
+  `cancelCampaign`) name `importer` or `drafter` instead of `clerk`.
+
 ## 0.15.0 (unreleased)
 
 - `reply` and `forward` failed on every call (404 `module.impersonate_denied`): they read the mail

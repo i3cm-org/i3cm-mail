@@ -12,7 +12,7 @@
 //! * Reports of drones and workers (`sent`, `deposited`, `draftsFolderFound`, `addTnefParts`,
 //!   `failTnef`, `storeArchivePdf`, `failArchivePdf`) are taken only for an object that lies in the
 //!   work room (`mail.not_waiting` otherwise) and from a caller who may create the marker type
-//!   `mail:Report` in that work room, which it holds there only. A clerk who may write the object
+//!   `mail:Report` in that work room, which it holds there only. A drafter who may write the object
 //!   does not hold the marker. `may` is asked at the work room (see `report`). A TNEF report is
 //!   also refused to a caller who holds the marker at the mail itself.
 //! * `setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock and calls no

@@ -6,13 +6,13 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef } from "@
  * when it rises). Requires kernel 0.12.7 (`minKernel`), as `dms` 0.6 does; the component is built
  * against WIT `i3cm:module@0.12.0`.
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.15.0", minKernel: "0.12.7" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.16.0", minKernel: "0.12.7" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
  * `mail` holds the mailbox rooms (one per mailbox below it) and every mail, attachment, deposit and
  * archive PDF of the mailboxes below it. `mail-private` holds the mailboxes of mailbox connections and
- * their mails: no profile of a person names it, so a clerk or reader of `mail` does not read them; the tenant administrator
+ * their mails: no profile of a person names it, so a drafter or reader of `mail` does not read them; the tenant administrator
  * assigns `mail:reader` at the room of such a mailbox to its owner. The work rooms lie beside them:
  * an object lies there in addition, while a drone or worker has work on it. Module rooms lie
  * directly below the root room; the `/` is part of the name. A drone or worker gets one profile
@@ -49,20 +49,28 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "mail-private" },
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" } ] },
-  /** Works with mails: also changes, moves and deletes them. */
-  { name: "clerk", includes: ["mail:importer"],
-    selfService: "clerks read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
+  /** Works with mails: also changes, moves and deletes them, and writes drafts; does not send. */
+  { name: "drafter", includes: ["mail:importer"],
+    selfService: "drafters read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
     { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
-    // the archive PDF comes from the worker: a clerk has no right of its own to create or write it,
+    // the archive PDF comes from the worker: a drafter has no right of its own to create or write it,
     // only to delete it and to move it with its mail (the write right on a mail still reaches its
     // archive PDF through @inheritsRights)
     { sign: "+", art: ["delete", "place", "remove"], types: ["mail:ArchivePdf"], room: "mail" },
     // a deposit is made, confirmed and queued only through the operations; deleting one cancels it
     { sign: "+", art: ["delete"], types: ["mail:Deposit"], room: "mail" },
-    // letterheads frame the drafts a clerk sends or deposits
+    // letterheads frame the drafts a drafter deposits and a sender sends
     { sign: "+", art: ["read"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
     // the archive tasks show what the archiving worker still has to do
     { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" } ] },
+  /** Sends what a drafter writes: `send`, `cancelSend` and `sendRendered` without a mailing ask for
+   * `create@mail:SendRight` at the room of the mailbox. Assigned at the room of a mailbox, it
+   * sends from that mailbox only. */
+  { name: "sender", includes: ["mail:drafter"], rights: [
+    { sign: "+", art: ["create"], types: ["mail:SendRight"], room: "mail" } ] },
+  /** Kept so that existing assignments keep working: the rights of `sender`, none of its own.
+   * Assign `drafter` or `sender` instead. */
+  { name: "clerk", includes: ["mail:sender"], rights: [] },
   /** Manages mailboxes and names their readers; may call `createMailbox`, `linkMailboxRoom`,
    * `retryArchive` and `retryCut`. */
   { name: "mailboxAdmin",
@@ -412,8 +420,9 @@ export const filters: Record<string, FilterDef> = {
  *   out of the message; a draft's `letterhead` frames the message and its name is kept in
  *   `letterheadName` (the reference goes when the drone reports the mail sent); a failed mail of
  *   `sendRendered` is queued again unchanged; it returns the builder's `warnings`; the caller must
- *   be allowed to write the mail (`mail.not_a_mail` otherwise; rights of `clerk`), the module then
- *   writes as carrier `system`; `send`, `sendRendered` and `sendJob` refuse a mailbox whose
+ *   be allowed to write the mail (`mail.not_a_mail` otherwise; rights of `drafter`) and to send
+ *   from its mailbox (`create@mail:SendRight` at its room, profile `sender`; `mail.not_sender`
+ *   otherwise), the module then writes as carrier `system`; `send`, `sendRendered` and `sendJob` refuse a mailbox whose
  *   channel is `retired` (`mail.mailbox_retired`, 409); a `paused` one still sends;
  * - every message is built in one place: the `md` text as Markdown becomes a text and an HTML part
  *   (`multipart/alternative`); without a letterhead images stay links, with one they are embedded
@@ -427,6 +436,7 @@ export const filters: Record<string, FilterDef> = {
  *   to create mails in the mailbox's room, the mails are written as carrier `system` in one order
  *   (a refusal of the kernel fails the call); with `campaign` the mailing (read in the caller's
  *   identity) must be approved with the caller as its dispatcher (`mail.campaign_not_released`);
+ *   without `campaign` the caller must also be allowed to send from the mailbox, as for `send`;
  * - `checkMail` (hook): `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow` and
  *   `queueMailbox`, `queuedAt` and `retryAfter` of a mail are written only by the module
  *   (`mail.module_only`; a value written back unchanged passes), so is a `sendStatus` that sets or
@@ -559,8 +569,8 @@ export const filters: Record<string, FilterDef> = {
  *   channel part and adopted with its room as the ingest room (an existing one only if needed);
  * - `send` refuses a draft whose mailbox has no `smtpServer` (`mail.no_smtp`) and one queued for
  *   the drafts folder (`mail.deposit_queued`); `cancelSend {id}` takes a queued mail out of the
- *   queue (`failed`, `sendError` `cancelSend`) for a caller who may write it (`mail.not_queued`
- *   for any other mail);
+ *   queue (`failed`, `sendError` `cancelSend`) for a caller who may write it and send from its
+ *   mailbox (`mail.not_sender`; `mail.not_queued` for any other mail);
  * - `depositPreview` records the way module of a deposit (`way`, from the mailbox's `access`);
  *   `deposit` refuses a deposit without a known way (`mail.no_deposit_way`); `deposited` and
  *   `draftsFolderFound` take the report of the depositing drone for a deposit or mailbox that lies
@@ -750,6 +760,7 @@ export const hooks: HookDef[] = [
   // the work on an uncut mail: attached, written and detached only by the module (also against
   // the cutting drone, which holds write on it only to lock the mail)
   { type: "mail:OwnMailbox", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:SendRight", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "update", phase: "before", op: "checkModuleOnly" },
   { type: "mail:CutRecord", on: "delete", phase: "before", op: "checkModuleOnly" },

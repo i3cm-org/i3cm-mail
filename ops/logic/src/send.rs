@@ -182,6 +182,29 @@ pub(crate) fn no_sender(mailbox: &str) -> String {
     )
 }
 
+/// The marker of sending: whoever may create it at the room of a mailbox may send from it
+/// (profile `sender`).
+pub(crate) const SEND_RIGHT: &str = "create@mail:SendRight";
+
+/// Whether the caller may send from a mailbox: `create@mail:SendRight` at its room (for a mailbox
+/// of a mailbox connection, there or in `mail-private`), and with `create` also `create@mail:Mail`
+/// there (a queued mail is a new mail of the mailbox).
+pub(crate) fn may_send_from(host: &dyn Host, mailbox: &str, create: bool) -> Result<bool, String> {
+    if create && !crate::work::may_create_at_mailbox(host, mailbox, "create@mail:Mail")? {
+        return Ok(false);
+    }
+    crate::work::may_create_at_mailbox(host, mailbox, SEND_RIGHT)
+}
+
+/// `mail.not_sender`: the caller may not send from the mailbox.
+pub(crate) fn not_sender(mailbox: &str) -> String {
+    error(
+        "mail.not_sender",
+        "you may not send from this mailbox",
+        json!({ "mailbox": mailbox, "hint": "ask for the profile sender at the room of the mailbox" }),
+    )
+}
+
 /// `draft {mailbox, to?, cc?, bcc?, replyTo?, fromName?, subject?, markdown?, answering?, attachments?}`: a draft in the room
 /// of the mailbox, in the caller's identity. Attachments are upload handles of the caller
 /// (`[{upload, filename?, mediaType}]`); `answering` is the id of the mail answered, `replyTo` the addresses for `Reply-To`, `fromName` the sender's display name. Returns
@@ -1002,8 +1025,9 @@ fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
 /// `send {id}`: builds the final message of a draft (or of a mail whose sending failed), stores it
 /// as the mail's content and queues it. The caller needs `write` at the mail and its document part
 /// (asked with `may`, else `mail.not_a_mail`, as the deposit operations refuse a draft the caller
-/// may not write) and the right to create mails beside its mailbox (else `mail.not_sender`, as for
-/// `sendRendered`); the module then writes as its carrier, since only the module queues. A mailbox
+/// may not write) and, at the room of its mailbox, the right to create mails and the marker
+/// `mail:SendRight` (profile `sender`; else `mail.not_sender`); the module then writes as its
+/// carrier, since only the module queues. A mailbox
 /// whose channel is retired sends nothing (`mail.mailbox_retired`); a paused one still sends.
 /// Any other `sendStatus` gives `mail.not_a_draft`. The body is the `md` text (empty without one),
 /// the files are the attachments of the mail. Returns `{mail, messageId, contentHash, sendStatus,
@@ -1034,15 +1058,12 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": id, "hint": "give the id of a draft you may write" }),
         ));
     }
-    // asked at the room of the mailbox, not beside it (every room it lies in, its work room too)
+    // asked at the room of the mailbox, not beside it (every room it lies in, its work room too):
+    // creating mails there (a drafter may) and the marker of sending (a sender may)
     if let Some(mb) = refs(&view, "mailbox").into_iter().next()
-        && !crate::work::may_create_at_mailbox(host, &mb, "create@mail:Mail")?
+        && !may_send_from(host, &mb, true)?
     {
-        return Err(error(
-            "mail.not_sender",
-            "you may not queue mails in this mailbox",
-            json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile clerk)" }),
-        ));
+        return Err(not_sender(&mb));
     }
     // the sending drone sends over the mailbox's SMTP server; without one nothing would go out
     if let Some(mb) = refs(&view, "mailbox").into_iter().next() {
@@ -1416,7 +1437,8 @@ pub fn sent(host: &dyn Host, params: &Value) -> Result<Value, String> {
 pub const SENT_TNEF_NOTE: &str = "sent mail";
 
 /// `cancelSend {id}`: takes a queued mail out of the queue, for a caller who may write it (a
-/// queued mail is fixed otherwise): as the carrier it becomes `failed` with the error `cancelSend`,
+/// queued mail is fixed otherwise) and may send from its mailbox (`mail:SendRight` at its room,
+/// else `mail.not_sender`): as the carrier it becomes `failed` with the error `cancelSend`,
 /// leaves the send window (the oldest waiting mails of its mailbox take the free place) and the
 /// work room of the sending drone. A mail the drone sends already still goes out; its report then
 /// comes late (`mail.not_waiting`). `mail.not_queued` for a mail that is not queued.
@@ -1443,6 +1465,16 @@ pub fn cancel_send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             json!({ "id": id, "hint": "give the id of a queued mail you may write" }),
         ));
     }
+    let queue_mailbox = refs(&view, "mailbox")
+        .into_iter()
+        .next()
+        .or_else(|| attr_str(attrs, "queueMailbox"));
+    // taking a mail back is sending too: a drafter who may write it may not
+    if let Some(mb) = &queue_mailbox
+        && !may_send_from(host, mb, false)?
+    {
+        return Err(not_sender(mb));
+    }
     let current = attr_str(attrs, "sendStatus");
     if current.as_deref() != Some("queued") {
         return Err(error(
@@ -1456,11 +1488,7 @@ pub fn cancel_send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     a.insert("sendError".into(), json!("cancelSend"));
     a.insert("retryAfter".into(), Value::Null);
     let mut list = vec![];
-    if let Some(mb) = refs(&view, "mailbox")
-        .into_iter()
-        .next()
-        .or_else(|| attr_str(attrs, "queueMailbox"))
-    {
+    if let Some(mb) = queue_mailbox {
         a.insert("inWindow".into(), json!(false));
         let f = crate::window::fill(
             host,

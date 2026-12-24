@@ -23,7 +23,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Deposit` | create, update | before | `checkDeposit` |
 | `mail:Deposit` | link, unlink at `mail` | commit | `checkDeposit` |
 | `mail:ArchiveTask`, `mail:Source`, `mail:CutRecord`, `mail:Recheck` | create, update, delete | before | `checkModuleOnly` |
-| `mail:OwnMailbox` | create | before | `checkModuleOnly` |
+| `mail:OwnMailbox`, `mail:SendRight` | create | before | `checkModuleOnly` |
 | `mail:Recheck` | link, unlink at `mail`, `replacement` | before | `checkModuleOnly` |
 | `mail:Mail` | link, unlink at `replaces`, `replacedBy` | before | `checkMail` |
 | `mail:ArchivePdf` | create; link at `source`, `mail` | commit | `checkArchivePdf` |
@@ -182,7 +182,7 @@ content) is refused as well. Missing files are checked when a mail is built.
 ## `checkModuleOnly`
 
 Any create, update or delete of a `mail:ArchiveTask`, a `mail:Source`, a `mail:CutRecord` or a
-`mail:Recheck` (also linking a re-check), any create of a `mail:OwnMailbox`, and any link or
+`mail:Recheck` (also linking a re-check), any create of a `mail:OwnMailbox` or a `mail:SendRight`, and any link or
 unlink of a mail's `replaces` or `replacedBy` (`checkMail`) (also attaching and detaching it)
 that is not the module's own write as its carrier is refused (`mail.module_only`).
 
@@ -197,7 +197,7 @@ through `source` (new) or `mail` (as a part, stored by earlier versions), else
 Any create or update of a `mail:Deposit` outside the module's operations is refused
 (`mail.deposit_fixed`). A deposit is linked only to the draft its target names and unlinked only
 when the deposit or the draft is deleted, so a confirmation cannot be written by hand or carried
-over to another draft. Deleting a deposit (profile `clerk`) cancels it.
+over to another draft. Deleting a deposit (profile `drafter`) cancels it.
 
 ## Planned
 

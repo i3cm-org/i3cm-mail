@@ -799,7 +799,7 @@ const TNEF_FIELDS: [&str; 8] = [
 /// `checkAttachment` (hook on `mail:MailAttachment`): the TNEF worker's write right (profile
 /// `tnefReader`) is a plain one, so the module guards what it must not use it for.
 /// - phase `before` on `update`: an update that sets any of the TNEF attributes needs the right to
-///   write the attachment's mail (the module's own carrier `system` has it, and so do clerks);
+///   write the attachment's mail (the module's own carrier `system` has it, and so do drafters);
 ///   else `mail.tnef_fields`. So the worker cannot clear its tries or the depth of a part.
 /// - phase `commit` on `unlink` of `mail:MailAttachment.mail`: refused (`mail.attachment_fixed`)
 ///   unless the attachment is gone by the end of the order; an attachment stays with the mail it

@@ -82,7 +82,7 @@ export class Mailbox {
  * that could not be used (`mail.bad_letterhead`): no `name`, no slot, values other than `content`,
  * or a remote reference. Its editor decides what every mail framed by it shows. Written with the
  * profile `letterheadEditor`;
- * `clerk` and `mailboxUser` read letterheads.
+ * `drafter` (and so `sender`) and `mailboxUser` read letterheads.
  */
 @ns("mail")
 export class Letterhead {
@@ -423,7 +423,7 @@ export class Source {
  * Marker of the work rooms: nobody creates objects of this type. A drone or worker holds `create`
  * on it in its work room, and the operations that record its reports ask for that right at the
  * object reported on (`create@mail:Report`), which lies in the work room while it waits. Other
- * accounts that may write the object (a clerk) do not hold it.
+ * accounts that may write the object (a drafter) do not hold it.
  */
 @ns("mail")
 export class Report { note?: string; }
@@ -435,3 +435,12 @@ export class Report { note?: string; }
  */
 @ns("mail")
 export class OwnMailbox { note?: string; }
+
+/**
+ * Marker for sending: nobody creates objects of this type (`checkModuleOnly`). Whoever holds `create` on it at the room
+ * of a mailbox (profile `sender`) may send from that mailbox: `send`, `cancelSend`, and
+ * `sendRendered` without a mailing ask for `create@mail:SendRight` there. A drafter who may write
+ * a draft does not hold it.
+ */
+@ns("mail")
+export class SendRight { note?: string; }

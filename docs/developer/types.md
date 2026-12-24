@@ -195,13 +195,21 @@ A queued deposit lies in the work room of its way (`mail-work/imap-proposal`) as
 An empty marker type of the work rooms (one optional attribute `note`); nobody creates objects of
 it. A drone or worker holds `create` on it in its work room, and the operations that record its
 reports ask for that right at the work room the object reported on lies in while it waits
-(`may(<work room>, "create@mail:Report")`). Other accounts that may write the object (a clerk) do not hold it.
+(`may(<work room>, "create@mail:Report")`). Other accounts that may write the object (a drafter) do not hold it.
 
 ## `mail:OwnMailbox`
 
 An empty marker type (one optional attribute `note`); nobody creates objects of it (`checkModuleOnly`
 refuses it). The profile `mailboxUser` holds `create` on it at the module room `mail`, and
 `createOwnMailbox` asks for that right there.
+
+## `mail:SendRight`
+
+An empty marker type (one optional attribute `note`); nobody creates objects of it (`checkModuleOnly`
+refuses it). The profile `sender` holds `create` on it at the module room `mail`; assigned at the
+room of a mailbox, it acts there only. `send`, `cancelSend` and `sendRendered` without a campaign ask
+for `create@mail:SendRight` at the room of the mailbox (for a mailbox of a mailbox connection, also
+in `mail-private`), else `mail.not_sender`. A drafter who may write a draft does not hold it.
 
 ## `mail:CutRecord`
 

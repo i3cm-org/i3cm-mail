@@ -33,9 +33,11 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 |---|---|---|
 | `mail:reader` | people and agents who read mail; the readers of a mailbox (at its room) | reads mailboxes, mails, attachments (with their loose `dms` documents and images), deposits, archive PDFs and the origins of mails (`mail:Source`) |
 | `mail:importer` | importers that also read | `reader`, and creates mails and attachments; changes nothing |
-| `mail:clerk` | people and agents who work with mail | `importer`, and writes, moves and deletes mails and attachments; deletes and moves archive PDFs; deletes deposits (cancels them); reads archive tasks and letterheads; may `send`. Frozen mails, attachments and archive PDFs it can no longer change or delete |
+| `mail:drafter` | people and agents who work with mail but do not send | `importer`, and writes, moves and deletes mails and attachments (drafts among them); deletes and moves archive PDFs; deletes deposits (cancels them); reads archive tasks and letterheads; may put drafts into the drafts folder, but not `send`. Frozen mails, attachments and archive PDFs it can no longer change or delete |
+| `mail:sender` | people and agents who send mail | `drafter`, and sends from the mailboxes below the room it is assigned at (`send`, `cancelSend`, `sendRendered` without a mailing): it may create the marker `mail:SendRight` there |
+| `mail:clerk` | existing assignments only (deprecated) | the same as `sender`; kept so that existing assignments keep working. Assign `drafter` or `sender` instead |
 | `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part) and names their readers; reads archive tasks; `createMailbox`, `linkMailboxRoom`, `retryArchive`, `retryCut`, `freezeStock`, `prepareStock` |
-| `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes and letterheads (`compose`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no clerk reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
+| `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes and letterheads (`compose`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
 | `mail:letterheadEditor` | whoever designs letterheads | writes letterheads and their files |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
 | `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
@@ -46,7 +48,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 Assign the drone and worker profiles (the last five) **without a room**: each of their rights then
 acts at the room it names (reading in `mail` and `mail-private`, writing in the program's work
 room). A drone or worker reports only on objects in its work room, through the marker type
-`mail:Report` that only its profile may create there; a clerk cannot report in its place.
+`mail:Report` that only its profile may create there; a drafter or sender cannot report in its place.
 
 `keeper` belongs to the module's carrier `system`, `ownerGrant` to its carrier `owner`; do not assign them. `owner` hands on only `mail:reader` and `mail:importer`, only below `mail-private` at the room of a person's own mailbox and only to that person, in `createOwnMailbox`, which only a person starts (not an agent or drone). Those assignments carry `origin` `module:mail`; ending one takes the person's access to that mailbox, and calling `createOwnMailbox` again gives it back.
 
@@ -65,7 +67,7 @@ assigns profiles itself; keep the assignments in step with the record.
 
 **`mail-private`.** The mailboxes of mailbox connections, and their mails, lie in `mail-private`
 as well as in the mailbox's own room below the connection's room. No profile of a person names
-`mail-private`, so `reader`, `importer` or `clerk` assigned without a room (acting at `mail`) does
+`mail-private`, so `reader`, `importer`, `drafter` or `sender` assigned without a room (acting at `mail`) does
 not reach them; only drone and worker profiles do. Such a mailbox has no readers: who reaches it
 follows from the rights at the connection's room, which its room lies below. To give a person or
 an importer a connection mailbox, assign `mail:reader` or `mail:importer` at the mailbox's room.
@@ -87,10 +89,10 @@ Points to watch:
 | Action | Needs |
 |---|---|
 | Write a draft (`draft`, `forward`) | read the mailbox, and the rights of `importer` |
-| Send a draft (`send`) | write the draft (`clerk`); the mailbox needs `smtpServer` |
-| Take a queued mail back (`cancelSend`) | write the mail (`clerk`) |
+| Send a draft (`send`) | write the draft (`drafter`) and send from the mailbox (`sender` at its room or above); the mailbox needs `smtpServer` |
+| Take a queued mail back (`cancelSend`) | write the mail and send from its mailbox (`sender`) |
 | Put a draft into the drafts folder | write the draft: `depositPreview`, `confirmDeposit`, `deposit`; a person's or an agent's account may confirm, since a deposited draft sends nothing |
-| Queue a mailing (`sendRendered`) | read the mailbox and create mails in its room; with a campaign, be the approved mailing's dispatcher |
+| Queue a mailing (`sendRendered`) | read the mailbox and create mails in its room (`importer`); with a campaign, be the approved mailing's dispatcher (the mailing's approval decides who sends); without one, send from the mailbox (`sender`) |
 | Stop a campaign (`cancelCampaign`) | create mails in the room of the mailbox, and be the mailing's dispatcher or the mailing is cancelled |
 | Build a message only (`compose`) | read the mailbox (`mailboxUser`) |
 

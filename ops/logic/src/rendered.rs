@@ -571,7 +571,9 @@ fn attachment_entry(entry: &Value) -> Result<(String, Expected), String> {
 /// what is given is `mail.attachment_changed`, and the call writes nothing) go with every item.
 /// `fromName` with control characters is refused (`mail.bad_params`), not cleaned. With `campaign` (the id of a mailing) the
 /// mailing must be approved with the caller as its dispatcher (`mail.campaign_not_released`), each
-/// item needs a `key`, and each mail records both. Returns `{results}`, one per item in order:
+/// item needs a `key`, and each mail records both. Without `campaign` the caller must also hold
+/// the marker of sending at the room (`create@mail:SendRight`, profile `sender`, else
+/// `mail.not_sender`), as for `send`. Returns `{results}`, one per item in order:
 /// `{id}` of the queued mail, `{id, existing: true}` for a key already queued, or `{error}`. A
 /// mailbox whose channel is retired queues nothing (`mail.mailbox_retired`); a paused one does.
 pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -620,13 +622,13 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .and_then(Value::as_i64)
         .unwrap_or(0);
     // asked at the room of the mailbox, where the mails are created (asked beside the mailbox it
-    // would mean every room the mailbox lies in, its work room too); a clerk who cannot read the
+    // would mean every room the mailbox lies in, its work room too); a caller who cannot read the
     // room object is still answered as an order creating there would be
     if !host.may(&room, "create@mail:Mail")? {
         return Err(error(
             "mail.not_sender",
             "you may not queue mails in this mailbox",
-            json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile clerk)" }),
+            json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile importer or drafter)" }),
         ));
     }
     // a retired mailbox sends nothing (a paused one still does)
@@ -645,6 +647,9 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     };
     if let Some(c) = &campaign {
         check_campaign(host, c)?;
+    } else if !host.may(&room, crate::send::SEND_RIGHT)? {
+        // without a mailing, whose approval names who sends it, the caller sends as `send` does
+        return Err(crate::send::not_sender(&mb));
     }
     let reply_to = addresses(params, "replyTo")?;
     // a machine interface: a name with control characters is refused, not cleaned as in `compose`
@@ -941,7 +946,7 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         return Err(error(
             "mail.not_sender",
             "you may not queue mails in this mailbox",
-            json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile clerk)" }),
+            json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile importer or drafter)" }),
         ));
     }
     let not_dispatcher = || {

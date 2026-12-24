@@ -182,7 +182,8 @@ impl Fake {
         self.grants.retain(|(i, a, g)| {
             !(*g && matches!(
                 (i.as_str(), a.as_str()),
-                ("d1", "write@mail:Mail" | "write@dms:Document") | ("r1", "create@mail:Mail")
+                ("d1", "write@mail:Mail" | "write@dms:Document")
+                    | ("r1", "create@mail:Mail" | "create@mail:SendRight")
             ))
         });
     }
@@ -3524,11 +3525,12 @@ fn sending_host() -> Fake {
         "Hello Bob,\n\nthe offer is attached.".into(),
     ));
     // the caller may write the draft and send from its mailbox (send asks before the module queues
-    // it as the carrier)
+    // it as the carrier; profile sender)
     for (i, a) in [
         ("d1", "write@mail:Mail"),
         ("d1", "write@dms:Document"),
         ("r1", "create@mail:Mail"),
+        ("r1", "create@mail:SendRight"),
     ] {
         h.grants.push((i.into(), a.into(), true));
     }
@@ -9731,6 +9733,126 @@ fn cancel_send_takes_a_queued_mail_out_of_the_queue() {
     assert!(h.system_orders.borrow().is_empty());
 }
 
+/// The caller writes drafts in the mailbox but holds no marker of sending (profile drafter).
+fn drafter_host() -> Fake {
+    let mut h = sending_host();
+    h.grants
+        .push(("r1".into(), "create@mail:SendRight".into(), false));
+    h
+}
+
+#[test]
+fn a_drafter_writes_drafts_but_does_not_send() {
+    let h = drafter_host();
+    let out = draft(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "subject": "Offer", "markdown": "Hello" })).unwrap();
+    assert_eq!(out["mail"], "id-m");
+    // changing a draft passes the module's hook
+    add_view(&h, "d1", plain_draft());
+    let edit = json!({ "phase": "before", "id": "d1", "op": { "op": "update", "types": { MAIL: { "subject": "Better offer" } } } });
+    assert!(check_mail(&h, &edit).is_ok());
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_sender");
+    assert!(e.contains("profile sender"), "{e}");
+    assert!(h.system_orders.borrow().is_empty());
+    // nor through sendRendered without a mailing
+    let items = json!([rendered_item("bob@example.com")]);
+    assert_eq!(
+        err_id(&send_rendered(&h, &json!({ "mailbox": "mb1", "items": items })).unwrap_err()),
+        "mail.not_sender"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // an approved mailing names who sends it: its dispatcher hands it over without the marker
+    mailing_of(&h, "approved", "acct-person");
+    let mut keyed = rendered_item("bob@example.com");
+    keyed["key"] = json!("row-1");
+    let out = send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "items": [keyed] }),
+    )
+    .unwrap();
+    assert_eq!(out["results"][0]["id"], "id-m0");
+}
+
+#[test]
+fn a_sender_sends_and_takes_back() {
+    // profile sender: the marker of sending at the room of the mailbox
+    let h = sending_host();
+    add_view(&h, "d1", plain_draft());
+    assert_eq!(
+        send(&h, &json!({ "id": "d1" })).unwrap()["sendStatus"],
+        "queued"
+    );
+    let h = queued_host(true);
+    assert_eq!(
+        cancel_send(&h, &json!({ "id": "d1" })).unwrap()["sendStatus"],
+        "failed"
+    );
+    // a drafter who may write the queued mail cannot take it back
+    let mut h = queued_host(true);
+    h.grants
+        .push(("r1".into(), "create@mail:SendRight".into(), false));
+    let e = cancel_send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_sender");
+    assert!(h.system_orders.borrow().is_empty());
+    // the mailbox of a queued mail read from `queueMailbox` when the reference is gone
+    let h = queued_host(true);
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["references"] = json!({});
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["queueMailbox"] = json!("mb1");
+    let mut g = h;
+    g.grants
+        .push(("r1".into(), "create@mail:SendRight".into(), false));
+    assert_eq!(
+        err_id(&cancel_send(&g, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_sender"
+    );
+}
+
+#[test]
+fn the_deprecated_clerk_still_sends() {
+    // clerk includes sender: the profile grants the marker of sending
+    let includes = |name: &str| {
+        let src = include_str!("../../../i3cm/module.ts");
+        let at = src.find(&format!("{{ name: \"{name}\"")).unwrap();
+        let line = &src[at..at + src[at..].find('\n').unwrap()];
+        let from = line.find("includes: [\"").unwrap() + 12;
+        line[from..from + line[from..].find('"').unwrap()].to_string()
+    };
+    assert_eq!(includes("clerk"), "mail:sender");
+    assert_eq!(includes("sender"), "mail:drafter");
+    assert_eq!(includes("drafter"), "mail:importer");
+    assert!(profile_rights("clerk").is_empty(), "no rights of its own");
+    assert!(
+        profile_rights("sender")
+            .iter()
+            .any(|(arts, types, room)| arts == &vec!["create".to_string()]
+                && types == &vec!["mail:SendRight".to_string()]
+                && room == "mail")
+    );
+    assert!(
+        !profile_rights("drafter")
+            .iter()
+            .any(|(_, types, _)| types.iter().any(|t| t == "mail:SendRight")),
+        "a drafter does not send"
+    );
+    // and a caller holding it (the rights of sender) sends as before
+    let h = sending_host();
+    add_view(&h, "d1", plain_draft());
+    assert_eq!(
+        send(&h, &json!({ "id": "d1" })).unwrap()["sendStatus"],
+        "queued"
+    );
+}
+
 #[test]
 fn send_needs_an_smtp_server_and_no_queued_deposit() {
     let h = sending_host();
@@ -10044,7 +10166,14 @@ fn no_profile_of_a_person_names_the_private_room() {
         let name = &block[..block.find('"').unwrap()];
         let person = matches!(
             name,
-            "reader" | "importer" | "clerk" | "mailboxAdmin" | "mailboxUser" | "letterheadEditor"
+            "reader"
+                | "importer"
+                | "drafter"
+                | "sender"
+                | "clerk"
+                | "mailboxAdmin"
+                | "mailboxUser"
+                | "letterheadEditor"
         );
         if person {
             seen += 1;
@@ -10056,7 +10185,7 @@ fn no_profile_of_a_person_names_the_private_room() {
         // no right carries a condition: the kernel refuses them
         assert!(!block.contains("when:"), "profile {name} has a condition");
     }
-    assert_eq!(seen, 6);
+    assert_eq!(seen, 8);
 }
 
 #[test]
