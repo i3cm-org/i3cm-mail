@@ -826,6 +826,10 @@ impl Host for Fake {
         if let Some((_, _, g)) = self.grants.iter().rfind(|(i, a, _)| i == id && a == art) {
             return Ok(*g);
         }
+        // the marker of the mailing module's carrier only where a test grants it
+        if art == crate::guard::CAMPAIGN_WRITE {
+            return Ok(false);
+        }
         if art.starts_with("read@")
             && let Some(r) = self.may_read
         {
@@ -9196,6 +9200,60 @@ fn senders_of_the_mailbox_stop_the_mails_of_a_cancelled_mailing() {
     assert_eq!(
         cancel_campaign(&d, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap(),
         json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
+    );
+}
+
+/// The mailing module's carrier (`create@mail:CampaignWrite` at the mailbox's room) retires old
+/// mailings on its upgrade: it cancels and deletes their campaigns without being the dispatcher and
+/// whatever the mailing's status, but it does not pause or resume them.
+#[test]
+fn the_mailing_modules_carrier_cancels_and_deletes_a_campaign_without_being_its_dispatcher() {
+    let params = json!({ "mailbox": "mb1", "campaign": "c1" });
+    let mut d = drafter_host();
+    d.grants
+        .push(("r1".into(), "create@mail:Mail".into(), true));
+    // a mailing without a status, of another dispatcher
+    add_view(
+        &d,
+        "c1",
+        json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "dispatcher": "acct-other" } } ], "references": { "mailbox": ["mb1"] } }),
+    );
+    // without the marker: neither dispatcher nor sender
+    assert_eq!(
+        err_id(&cancel_campaign(&d, &params).unwrap_err()),
+        "mail.not_campaign_dispatcher"
+    );
+    assert_eq!(
+        err_id(
+            &delete_campaign(
+                &d,
+                &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_campaign_dispatcher"
+    );
+    d.grants
+        .push(("r1".into(), crate::guard::CAMPAIGN_WRITE.into(), true));
+    let probe = delete_campaign(
+        &d,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true }),
+    )
+    .unwrap();
+    assert_eq!(probe["probe"], true, "{probe}");
+    assert_eq!(
+        cancel_campaign(&d, &params).unwrap(),
+        json!({ "cancelled": 0, "failing": 0, "started": 0, "more": false })
+    );
+    assert!(delete_campaign(&d, &params).is_ok());
+    // pause and resume stay with the dispatcher and the senders of the mailbox
+    assert_eq!(
+        err_id(&resume_campaign(&d, &params).unwrap_err()),
+        "mail.not_campaign_dispatcher"
+    );
+    assert_eq!(
+        err_id(&pause_campaign(&d, &params).unwrap_err()),
+        "mail.not_campaign_dispatcher"
     );
 }
 

@@ -262,6 +262,13 @@ pub(crate) fn call_params(
     Ok((mb, mb_attrs, room, campaign))
 }
 
+/// Whether the caller writes for the mailing module (`create@mail:CampaignWrite` at the room of
+/// the mailbox, its carrier): it may cancel and delete a campaign without being the mailing's
+/// dispatcher and without the mailing being `cancelled` (it retires old mailings on its upgrade).
+pub(crate) fn campaign_writer(host: &dyn Host, room: &str) -> Result<bool, String> {
+    host.may(room, crate::guard::CAMPAIGN_WRITE)
+}
+
 /// Who may pause, resume or delete a campaign: the mailing's dispatcher, or anyone who may send
 /// from the mailbox (`create@mail:SendRight` at its room, profile `sender`).
 fn may_steer(host: &dyn Host, dispatcher: bool, mailing: &str, room: &str) -> Result<(), String> {
@@ -407,7 +414,8 @@ pub const RELEASE_CHUNK: usize = 50;
 /// with `mail.campaign_in_use`, naming how many (`open`, counted up to 100, `more` when there are
 /// more; `sent` of them sent, `failed` of them failed (delete them, or send them again), `until`
 /// the end of their last waiting period, `null` while sent mails freeze at once). Frozen mails do not hold it (their link ended when they froze), cancelled ones
-/// neither: their links end with the campaign. Who may: as for `pauseCampaign`. Without a campaign
+/// neither: their links end with the campaign. Who may: as for `pauseCampaign`, and the mailing
+/// module's carrier (`create@mail:CampaignWrite` at the mailbox's room). Without a campaign
 /// it answers `{deleted: false}`; else `{deleted: true, campaign, released}`.
 ///
 /// With `probe: true` it only looks: nothing is released or deleted, and the state of the campaign
@@ -431,7 +439,10 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         }
     };
     let (mb, _, room, mailing) = call_params(host, params)?;
-    may_steer(host, is_dispatcher(host, &mailing)?, &mailing, &room)?;
+    // the mailing module's carrier deletes the campaigns of the mailings it retires
+    if !campaign_writer(host, &room)? {
+        may_steer(host, is_dispatcher(host, &mailing)?, &mailing, &room)?;
+    }
     let Some(c) = find_campaign(host, &mailing, &mb)? else {
         if probe {
             return Ok(

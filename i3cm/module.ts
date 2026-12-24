@@ -561,7 +561,9 @@ export const filters: Record<string, FilterDef> = {
  *   `cancelled`, 50 per call (`{cancelled, more}`: call again while `more`); the caller must be
  *   allowed to create mails at the mailbox's room and be the mailing's dispatcher, or the mailing
  *   (read in the caller's identity, else as carrier `system`) must be `cancelled` and the caller
- *   hold `create@mail:SendRight` at that room (profile `sender`, `mail.not_sender`);
+ *   hold `create@mail:SendRight` at that room (profile `sender`, `mail.not_sender`); the mailing
+ *   module's carrier (`create@mail:CampaignWrite` at that room) needs neither, and may also call
+ *   `deleteCampaign`;
  * - `pauseCampaign {mailbox, campaign}` and `resumeCampaign {mailbox, campaign}` set or end
  *   `paused` of the campaign (`mail:Campaign`) of the mailing from the mailbox, and change nothing
  *   else (`resumeCampaign` then fills the send window); the caller must be allowed to create mails

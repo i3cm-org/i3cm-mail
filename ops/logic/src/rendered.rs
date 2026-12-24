@@ -994,7 +994,8 @@ pub const CANCEL_CHUNK: usize = 50;
 /// `sendRendered`, else `mail.not_sender`). A caller who is not the dispatcher must also hold the
 /// marker of sending at that room (`create@mail:SendRight`, profile `sender`, else
 /// `mail.not_sender`); once the campaign is cancelled (by its dispatcher), the same holds as for a
-/// cancelled mailing. The first call marks the `mail:Campaign` of the mailing from the mailbox
+/// cancelled mailing. The mailing module's carrier (`create@mail:CampaignWrite` at the mailbox's
+/// room) needs neither: it cancels the campaigns of the mailings it retires. The first call marks the `mail:Campaign` of the mailing from the mailbox
 /// `cancelled` (created when there is none), in the same order as its first mails; it stays so, and
 /// `sendRendered` queues nothing more into it. Cancelled mails leave the send window; waiting mails
 /// of other campaigns take the places. Mails in the window go first. Mails placed with an order
@@ -1021,7 +1022,9 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
             || host.get(&campaign).ok().is_some_and(is_cancelled)
             || host.get_as_system(&campaign).ok().is_some_and(is_cancelled)
     };
-    if !dispatcher {
+    // the mailing module's carrier (`create@mail:CampaignWrite` at the mailbox's room) cancels the
+    // campaigns of the mailings it retires, whatever their status
+    if !dispatcher && !crate::campaign::campaign_writer(host, &room)? {
         if !cancelled() {
             return Err(crate::campaign::not_dispatcher(
                 &campaign,

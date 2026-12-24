@@ -324,6 +324,10 @@ together with the module.
   without `mail:Imported` are handled by `upgradeStock` only. An archive task whose frozen mail
   has an archive PDF is only deleted; one whose mail's room cannot be told stays (`failed`).
   `failedCuts` counts uncut mails an earlier version gave up (`retryCut` opens them again).
+- The mailing module's carrier (`create@mail:CampaignWrite` at the mailbox's room) may call
+  `cancelCampaign` and `deleteCampaign` (also with `probe`) without being the mailing's dispatcher
+  and whatever the mailing's status, so that it can retire old mailings on its upgrade.
+  `pauseCampaign` and `resumeCampaign` are unchanged.
 
 ### Upgrading to 0.16.0
 
