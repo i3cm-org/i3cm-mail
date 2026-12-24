@@ -245,7 +245,7 @@ fn not_dispatcher(id: &str) -> String {
     error(
         "mail.not_dispatcher",
         "the mail is not waiting for you",
-        json!({ "id": id, "hint": "take mails from the filter readyToSend, as the sending drone (profile smtpSender)" }),
+        json!({ "id": id, "hint": "take mails from the filter readyToSend, as the sending drone (profile mail-smtp:dispatcher)" }),
     )
 }
 
@@ -282,7 +282,7 @@ fn order_expecting(host: &dyn Host, id: &str, view: &Value, ops: Vec<Value>) -> 
     Ok(())
 }
 
-/// The mail a drone reports on: the caller holds `write` on its order (profile `smtpSender`), and
+/// The mail a drone reports on: the caller holds `write` on its order (profile `mail-smtp:dispatcher`), and
 /// the mail as the carrier reads it.
 fn drone_mail(host: &dyn Host, id: &str) -> Result<Value, String> {
     if !host.may(id, MAY_LOCK)? {

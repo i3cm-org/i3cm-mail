@@ -262,7 +262,7 @@ fn mailbox_room(host: &dyn Host, mailbox: &str) -> Option<(String, bool)> {
 /// The work room an object of a filter belongs to.
 fn work_room_of(host: &dyn Host, filter: &str, view: &Value) -> Option<&'static str> {
     match filter {
-        "reportable" => Some(WORK_SMTP),
+        "reportable" | "sendWork" => Some(WORK_SMTP),
         "needsArchivePdf" => Some(WORK_ARCHIVE),
         "reachedOverImap" => Some(WORK_DEPOSIT),
         "needsDeposit" => attr(view, DEPOSIT, "way").and_then(way_room),

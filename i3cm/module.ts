@@ -148,21 +148,6 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write"], types: ["mail:Recheck"], room: "mail" },
     { sign: "+", art: ["read", "write"], types: ["mail:Recheck"], room: "mail-private" } ] },
   /**
-   * For the sending drone: reads mailboxes, mails and attachments, and the orders to send and send
-   * logs of the mails; holds `write` on `mail:SendOrder` only to lock a mail by the filter
-   * `readyToSend` (`checkModuleOnly` keeps it from changing the order). Its reports (`sendJob`,
-   * `beginAttempt`, `recordAttempt`) ask for that right at the mail, then write as carrier
-   * `system`; a failed attempt it reports to the kernel (`fail` on `mail:SendOrder`). Assign it
-   * without a room: it acts in `mail` and in `mail-private`.
-   */
-  { name: "smtpSender",
-    selfService: "the sending drone ends the order it reported sent; that it then may no longer lock the mail is intended", rights: [
-    // campaigns too: `readyToSend` sees paused and cancelled ones only through them
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image", "mail:SendLog", "mail:Campaign"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image", "mail:SendLog", "mail:Campaign"], room: "mail-private" },
-    { sign: "+", art: ["read", "write"], types: ["mail:SendOrder"], room: "mail" },
-    { sign: "+", art: ["read", "write"], types: ["mail:SendOrder"], room: "mail-private" } ] },
-  /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
    * points the mailbox to it (also for `linkMailboxRoom`); creates the mailbox of a mailbox
    * connection and its room below the connection's room; stores imported mails into mailboxes;
@@ -303,6 +288,8 @@ export const filters: Record<string, FilterDef> = {
   readyToSend: { type: "mail:SendOrder", where: "@needsSend and not(campaignRef.paused = true) and not(campaignRef.cancelled = true)", first: { n: 10, per: "lane", order: ["bulk", "since"] } },
   sendUnclear: { type: "mail:SendOrder", where: "unclearAt.exists()" },
   sendFailing: { type: "mail:SendOrder", where: "failedAt.exists()" },
+  /** Every placed order: its mail lies in the work room `mail-work/smtp` while it carries one, where the sending drone may lock and read it. */
+  sendWork: { type: "mail:SendOrder", where: "lane.exists()" },
   sendFailed: { type: "mail:Mail", where: "outcome = 'failed' and since.empty()" },
   sent: { type: "mail:Mail", where: "outcome = 'sent' or sendStatus = 'sent'" },
   /**
@@ -807,6 +794,8 @@ export const hooks: HookDef[] = [
   // work rooms: what a drone or worker has to do lies in its work room as well
   { filter: "@reportable", on: "enter", op: "placeWork" },
   { filter: "@reportable", on: "leave", op: "placeWork" },
+  { filter: "@sendWork", on: "enter", op: "placeWork" },
+  { filter: "@sendWork", on: "leave", op: "placeWork" },
   { filter: "@needsDeposit", on: "enter", op: "placeWork" },
   { filter: "@needsDeposit", on: "leave", op: "placeWork" },
   { filter: "@needsArchivePdf", on: "enter", op: "placeWork" },

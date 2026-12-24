@@ -1,10 +1,11 @@
 import type { ProfileDef } from "@i3cm/lib";
 
 /**
- * The way module of the sending drone. It brings no types: `send`, `sendRendered`, `sendJob` and
- * `sent` stay in `mail`, and so does the work room `mail-work/smtp`, where `mail` puts every mail
- * the drone may report on (filter `@mail:reportable`). The drone takes mails from
- * `@mail:readyToSend`.
+ * The way module of the sending drone. It brings no types: `send`, `sendRendered`, `sendJob`,
+ * `beginAttempt` and `recordAttempt` stay in `mail`, and so does the work room `mail-work/smtp`,
+ * where `mail` puts every mail that carries an order to send it (filter `@mail:sendWork`; mails
+ * queued by earlier versions: `@mail:reportable`). The drone takes mails by lock from
+ * `@mail:readyToSend`, the kernel's send window on `mail:SendOrder`, woken by `@mail:needsSend`.
  */
 export const module = { name: "mail-smtp", requires: ["base", "dms", "mail"], version: "0.16.0" };
 export const rooms: string[] = [];
@@ -14,13 +15,16 @@ export const profiles: ProfileDef[] = [
    * For the sending drone: reads mailboxes in `mail` and `mail-private` (their SMTP settings), the
    * campaigns there (`mail:Campaign`: `@mail:readyToSend` follows `campaignRef` to `paused` and
    * `cancelled`, and a campaign the drone could not read would count as neither) and the mails
-   * that lie in the work room `mail-work/smtp`, and reports on them (`sent` asks for
-   * `create@mail:Report` at the mail, then writes as the carrier of `mail`). The message comes from
-   * `sendJob`, from the mail's own content. A direct change of a queued mail is refused
-   * (`mail.module_only`). Assign it without a room, so that each right acts at the room it names.
+   * that lie in the work room `mail-work/smtp` with their orders and send logs. It locks a mail by
+   * `write` on its order (`mail:SendOrder`) and reports on it with `beginAttempt` and
+   * `recordAttempt` (they ask for that right at the mail, then write as the carrier of `mail`); a
+   * failed attempt it reports to the kernel (`fail`). The message comes from `sendJob`, from the
+   * mail's own content. A direct change of the order or the mail is refused (`mail.module_only`).
+   * Mails queued by earlier versions it reports on with `sent` (`create@mail:Report` at the mail).
+   * Assign it without a room, so that each right acts at the room it names.
    */
   { name: "dispatcher",
-    selfService: "the sending drone ends the queue entry of a mail it sent; that it then may no longer write the mail is intended", rights: [
+    selfService: "the sending drone ends the order of a mail it sent; that it then may no longer lock the mail is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox"], room: "mail-private" },
     // the campaigns of the mails: the filter `readyToSend` sees their `paused` and `cancelled` only
@@ -31,5 +35,9 @@ export const profiles: ProfileDef[] = [
     // mail itself is changed by `sent`, as the carrier of `mail`
     { sign: "+", art: ["read", "write"], types: ["mail:Mail"], room: "mail-work/smtp" },
     { sign: "+", art: ["read"], types: ["dms:Document", "mail:MailAttachment"], room: "mail-work/smtp" },
+    // write on the order only for the write lock it takes the mail by (`@mail:readyToSend`) and
+    // for its report of a failed attempt to the kernel; the order itself is changed by the reports
+    { sign: "+", art: ["read", "write"], types: ["mail:SendOrder"], room: "mail-work/smtp" },
+    { sign: "+", art: ["read"], types: ["mail:SendLog"], room: "mail-work/smtp" },
     { sign: "+", art: ["create"], types: ["mail:Report"], room: "mail-work/smtp" } ] },
 ];

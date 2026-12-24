@@ -190,11 +190,15 @@ export class Mail extends Document {
   @indexed folder?: string;
   flags?: string[];
   mailbox?: Ref<Mailbox, "mails">;
-  /** Missing at received mails. A draft is `draft`; `send` makes it `queued`; the drone reports `sent` or `failed`. */
+  /** Missing at received mails. A draft is `draft`, and stays `draft` while it carries an order to
+   * send it (`mail:SendOrder`): since 0.16 the order and the send log (`mail:SendLog`) tell the
+   * sending state, and a mail reported sent loses `sendStatus`. `queued`, `sent`, `failed` and
+   * `cancelled` are what earlier versions wrote; `upgradeStock` turns their queue into orders. */
   @indexed sendStatus?: Enum<"draft" | "queued" | "sent" | "failed" | "cancelled">;
-  /** When `send` queued the mail. */
+  /** When `send` of an earlier version queued the mail (since 0.16: `since` of its order). */
   queuedAt?: DateTime;
-  /** After a `retry` report: the earliest time of the next try (filter `readyToSend`). */
+  /** After a `retry` report of a mail queued by an earlier version: the earliest time of the next
+   * try (filter `readyToSendStock`; the kernel's waiting times serve orders). */
   retryAfter?: DateTime;
   /** When the archive PDF was stored (`storeArchivePdf`); the mail then leaves `needsArchivePdf`. */
   archivePdfAt?: DateTime;
@@ -204,11 +208,14 @@ export class Mail extends Document {
   archiveError?: string;
   /** After a `retry` report of the archiving worker: the earliest time of the next try (filter `readyToArchive`). */
   archiveRetryAfter?: DateTime;
-  /** How often the sending drone reported on the mail (`sent`, `failed` or `retry`). */
+  /** How often the sending drone reported on a mail queued by an earlier version (since 0.16 the
+   * kernel counts the attempts of an order, the send log lists them). */
   sendAttempts?: Int;
-  /** The last error the drone reported; it stays until a report names another, and a `sent` report clears an earlier one it does not replace. */
+  /** The last error the drone reported on a mail queued by an earlier version (since 0.16: the
+   * entries of the send log); it stays until a report names another, and a `sent` report clears an earlier one it does not replace. */
   sendError?: string;
-  /** The server's answer when it took the mail (for example its queue id); a `sent` report clears an earlier one it does not replace. */
+  /** The server's answer when it took a mail queued by an earlier version (since 0.16: the entry
+   * of the send log); a `sent` report clears an earlier one it does not replace. */
   smtpResponse?: string;
   @partOf carrier?: Ref<Mail, "embedded">;
   /** At a draft made by `forward`: ids of objects sent along as files, read in the sender's
@@ -236,10 +243,12 @@ export class Mail extends Document {
   /** Set by `sendRendered`: the stored message is sent as it is, never rebuilt from `md`. Written
    * only by the module. */
   prerendered?: boolean;
-  /** A queued mail is in the send window of its mailbox (`true`) or waits for a place (`false`);
-   * missing at mails queued before the window, which count as in it. Written only by the module. */
+  /** A mail queued by an earlier version is in the send window of its mailbox (`true`) or waits
+   * for a place (`false`); missing at mails queued before the window, which count as in it. Orders
+   * have the kernel's window (`readyToSend`) instead. Written only by the module. */
   inWindow?: boolean;
-  /** The id of the mailbox a queued mail waits in, so that the window can be counted by a query.
+  /** The id of the mailbox a mail of `sendRendered` is sent from (and a mail queued by an earlier
+   * version waits in), so that the campaign operations find the mails of a mailbox by a query.
    * Written only by the module. */
   @indexed queueMailbox?: string;
   /** At a received top mail: `tnef` while a TNEF attachment of it (or of a nested mail) waits for
@@ -260,7 +269,7 @@ export class Mail extends Document {
  * the outcome in the mail's `mail:SendLog`.
  *
  * It is work of the sending drone (`@retries(5)`): the drone finds it by the filters `needsSend`
- * and `readyToSend`, locks it by `write` on this type (profile `smtpSender`) and reports each
+ * and `readyToSend`, locks it by `write` on this type (profile `mail-smtp:dispatcher`) and reports each
  * attempt to the module (`beginAttempt`, `recordAttempt`); a temporary failure it reports to the
  * kernel (`fail`), which counts, lets the order wait, and after the fifth attaches
  * `mail:SendOrderFailure` (failure context `mail:send`). While it hangs the mail is neither
