@@ -42,8 +42,9 @@ together with the module.
   at the mail (`mail.not_dispatcher`) and write as the carrier; a report under another number is
   `mail.stale_attempt` (409), the same report again answers `repeated`. A temporary failure the
   drone reports to the kernel (`fail`); a final one (`failed` with `final`) ends the order at once
-  with the outcome `failed`, without a kernel failure. This last rule is a proposal of the module
-  pending the kernel team's confirmation, switchable in one place. `sendJob` hands out no mail
+  with the outcome `failed`, without a kernel failure (the drone then does not report it to the
+  kernel); switchable in one place (`FINAL_FAILURE_ENDS_ORDER`). A report repeated after the
+  order ended is answered through the drone's right in the work room (`repeated`). `sendJob` hands out no mail
   without an order (`mail.not_waiting`); a mail of a paused campaign (`mail.campaign_paused`):
   the drone releases its lock and reports nothing, which counts no attempt.
 - New `withdrawSending {id}`: takes an order back (send log `withdrawn`, order detached); refused
@@ -54,20 +55,30 @@ together with the module.
   unclear (`mail.not_unclear` otherwise).
 - New `upgradeStock {limit?, after?}` for who manages mailboxes: turns queued mails of earlier
   versions into orders (`since` their `queuedAt`), failed and cancelled ones into send logs, and
-  clears their queue fields.
+  clears their queue fields. The new lifecycle hook `upgradeSending` does the same on the upgrade
+  for the mails no drone can hold (failed, and queued or cancelled outside the old send window),
+  page by page, answering `more` only after a page that turned a mail; it reports
+  `pendingStock` when mails are left for `upgradeStock`.
 - New hooks: `placeSendOrder` (an order attached directly is filled in as `send` does),
-  `onSendOrderDetached` (an order detached by others leaves its outcome: `failed` after a failed
-  attempt, as when the kernel discards the failure, else `withdrawn`), the transaction hook
+  `onSendOrderDetached` (an order detached without an outcome, which is the kernel discarding its
+  failure, gets `failed`), the transaction hook
   `checkSending` (`mail.already_sent`, `mail.deposit_queued`, `mail.send_log_missing`), and
-  `checkModuleOnly` for both types.
+  `checkModuleOnly` for both types: only the module detaches an order (`mail.module_only`,
+  hint `withdrawSending`), except where it may be the kernel discarding its failure.
+- The kernel's failures of orders are resolved in the tenant administrators' failure list. The
+  carrier, `reader` and `ownerGrant` read `mail:SendOrderFailure`; while one hangs the order
+  stays (`mail.failure_open`), and a late report `sent` is recorded without ending the order.
+- `mail:SendLog.rejected`: the recipients the server refused at the last attempt, as a list.
 - `cancelCampaign` takes back the orders of the campaign's mails first (send log `withdrawn`,
-  order detached, 25 per call; mails whose failure hangs stay and are counted in `failing`), then
+  order detached, 25 per call; mails whose failure hangs or whose attempt the drone began stay and
+  are counted in `failing` and `started`, which every answer now carries), then
   cancels mails queued by earlier versions as before. `deleteCampaign` does not count withdrawn
   mails as open, and counts `sent` and `failed` by the send log too.
 - A mail carrying an order, or sent and not yet frozen, is fixed (`checkMail`); `freezeStock`
   never freezes a mail with an order. A sent mail is frozen in the order that detaches its order.
-- Profiles: `reader` reads `mail:SendOrder` and `mail:SendLog`; `sender` may attach and detach
-  `mail:SendOrder`; the carrier `system` writes both and freezes the send log; the drone profile
+- Profiles: `reader` reads `mail:SendOrder`, `mail:SendLog` and `mail:SendOrderFailure`; `sender`
+  may attach `mail:SendOrder`; the carrier `system` writes both, reads the failure, and may freeze
+  the order and the send log (the order is detached before the freeze); the drone profile
   `mail-smtp:dispatcher` reads and writes the orders and reads the send logs in `mail-work/smtp`.
 
 - Writing and sending are separate profiles. The new `drafter` holds what `clerk` held (writes,
@@ -144,9 +155,10 @@ together with the module.
 - Update the kernel to 0.13.0 (or 0.13.0-alpha.1) first, and the way module `mail-smtp` and the
   sending drone together with `mail`: a drone of earlier versions finds no new mails (they carry
   orders, not `sendStatus` `queued`), and `sendJob` hands it none.
-- Stop the sending drone of the earlier version, then call `upgradeStock` (as a mailbox
-  administrator) while `next` is set: queued mails become orders and go out through the new
-  drone. Until then, mails queued before the upgrade stay in the old queue (`readyToSendStock`).
+- The upgrade turns the mails of the old queue outside its send window into orders
+  (`upgradeSending`). Then stop the sending drone of the earlier version and call `upgradeStock`
+  (as a mailbox administrator) while `next` is set: the mails that were in the window become
+  orders too. Until then they stay in the old queue (`readyToSendStock`).
 - A module that read `sendStatus` `queued`, `sent` or `failed` of new mails reads the filters
   `needsSend`, `sent` and `sendFailed` or the send log instead.
 

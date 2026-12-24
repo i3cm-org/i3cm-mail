@@ -289,7 +289,9 @@ and detached when it ends (sent, failed for good, or taken back). A processing t
 (the kernel counts failed attempts, lets the order wait between them, and after the fifth attaches
 `mail:SendOrderFailure`, failure context `mail:send`), `@noFreeze`. While it hangs, the mail is
 fixed (`checkMail`) and never frozen. Attached by `send` and `sendRendered`, or by a sender with
-`resendIfUnclear` at most (`placeSendOrder` fills it in); written only by the module.
+`resendIfUnclear` at most (`placeSendOrder` fills it in); written and detached only by the module
+(and by the kernel when an administrator discards its failure in the failure list; the module
+and `reader` read `mail:SendOrderFailure`).
 
 | Attribute | Type | Meaning |
 |---|---|---|
@@ -312,6 +314,7 @@ when the order ends, frozen with the mail. Written only by the module.
 | `outcomeAt?` | `DateTime` | when |
 | `confirmedBy?` | `string` | who counted an unclear attempt as sent |
 | `lastAttempt?` | `Int` | the number of the last attempt, over all orders of the mail |
+| `rejected?` | `string[]` | the recipients the server refused at the last attempt that took the mail |
 | `entries?` | list of `Struct<{attempt, at, result, serverAnswer?, errorId?, message?, sentCopy?, rejected?}>` | one per report; `result` `sent`, `retry`, `failed`, `unclear` or `resent`; `rejected` the refused recipients, comma-separated |
 
 ## Filters

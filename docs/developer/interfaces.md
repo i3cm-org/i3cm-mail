@@ -185,6 +185,7 @@ only by the module's operations below, as the carrier:
 6. A report under another number than the one the order waits for is `mail.stale_attempt` (409):
    ask `sendJob` again. The same report again answers as the first time (`repeated: true`).
    `mail.not_waiting` means the mail carries no order (taken back, or reported already).
+   `rejected` is also kept as the list `rejected` of the send log (the last attempt).
 
 The drone writes nothing else. A mail of a paused campaign is refused by `sendJob`
 (`mail.campaign_paused`): release the lock and report nothing, neither to the module nor to the
@@ -194,20 +195,42 @@ mailbox (`mail.mailbox_retired`): release the lock.
 
 The switch `FINAL_FAILURE_ENDS_ORDER` of the module decides step 5 for `failed` with `final`.
 It is on: a final answer of the server ends the order at once, without a failure in the
-administrators' list. If it is turned off, the module only records such a report, and the drone
-reports the failure to the kernel with `final: true`.
+administrators' list (the kernel lets a module detach its own processing type while no failure
+of it hangs), and the drone must not report that failure to the kernel. If it is turned off, the
+module only records such a report, and the drone reports the failure to the kernel with
+`final: true`.
+
+Failures of the kernel (`mail:SendOrderFailure`) are resolved in the tenant administrators'
+failure list, not by the module: the module only reads them (its carrier, and `reader`), to know
+that one hangs. While it hangs the order stays: `withdrawSending` answers `mail.failure_open`,
+`cancelCampaign` leaves the mail (`failing`), and a late `recordAttempt` with `sent` is recorded
+in the send log (outcome `sent`, `sentAt`) with the warning `mail.failure_open`, but the order
+stays and the mail is not frozen until the failure is discarded. Discarding it detaches the order;
+the module then records the outcome `failed` (a detach that arrives without an outcome).
+
+A report repeated after its order ended (`sent`, or `failed` with `final`) no longer finds the
+drone's right at the mail: the module then accepts the drone's `write` on `mail:SendOrder` in the
+work room `mail-work/smtp` and answers the repeated report as the first time (`repeated: true`),
+or `mail.not_waiting` for a new number. A repeated `unclear` of an order that sends again answers
+`resend: true` and the next attempt again.
 
 Mails queued by earlier versions (`sendStatus` `queued`, no order) are not handed out by `sendJob`
-(`mail.not_waiting`). `upgradeStock` turns them into orders. Until it has run, a drone of an earlier
-version may still send them from `readyToSendStock` and report with `sent`, as before.
+(`mail.not_waiting`). On the upgrade the lifecycle hook `upgradeSending` turns those no drone can
+hold (failed ones, and queued or cancelled ones outside the send window of earlier versions) into
+orders and send logs, a page at a time; it asks the kernel to call it again only after a page that
+turned at least one mail. The mails in the old send window it leaves: a drone of an earlier version
+may still send them from `readyToSendStock` and report with `sent`, as before; once it is stopped,
+`upgradeStock` (a mailbox administrator) turns the rest.
 
 ### Sending for others: attaching the order
 
 A module or a person with the profile `mail:sender` at the mailbox's room may also send a draft by
 attaching `mail:SendOrder` to it directly, at most with `resendIfUnclear`. The module then does
 what `send` does: it checks the draft, builds the message and fills in the order (`placeSendOrder`).
-Detaching the order takes the mail back. Whoever detaches it, the send log gets an outcome: the
-module writes it, and the hook `onSendOrderDetached` writes it for anyone else. The transaction
+Only the module detaches the order: `withdrawSending` takes the mail back, a direct detach is
+refused (`mail.module_only`). The kernel discarding the order's failure is the one exception (the
+hook cannot tell it apart yet, so a detach is let through when the order's last attempt failed or
+an attempt was begun and never reported); the hook `onSendOrderDetached` then records `failed`. The transaction
 hook `checkSending` refuses an order at a mail sent already (`mail.already_sent`) or one whose
 deposit to the drafts folder is queued (`mail.deposit_queued`).
 
@@ -447,7 +470,7 @@ campaign operations take `{mailbox, campaign}`, `campaign` being the mailing's i
 |---|---|---|
 | `mail:pauseCampaign` | the campaign is `paused`: its waiting mails stay out of the send window and the drone is offered none of its mails (`sendJob` answers `mail.campaign_paused`, 409, with `retryAfter`); mails already in the window take no place while paused (the window may exceed `sendWindow` briefly after resume) | may create mails in the mailbox's room, and the mailing's dispatcher or `mail:sender` there |
 | `mail:resumeCampaign` | the pause ends; the window is filled at once | as `pauseCampaign` |
-| `mail:cancelCampaign` | the campaign is `cancelled` (for good); the orders of its mails are taken back first (send log `withdrawn`, order detached, 25 per call, `failing` counts mails whose failure hangs, which stay for the failure list), then mails queued by earlier versions become `cancelled`, 50 writes per call (repeat while `more`); `sendRendered` then refuses the campaign (`mail.campaign_cancelled`) | may create mails in the mailbox's room, and the mailing's dispatcher; anyone else with `mail:sender` there once the mailing or its campaign is cancelled |
+| `mail:cancelCampaign` | the campaign is `cancelled` (for good); the orders of its mails are taken back first (send log `withdrawn`, order detached, 25 per call; mails whose failure hangs stay for the failure list and are counted in `failing`, mails whose attempt the drone began stay for its report and are counted in `started`, both in every answer and never stopping the call), then mails queued by earlier versions become `cancelled`, 50 writes per call (repeat while `more`); `sendRendered` then refuses the campaign (`mail.campaign_cancelled`) | may create mails in the mailbox's room, and the mailing's dispatcher; anyone else with `mail:sender` there once the mailing or its campaign is cancelled |
 | `mail:deleteCampaign` | releases the cancelled mails of the campaign still counted in the send window (`inWindow: false`, 50 per call; `{deleted: false, released, more: true}` while more are left; `lock.held` while the drone holds one: call again later), then deletes the campaign once no open (neither frozen nor cancelled) mail of it is left; else `mail.campaign_in_use` (409) with `open`, `sent`, `failed`, `until` (end of the last waiting period, `null` for now) and `more`: delete or cancel the mails not sent, and call again after the sent ones froze | as `pauseCampaign` |
 
 To queue a mailing anew after it was cancelled, delete its campaign first (`deleteCampaign`, after

@@ -41,6 +41,7 @@ is activated in a tenant or its version rises:
 |---|---|---|
 | `@reportable`, `@sendWork`, `@needsArchivePdf`, `@needsDeposit`, `@reachedOverImap` | enter, leave | `placeWork` |
 | module | activate, upgrade | `setup` |
+| module | upgrade | `upgradeSending` |
 
 `placeWork`, `followMailbox` and `setup` run only as hooks and write as the carrier.
 
@@ -189,14 +190,29 @@ content) is refused as well. Missing files are checked when a mail is built.
 ## `checkModuleOnly`
 
 `mail:SendOrder`: others may attach it with `resendIfUnclear` at most (the rights decide who:
-`create` on `mail:SendOrder`, profile `sender`) and detach it (`delete`); every other write is the
-module's. `mail:SendLog`: only the module.
+`create` on `mail:SendOrder`, profile `sender`); every other write is the module's, detaching too
+(`mail.module_only`, hint `withdrawSending`). The kernel discarding the order's failure runs this
+hook as well and has no mark yet: a detach is let through when the order's last attempt since it
+was placed failed or an attempt was begun and never reported. `mail:SendLog`: only the module.
 
 Any create, update or delete of a `mail:ArchiveTask`, a `mail:Source`, a `mail:CutRecord` or a
 `mail:Recheck` (also linking a re-check), any create, update or delete of a `mail:Campaign` (also
 linking a mail to it at its end `mails`), any create of a `mail:OwnMailbox` or a `mail:SendRight`, and any link or
 unlink of a mail's `replaces` or `replacedBy` (`checkMail`) (also attaching and detaching it)
 that is not the module's own write as its carrier is refused (`mail.module_only`).
+
+## `placeWork` and the work room `mail-work/smtp`
+
+`mail-work/smtp` holds the mails of two filters, `sendWork` (an order) and `reportable` (the queue
+of earlier versions): a mail leaving one stays while it matches the other.
+
+## `upgradeSending`
+
+On the upgrade, as the carrier, in sections: one page of 50 of the queue of earlier versions that
+no drone can hold (failed mails, queued or cancelled ones outside the old send window) becomes
+orders and send logs as with `upgradeStock`. It answers `{upgraded, more: true, state: {after}}`
+only when the page turned a mail and another page follows; else `{upgraded, pendingStock}`
+(`pendingStock`: mails are left for `upgradeStock`). It never answers `more` without progress.
 
 ## `placeSendOrder`
 
@@ -206,11 +222,9 @@ the send log), keeping `resendIfUnclear`. A refusal of `send` fails the order.
 
 ## `onSendOrderDetached`
 
-After `mail:SendOrder` is detached: when the send log names no outcome of a closed order
-(`sent`, `failed`, `withdrawn`), the hook writes one as the carrier: `failed` when the last
-attempt recorded was `retry` or `failed` (the kernel discarded the order's failure), else
-`withdrawn` (a sender detached it). The module's own operations write the outcome before they
-detach.
+After `mail:SendOrder` is detached: the module's own operations write the outcome before they
+detach; a detach that arrives without one (`sent`, `failed`, `withdrawn`) is the kernel
+discarding the order's failure, and the hook writes `failed` as the carrier.
 
 ## `checkSending`
 
