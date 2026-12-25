@@ -159,13 +159,17 @@ export const profiles: ProfileDef[] = [
    * open mails to re-check (`mail:RecheckOrder`, `readyToRecheck`) and the re-checks of frozen
    * mails (`mail:Recheck`, `needsRecheckStock`); `checkModuleOnly` keeps it from changing them. It
    * reports with `cutJob`, `cutMail`, `failCut` (restart only), `recheckJob` and `recheckMail`,
-   * and failed attempts to the kernel (`fail`). Assign it without a room.
+   * and failed attempts to the kernel (`fail`). It reads the failures of the cuts
+   * (`mail:CutRecordFailure`), so that `needsCut` leaves out mails whose failure hangs for it as
+   * well. Assign it without a room.
    */
   { name: "cutter",
     selfService: "the cutting drone ends the work on a mail it cut; that it then may no longer lock it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:CutRecordFailure"], room: "mail" },
     { sign: "+", art: ["read", "write"], types: ["mail:CutRecord", "mail:RecheckOrder", "mail:Recheck"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:CutRecordFailure"], room: "mail-private" },
     { sign: "+", art: ["read", "write"], types: ["mail:CutRecord", "mail:RecheckOrder", "mail:Recheck"], room: "mail-private" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and

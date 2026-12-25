@@ -724,17 +724,41 @@ pub(crate) fn error_id(e: &str) -> Option<String> {
         .map(String::from)
 }
 
+/// The parameters of a kernel error a `firstFailure` may show: none of them names an account or
+/// another object (`holder`, `part`, `objects` and the like never show).
+const FAILURE_PARAMS: [&str; 8] = [
+    "art", "current", "expected", "expires", "field", "limit", "mode", "op_index",
+];
+
 /// An item a run passed over for error `e`, for a `firstFailure`: `{<key>: id, error, params?}`,
-/// `error` the error id and `params` the parameters of the error (left out when it has none).
-pub(crate) fn failure_entry(key: &str, id: &str, e: &str) -> Value {
-    let parsed = serde_json::from_str::<Value>(e).ok();
+/// `error` the error id and `params` the parameters of the error that name nothing the caller may
+/// not see (left out when none is left). Only an item the caller can read is named: for any other
+/// the answer is `{<key>: null, error}`, without `params`. Of the parameters only those in
+/// `FAILURE_PARAMS` are kept, and `id` when it names an object the caller can read; the account
+/// that holds a lock (`holder`) never shows.
+pub(crate) fn failure_entry(host: &dyn Host, key: &str, id: &str, e: &str) -> Value {
+    let readable = |o: &str| host.get(o).is_ok();
+    if !readable(id) {
+        return json!({ key: null, "error": error_id(e) });
+    }
     let mut out = json!({ key: id, "error": error_id(e) });
+    let parsed = serde_json::from_str::<Value>(e).ok();
     if let Some(p) = parsed
         .as_ref()
         .and_then(|v| v.get("params"))
-        .filter(|p| p.as_object().is_some_and(|o| !o.is_empty()))
+        .and_then(Value::as_object)
     {
-        out["params"] = p.clone();
+        let kept: Map<String, Value> = p
+            .iter()
+            .filter(|(k, v)| {
+                FAILURE_PARAMS.contains(&k.as_str())
+                    || (k.as_str() == "id" && v.as_str().is_some_and(|o| o == id || readable(o)))
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !kept.is_empty() {
+            out["params"] = Value::Object(kept);
+        }
     }
     out
 }

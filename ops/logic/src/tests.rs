@@ -21176,8 +21176,8 @@ fn a_first_failure_keeps_the_params_of_the_kernel_error() {
     );
     // an error without params gives none
     assert_eq!(
-        crate::mailbox::failure_entry("id", "k1", &error("lock.held", "held", json!({}))),
-        json!({ "id": "k1", "error": "lock.held" })
+        crate::mailbox::failure_entry(&h, "id", "s1m", &error("lock.held", "held", json!({}))),
+        json!({ "id": "s1m", "error": "lock.held" })
     );
 }
 
@@ -21378,4 +21378,79 @@ fn prepare_stock_names_the_documents_a_move_left_unaligned() {
     assert_eq!(out["moving"], 1, "{out}");
     assert_eq!(out["done"], 0, "{out}");
     assert_eq!(out["next"], "mailboxes:", "{out}");
+}
+
+#[test]
+fn first_failure_names_nothing_the_caller_cannot_read() {
+    // an item the caller cannot read is not named, nor are the parameters of its error
+    let h = Fake {
+        hidden: vec!["mB".into()],
+        ..Fake::new()
+    };
+    let e = error(
+        "lock.held",
+        "locked",
+        json!({ "id": "mB", "holder": "acc1", "expires": "2026-12-25T15:52:47Z" }),
+    );
+    assert_eq!(
+        crate::mailbox::failure_entry(&h, "id", "mB", &e),
+        json!({ "id": null, "error": "lock.held" })
+    );
+    assert_eq!(
+        crate::mailbox::failure_entry(&h, "mail", "nowhere", &e),
+        json!({ "mail": null, "error": "lock.held" })
+    );
+    assert!(h.aborted.borrow().is_none(), "reading aborts nothing");
+}
+
+#[test]
+fn first_failure_keeps_only_harmless_parameters() {
+    // a readable item is named; the lock holder and other objects never show
+    let h = Fake::new();
+    add_view(
+        &h,
+        "mA",
+        json!({ "id": "mA", "parts": [], "references": {} }),
+    );
+    let e = error(
+        "lock.held",
+        "locked",
+        json!({ "id": "mA", "holder": "acc1", "mode": "write", "op_index": 0, "expires": "2026-12-25T15:52:47Z", "part": "pX" }),
+    );
+    assert_eq!(
+        crate::mailbox::failure_entry(&h, "mail", "mA", &e),
+        json!({ "mail": "mA", "error": "lock.held", "params": { "id": "mA", "mode": "write", "op_index": 0, "expires": "2026-12-25T15:52:47Z" } })
+    );
+    // an id of another object shows only when the caller can read it
+    let other = error(
+        "mail.would_be_refused",
+        "refused",
+        json!({ "id": "oX", "art": "write@dms:Document" }),
+    );
+    assert_eq!(
+        crate::mailbox::failure_entry(&h, "mail", "mA", &other),
+        json!({ "mail": "mA", "error": "mail.would_be_refused", "params": { "art": "write@dms:Document" } })
+    );
+    let bare = error(
+        "version.changed",
+        "changed",
+        json!({ "objects": [{ "id": "oX" }] }),
+    );
+    assert_eq!(
+        crate::mailbox::failure_entry(&h, "mail", "mA", &bare),
+        json!({ "mail": "mA", "error": "version.changed" })
+    );
+}
+
+#[test]
+fn the_cutting_drone_reads_the_failures_its_filter_asks() {
+    // `needsCut` asks `failedAt` of the failure type: without read on it the drone would see mails
+    // whose failure hangs
+    let cutter = catalog_rights("cutter");
+    for room in ["mail", "mail-private"] {
+        assert!(
+            holds(&cutter, "read", "mail:CutRecordFailure", room),
+            "{room}"
+        );
+    }
 }

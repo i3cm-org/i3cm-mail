@@ -535,7 +535,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // a refused mail is counted, the first one named
     let refused = |id: &str, e: &str, first: &mut Option<Value>| {
         eprintln!("mail: freezeStock passed over mail {id} ({e})");
-        first.get_or_insert_with(|| crate::mailbox::failure_entry("mail", id, e));
+        first.get_or_insert_with(|| crate::mailbox::failure_entry(host, "mail", id, e));
     };
     for item in page.iter() {
         let Some(id) = item.get("id").and_then(Value::as_str) else {

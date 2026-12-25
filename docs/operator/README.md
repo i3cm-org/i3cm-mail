@@ -93,7 +93,7 @@ in the program's work room).
 | Depositing drone | `mail-imap-proposal:depositor` (`mail-imap-proposal`, not in this repository) | `mail:needsDeposit`, `mail:readyToDeposit`, and the filters of its way module |
 | Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`; reads and writes `mail:ArchiveOrder` and `mail:ArchivePdf`) | `mail:needsArchivePdf`, `mail:readyToArchive` (on `mail:ArchiveOrder`), `mail:needsArchiveStock` (open archive PDFs of mails frozen before) |
 | TNEF worker (`tnef`) | `mail:tnefReader` (`mail`; reads and writes `mail:TnefOrder`) | `mail:needsTnef`, `mail:readyToTnef` (on `mail:TnefOrder`) |
-| Cutting drone (`mail-cut`, `mail-recheck`) | `mail:cutter` (`mail`; reads and writes `mail:CutRecord`, `mail:RecheckOrder` and `mail:Recheck`) | `mail:needsCut`, `mail:readyToCut`, `mail:needsRecheck`, `mail:readyToRecheck`, `mail:needsRecheckStock` |
+| Cutting drone (`mail-cut`, `mail-recheck`) | `mail:cutter` (`mail`; reads and writes `mail:CutRecord`, `mail:RecheckOrder` and `mail:Recheck`, reads `mail:CutRecordFailure`) | `mail:needsCut`, `mail:readyToCut`, `mail:needsRecheck`, `mail:readyToRecheck`, `mail:needsRecheckStock` |
 
 The sending drone (job mode, executor `smtp`) also needs these free settings, the text
 `base:settings` of its account: `{"retryIds": ["mail.campaign_paused"], "closedIds": ["mail.campaign_cancelled"]}`. With them it reports a mail of a paused campaign as
@@ -183,7 +183,7 @@ inbox and archive work are orders the kernel counts, like sending.
 - The upgrade itself writes nothing over the stock. The schedule `convertStock` turns the work of
   earlier versions into orders every 10 minutes: archive tasks become open archive PDFs of their
   frozen mails (or archive orders of open ones) and are deleted; mails waiting for TNEF get a
-  `mail:TnefOrder` at each TNEF attachment and leave `mail-work/tnef`. A mailbox administrator
+  `mail:TnefOrder` at each TNEF attachment and leave `mail-work/tnef`. The tenant administrator
   runs `mail:upgradeStock` once after the upgrade, passing `after: next` and
   `inboxAfter: inbox.next` of each answer, until both are `null`, and while `busy` is true, calls
   again later: only it gives open received
@@ -192,7 +192,11 @@ inbox and archive work are orders the kernel counts, like sending.
   report was refused, which `retryCut` opens again). Each item is written in a transaction of
   its own: items the kernel refuses count in `inbox.failed` (the first in
   `inbox.firstFailure`) and the others go on; rely on these fields, as the lines the module
-  writes to its standard error need not be collected.
+  writes to its standard error need not be collected. `upgradeStock` is a one-time migration of
+  the whole tenant, written as the module's carrier: a caller who manages any one mailbox may run
+  it, but it works on the mails of all mailboxes, and its counts cover all of them; run it as the
+  tenant administrator. `inbox.firstFailure` names only an item the caller can read, and never
+  the account that holds a lock.
 - After the upgrade the kernel's sync report may list `requiresUnmet` for `mail:Mailbox`:
   mailboxes of earlier versions carry no `dms:Channel` until `prepareStock` has run its phase
   `channel`. Run `prepareStock` until it answers `next: null`. Mailboxes of mailbox connections

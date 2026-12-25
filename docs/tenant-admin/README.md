@@ -46,7 +46,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail-imap-proposal:depositor` | the depositing drone only (way module `mail-imap-proposal`) | reads mailboxes; reads and writes the deposits in `mail-work/imap-proposal` and reports on them; reads no mails |
 | `mail:archiver` | the archiving worker only | reads mails, attachments and archive PDFs in `mail` and `mail-private`; locks (writes) the archive orders (`mail:ArchiveOrder`) and the open archive PDFs of mails frozen before, and reports on them |
 | `mail:tnefReader` | the TNEF worker only | reads mails and attachments in `mail` and `mail-private`; locks (writes) the orders to unpack TNEF attachments (`mail:TnefOrder`) and reports on them |
-| `mail:cutter` | the cutting drone only | reads mails and attachments in `mail` and `mail-private`; locks (writes) the uncut mails (`mail:CutRecord`) and the re-checks (`mail:RecheckOrder`, `mail:Recheck`) and reports on them |
+| `mail:cutter` | the cutting drone only | reads mails and attachments in `mail` and `mail-private`; locks (writes) the uncut mails (`mail:CutRecord`) and the re-checks (`mail:RecheckOrder`, `mail:Recheck`) and reports on them; reads the failures of the cuts (`mail:CutRecordFailure`) |
 
 Assign the drone and worker profiles (the last six) **without a room**: each of their rights then
 acts at the room it names (reading in `mail` and `mail-private`, writing the program's order types

@@ -414,7 +414,8 @@ It is a processing type (`@retries(3)`, failure context `inbox`): failed attempt
 kernel (`fail` on `mail:CutRecord`).
 The cutting drone gets the profile `mail:cutter`, assigned without a room: it reads in `mail` and
 `mail-private` and holds `write` on `mail:CutRecord` only, so that it can lock the mail; it has no
-write on the mail. The module writes its reports as the carrier. It follows `@mail:needsCut` and
+write on the mail. It reads the failures of the cuts (`mail:CutRecordFailure`), so that
+`@mail:needsCut` leaves out mails whose failure hangs for the drone as well. The module writes its reports as the carrier. It follows `@mail:needsCut` and
 takes mails by lock from `@mail:readyToCut` (both on `mail:CutRecord`; the kernel leaves out
 records whose failure hangs or that wait after a failed attempt; poll it as well).
 

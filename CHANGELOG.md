@@ -23,7 +23,7 @@ has no images, so run it on 0.13.0-alpha.3 or later.
   (`tx.too_many`, `server.busy`) a call ends before that item (`more`, `next`), or, in
   `freezeStock`, answers that error when it is the first; the queue part of `upgradeStock` and
   `convertStock` then answers `busy: true` with `next` where it began. `firstFailure` keeps the
-  parameters of the kernel's error (`params`). Items run in transactions of the carrier that
+  parameters of the kernel's error (`params`) that name nothing the caller may not see. Items run in transactions of the carrier that
   commit on their own, also inside a caller's transaction (`?transaction=`); an item the open
   order already wrote counts as refused (`tx.written_in_order`). An end that runs into a lock
   (`order.retry`) is tried again once, and only while the call's time budget lasts (the kernel
@@ -55,6 +55,15 @@ has no images, so run it on 0.13.0-alpha.3 or later.
   `alignLeft` too. What a call leaves of a move, `alignLeft` included, is finished by
   `dms:upgradeStock` (steps `movedDocuments`, `movedChannels`) or by `dms:alignRooms` with those
   ids; an answer with `more` and only `alignLeft` does not go on when called again.
+- **`firstFailure` names nothing the caller may not see.** In `upgradeStock`, `freezeStock` and
+  `freezeReady` an item the caller cannot read is given as `{id: null, error}` (`{mail: null,
+  error}`), without `params`; for a readable one `params` keeps only `art`, `current`,
+  `expected`, `expires`, `field`, `limit`, `mode`, `op_index`, and `id` when the caller reads
+  that object. The account holding a lock (`holder`) no longer shows.
+- Profile `mail:cutter` reads `mail:CutRecordFailure`, so that `needsCut` leaves out mails whose
+  failure hangs for the cutting drone as well.
+- Docs: `upgradeStock` is a one-time migration of the whole tenant, written as the carrier; its
+  counts cover all mailboxes. Run it as the tenant administrator.
 - Local names of orders: since kernel 0.13.0-alpha.2 they belong to one frame of module code, so
   the suffix that keeps the orders of one operation apart is a plain counter.
 - Kernel errors after 0.13.0-alpha.2: an object the caller cannot read is `object.not_found`

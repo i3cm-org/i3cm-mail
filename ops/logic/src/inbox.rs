@@ -289,7 +289,7 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
                 }
                 failed += 1;
                 eprintln!("mail: freezeReady passed over mail {id} ({e})");
-                first.get_or_insert_with(|| crate::mailbox::failure_entry("mail", id, &e));
+                first.get_or_insert_with(|| crate::mailbox::failure_entry(host, "mail", id, &e));
                 continue;
             }
             if freezes {
@@ -632,7 +632,7 @@ pub fn upgrade_inbox(
                 failed += 1;
                 eprintln!("mail: the upgrade passed over {id} ({e})");
                 if first.is_none() {
-                    first = Some(crate::mailbox::failure_entry("id", id, &e));
+                    first = Some(crate::mailbox::failure_entry(host, "id", id, &e));
                 }
             }
         }
