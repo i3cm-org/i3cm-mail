@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.16.2-alpha.1 (unreleased)
+## 0.16.2-alpha.1 (2026-12-25)
 
 Built against kernel 0.13.0-alpha.3 and WIT `i3cm:module@0.13.0`; the kernel tag v0.13.0-alpha.2
 has no images, so run it on 0.13.0-alpha.3 or later.
