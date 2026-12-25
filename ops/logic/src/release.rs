@@ -126,7 +126,8 @@ pub fn release_ops(blockers: &[Value]) -> Vec<Value> {
 /// letterheads of earlier versions). Asks the kernel what still points at the deleted object
 /// (`blockers`, as the carrier) and releases the module's own references among them
 /// ([`RELEASED`]) in the same order, as the carrier, until none of them is left (at most
-/// [`RELEASE_ROUNDS`] rounds). Detaching a type (`detach` runs the `delete` hooks of that type)
+/// [`RELEASE_ROUNDS`] rounds). An object the carrier still reads alive was not deleted: nothing
+/// is released. Detaching a type (`detach` runs the `delete` hooks of that type)
 /// and every other event release nothing. Answers `{released}`, the operations written.
 pub fn release_references(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let whole = params.get("on").and_then(Value::as_str) == Some("delete")
@@ -139,6 +140,13 @@ pub fn release_references(host: &dyn Host, params: &Value) -> Result<Value, Stri
     else {
         return Ok(json!({ "released": 0 }));
     };
+    // only an object the order deleted: the carrier no longer reads it (or reads it deleted)
+    if host
+        .get_as_system(id)
+        .is_ok_and(|v| v.get("deleted").and_then(Value::as_bool) != Some(true))
+    {
+        return Ok(json!({ "released": 0 }));
+    }
     let ids = [id.to_string()];
     let mut released = 0;
     for _ in 0..RELEASE_ROUNDS {
@@ -164,9 +172,11 @@ pub fn release_references(host: &dyn Host, params: &Value) -> Result<Value, Stri
 /// it (or the kernel refuses its trial delete for another reason), asked of the kernel as the
 /// carrier (`blockers`) without changing the order. The ids are asked together first, and one by
 /// one only when the answer does not tell which of them is in the way. Each blocked id comes with
-/// what is in the way, as far as the carrier may name it: `{id, by: [{type, field}], reason?}`
-/// (`reason` the error id of a refused trial), without the referencing objects (the caller may
-/// not read them).
+/// what is in the way, as far as the carrier may name it: `{id, by: [{type, field}]}`, without
+/// the referencing objects (the caller may not read them). An id the kernel could not answer for
+/// (its trial refused, `blockers.unavailable`, a lock held …) comes as `{id, by: [], reason,
+/// error}` (`reason` the error id, `error` the whole error): that is no reference, and the caller
+/// counts it as a failure ([`split`]).
 pub fn blocked(host: &dyn Host, ids: &[String]) -> Result<Vec<Value>, String> {
     if ids.is_empty() {
         return Ok(vec![]);
@@ -176,7 +186,8 @@ pub fn blocked(host: &dyn Host, ids: &[String]) -> Result<Vec<Value>, String> {
             Ok(a) if clear(&a) => None,
             Ok(a) => Some(json!({ "id": id, "by": by(&entries(&a)) })),
             Err(e) => Some(json!({ "id": id, "by": [],
-                "reason": crate::mailbox::error_id(&e).unwrap_or_else(|| "blockers.unavailable".into()) })),
+                "reason": crate::mailbox::error_id(&e).unwrap_or_else(|| "blockers.unavailable".into()),
+                "error": e })),
         }
     };
     if ids.len() == 1 {
@@ -210,6 +221,22 @@ pub fn blocked(host: &dyn Host, ids: &[String]) -> Result<Vec<Value>, String> {
             (!mine.is_empty()).then(|| json!({ "id": id, "by": by(&mine) }))
         })
         .collect())
+}
+
+/// The ids of `blocked` a live reference points at, and the first one the kernel could not
+/// answer for with its error.
+pub fn split(blocked: &[Value]) -> (Vec<String>, Option<(String, String)>) {
+    let id = |b: &Value| b.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let referenced = blocked
+        .iter()
+        .filter(|b| b.get("reason").is_none())
+        .map(id)
+        .collect();
+    let failed = blocked.iter().find(|b| b.get("reason").is_some()).map(|b| {
+        let e = b.get("error").and_then(Value::as_str).map(String::from);
+        (id(b), e.unwrap_or_else(|| b["reason"].as_str().unwrap_or_default().to_string()))
+    });
+    (referenced, failed)
 }
 
 /// The kinds of references in `blockers`, `{type, field}` each once, without the objects.

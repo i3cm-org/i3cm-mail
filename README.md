@@ -38,7 +38,7 @@ From 0.16.2 it needs kernel 0.13.0-alpha.2 (`minKernel`, with the kernel feature
 `module-transactions` and `failures`): the component is built against WIT `i3cm:module@0.13.0`.
 Runs over many mails (the schedules `freezeReady` and `convertStock`, `freezeStock`, `upgradeStock`)
 write each mail in a transaction of its own, so a mail the kernel refuses is passed over without
-stopping the others. From 0.13 it needs `dms` 0.6.0 or later (inbound channels: `dms:Channel`, `dms:adoptChannel`, `dms:mayIngest`), from 0.16.2 `dms` 0.7.0-alpha.9 or later (`formerRooms` of a channel; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` needs 0.7.0-alpha.9), and it is mandatory: active in every tenant. Rights act at rooms and
+stopping the others. From 0.13 it needs `dms` 0.6.0 or later (inbound channels: `dms:Channel`, `dms:adoptChannel`, `dms:mayIngest`), from 0.16.2 `dms` 0.7.0-alpha.9 or later (`formerRooms` of a channel; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` needs 0.7.0-alpha.9), from 0.18 `dms` 0.7.0-alpha.15 or later (its delete guard), and it is mandatory: active in every tenant. Rights act at rooms and
 profiles carry no conditions (see Rooms and Profiles). The module checks every link of a mailbox to
 a room itself (see Mailboxes); this is a rule of the module and stays in force on kernels that
 check room links as well.
@@ -147,7 +147,7 @@ live mails and a letterhead series in use are not deleted.
 **Upgrading to 0.17: letterheads move to `tpl`.** This version breaks the way letterheads are kept.
 - Install `tpl` 0.5.0-alpha.2 or later (0.5.0-alpha.3 from mail 0.18) (and `tasks`, which it requires) before this version; the
   kernel activates the modules mail requires, so `tpl` and `tasks` become active in every tenant
-  where mail is. The kernel must be 0.13.0-alpha.3 or later.
+  where mail is. The kernel must be 0.13.0-alpha.3 or later (0.13.0-beta.1 from mail 0.18).
 - Run `prepareStock` (as someone who manages mailboxes) through its phases `letterheads` and
   `letterheadDrafts`, or start with `after: "letterheads:"`: every `mail:Letterhead` becomes a
   series in the room `letterheads` below `tpl` (made when missing) with a published edition 1 (the

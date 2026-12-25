@@ -641,21 +641,24 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             })
             .map(|(d, _)| d.clone())
             .collect();
-        let held: Vec<String> = if dry {
-            vec![]
-        } else {
-            crate::release::blocked(host, &unused)?
-                .iter()
-                .filter_map(|b| b.get("id").and_then(Value::as_str).map(String::from))
-                .collect()
-        };
+        // asked in a dry run as well (it only reads), so the probe answers as the run would
+        let (held, unanswered) = crate::release::split(&crate::release::blocked(host, &unused)?);
+        // a deposit the kernel could not answer for is no reference: the mail is passed over
+        if let Some((d, e)) = unanswered {
+            eprintln!("mail: freezeStock passed over {id}: cannot tell what points at {d}");
+            refused(id, &e, &mut first);
+            skipped += 1;
+            cannot += 1;
+            continue;
+        }
+        let mut keep = 0;
         for (d, dv) in deposits {
             let st = part(&dv, crate::DEPOSIT)
                 .and_then(|a| a.get("depositStatus"))
                 .and_then(Value::as_str);
             match st {
                 Some("preview" | "confirmed") if held.contains(&d) => {
-                    kept += 1;
+                    keep += 1;
                 }
                 Some("preview" | "confirmed") => {
                     ops.push(json!({ "op": "delete", "id": d }));
@@ -677,6 +680,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 frozen += 1;
                 deleted += del;
                 failed += fail;
+                kept += keep;
             }
             Written::Refused(e) => {
                 refused(id, &e, &mut first);

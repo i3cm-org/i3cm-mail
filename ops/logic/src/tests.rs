@@ -224,6 +224,8 @@ struct Fake {
     parts_of: Vec<(String, String)>,
     /// ids whose trial delete `blockers` refuses with this error id
     blockers_refuse: Vec<(String, String)>,
+    /// references the hook `releaseReferences` released right after a delete of the carrier
+    hook_released: RefCell<Vec<(String, String, String)>>,
 }
 
 /// The account of the module's carrier `system` in the fake kernel.
@@ -318,6 +320,7 @@ impl Fake {
             pointers: RefCell::new(vec![]),
             parts_of: vec![],
             blockers_refuse: vec![],
+            hook_released: RefCell::new(vec![]),
         }
     }
 
@@ -367,9 +370,82 @@ impl Fake {
         self.pointers
             .borrow()
             .iter()
-            .filter(|(h, _, f, t)| set.contains(t) && !set.contains(h) && !unlinked(h, f, t))
+            .filter(|(h, _, f, t)| {
+                set.contains(t)
+                    && !set.contains(h)
+                    && !unlinked(h, f, t)
+                    && !self
+                        .hook_released
+                        .borrow()
+                        .iter()
+                        .any(|(a, b, c)| a == h && b == f && c == t)
+            })
             .map(|(h, ty, f, t)| json!({ "object": h, "type": ty, "field": f, "target": t }))
             .collect()
+    }
+
+    /// As the kernel applies an order of the carrier, operation by operation: an `unlink` naming
+    /// its `target` needs that reference to be there (`reference.not_found`), and after each
+    /// `delete` the hook `releaseReferences` runs at once and releases the module's own
+    /// references to the deleted object (recorded in `hook_released`).
+    fn references_in_order(&self, ops: &Value) -> Result<(), String> {
+        let list = ops
+            .get("ops")
+            .unwrap_or(ops)
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let earlier = self.ops();
+        let gone = |h: &str, f: &str, t: &str, upto: &[Value]| {
+            self.hook_released
+                .borrow()
+                .iter()
+                .any(|(a, b, c)| a == h && b == f && c == t)
+                || earlier.iter().chain(upto.iter()).any(|o| {
+                    o["op"] == "unlink" && o["id"] == h && o["end"] == f && o["target"] == t
+                })
+        };
+        for (n, op) in list.iter().enumerate() {
+            match op["op"].as_str() {
+                Some("unlink") => {
+                    let Some(t) = op["target"].as_str() else {
+                        continue;
+                    };
+                    let (h, f) = (op["id"].as_str().unwrap_or(""), op["end"].as_str().unwrap_or(""));
+                    let there = self
+                        .pointers
+                        .borrow()
+                        .iter()
+                        .any(|(a, _, b, c)| a == h && b == f && c == t);
+                    if !there || gone(h, f, t, &list[..n]) {
+                        return Err(error(
+                            "reference.not_found",
+                            "no such reference",
+                            json!({ "id": h, "end": f, "target": t }),
+                        ));
+                    }
+                }
+                Some("delete") => {
+                    let Some(d) = op["id"].as_str() else {
+                        continue;
+                    };
+                    let released: Vec<(String, String, String)> = self
+                        .pointers
+                        .borrow()
+                        .iter()
+                        .filter(|(h, ty, f, t)| {
+                            t == d
+                                && crate::release::release_of(ty, f).is_some()
+                                && !gone(h, f, t, &list[..n])
+                        })
+                        .map(|(h, _, f, t)| (h.clone(), f.clone(), t.clone()))
+                        .collect();
+                    self.hook_released.borrow_mut().extend(released);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// The kernel's check at the end of the order: `object.referenced` while a live reference
@@ -434,6 +510,7 @@ impl Fake {
         // module code's uploads made in the caller's identity cannot be assigned by the carrier (only
         // handles of the request's parameters can)
         uploads_owned(ops, "put-")?;
+        self.references_in_order(ops)?;
         self.check_order(ops, true)?;
         let mut r = result_for(ops);
         if let Some(c) = &self.conflicts {
@@ -22939,31 +23016,25 @@ fn delete_campaign_lets_the_mails_still_pointing_to_it_go_of_it() {
     assert_eq!(out["deleted"], true, "{out}");
     assert_eq!(out["unlinked"], 2, "{out}");
     let last = h.system_orders.borrow().last().unwrap().clone();
-    assert_eq!(last["ops"][0], json!({ "op": "delete", "id": "camp1" }));
+    // the mails let go first, then the campaign is deleted
     assert_eq!(
-        last["ops"][2],
+        last["ops"][0],
         json!({ "op": "unlink", "id": "x1", "end": "campaignRef", "reference": LINK_CAMPAIGN, "target": "camp1" })
     );
+    assert_eq!(last["ops"][2], json!({ "op": "delete", "id": "camp1" }));
     h.end_of_order().unwrap();
-    // more mails than one call looks at: it unlinks them and deletes nothing yet
-    let p = rendering_host();
-    mailing_of(&p, "approved", "acct-person");
-    campaign_found(&p, false, true);
-    p.found.borrow_mut().push((open.into(), json!([])));
-    p.found.borrow_mut().push((
-        holding.into(),
-        json!({ "items": [ { "id": "x1" } ], "next": "x1" }),
-    ));
-    add_view(
-        &p,
-        "x1",
-        json!({ "id": "x1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "cancelled", "campaign": "c1", "inWindow": false } } ], "references": { "campaignRef": ["camp1"] } }),
-    );
-    let out = delete_campaign(&p, &params).unwrap();
-    assert_eq!(out["deleted"], false, "{out}");
-    assert_eq!(out["more"], true, "{out}");
-    assert_eq!(out["unlinked"], 1, "{out}");
-    assert!(!sys_ops(&p).contains(&json!({ "op": "delete", "id": "camp1" })));
+    // the other way round the delete's hook releases them first, and the unlinks after it find
+    // no reference left: the order fails
+    let o = rendering_host();
+    o.point("x1", MAIL, "campaignRef", "camp1");
+    let e = o
+        .order_as_system(&json!([
+            { "op": "delete", "id": "camp1" },
+            { "op": "unlink", "id": "x1", "end": "campaignRef", "reference": LINK_CAMPAIGN, "target": "camp1" },
+        ]))
+        .unwrap_err();
+    assert_eq!(err_id(&e), "reference.not_found", "{e}");
+    // more mails than one call looks at: `delete_campaign_pages_on_through_the_mails_until_none_points_to_it`
 }
 
 #[test]
@@ -23034,13 +23105,17 @@ fn blocked_tells_which_objects_are_in_the_way() {
     // a refused trial delete: each is asked alone, the refused one with its reason
     h.blockers_refuse
         .push(("d3".into(), "object.frozen".into()));
+    let got = crate::release::blocked(&h, &ids).unwrap();
+    assert_eq!(got[0], want);
     assert_eq!(
-        crate::release::blocked(&h, &ids).unwrap(),
-        vec![
-            want,
-            json!({ "id": "d3", "by": [], "reason": "object.frozen" })
-        ]
+        (got.len(), got[1]["id"].clone(), got[1]["reason"].clone()),
+        (2, json!("d3"), json!("object.frozen"))
     );
+    assert_eq!(err_id(got[1]["error"].as_str().unwrap()), "object.frozen");
+    // no reference: the refused one counts as a failure, not as referenced
+    let (referenced, failed) = crate::release::split(&got);
+    assert_eq!(referenced, vec!["d2".to_string()]);
+    assert_eq!(failed.map(|(i, _)| i), Some("d3".to_string()));
 }
 
 #[test]
@@ -23081,13 +23156,170 @@ fn delete_campaign_probe_counts_the_mails_to_unlink_and_skips_deleted_ones() {
     assert_eq!(out["deleted"], true, "{out}");
     assert_eq!(out["unlinked"], 1, "{out}");
     h.end_of_order().unwrap();
-    // more than a page to unlink: not deletable in one call
-    h.found.borrow_mut().retain(|(k, _)| k != holding);
-    h.found.borrow_mut().push((
-        holding.into(),
-        json!({ "items": [ { "id": "x1" } ], "next": "x1" }),
-    ));
+    // more than a call looks at: `delete_campaign_pages_on_through_the_mails_until_none_points_to_it`
+}
+
+/// Holding mails `x000`… of the campaign `camp1`, `with` of them (from `from` on) still pointing
+/// to it, answered in pages of 50 by the cursor (`<where> after=<last id>`).
+fn holding_pages(h: &mut Fake, n: usize, from: usize) {
+    let holding = "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false";
+    let open = "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false and (sendStatus.empty() or sendStatus != 'cancelled') and not(outcome = 'withdrawn')";
+    let ids: Vec<String> = (0..n).map(|i| format!("x{i:03}")).collect();
+    let mut pages = vec![];
+    for (k, chunk) in ids.chunks(50).enumerate() {
+        let next = (k * 50 + 50 < n).then(|| chunk.last().unwrap().clone());
+        let key = if k == 0 {
+            holding.to_string()
+        } else {
+            format!("{holding} after={}", ids[k * 50 - 1])
+        };
+        let items: Vec<Value> = chunk.iter().map(|i| json!({ "id": i })).collect();
+        pages.push((key, json!({ "items": items, "next": next })));
+    }
+    // the open mails first, then the later pages before the first (a key is found as part of
+    // the query's text)
+    let mut f = h.found.borrow_mut();
+    f.push((open.into(), json!([])));
+    for p in pages.iter().skip(1) {
+        f.push(p.clone());
+    }
+    f.push(pages[0].clone());
+    drop(f);
+    for (i, id) in ids.iter().enumerate() {
+        let refs = if i >= from {
+            json!({ "campaignRef": ["camp1"] })
+        } else {
+            json!({})
+        };
+        add_view(
+            h,
+            id,
+            json!({ "id": id, "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "cancelled", "campaign": "c1", "inWindow": false } } ], "references": refs }),
+        );
+        if i >= from {
+            h.point(id, MAIL, "campaignRef", "camp1");
+        }
+    }
+}
+
+#[test]
+fn delete_campaign_pages_on_through_the_mails_until_none_points_to_it() {
+    let params = json!({ "mailbox": "mb1", "campaign": "c1" });
+    // 120 mails still pointing: 50, 50, then the last 20 with the delete
+    let mut h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, false, true);
+    holding_pages(&mut h, 120, 0);
     let out = delete_campaign(&h, &params).unwrap();
-    assert_eq!(out["unlinkMore"], true, "{out}");
-    assert_eq!(out["deletable"], false, "{out}");
+    assert_eq!(
+        (out["deleted"].clone(), out["unlinked"].clone(), out["more"].clone(), out["next"].clone()),
+        (json!(false), json!(50), json!(true), json!("x049")),
+        "{out}"
+    );
+    let probe = delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true, "after": "x049" })).unwrap();
+    assert_eq!(probe["unlinkMore"], true, "{probe}");
+    assert_eq!(probe["deletable"], false, "{probe}");
+    let out = delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "after": "x049" })).unwrap();
+    assert_eq!(out["next"], "x099", "{out}");
+    let probe = delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true, "after": "x099" })).unwrap();
+    assert_eq!(probe["deletable"], true, "{probe}");
+    assert_eq!(probe["unlinkable"], 20, "{probe}");
+    let out = delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "after": "x099" })).unwrap();
+    assert_eq!(out["deleted"], true, "{out}");
+    assert_eq!(out["unlinked"], 20, "{out}");
+    h.end_of_order().unwrap();
+    // mails that let go already do not stall the walk: 70 of them, then 50 still pointing, all in
+    // one call
+    let mut h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, false, true);
+    holding_pages(&mut h, 120, 70);
+    let out = delete_campaign(&h, &params).unwrap();
+    assert_eq!(out["deleted"], true, "{out}");
+    assert_eq!(out["unlinked"], 50, "{out}");
+    h.end_of_order().unwrap();
+    // a page without a mail to unlink writes no order
+    let mut h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, false, true);
+    holding_pages(&mut h, 600, 600);
+    let out = delete_campaign(&h, &params).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(out["unlinked"], 0, "{out}");
+    assert_eq!(out["next"], "x499", "ten pages a call: {out}");
+    assert!(h.system_orders.borrow().is_empty());
+    // a bad cursor is refused
+    assert_eq!(
+        err_id(&delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "after": 7 })).unwrap_err()),
+        "mail.bad_params"
+    );
+}
+
+#[test]
+fn freeze_stock_passes_over_a_mail_whose_deposit_the_kernel_cannot_answer_for() {
+    // a lock another holds: no reference, the mail is passed over and not frozen
+    let mut h = stock_host();
+    h.blockers_refuse.push(("d1".into(), "lock.held".into()));
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 3, "{out}");
+    assert_eq!(out["skippedFor"]["cannotFreeze"], 1, "{out}");
+    assert_eq!(out["deposits"]["referenced"], 0, "{out}");
+    assert!(out["firstFailure"].to_string().contains("lock.held"), "{out}");
+    assert!(!sys_ops(&h).contains(&json!({ "op": "delete", "id": "d1" })));
+    // a dry run asks as well, and answers as the run
+    let mut h = stock_host();
+    h.blockers_refuse.push(("d1".into(), "lock.held".into()));
+    let dry = freeze_stock(&h, &json!({ "dryRun": true })).unwrap();
+    assert_eq!(
+        (dry["frozen"].clone(), dry["skippedFor"]["cannotFreeze"].clone()),
+        (json!(3), json!(1)),
+        "{dry}"
+    );
+    let h = stock_host();
+    h.point("task1", "tasks:Task", "concerns", "d1");
+    let dry = freeze_stock(&h, &json!({ "dryRun": true })).unwrap();
+    assert_eq!(dry["deposits"]["referenced"], 1, "{dry}");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn the_upgrade_counts_an_archive_task_the_kernel_cannot_answer_for_as_failed() {
+    let mut h = Fake::new();
+    h.system = true;
+    add_view(
+        &h,
+        "fm1",
+        json!({ "id": "fm1", "room": "r1", "frozen": true, "parts": [ { "type": MAIL, "attributes": {} } ], "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    add_view(
+        &h,
+        "k1",
+        json!({ "id": "k1", "room": "r1", "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ], "references": { "source": ["fm1"] } }),
+    );
+    h.found
+        .borrow_mut()
+        .push(("status.exists()".into(), json!([{ "id": "k1" }])));
+    h.blockers_refuse
+        .push(("k1".into(), "blockers.unavailable".into()));
+    let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
+    assert_eq!(out["referenced"], 0, "{out}");
+    assert_eq!(out["failed"], 1, "{out}");
+    assert!(!sys_ops(&h).contains(&json!({ "op": "delete", "id": "k1" })));
+}
+
+#[test]
+fn release_references_lets_an_object_still_alive_be() {
+    // the hook named an object the carrier still reads alive: nothing was deleted
+    let h = Fake::new();
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "room": "r1", "parts": [ { "type": MAIL, "attributes": {} } ] }),
+    );
+    h.point("m2", MAIL, "replaces", "m1");
+    assert_eq!(
+        release_references(&h, &deleted_hook(MAIL, "m1")).unwrap()["released"],
+        0
+    );
+    assert!(h.system_orders.borrow().is_empty());
 }

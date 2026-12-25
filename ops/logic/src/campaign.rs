@@ -426,8 +426,11 @@ pub const RELEASE_CHUNK: usize = 50;
 /// A delete keeps the links (kernel 0.13.0-beta.1), and a live mail that still points to the
 /// campaign refuses it (`object.referenced`): the mails not frozen yet that point to it (cancelled
 /// or withdrawn) let go of it in the same order (`unlinked`); with more than 50 of them a call
-/// unlinks 50 and answers `{deleted: false, released, unlinked, more: true}`: call again. Mails
-/// deleted already (also by the caller earlier in the same order) need no unlink. A
+/// unlinks 50 and answers `{deleted: false, released, unlinked, more: true, next}`: call again with
+/// `after` = `next` (a call looks through at most 10 pages of 50 mails). The mails let go of the
+/// campaign in the order before its delete; the delete's hook `releaseReferences` releases a mail
+/// linked meanwhile. Mails deleted already (also by the caller earlier in the same order) need no
+/// unlink. A
 /// reference of another module to the campaign still refuses the delete with the kernel's
 /// `object.referenced`.
 ///
@@ -435,7 +438,7 @@ pub const RELEASE_CHUNK: usize = 50;
 /// is no error. Answers `{probe: true, campaign, mailing, mailbox, releasable, open, sent, failed,
 /// more, until, unlinkable, unlinkMore, deletable}`: `unlinkable` the mails still pointing to the
 /// campaign a call would unlink (up to 50 of a page), `unlinkMore` whether more are left beyond
-/// that page (a call then unlinks and does not delete yet); `releasable` the cancelled mails a call would release (counted up to
+/// what a call looks through (it then unlinks and answers `next`, and does not delete yet); `releasable` the cancelled mails a call would release (counted up to
 /// 100), `open`, `sent`, `failed`, `more` and `until` as in `mail.campaign_in_use` (`open` counted
 /// up to 100, `more` when there are more), `deletable` whether a call would delete the campaign
 /// now (nothing to release, nothing open, nothing beyond the counts, at most one page to unlink). Without a
@@ -507,6 +510,18 @@ fn refused_probe(params: &Value, e: String) -> Result<Value, String> {
 
 fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value, String> {
     let (mb, _, room, mailing) = call_params(host, params)?;
+    // where the walk over the mails still pointing to the campaign goes on (`next`)
+    let after = match params.get("after") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(a)) if !a.trim().is_empty() => Some(a.trim().to_string()),
+        Some(_) => {
+            return Err(bad(
+                "after",
+                "after must be the next of the previous answer",
+                "leave it out to start, or give the next of the previous answer",
+            ));
+        }
+    };
     // the mailing module's carrier deletes the campaigns of the mailings it retires
     if !campaign_writer(host, &room, &mailing)? {
         may_steer(host, is_dispatcher(host, &mailing)?, &mailing, &room)?;
@@ -530,11 +545,12 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
         .len();
         let o = open_mails(host, &mailing, &mb)?;
         // the mails still pointing to the campaign: a call unlinks up to 50 with the delete
-        let (unlinks, unlink_more) = holding_mails(host, &mailing, &mb, &c.id)?;
+        let (unlinks, unlink_next) = holding_mails(host, &mailing, &mb, &c.id, after.clone())?;
+        let unlink_more = unlink_next.is_some();
         return Ok(json!({
             "probe": true, "campaign": c.id, "mailing": mailing, "mailbox": mb,
             "releasable": releasable, "open": o.open, "sent": o.sent, "failed": o.failed,
-            "more": o.more, "until": null, "unlinkable": unlinks.len(), "unlinkMore": unlink_more,
+            "more": o.more, "until": null, "unlinkable": unlinks.len(), "unlinkMore": unlink_more, "unlinkNext": unlink_next,
             "deletable": releasable == 0 && o.open == 0 && !o.more && !unlink_more,
         }));
     }
@@ -575,12 +591,14 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
     // a delete keeps the links, and a live mail that still points to the campaign (a cancelled
     // or withdrawn one) refuses it: those mails let go of it first, at most `RELEASE_CHUNK` per
     // call (more left: call again)
-    let (unlinks, more) = holding_mails(host, &mailing, &mb, &c.id)?;
-    if more {
+    let (unlinks, next) = holding_mails(host, &mailing, &mb, &c.id, after.clone())?;
+    if let Some(next) = next {
         let n = unlinks.len();
-        host.order_as_system(&Value::Array(unlinks))?;
+        if n > 0 {
+            host.order_as_system(&Value::Array(unlinks))?;
+        }
         return Ok(
-            json!({ "deleted": false, "campaign": c.id, "mailing": mailing, "mailbox": mb, "released": released, "unlinked": n, "more": true }),
+            json!({ "deleted": false, "campaign": c.id, "mailing": mailing, "mailbox": mb, "released": released, "unlinked": n, "more": true, "next": next }),
         );
     }
     let unlinked = unlinks.len();
@@ -589,46 +607,72 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
     if let Some(v) = c.version {
         expect.insert(c.id.clone(), json!(v));
     }
-    let mut ops = vec![
-        json!({ "op": "delete", "id": c.id }),
-        json!({ "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": seq + 1 } } }),
-    ];
-    ops.extend(unlinks);
+    // the mails let go of the campaign before it is deleted: the delete runs the hook
+    // `releaseReferences` at once, which would release them itself (an unlink after it finds no
+    // reference left and fails the order); the hook still releases a mail linked meanwhile
+    let mut ops = unlinks;
+    ops.push(json!({ "op": "delete", "id": c.id }));
+    ops.push(json!({ "op": "update", "id": mb, "types": { MAILBOX: { "queueSeq": seq + 1 } } }));
     host.order_as_system(&json!({ "ops": ops, "expectVersions": expect }))?;
     Ok(
         json!({ "deleted": true, "campaign": c.id, "mailing": mailing, "mailbox": mb, "released": released, "unlinked": unlinked }),
     )
 }
 
+/// Pages of mails `deleteCampaign` looks through per call for mails still pointing to the
+/// campaign (of `RELEASE_CHUNK` each).
+pub const HOLD_PAGES: usize = 10;
+
 /// The unlinks of the mails of a campaign not frozen yet that still point to it (cancelled or
-/// withdrawn ones, once no open one is left), read as the carrier, at most `RELEASE_CHUNK`; and
-/// whether more mails are left to look at. A mail the carrier no longer reads (deleted, also
-/// earlier in the same order) needs none: a deleted object holds no reference that counts.
+/// withdrawn ones, once no open one is left), read as the carrier: page after page from `after`
+/// (the `next` of the previous call), until `RELEASE_CHUNK` unlinks are found or `HOLD_PAGES`
+/// pages are read; and where to go on (`None` when every mail was looked at). Mails that let go
+/// of the campaign already stay in the query (it cannot ask for the reference), so the cursor,
+/// not the query, moves on. A mail the carrier no longer reads (deleted, also earlier in the
+/// same order) needs none: a deleted object holds no reference that counts.
 fn holding_mails(
     host: &dyn Host,
     mailing: &str,
     mb: &str,
     campaign: &str,
-) -> Result<(Vec<Value>, bool), String> {
+    after: Option<String>,
+) -> Result<(Vec<Value>, Option<String>), String> {
     let w = format!("campaign = '{mailing}' and queueMailbox = '{mb}' and _frozen = false");
-    let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": RELEASE_CHUNK }))?;
-    let more = page.get("next").and_then(Value::as_str).is_some();
     let mut ops = vec![];
-    for i in crate::import::items(&page).0 {
-        let Some(id) = i.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let Ok(v) = host.get_as_system(id) else {
-            continue;
-        };
-        if crate::freeze::refs(&v, "campaignRef")
-            .iter()
-            .any(|r| r == campaign)
-        {
-            ops.push(json!({ "op": "unlink", "id": id, "end": "campaignRef", "reference": LINK_CAMPAIGN, "target": campaign }));
+    let mut cursor = after;
+    for _ in 0..HOLD_PAGES {
+        let mut q = json!({ "where": w, "limit": RELEASE_CHUNK });
+        if let Some(a) = &cursor {
+            q["after"] = json!(a);
+        }
+        let (items, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
+        for i in &items {
+            let Some(id) = i.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(v) = host.get_as_system(id) else {
+                continue;
+            };
+            if v.get("deleted").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if crate::freeze::refs(&v, "campaignRef")
+                .iter()
+                .any(|r| r == campaign)
+            {
+                ops.push(json!({ "op": "unlink", "id": id, "end": "campaignRef", "reference": LINK_CAMPAIGN, "target": campaign }));
+            }
+        }
+        match next {
+            // a cursor that does not move on ends the walk
+            Some(n) if cursor.as_deref() != Some(n.as_str()) => cursor = Some(n),
+            _ => return Ok((ops, None)),
+        }
+        if ops.len() >= RELEASE_CHUNK {
+            break;
         }
     }
-    Ok((ops, more))
+    Ok((ops, cursor))
 }
 
 /// The open mails of a campaign `deleteCampaign` counts (up to `OPEN_READ`).

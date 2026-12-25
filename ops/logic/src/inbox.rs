@@ -657,9 +657,15 @@ pub fn upgrade_inbox(
                 };
                 // a task a live reference of another module points at is not deleted (its
                 // transaction would be refused at the end): it stays for a later run
-                if !crate::release::blocked(host, &[t.to_string()])?.is_empty() {
+                let (held, unanswered) =
+                    crate::release::split(&crate::release::blocked(host, &[t.to_string()])?);
+                if !held.is_empty() {
                     referenced += 1;
                     return Ok(Step::Go);
+                }
+                // the kernel could not tell what points at it: a failure, not a reference
+                if let Some((_, e)) = unanswered {
+                    return try_order(t, Err(e), &mut tasks);
                 }
                 let mut ops = vec![];
                 if let Some(mail) = refs(&tv, "source").into_iter().next()

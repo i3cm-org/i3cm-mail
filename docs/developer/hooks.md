@@ -207,9 +207,12 @@ the series).
 On `delete` of the mark: taking it off a series (`detach`) is the module's alone
 (`mail.module_only`; a letterhead ends with `tpl:retire`), and deleting an object that carries it
 needs `delete@tpl:Template` on it (`rights.denied`), so that a right on the mark alone never
-deletes a series. No profile of mail holds `delete` on the mark; on kernel 0.13.0-alpha.4, where
-deleting an object needs `delete` on each of its types, a marked series is therefore not deleted
-at all (the kernel refuses before this hook), only retired.
+deletes a series. No profile of mail holds `delete` on the mark; on kernel 0.13.0-alpha.4 (deleting an object
+needed `delete` on each of its types) a marked series was therefore not deleted at all. From
+kernel 0.13.0-beta.1 a right to delete one type deletes the whole object, so this hook is what
+keeps a right on the mark from deleting a series; a series of kind `letterhead` carries no mark,
+and a letterhead series a draft or a mail not frozen yet is built in is protected by that
+reference (`letterheadSeries`, `letterheadEdition`) until it is released.
 
 `checkModuleOnly` lets through an update that names only part types of other modules (for
 example `dms` writing `contentHash` at an attachment with an open `mail:TnefOrder`); a value of
@@ -358,7 +361,9 @@ what an order deletes refuses the order at its end (`object.referenced`); frozen
 objects hold no reference that counts. The hook runs in phase `after` of a delete (not of a
 detach, which runs the same hooks) and asks the kernel, as the carrier, what still points at the
 deleted object (`blockers`). The module's own references among them are released in the same
-order, as the carrier, until none is left (at most 20 rounds of 100):
+order, as the carrier, until none is left (at most 20 rounds of 100). An object the carrier still
+reads alive was not deleted, and nothing is released for it; when the kernel cannot answer, the
+hook releases nothing and the end of the order decides:
 
 | Reference | Release |
 |---|---|
@@ -373,7 +378,10 @@ another open transaction is that transaction's. The kernel's refusal names what 
 
 The module's own deletes in runs over many objects ask first (`blockers`) and leave out what is in
 the way: `freezeStock` keeps such a deposit preview (`deposits.referenced`), the upgrade of the
-stock such an archive task (`referenced`). `deleteCampaign` unlinks the mails still pointing at the
-campaign before it deletes it. A restarted cut (`failCut`), a new deposit preview and `send`
+stock such an archive task (`referenced`); an object the kernel cannot answer for (`lock.held`,
+`blockers.unavailable`, …) is no reference: its mail or task is passed over as a failure. A dry
+run of `freezeStock` asks as well. `deleteCampaign` unlinks the mails still pointing at the
+campaign in calls of their own or in the delete's order before the delete (the hook then finds
+none left; an unlink after the delete would find no reference and fail the order). A restarted cut (`failCut`), a new deposit preview and `send`
 delete parts of a mail that nothing of the module points at; a reference of another module to
 one of them refuses that call with the kernel's `object.referenced`.

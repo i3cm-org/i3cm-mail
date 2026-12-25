@@ -182,18 +182,25 @@ deleted objects do not count. What this means for mail:
   deleted with it; a mail that replaces it, the cancelled or withdrawn mails of a campaign, the
   mails framed in a deleted letterhead of earlier versions and the parts unpacked from a deleted
   TNEF attachment let go of it. `deleteCampaign` unlinks the mails still pointing at the
-  campaign itself (50 per call; `more: true`: call again).
+  campaign itself before it deletes it (50 per call; `more: true`: call again with `after`).
 - **References of other modules are released first.** A task that concerns a mail
   (`tasks:Task.concerns`), a binder or another document that points at a mail or attachment keeps
   it from being deleted; release those references (unlink them or end the referencing object in
   its module), then delete. `GET /v1/objects/{id}/blockers` lists what stands in the way.
 - **What stays protected:** a mailbox while live mails point to it (finish, send or delete them,
   or retire the mailbox instead); the room of a mailbox while the mailbox points to it; an account
-  or group while it is named in `readers` of a mailbox; a letterhead series while a draft or a
-  mail not frozen yet is built in it (`letterheadSeries`, `letterheadEdition`).
+  or group while it is named in `readers` of a mailbox: take it out of `readers` of every mailbox
+  first (a `mailboxAdmin` unlinks it), then delete it; a letterhead series while a draft or a mail not frozen yet
+  is built in it (`letterheadSeries`, `letterheadEdition`): it becomes deletable once no draft
+  points at it any more (send, delete or re-frame the drafts), and is usually retired instead.
 - **Runs over many objects** do not fail on one of them: `freezeStock` keeps a deposit preview
   another module points at (it freezes with its mail, `deposits.referenced`), and the upgrade of
-  the stock leaves such an archive task for a later run (`referenced`).
+  the stock leaves such an archive task for a later run (`referenced`). When the kernel cannot
+  tell what points at an object (a lock another holds, for example), that mail or task is passed
+  over as a failure (`cannotFreeze`, `failed`, named in `firstFailure`) and taken up by a later
+  run; a dry run of `freezeStock` asks the same and answers as the run would.
+- **`deleteCampaign` with many mails:** while it answers `more: true` call it again with `after`
+  set to the `next` of the answer; it deletes the campaign only once no mail points at it.
 - **Who may delete:** the kernel lets a right to delete one type of an object delete the whole
   object, and `dms` asks for a right on a type of the document's own module (for mails and
   attachments the types of this module, or `dms:Document`). The module's hooks still keep

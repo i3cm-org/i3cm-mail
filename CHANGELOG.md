@@ -4,8 +4,8 @@
 
 Built against kernel commit cf228d21 of `i3cm-base` (before 0.13.0-beta.1; WIT
 `i3cm:module@0.13.0` with `blockers` added). **Breaking: `minKernel` is 0.13.0-beta.1**: the
-component imports `blockers`, which earlier kernels do not offer, so it does not link there. CI
-checks against `dms` 0.7.0-alpha.15.
+component imports `blockers`, which earlier kernels do not offer, so it does not link there. It
+requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks against.
 
 - **References protect their target.** From kernel 0.13.0-beta.1 a delete keeps the object's
   links, and an order that deletes what a live object outside it points at is refused at its end
@@ -24,14 +24,20 @@ checks against `dms` 0.7.0-alpha.15.
   `letterheadEdition`), and every reference of another module (`tasks:Task.concerns`, binders,
   `duplicateOf`): whoever deletes releases those first.
 - `deleteCampaign` unlinks the mails not frozen yet that still point to the campaign (cancelled,
-  withdrawn) in the delete's order and answers `unlinked`; with more than 50 it unlinks 50 and
-  answers `{deleted: false, unlinked, more: true}`. Mails deleted already (also earlier in the
-  same order) need none. The probe answers `unlinkable` and `unlinkMore`, and `deletable` is false
-  while more than one page is left to unlink.
+  withdrawn) before it deletes it, in the delete's order ahead of the delete, and answers
+  `unlinked`. A call looks through at most 10 pages of 50 mails; with 50 to unlink or more mails
+  left it only unlinks and answers `{deleted: false, unlinked, more: true, next}`: call again with
+  `after` = `next`. Mails deleted already (also earlier in the same order) need none. The probe
+  answers `unlinkable`, `unlinkMore` and `unlinkNext`, and `deletable` is false while more are
+  left.
 - Runs over many objects ask the kernel first (`blockers`) and leave out what another module points
   at: `freezeStock` keeps such a deposit preview, which freezes with its mail
   (`deposits.referenced`); the stock upgrade (`upgradeStock`, `convertStock`) leaves such an
-  archive task for a later run (`inbox.referenced`).
+  archive task for a later run (`inbox.referenced`). An object the kernel cannot answer for
+  (`lock.held`, `blockers.unavailable`, …) is no reference: its mail is passed over in
+  `cannotFreeze`, its archive task counts in `inbox.failed`, both named in `firstFailure`. A dry
+  run of `freezeStock` asks as well and answers as the run would.
+- `releaseReferences` releases nothing for an object the carrier still reads alive.
 - Rights: the kernel lets a right to delete one type of an object delete the whole object. Deleting
   a letterhead series still needs `delete@tpl:Template` (`checkLetterheadSeries`), and `dms`
   0.7.0-alpha.15 asks for `dms:Document` or a type of the document's own module, so a right on a
@@ -43,8 +49,10 @@ checks against `dms` 0.7.0-alpha.15.
   not. `checkLetterheadSeries` and the build of a mail (`send`, `depositPreview`) ask this; a series
   whose kind was changed away no longer frames a draft linked to it (`mail.bad_letterhead`).
   `prepareStock` (phase `letterheads`) makes series of kind `letterhead` without the mark; it
-  brings each letterhead over once by `convertedTo`. `letterheadEditor` is kept for series of kind
-  `other`; a letterhead of kind `letterhead` needs no right of this module.
+  brings each letterhead over once by `convertedTo`.
+- **Rights change:** with kind `letterhead` anyone holding `tpl:author` at a room makes
+  letterheads there; no right of this module is needed. `letterheadEditor` (attaching the mark)
+  is kept only for series of kind `other` marked before (the converted stock of 0.17).
 - The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.
 
 ## 0.17.0-alpha.1 (2026-12-25)
