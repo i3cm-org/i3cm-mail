@@ -226,6 +226,8 @@ struct Fake {
     blockers_refuse: Vec<(String, String)>,
     /// error ids the next orders in a transaction fail with, one each
     tx_refusals: RefCell<Vec<String>>,
+    /// a change to a stored view made when a transaction is refused: `(id, pointer, value)`
+    tx_refusal_then: RefCell<Option<(String, String, Value)>>,
     /// references the hook `releaseReferences` released right after a delete of the carrier
     hook_released: RefCell<Vec<(String, String, String)>>,
 }
@@ -323,6 +325,7 @@ impl Fake {
             parts_of: vec![],
             blockers_refuse: vec![],
             tx_refusals: RefCell::new(vec![]),
+            tx_refusal_then: RefCell::new(None),
             hook_released: RefCell::new(vec![]),
         }
     }
@@ -1023,6 +1026,12 @@ impl Host for Fake {
             (!r.is_empty()).then(|| r.remove(0))
         };
         if let Some(e) = refusal {
+            if let Some((id, pointer, v)) = self.tx_refusal_then.borrow_mut().take() {
+                let mut views = self.views.borrow_mut();
+                let view = &mut views.iter_mut().find(|(i, _)| *i == id).unwrap().1;
+                let (parent, key) = pointer.rsplit_once('/').unwrap();
+                view.pointer_mut(parent).unwrap()[key] = v;
+            }
             self.tx_pending.borrow_mut().retain(|(t, _)| t != tx);
             self.tx_log.borrow_mut().push(format!("abort:{tx}"));
             return Err(error(&e, "refused", json!({})));
@@ -23940,10 +23949,7 @@ fn all_bounces_of_a_report_go_into_one_transaction_and_none_twice() {
         "de1",
         json!({ "id": "de1", "room": "r1", "frozen": true, "parts": [ { "type": "mail:DeliveryEvent", "attributes": { "kind": "bounce", "source": "dsn", "recipient": "bob@example.com" } } ], "references": { "mail": ["sent1"] } }),
     );
-    h.found.borrow_mut().push((
-        "kind = 'bounce' and source = 'dsn' and recipient = 'bob@example.com'".into(),
-        json!([{ "id": "de1" }]),
-    ));
+    set_at(&h, "sent1", "/references/deliveryEvents", json!(["de1"]));
     let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(&report) })).unwrap();
     assert_eq!(
         (
@@ -24132,4 +24138,136 @@ fn set_at(h: &Fake, id: &str, pointer: &str, v: Value) {
     let (parent, key) = pointer.rsplit_once('/').unwrap();
     let at = view.pointer_mut(parent).unwrap();
     at[key] = v;
+}
+
+#[test]
+fn a_recipient_block_is_read_as_a_whole() {
+    let report = |status: &str| {
+        format!(
+            "Content-Type: multipart/report; report-type=delivery-status; boundary=\"B\"\r\n\r\n--B\r\nContent-Type: message/delivery-status\r\n\r\nReporting-MTA: dns; x\r\n\r\n{status}\r\n--B--\r\n"
+        )
+    };
+    // the action first, the original recipient after it: one recipient
+    let r = crate::dsn_read::read(
+        report("Action: failed\r\nFinal-Recipient: rfc822; bob@example.com\r\nOriginal-Recipient: rfc822; bob@example.com\r\nStatus: 5.1.1\r\n").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(r.recipients.len(), 1, "{r:?}");
+    assert_eq!(r.recipients[0].action, "failed");
+    assert_eq!(
+        r.recipients[0].original_recipient.as_deref(),
+        Some("bob@example.com")
+    );
+    // xtext only in Original-Recipient: a `+` in Final-Recipient stays as written
+    let r = crate::dsn_read::read(
+        report("Original-Recipient: rfc822; bob+2Btag@example.com\r\nFinal-Recipient: rfc822; bob+2Btag@example.com\r\nAction: failed\r\n").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        r.recipients[0].original_recipient.as_deref(),
+        Some("bob+tag@example.com")
+    );
+    assert_eq!(
+        r.recipients[0].original_recipient_raw.as_deref(),
+        Some("bob+2btag@example.com")
+    );
+    assert_eq!(
+        r.recipients[0].final_recipient.as_deref(),
+        Some("bob+2btag@example.com")
+    );
+    // more recipients than the reader takes: counted
+    let many: String = (0..105)
+        .map(|i| format!("Final-Recipient: rfc822; r{i}@example.com\r\nAction: failed\r\n\r\n"))
+        .collect();
+    let r = crate::dsn_read::read(report(&many).as_bytes()).unwrap();
+    assert_eq!((r.recipients.len(), r.dropped), (100, 5));
+}
+
+#[test]
+fn a_plus_address_matches_written_or_decoded() {
+    let h = dsn_host("mb1", false);
+    set_at(
+        &h,
+        "sent1",
+        "/parts/0/attributes/recipients",
+        json!(["bob+tag@example.com"]),
+    );
+    let report = "Content-Type: multipart/report; report-type=delivery-status; boundary=\"B\"\r\nMessage-ID: <dsn-plus@x>\r\n\r\n--B\r\nContent-Type: message/delivery-status\r\n\r\nReporting-MTA: dns; x\r\n\r\nFinal-Recipient: rfc822; bob+tag@example.com\r\nAction: failed\r\n\r\n--B\r\nContent-Type: text/rfc822-headers\r\n\r\nMessage-ID: <orig-1@example.org>\r\n\r\n--B--\r\n"
+        .to_string();
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(&report) })).unwrap();
+    assert_eq!(out["dsn"]["recorded"], 1, "{out}");
+    assert_eq!(
+        sent1_logs(&h)[0]["events"][0]["recipient"],
+        "bob+tag@example.com"
+    );
+}
+
+#[test]
+fn a_retry_works_out_anew_what_is_to_be_recorded() {
+    // the first write is refused, and meanwhile another report recorded bob: the retry records
+    // only eve
+    let h = dsn_host("mb1", false);
+    h.tx_refusals.borrow_mut().push("version.changed".into());
+    *h.tx_refusal_then.borrow_mut() = Some((
+        "sent1".into(),
+        "/parts/1/attributes".into(),
+        json!({ "outcome": "sent", "bouncedRecipients": ["bob@example.com"] }),
+    ));
+    let report = dsn_report(
+        &[("bob@example.com", "failed"), ("eve@example.com", "failed")],
+        "Tue, 24 Nov 2026 10:00:00 +0100",
+    );
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(&report) })).unwrap();
+    assert_eq!(
+        (
+            out["dsn"]["recorded"].clone(),
+            out["dsn"]["already"].clone()
+        ),
+        (json!(1), json!(1)),
+        "{out}"
+    );
+    let logs = sent1_logs(&h);
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0]["events"].as_array().unwrap().len(), 1);
+    assert_eq!(logs[0]["events"][0]["recipient"], "eve@example.com");
+}
+
+#[test]
+fn a_report_is_left_unread_after_a_long_import_or_a_long_search() {
+    // the import took longer than 4 s: only imported, the failed recipients counted
+    let mut h = dsn_host("mb1", false);
+    h.tick_ms = 5_000;
+    let report = dsn_report(
+        &[("bob@example.com", "failed")],
+        "Tue, 24 Nov 2026 10:00:00 +0100",
+    );
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(&report) })).unwrap();
+    assert_eq!(out["dsn"]["matched"], 0, "{out}");
+    assert_eq!(out["dsn"]["skipped"], 1, "{out}");
+    assert_eq!(out["dsn"]["firstFailure"]["error"], "mail.dsn_time");
+    assert_eq!(out["dsn"]["firstFailure"]["mail"], Value::Null);
+    assert!(sent1_logs(&h).is_empty());
+    // ten pages of other mails with the id: given up, named, no mail
+    let h = dsn_host("mb1", false);
+    let q = "messageId = 'orig-1@example.org' and (outcome = 'sent' or sendStatus = 'sent')";
+    {
+        let mut f = h.found.borrow_mut();
+        f.clear();
+        for p in (1..10).rev() {
+            f.push((
+                format!("{q} after=p{p}"),
+                json!({ "items": [ { "id": format!("x{p}") } ], "next": format!("p{}", p + 1) }),
+            ));
+        }
+        f.push((
+            q.into(),
+            json!({ "items": [ { "id": "x0" } ], "next": "p1" }),
+        ));
+    }
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(&report) })).unwrap();
+    assert_eq!(
+        out["dsn"]["firstFailure"]["error"], "mail.dsn_search_limit",
+        "{out}"
+    );
+    assert_eq!(out["dsn"]["skipped"], 1);
 }

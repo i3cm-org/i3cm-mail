@@ -17,12 +17,14 @@ const MAX_PARTS: usize = 16;
 pub const MAX_RECIPIENTS: usize = 100;
 
 /// One recipient of a report.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Recipient {
-    /// `Final-Recipient`, the address only, lower case
+    /// `Final-Recipient`, the address only, lower case, as written
     pub final_recipient: Option<String>,
     /// `Original-Recipient`, the address only (`xtext` decoded), lower case
     pub original_recipient: Option<String>,
+    /// `Original-Recipient` as written, not decoded, lower case
+    pub original_recipient_raw: Option<String>,
     /// `Action`, lower case (`failed`, `delayed`, `delivered`, `relayed`, `expanded`)
     pub action: String,
 }
@@ -37,6 +39,8 @@ pub struct Report {
     /// `Arrival-Date`, as written (an RFC 5322 date)
     pub arrival_date: Option<String>,
     pub recipients: Vec<Recipient>,
+    /// recipients beyond `MAX_RECIPIENTS`, not read
+    pub dropped: usize,
 }
 
 /// The report in `raw` when it is a delivery status notification; `None` for every other
@@ -120,89 +124,97 @@ fn lines(s: &str) -> Vec<&str> {
 }
 
 /// The fields of the `message/delivery-status` part: the fields of the message, then the fields
-/// of each recipient. A recipient begins with its `Original-Recipient` or `Final-Recipient`; an
-/// empty line ends it, and so does a second field of the same kind (a sender that leaves out the
-/// empty lines between recipients).
+/// of each recipient, blocks apart by an empty line. A block is read as a whole: its fields in
+/// any order belong to one recipient, and a second field of a kind already there
+/// (`Final-Recipient`, `Original-Recipient`, `Action`) begins the next one (a sender that leaves
+/// out the empty lines between recipients). Recipients beyond `MAX_RECIPIENTS` are counted in
+/// `dropped`.
 fn status(lines: &[&str], out: &mut Report) {
-    let mut current: Option<Recipient> = None;
-    let push = |r: Option<Recipient>, out: &mut Report| {
-        if let Some(r) = r
-            && out.recipients.len() < MAX_RECIPIENTS
-        {
-            out.recipients.push(r);
-        }
-    };
-    let mut fresh = || Recipient {
-        final_recipient: None,
-        original_recipient: None,
-        action: String::new(),
-    };
     let mut rest = lines;
     while !rest.is_empty() {
         let end = rest
             .iter()
             .position(|l| l.trim().is_empty())
             .unwrap_or(rest.len());
-        for (name, value) in fields(&rest[..end]) {
-            match name.as_str() {
-                "final-recipient" | "original-recipient" => {
-                    let original = name == "original-recipient";
-                    let taken = current.as_ref().is_some_and(|c| {
-                        !c.action.is_empty()
-                            || (original && c.original_recipient.is_some())
-                            || (!original && c.final_recipient.is_some())
-                    });
-                    if taken {
-                        push(current.take(), out);
-                    }
-                    let r = current.get_or_insert_with(&mut fresh);
-                    let a = address(&value);
-                    if original {
-                        r.original_recipient = a;
-                    } else {
-                        r.final_recipient = a;
-                    }
-                }
-                "action" => {
-                    if let Some(r) = current.as_mut() {
-                        r.action = value
-                            .split(|c: char| c.is_whitespace() || c == '(')
-                            .next()
-                            .unwrap_or_default()
-                            .to_ascii_lowercase();
-                    }
-                }
-                "original-envelope-id" if current.is_none() && out.envelope_id.is_none() => {
-                    out.envelope_id = Some(value.trim().to_string()).filter(|v| !v.is_empty());
-                }
-                "arrival-date" if current.is_none() && out.arrival_date.is_none() => {
-                    out.arrival_date = Some(value.trim().to_string()).filter(|v| !v.is_empty());
-                }
-                _ => {}
-            }
-        }
-        push(current.take(), out);
+        let block = fields(&rest[..end]);
         rest = &rest[end..];
         while rest.first().is_some_and(|l| l.trim().is_empty()) {
             rest = &rest[1..];
         }
+        let recipient_block = block
+            .iter()
+            .any(|(n, _)| n == "final-recipient" || n == "original-recipient");
+        if !recipient_block {
+            for (name, value) in &block {
+                let v = Some(value.trim().to_string()).filter(|v| !v.is_empty());
+                match name.as_str() {
+                    "original-envelope-id" if out.envelope_id.is_none() => out.envelope_id = v,
+                    "arrival-date" if out.arrival_date.is_none() => out.arrival_date = v,
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        let mut cur = Recipient::default();
+        let mut found: Vec<Recipient> = vec![];
+        for (name, value) in &block {
+            let taken = match name.as_str() {
+                "final-recipient" => cur.final_recipient.is_some(),
+                "original-recipient" => cur.original_recipient_raw.is_some(),
+                "action" => !cur.action.is_empty(),
+                _ => continue,
+            };
+            if taken {
+                found.push(std::mem::take(&mut cur));
+            }
+            match name.as_str() {
+                "final-recipient" => cur.final_recipient = address(value, false),
+                "original-recipient" => {
+                    cur.original_recipient_raw = address(value, false);
+                    cur.original_recipient = address(value, true);
+                }
+                _ => {
+                    cur.action = value
+                        .split(|c: char| c.is_whitespace() || c == '(')
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                }
+            }
+        }
+        found.push(cur);
+        for r in found
+            .into_iter()
+            .filter(|r| r.final_recipient.is_some() || r.original_recipient.is_some())
+        {
+            if out.recipients.len() < MAX_RECIPIENTS {
+                out.recipients.push(r);
+            } else {
+                out.dropped += 1;
+            }
+        }
     }
 }
 
-/// The address of a recipient field (`rfc822; user@example.com`): after the address type, `xtext`
-/// decoded (`+2B` is `+`, RFC 3461), without angle brackets and comments, lower case.
-fn address(v: &str) -> Option<String> {
+/// The address of a recipient field (`rfc822; user@example.com`): after the address type, without
+/// angle brackets and comments, lower case; with `xtext` decoded (`+2B` is `+`, RFC 3461), which
+/// only `Original-Recipient` uses.
+fn address(v: &str, decode_xtext: bool) -> Option<String> {
     let a = match v.split_once(';') {
         Some((_, a)) => a,
         None => v,
     };
     let a = a.split('(').next().unwrap_or_default();
-    let a = xtext(
-        a.trim()
-            .trim_start_matches('<')
-            .trim_end_matches('>')
-            .trim(),
-    );
+    let a = a
+        .trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim();
+    let a = if decode_xtext {
+        xtext(a)
+    } else {
+        a.to_string()
+    };
     (!a.is_empty() && a.contains('@') && a.len() <= 320).then(|| a.to_lowercase())
 }
 

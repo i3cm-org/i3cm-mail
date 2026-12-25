@@ -636,6 +636,8 @@ fn externals(params: &Value) -> Result<HashMap<String, External>, String> {
 /// `mail.not_importer`. Rights are checked before the state: a `paused` channel answers
 /// `dms.channel_paused`, a `retired` one `dms.channel_retired` (both 409), as the `import` of `dms`.
 pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    // when the call began: the reading of a delivery report counts from here
+    let started = host.now();
     let (room, target) = match (str_param(params, "mailbox"), str_param(params, "room")) {
         (Some(_), Some(_)) => {
             return Err(bad(
@@ -1007,7 +1009,7 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // a delivery status notification arriving in a mailbox: its bounces are recorded at the mail
     // it reports on, when the module sent that mail from this mailbox
     if let Some(mb) = mailbox.as_deref()
-        && let Some(d) = crate::dsn::record(host, &original, mb, &mail)
+        && let Some(d) = crate::dsn::record(host, &original, mb, &mail, started)
     {
         out["dsn"] = d;
     }

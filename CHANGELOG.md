@@ -81,7 +81,7 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   `Action: failed` that are envelope recipients of that mail. Each bounce is written as the
   carrier, all bounces of a report in one transaction of its own; `version.changed` and
   `object.frozen` are tried once more, the kernel busy, the call's time spent or other refusals
-  are counted and never fail the import. A recipient already bounced from a report is not
+  are counted and never fail the import. A recipient already bounced, from any source, is not
   recorded again; the `Arrival-Date` counts only between the mail's sending and now. The answer
   adds `dsn: {matched, recorded, already, skipped, firstFailure}` when the caller may read the
   matched mail. Only the header section of a message is read to tell a report; of a report at
