@@ -181,14 +181,14 @@ Breaking. Letterheads are no longer kept by this module but as template series o
    `mail:prepareStock` with `after: "letterheads:"` until it answers `next: null` (the first call
    only makes the room `letterheads` and answers `madeRoom`). The phase
    `letterheads` makes a series with a published edition 1 in the room `letterheads` below `tpl`
-   (made when missing) of every letterhead (at most 5 per call, each in a transaction of its own,
-   through `tpl:publish`), and
+   (made when missing) of every letterhead (one per call, each in a transaction of its own,
+   through `tpl:publish`: count on about one call per letterhead), and
    records it at the letterhead, so a second run never makes a second series; `letterheadDrafts`
    moves the drafts that point to one to its series. A letterhead that cannot be published counts
    in `failed` and is named in `firstFailure`; it stays a letterhead of the earlier version. Should
    `tpl:publish` refuse one all the same, the call stops with `mail.letterhead_not_published`
-   naming it; its series stays with the draft edition, and the next calls count it in `failed`
-   and go on with the others. Let an author mend that edition and publish it with `tpl:publish`.
+   naming it; its series stays with the draft edition, and the next call publishes it. Should that
+   keep failing, let an author mend that edition and publish it with `tpl:publish`.
    Passing over a letterhead with `after: "letterheads:<its id>"` is for emergencies only.
 3. Give the authors of letterheads `tpl:author` at the room of their series (with
    `mail:letterheadEditor`, which now only attaches the mark and needs `tpl:user` or `tpl:author`

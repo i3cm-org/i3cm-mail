@@ -797,8 +797,8 @@ export const filters: Record<string, FilterDef> = {
  *   `root_room` or `room_of_another_channel`, `mail.mailbox_outside_module` with `reason`
  *   `outside_module_room` for a mailbox outside `mail` in `mailboxRooms`, or, without `reason`,
  *   the error id of a mailbox that could not be read or planned; `mailbox` is `null` for one the
- *   caller cannot read). Then `letterheads` (for a caller who manages mailboxes, at most 5 per
- *   call): each letterhead of an earlier version without a series becomes a template series of
+ *   caller cannot read). Then `letterheads` (for a caller who manages mailboxes, one published
+ *   per call; a series whose publication was lost is published by the next call): each letterhead of an earlier version without a series becomes a template series of
  *   `tpl` in the room `letterheads` below `tpl`, made when missing in an ordinary order (that call answers `madeRoom` and goes on in the next) (`kind` `other`, marked
  *   `mail:LetterheadSeries`; the letterhead records it in `convertedTo`),
  *   its frame the content of a draft edition, its text frame the asset `letterhead.txt`, its files

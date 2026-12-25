@@ -25,8 +25,8 @@ so `tpl` and `tasks` become active in every tenant where mail is.
   link to the series ends when the mail is reported sent or freezes; `letterheadEdition` stays.
   Retiring a series stops only new links; linked drafts are still built in it.
 - **Upgrade:** `prepareStock` has two new last phases. `letterheads` (for a caller who manages a
-  mailbox, at most 5 per call, each in a transaction of its own that holds the letterhead and
-  expects the version read) makes of every `mail:Letterhead` a series in the room
+  mailbox, each in a transaction of its own that holds the letterhead and expects the version
+  read, and at most one published per call, so about one call per letterhead) makes of every `mail:Letterhead` a series in the room
   `letterheads` below `tpl` (made when missing), marked, with a draft edition (the frame as its
   content, the text frame and the files as assets, the description as the series' text) that
   `tpl:publish` publishes as edition 1; the letterhead records the series in the new attribute
@@ -36,8 +36,9 @@ so `tpl` and `tasks` become active in every tenant where mail is.
   anything is written and counts in `failed` (`firstFailure: {letterhead, error, reason}`, the
   letterhead named only when the caller reads it), as does one whose transaction fails; the run
   goes on. Should `tpl:publish` still refuse, the call stops with `mail.letterhead_not_published`
-  (a refused call cannot be caught); the series stays with its draft edition, and later calls
-  count the letterhead in `failed` and go on until an author publishes that edition. Passing over
+  (a refused call cannot be caught); the series stays with its draft edition, which the next call
+  publishes (a series brought over whose only edition is still a draft); should that keep failing,
+  an author mends and publishes it. Passing over
   a letterhead with `after` is left for emergencies. `letterheadDrafts` moves the drafts of
   brought-over letterheads to their series; a draft whose series can no longer be linked (retired,
   mark or edition in force gone) keeps its letterhead and counts in `failed`

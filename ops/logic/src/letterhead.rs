@@ -829,7 +829,7 @@ enum NotOver {
 /// `tpl:publish` makes the edition 1, in force (a call cannot run in a transaction of module
 /// code). Answers the series, or why the letterhead was not brought over (nothing written then).
 /// A refusal of `tpl:publish` aborts the whole call (the kernel's rule for calls); the series
-/// stays with its draft edition and later runs count it in `failed` until it is published.
+/// stays with its draft edition, which the next call publishes (`waiting_draft`).
 fn convert_one(
     host: &dyn Host,
     id: &str,
@@ -954,27 +954,65 @@ fn convert_one(
             return Ok(Err(NotOver::Failed(err)));
         }
     };
+    publish_first(host, id, &series, &edition)?;
+    Ok(Ok(series))
+}
+
+/// `tpl:publish` of the first edition of a series brought over, in the open order of the call. At
+/// most one per call: once the open order wrote a publication, a later one meets objects a
+/// transaction committed after the order began and the kernel answers `order.retry`, which aborts
+/// the whole call. A refusal cannot be caught; it names the letterhead and the way past it.
+fn publish_first(host: &dyn Host, id: &str, series: &str, edition: &str) -> Result<(), String> {
     host.call_as_system(
         "tpl:publish",
         &json!({ "template": series, "draft": edition }),
     )
+    .map(|_| ())
     .map_err(|cause| {
         let c: Value = serde_json::from_str(&cause).unwrap_or(json!({ "description": cause }));
         error(
             "mail.letterhead_not_published",
             "tpl:publish refused the first edition of a letterhead; its series stays with the draft edition",
             json!({ "letterhead": id, "series": series, "error": c.get("error_id"),
-                "hint": "mend the draft edition of the series and publish it with tpl:publish; prepareStock counts the letterhead in failed until then and goes on with the others" }),
+                "hint": format!("call again: the next call publishes it; should tpl:publish refuse it again, mend the draft edition and publish it with tpl:publish, or pass it over with after: \"letterheads:{id}\"") }),
         )
-    })?;
-    Ok(Ok(series))
+    })
+}
+
+/// The draft edition a series brought over by `prepareStock` still waits with: the series has no
+/// edition in force and exactly one edition, neither numbered nor frozen (as the carrier reads
+/// them).
+fn waiting_draft(host: &dyn Host, sv: &Value) -> Option<String> {
+    if !refs(sv, "current").is_empty() {
+        return None;
+    }
+    let editions = refs(sv, "editions");
+    let [e] = editions.as_slice() else {
+        return None;
+    };
+    let ev = host.get_as_system(e).ok()?;
+    let draft = part(&ev, TPL_EDITION).is_some_and(|a| a.get("number").is_none_or(Value::is_null))
+        && ev.get("frozen").and_then(Value::as_bool) != Some(true);
+    draft.then(|| e.clone())
+}
+
+/// A kernel that does not let module code call `tpl:publish`.
+fn no_call() -> String {
+    error(
+        "mail.no_call",
+        "this kernel does not let the module call tpl:publish",
+        json!({ "op": "tpl:publish", "hint": "activate the module tpl and run the module on a kernel that offers calls" }),
+    )
 }
 
 /// Phase `letterheads` of `prepareStock`: one page (at most `CONVERT_MAX`) of the letterheads of
 /// earlier versions (`@stockLetterhead`). One without `convertedTo` becomes a series of `tpl` with
 /// a published first edition in the room `letterheads` below `tpl` (`convert_one`); one brought
-/// over counts in `passed`, or in `failed` while its series has no edition in force (its first
-/// edition was refused by `tpl:publish`: an author mends and publishes it). Only for a caller who
+/// over counts in `passed`; one whose series still waits with its only, draft edition (the call
+/// that made it was aborted before or by its publication) has that edition published now; any
+/// other series of it without an edition in force counts in `failed`. At most one publication
+/// per call (`publish_first`): the page ends after it, so a call brings over one letterhead.
+/// Only for a caller who
 /// manages mailboxes (else every letterhead counts in `skipped`). One that cannot be brought over
 /// (refused before writing, or its transaction failed) counts in `failed`, the first in
 /// `firstFailure` (naming the letterhead only when the caller reads it), and the run goes on.
@@ -1035,11 +1073,24 @@ pub(crate) fn convert_page(
             .and_then(Value::as_str)
         {
             last = Some(id.to_string());
-            let published = host
-                .get_as_system(series)
-                .is_ok_and(|sv| !refs(&sv, "current").is_empty());
+            let sv = host.get_as_system(series).ok();
+            let published = sv.as_ref().is_some_and(|v| !refs(v, "current").is_empty());
+            let waiting = sv
+                .as_ref()
+                .filter(|v| carries(v, LETTERHEAD_SERIES))
+                .and_then(|v| waiting_draft(host, v));
             if published {
                 passed += 1;
+            } else if let Some(edition) = waiting {
+                // brought over, but its publication was lost (an aborted call): published now,
+                // as the one publication of this call
+                if !host.offers("tpl:publish") {
+                    return Err(no_call());
+                }
+                publish_first(host, id, series, &edition)?;
+                done += 1;
+                stopped = true;
+                break;
             } else {
                 failed += 1;
                 first_failure.get_or_insert_with(|| {
@@ -1052,11 +1103,7 @@ pub(crate) fn convert_page(
             continue;
         }
         if !host.offers("tpl:publish") {
-            return Err(error(
-                "mail.no_call",
-                "this kernel does not let the module call tpl:publish",
-                json!({ "op": "tpl:publish", "hint": "activate the module tpl and run the module on a kernel that offers calls" }),
-            ));
+            return Err(no_call());
         }
         let r = match &room {
             Some(r) => r.clone(),
@@ -1073,7 +1120,13 @@ pub(crate) fn convert_page(
             },
         };
         match convert_one(host, id, &view, &r, &budget) {
-            Ok(Ok(_)) => done += 1,
+            // one publication per call: the page ends after it
+            Ok(Ok(_)) => {
+                done += 1;
+                last = Some(id.to_string());
+                stopped = true;
+                break;
+            }
             Ok(Err(NotOver::Refused(reason))) => {
                 failed += 1;
                 first_failure.get_or_insert_with(|| refused(id, &reason));

@@ -210,6 +210,8 @@ struct Fake {
     end_retries: std::cell::Cell<u32>,
     /// ids whose transactions the end refuses (as a hook of the end would; `integrity.violated`)
     refuse_end_ids: RefCell<Vec<String>>,
+    /// a `tpl:publish` wrote in the open order of this call (a second one meets `order.retry`)
+    published: std::cell::Cell<bool>,
     /// failed attempts reported with `fail` as the carrier (`(id, request)`), and their answers in
     /// turn (then `{"counted": true}`)
     failures: RefCell<Vec<(String, Value)>>,
@@ -302,6 +304,7 @@ impl Fake {
             tx_log: RefCell::new(vec![]),
             end_retries: std::cell::Cell::new(0),
             refuse_end_ids: RefCell::new(vec![]),
+            published: std::cell::Cell::new(false),
             failures: RefCell::new(vec![]),
             fail_answers: RefCell::new(vec![]),
         }
@@ -1110,6 +1113,15 @@ impl Host for Fake {
         self.calls
             .borrow_mut()
             .push((op.to_string(), params.clone()));
+        // as the kernel: the open order wrote a publication; a second one meets objects a
+        // transaction committed after the order began
+        if op == "tpl:publish" && self.published.get() {
+            return Err(error(
+                "order.retry",
+                "the order wrote before, and an object it now writes changed meanwhile",
+                json!({}),
+            ));
+        }
         let answer = {
             let mut a = self.answers.borrow_mut();
             if a.is_empty() {
@@ -1118,6 +1130,9 @@ impl Host for Fake {
                 a.remove(0)
             }
         };
+        if op == "tpl:publish" && answer.is_ok() {
+            self.published.set(true);
+        }
         // as `dms`: the object becomes a channel (its part attached if missing, its room linked if
         // missing), and its lists are set
         if op == crate::channel::ADOPT_CHANNEL && answer.is_ok() {
@@ -21643,6 +21658,17 @@ fn series_host(md: &str) -> Fake {
     h
 }
 
+/// The letterheads `@stockLetterhead` finds, in this order.
+fn stock_order(h: &Fake, ids: &[&str]) {
+    h.found
+        .borrow_mut()
+        .retain(|(k, _)| k != "@stockLetterhead");
+    let items: Vec<Value> = ids.iter().map(|i| json!({ "id": i })).collect();
+    h.found
+        .borrow_mut()
+        .push(("@stockLetterhead".into(), Value::Array(items)));
+}
+
 /// Puts view `v` in place of the view of `id`.
 fn put_view(h: &Fake, id: &str, v: Value) {
     h.views.borrow_mut().retain(|(i, _)| i != id);
@@ -21990,6 +22016,7 @@ fn letterhead_stock_host() -> Fake {
 #[test]
 fn prepare_stock_makes_a_published_series_of_every_letterhead() {
     let h = letterhead_stock_host();
+    stock_order(&h, &["lh3", "lh2", "lh1"]);
     let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
     assert_eq!(out["phase"], "letterheads");
     assert_eq!(
@@ -21999,7 +22026,10 @@ fn prepare_stock_makes_a_published_series_of_every_letterhead() {
     );
     assert_eq!(out["firstFailure"]["letterhead"], "lh3");
     assert_eq!(out["firstFailure"]["error"], "mail.bad_letterhead");
-    assert_eq!(out["next"], "letterheadDrafts:");
+    assert_eq!(
+        out["next"], "letterheads:lh1",
+        "the call ends after its one publication"
+    );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(
         orders.len(),
@@ -22215,6 +22245,7 @@ fn a_letterhead_with_a_blank_file_name_fails_alone() {
         "lh3",
         json!({ "id": "lh3", "parts": [ { "type": LETTERHEAD, "attributes": { "name": "Blank", "html": "<p>{{ content }}</p>" } } ], "references": { "files": ["lf3"] } }),
     );
+    stock_order(&h, &["lh3", "lh2", "lh1"]);
     let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
     assert_eq!(
         (&out["done"], &out["passed"], &out["failed"]),
@@ -22540,4 +22571,92 @@ fn prepare_stock_leaves_drafts_whose_series_can_frame_no_new_draft() {
             { "op": "link", "reference": LINK_LETTERHEAD_SERIES, "from": "m2", "to": "ts1" },
         ])
     );
+}
+
+#[test]
+fn prepare_stock_publishes_one_letterhead_per_call() {
+    // two letterheads to bring over: the first is published and the call ends; the second comes
+    // in the next call (a second publication in one call meets order.retry and aborts it)
+    let h = letterhead_stock_host();
+    add_view(
+        &h,
+        "lh0",
+        json!({ "id": "lh0", "parts": [ { "type": LETTERHEAD, "attributes": { "name": "Zero", "html": "<p>{{ content }}</p>" } } ], "references": {} }),
+    );
+    stock_order(&h, &["lh0", "lh1"]);
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+    assert_eq!(
+        (&out["done"], &out["next"]),
+        (&json!(1), &json!("letterheads:lh0")),
+        "{out}"
+    );
+    assert_eq!(h.calls.borrow().len(), 1, "one publication");
+    // the next call (a new order) goes on after lh0
+    h.published.set(false);
+    h.found.borrow_mut().push((
+        "@stockLetterhead after=lh0".into(),
+        json!([ { "id": "lh1" } ]),
+    ));
+    h.found
+        .borrow_mut()
+        .sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:lh0" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(h.calls.borrow().len(), 2);
+}
+
+#[test]
+fn prepare_stock_publishes_a_series_whose_publication_was_lost() {
+    // an earlier call made the series and was aborted at its publication: its only, draft edition
+    // is published now, as the one publication of the call
+    let h = letterhead_stock_host();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "lh1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["convertedTo"] = json!("ts9");
+    add_view(
+        &h,
+        "ts9",
+        json!({ "id": "ts9", "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "Club", "kind": "other" } }, { "type": LETTERHEAD_SERIES, "attributes": {} } ], "references": { "editions": ["te9"] } }),
+    );
+    add_view(
+        &h,
+        "te9",
+        json!({ "id": "te9", "parts": [ { "type": TPL_EDITION, "attributes": { "engine": "typst", "output": "pdf" } } ], "references": { "template": ["ts9"] } }),
+    );
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+    assert_eq!(
+        (&out["done"], &out["failed"], &out["next"]),
+        (&json!(1), &json!(0), &json!("letterheads:lh1")),
+        "{out}"
+    );
+    assert_eq!(
+        h.calls.borrow().clone(),
+        vec![(
+            "tpl:publish".to_string(),
+            json!({ "template": "ts9", "draft": "te9" })
+        )]
+    );
+    assert!(
+        h.system_orders.borrow().is_empty(),
+        "nothing written but the publication"
+    );
+    // a series that has other editions, or a frozen one, is no lost publication: failed
+    let h = letterhead_stock_host();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "lh1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["convertedTo"] = json!("ts9");
+    add_view(
+        &h,
+        "ts9",
+        json!({ "id": "ts9", "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "Club", "kind": "other" } }, { "type": LETTERHEAD_SERIES, "attributes": {} } ], "references": { "editions": ["te9", "te8"] } }),
+    );
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+    assert_eq!(out["failed"], 2, "{out}");
+    assert!(h.calls.borrow().is_empty());
 }

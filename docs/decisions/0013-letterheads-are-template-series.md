@@ -38,8 +38,9 @@ database but is gone for the API, so its objects could no longer be read to brin
    own, `letterheads` below `tpl`; the letterhead records the series in `convertedTo` (written
    only by the module), which makes the phase idempotent whatever happens to the mark later. Each
    letterhead is written in a transaction of its own; `tpl:publish`, a call, runs after it, and
-   a refusal of it aborts the call, leaving a series with a draft edition that later runs report
-   until an author publishes it. Then it moves the drafts. The old types stay declared, kept for the stock, and are dropped by a
+   a refusal of it aborts the call, leaving a series with a draft edition that the next run
+   publishes. One call publishes at most one series: a second publication in the same order
+   meets objects a transaction committed after the order began (`order.retry`). Then it moves the drafts. The old types stay declared, kept for the stock, and are dropped by a
    later version, which needs a right of the carrier to delete them.
 5. mail's profiles grant no right in `tpl` but attaching the mark (`letterheadEditor`): a profile right names
    `root`, a declared room, the park room or a room of a required module, not a room made in the

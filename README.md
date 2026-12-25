@@ -145,11 +145,14 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
   is checked before anything is written, counts in `failed` with `firstFailure` and stays; make
   its series by hand. The first call makes the room `letterheads` (answering `madeRoom`) and goes
   on with the letterheads in the next one. Each letterhead is written in a transaction of its own (one that fails
-  counts in `failed`, the run goes on), at most 5 per call. Should `tpl:publish` still refuse one,
-  the call stops with `mail.letterhead_not_published` naming it (a refused call cannot be caught
-  by module code); its series stays with the draft edition and later calls count it in `failed`
-  and go on with the others until an author mends and publishes that edition. Passing over a
-  letterhead with `after: "letterheads:<its id>"` is left for emergencies.
+  counts in `failed`, the run goes on), and each call publishes at most one (a second
+  publication in one call would meet `order.retry` and abort it): count on about one call per
+  letterhead. A series whose publication was lost (an aborted call) is published by the next
+  call. Should `tpl:publish` refuse one, the call stops with `mail.letterhead_not_published`
+  naming it (a refused call cannot be caught by module code); its series stays with the draft
+  edition, the next call tries again, and if it keeps refusing an author mends that edition and
+  publishes it. Passing over a letterhead with `after: "letterheads:<its id>"` is left for
+  emergencies.
 - Senders now need to read the letterhead series: assign `tpl:user` at the room `letterheads`
   below `tpl` (or wherever the letterhead series lie) to whoever drafts or sends with a letterhead
   and to modules holding `mailboxUser`. mail's profiles grant no read on `tpl`'s own types, so
