@@ -1053,7 +1053,10 @@ fn forwarded_file(host: &dyn Host, id: &str, n: usize) -> Result<File, String> {
 /// (asked with `may`, else `mail.not_a_mail`, as the deposit operations refuse a draft the caller
 /// may not write) and, at the room of its mailbox, the right to create mails and the marker
 /// `mail:SendRight` (profile `sender`; else `mail.not_sender`); the module then writes as its
-/// carrier, since only the module queues. A mailbox
+/// carrier, since only the module queues. The mailing module's carrier (`create@mail:CampaignWrite`
+/// at the room of the mailbox) places a prepared mail of its own campaign with `write` at the mail
+/// alone: the campaign is checked instead (the caller its dispatcher, the mailing pointing to the
+/// mailbox, not cancelled). A mailbox
 /// whose channel is retired sends nothing (`mail.mailbox_retired`); a paused one still sends.
 /// Any other `sendStatus`, a mail that carries an order already or was sent gives
 /// `mail.not_a_draft`. The body is the `md` text (empty without one), the files are the attachments
@@ -1087,8 +1090,13 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ));
     }
     let resend_if_unclear = params.get("resendIfUnclear").and_then(Value::as_bool) == Some(true);
+    let mb = mailbox_of_mail(host, &id, &view);
+    // the mailing module's carrier places the prepared mails of its own campaigns: the campaign
+    // check of `resend_rendered` (the caller is the mailing's dispatcher, the mailing points to the
+    // mailbox and is not cancelled) stands in for the document's write and the sender's marker
+    let carrier = campaign_carrier(host, attrs, mb.as_deref())?;
     // only the module puts a mail into `queued` (as the carrier), for a caller who may write it
-    if !host.may(&id, "write@mail:Mail")? || !host.may(&id, "write@dms:Document")? {
+    if !host.may(&id, "write@mail:Mail")? || (!carrier && !host.may(&id, "write@dms:Document")?) {
         return Err(error(
             "mail.not_a_mail",
             "the mail cannot be written",
@@ -1098,8 +1106,8 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // asked at the room of the mailbox, not beside it (every room it lies in, its work room too):
     // creating mails there (a drafter may) and the marker of sending (a sender may); a mailbox
     // the caller cannot see is read as the carrier, and a mail of no mailbox is not sent
-    let mb = mailbox_of_mail(host, &id, &view).ok_or_else(|| no_mailbox(&id))?;
-    if !may_send_from(host, &mb, true)? {
+    let mb = mb.ok_or_else(|| no_mailbox(&id))?;
+    if !carrier && !may_send_from(host, &mb, true)? {
         return Err(not_sender(&mb));
     }
     // the sending drone sends over the mailbox's SMTP server; without one nothing would go out
@@ -1222,6 +1230,32 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     Ok(
         json!({ "mail": id, "messageId": mid, "contentHash": key, "sendStatus": "queued", "state": "waiting", "warnings": built.warnings }),
     )
+}
+
+/// Whether the caller places a prepared mail of a campaign as the mailing module's carrier: the
+/// mail is `prerendered` (its message stored, never rebuilt) and of a campaign, and the caller
+/// holds `create@mail:CampaignWrite` at the room of the mail's mailbox and reads the campaign as a
+/// mailing (`campaign_writer`). Such a caller needs neither `write@dms:Document` at the mail nor
+/// the marker of sending; the mail is then only queued again unchanged (`resend_rendered`), after
+/// its campaign is checked.
+fn campaign_carrier(
+    host: &dyn Host,
+    attrs: &Map<String, Value>,
+    mb: Option<&str>,
+) -> Result<bool, String> {
+    if attrs.get("prerendered").and_then(Value::as_bool) != Some(true) {
+        return Ok(false);
+    }
+    let (Some(c), Some(mb)) = (attr_str(attrs, "campaign"), mb) else {
+        return Ok(false);
+    };
+    let Ok(v) = host.get_as_system(mb) else {
+        return Ok(false);
+    };
+    let Some(room) = crate::work::mailbox_home(host, mb, &v) else {
+        return Ok(false);
+    };
+    crate::campaign::campaign_writer(host, &room, &c)
 }
 
 /// The fields of the queue of earlier versions (before `mail:SendOrder`): a mail placed for

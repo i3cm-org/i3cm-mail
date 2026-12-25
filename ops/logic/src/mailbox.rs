@@ -452,8 +452,9 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
 /// address whose connection the caller no longer reads (removed) is taken over (`connection` set,
 /// a new room below the new connection's room, `adopted`); its mails stay in the earlier room
 /// until `prepareStock` moves them (`stockPending`, with a `hint`). The mailbox is created with its
-/// channel part and adopted by `dms` (`ingestRooms`: its room and `mail-private`, where its mails
-/// are created); an existing one is adopted again only if its lists differ, a taken-over one always
+/// channel part and adopted by `dms` (`ingestRooms`: only `mail-private`, where its mails are
+/// created and where the fetcher holds its rights; the carrier places them in the mailbox's room
+/// as well); an existing one is adopted again only if its lists differ, a taken-over one always
 /// (its room changed). Returns `{mailbox, room, created, adopted?, stockPending?, hint?}`.
 pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let conn = required(

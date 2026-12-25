@@ -199,6 +199,31 @@ fn stored_with_id(host: &dyn Host, room: &str, message_id: &str) -> Result<Optio
     Ok(None)
 }
 
+/// `mail.not_sender` of `compose` with `original`: the caller may not create a mail in the room
+/// of the mailbox. A mail is a document with the mail's part, its files attachments: the types the
+/// caller may not create there, each asked alone, are named in `missing` (`mail:Mail` when each
+/// is allowed alone), so that the right to ask for is plain.
+fn not_storing(host: &dyn Host, mb: &str, room: &str) -> Result<String, String> {
+    let mut missing = vec![];
+    for t in [MAIL, crate::DOCUMENT, crate::ATTACHMENT] {
+        if !host.may(room, &format!("create@{t}"))? {
+            missing.push(t);
+        }
+    }
+    if missing.is_empty() {
+        missing.push(MAIL);
+    }
+    let hint = format!(
+        "ask for the right to create {} in the room of the mailbox (profile importer or drafter grants it)",
+        missing.join(", ")
+    );
+    Ok(error(
+        "mail.not_sender",
+        "you may not store mails in this mailbox",
+        json!({ "mailbox": mb, "room": room, "missing": missing, "hint": hint }),
+    ))
+}
+
 /// `compose {mailbox, original: {ticket, sha256}, to?, cc?, bcc?, campaign?, key?, archive?,
 /// sentCopy?}`: stores a
 /// finished message as a mail of the mailbox, unchanged (only a missing `Date` is added), in the
@@ -236,11 +261,7 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
     let (mb_attrs, room) = mailbox(host, &mb)?;
     // asked at the room of the mailbox, where the mail is created (as `sendRendered` asks)
     if !host.may(&room, "create@mail:Mail")? {
-        return Err(error(
-            "mail.not_sender",
-            "you may not store mails in this mailbox",
-            json!({ "mailbox": mb, "hint": "ask for the right to create mails in the room of the mailbox (profile importer or drafter)" }),
-        ));
+        return Err(not_storing(host, &mb, &room)?);
     }
     crate::channel::refuse_retired(host, &mb)?;
     let from = sender_of(&mb_attrs).ok_or_else(|| no_sender(&mb))?;

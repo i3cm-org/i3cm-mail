@@ -365,6 +365,14 @@ together with the module.
   (`mail.campaign_cancelled`: decide `sent` or `withdraw`).
 - `mail.no_content` carries `params.final: true`; `recheckJob` no longer hands out `tries` (the
   kernel counts them).
+- The mailing module's carrier (`create@mail:CampaignWrite` at the mailbox's room) places the
+  prepared mails of its own campaigns for sending (attaching `mail:SendOrder`, or `send`) with
+  `write` on `mail:Mail` alone: it needs neither `write` on `dms:Document` nor `mail:SendRight`.
+  The mail must be `prerendered` and of a campaign the carrier reads as a mailing; the campaign is
+  checked as before (the carrier its dispatcher, the mailing pointing to the mailbox, not
+  cancelled). Any other mail keeps the sender's rights.
+- `mail.not_sender` of `compose` with `original` names the types the caller may not create in the
+  mailbox's room (`params.missing`, e.g. `dms:Document`, `mail:MailAttachment`) and its room.
 
 ### Upgrading to 0.16.0
 

@@ -16530,6 +16530,104 @@ fn an_order_attached_directly_is_filled_in_as_send_does() {
     assert!(place_send_order(&h, &hook).is_err());
 }
 
+/// The mailing module's carrier holds `create@mail:CampaignWrite` at the mailbox's room and
+/// `write@mail:Mail`, but neither `write@dms:Document` nor the marker of sending: it attaches the
+/// order to a prepared mail of its own campaign, and the module fills it in.
+#[test]
+fn the_mailing_modules_carrier_places_the_order_of_a_campaign_mail() {
+    let hook = json!({ "phase": "after", "on": "create", "type": crate::order::SEND_ORDER, "id": "p1", "op": { "op": "attach", "id": "p1", "types": { crate::order::SEND_ORDER: {} } } });
+    let carrier = |campaign_write: bool, mail: Value| {
+        let mut h = Fake::new();
+        h.me = "acct-massmail".into();
+        h.grants.push(("p1".into(), "write@mail:Mail".into(), true));
+        h.grants.push(("d1".into(), "write@mail:Mail".into(), true));
+        // no right to create mails, no marker of sending, no write on the document part
+        h.grants
+            .push(("r1".into(), "create@mail:Mail".into(), false));
+        h.grants.push((
+            "r1".into(),
+            crate::guard::CAMPAIGN_WRITE.into(),
+            campaign_write,
+        ));
+        let id = mail["id"].as_str().unwrap().to_string();
+        add_view(&h, &id, mail);
+        add_view(
+            &h,
+            "c1",
+            json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "dispatcher": "acct-massmail" } } ], "references": { "mailbox": ["mb1"] } }),
+        );
+        h
+    };
+    let campaign_mail = |campaign: &str| {
+        json!({ "id": "p1", "room": "r1", "parts": [
+            { "type": MAIL, "attributes": { "sendStatus": "draft", "prerendered": true, "campaign": campaign, "campaignKey": "row-1", "messageId": "n-1@example.org", "contentHash": "mailv2:abc", "archive": false, "sentCopy": false } },
+            { "type": crate::order::SEND_ORDER, "attributes": {} } ],
+        "content": { "filename": "mail.eml", "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } })
+    };
+    // with the marker: the order is filled in, the stored message queued unchanged
+    let h = carrier(true, campaign_mail("c1"));
+    place_send_order(&h, &hook).unwrap();
+    let ops = sys_ops(&h);
+    let o = &op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"]
+        [crate::order::SEND_ORDER];
+    assert_eq!(o["since"], "2026-11-29T18:00:00Z");
+    assert_eq!(o["lane"], "mb1");
+    assert_eq!(o["bulk"], true, "a mail of a campaign");
+    assert!(attach_of(&ops, "p1", crate::order::SEND_LOG).is_some());
+    assert!(
+        !ops.iter().any(|o| o["op"] == "content"),
+        "nothing rebuilt: {ops:?}"
+    );
+    // without the marker the rights of a sender are asked, and it has none
+    let h = carrier(false, campaign_mail("c1"));
+    assert_eq!(
+        err_id(&place_send_order(&h, &hook).unwrap_err()),
+        "mail.not_a_mail"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // the marker opens nothing for a campaign the caller cannot read as a mailing
+    let h = carrier(true, campaign_mail("cx"));
+    assert_eq!(
+        err_id(&place_send_order(&h, &hook).unwrap_err()),
+        "mail.not_a_mail"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // nor for a campaign of another dispatcher: the campaign is checked again
+    let h = carrier(true, campaign_mail("c1"));
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "c1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["dispatcher"] = json!("acct-other");
+    assert_eq!(
+        err_id(&place_send_order(&h, &hook).unwrap_err()),
+        "mail.campaign_not_released"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // nor for a mail of no campaign: a draft of the mailbox stays with its senders
+    let mut d = draft_view("draft");
+    d["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": crate::order::SEND_ORDER, "attributes": {} }));
+    let h = carrier(true, d);
+    let draft_hook = json!({ "phase": "after", "on": "create", "type": crate::order::SEND_ORDER, "id": "d1", "op": { "op": "attach", "id": "d1", "types": { crate::order::SEND_ORDER: {} } } });
+    assert_eq!(
+        err_id(&place_send_order(&h, &draft_hook).unwrap_err()),
+        "mail.not_a_mail"
+    );
+    // a mail of the campaign that is not prepared (not prerendered) is no exception either
+    let mut m = campaign_mail("c1");
+    m["parts"][0]["attributes"]["prerendered"] = json!(false);
+    let h = carrier(true, m);
+    assert_eq!(
+        err_id(&place_send_order(&h, &hook).unwrap_err()),
+        "mail.not_a_mail"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
 #[test]
 fn an_order_detached_by_others_leaves_its_outcome() {
     let hook = json!({ "phase": "after", "on": "delete", "type": crate::order::SEND_ORDER, "id": "d1", "op": { "op": "detach", "id": "d1", "type": crate::order::SEND_ORDER } });
@@ -19174,11 +19272,30 @@ fn compose_with_original_stores_it_unchanged_without_building() {
     // the caller must be allowed to create mails in the mailbox's room
     let mut d = original_host(eml.as_bytes());
     d.deny();
-    assert_eq!(
-        err_id(&compose(&d, &original_params(eml.as_bytes())).unwrap_err()),
-        "mail.not_sender"
-    );
+    let e = compose(&d, &original_params(eml.as_bytes())).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_sender");
     assert!(d.system_orders.borrow().is_empty());
+    // the refusal names the types the caller may not create there
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        v["params"]["missing"],
+        json!(["mail:Mail", "dms:Document"]),
+        "{v}"
+    );
+    assert!(
+        v["params"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("dms:Document")
+    );
+    // with the document part allowed, only the mail is named
+    let mut d = original_host(eml.as_bytes());
+    d.deny();
+    d.grants
+        .push(("r1".into(), "create@dms:Document".into(), true));
+    let v: Value =
+        serde_json::from_str(&compose(&d, &original_params(eml.as_bytes())).unwrap_err()).unwrap();
+    assert_eq!(v["params"]["missing"], json!(["mail:Mail"]), "{v}");
 }
 
 #[test]
