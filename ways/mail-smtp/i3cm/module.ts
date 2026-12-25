@@ -7,7 +7,7 @@ import type { ProfileDef } from "@i3cm/lib";
  * queued by earlier versions: `@mail:reportable`). The drone takes mails by lock from
  * `@mail:readyToSend`, the kernel's send window on `mail:SendOrder`, woken by `@mail:needsSend`.
  */
-export const module = { name: "mail-smtp", requires: ["base", "dms", "mail"], version: "0.16.0-alpha.1" };
+export const module = { name: "mail-smtp", requires: ["base", "dms", "mail"], version: "0.16.1-alpha.1" };
 export const rooms: string[] = [];
 
 export const profiles: ProfileDef[] = [

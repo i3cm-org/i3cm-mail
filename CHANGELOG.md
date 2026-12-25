@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.1-alpha.1 (unreleased)
+
+- `deleteCampaign {probe: true}` no longer fails on a missing right or on a mailing, mailbox or
+  campaign it cannot read: the kernel aborts the whole request of a module whose module call
+  fails, so a module that probes could not evaluate the error. Such a refusal now comes back as
+  `{probe: true, allowed: false, reason, mailing, mailbox, hint}` (`reason` the error id); a
+  probe that may delete adds `allowed: true` to its answer. Parameter errors (`mail.bad_params`)
+  still fail the probe, a probe still writes nothing, and calls without `probe` are unchanged.
+
 ## 0.16.0-alpha.1 (2026-12-25)
 
 Pre-release notes: sending becomes an order on the mail. Built against kernel 0.13.0-alpha.1

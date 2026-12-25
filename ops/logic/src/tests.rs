@@ -9306,16 +9306,13 @@ fn the_mailing_modules_carrier_cancels_and_deletes_a_campaign_without_being_its_
         err_id(&cancel_campaign(&d, &params).unwrap_err()),
         "mail.not_campaign_dispatcher"
     );
-    assert_eq!(
-        err_id(
-            &delete_campaign(
-                &d,
-                &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true })
-            )
-            .unwrap_err()
-        ),
-        "mail.not_campaign_dispatcher"
-    );
+    let refused = delete_campaign(
+        &d,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true }),
+    )
+    .unwrap();
+    assert_eq!(refused["allowed"], false);
+    assert_eq!(refused["reason"], "mail.not_campaign_dispatcher");
     d.grants
         .push(("r1".into(), crate::guard::CAMPAIGN_WRITE.into(), true));
     // the marker opens nothing for a mailing the caller cannot read
@@ -9329,6 +9326,7 @@ fn the_mailing_modules_carrier_cancels_and_deletes_a_campaign_without_being_its_
     )
     .unwrap();
     assert_eq!(probe["probe"], true, "{probe}");
+    assert_eq!(probe["allowed"], true, "{probe}");
     assert_eq!(
         cancel_campaign(&d, &params).unwrap(),
         json!({ "cancelled": 0, "failing": 0, "started": 0, "unclear": 0, "more": false })
@@ -19134,7 +19132,7 @@ fn delete_campaign_probe_only_looks() {
     mailing_of(&h, "approved", "acct-person");
     assert_eq!(
         delete_campaign(&h, &params).unwrap(),
-        json!({ "probe": true, "campaign": null, "mailing": "c1", "mailbox": "mb1", "releasable": 0, "open": 0, "sent": 0, "failed": 0, "more": false, "until": null, "deletable": false })
+        json!({ "probe": true, "allowed": true, "campaign": null, "mailing": "c1", "mailbox": "mb1", "releasable": 0, "open": 0, "sent": 0, "failed": 0, "more": false, "until": null, "deletable": false })
     );
     // open mails and cancelled ones of the window: told, nothing written, no error
     campaign_found(&h, false, true);
@@ -19167,6 +19165,7 @@ fn delete_campaign_probe_only_looks() {
     h.found.borrow_mut().push((open.into(), json!([])));
     let out = delete_campaign(&h, &params).unwrap();
     assert_eq!(out["deletable"], true);
+    assert_eq!(out["allowed"], true);
     assert!(h.system_orders.borrow().is_empty());
     // a probe that is no boolean is refused; the rights are asked as for a call
     let mut p = params.clone();
@@ -19177,10 +19176,80 @@ fn delete_campaign_probe_only_looks() {
     );
     let d = drafter_host();
     mailing_of(&d, "approved", "acct-other");
+    let out = delete_campaign(&d, &params).unwrap();
+    assert_eq!(out["allowed"], false);
+    assert_eq!(out["reason"], "mail.not_campaign_dispatcher");
+}
+
+/// A probe never fails on a missing right or on what it cannot read: the refusal comes back as
+/// data, since a failed module call aborts the whole request of the module that probes. Only a
+/// parameter error stays an error, and the call without `probe` is refused as before.
+#[test]
+fn delete_campaign_probe_answers_refusals_as_data() {
+    let params = json!({ "mailbox": "mb1", "campaign": "c1", "probe": true });
+    // allowed: the dispatcher
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    let out = delete_campaign(&h, &params).unwrap();
+    assert_eq!(out["probe"], true);
+    assert_eq!(out["allowed"], true);
+    assert!(out.get("reason").is_none());
+    // neither dispatcher nor sender nor carrier (no CampaignWrite, no SendRight)
+    let d = drafter_host();
+    mailing_of(&d, "approved", "acct-other");
+    let out = delete_campaign(&d, &params).unwrap();
     assert_eq!(
-        err_id(&delete_campaign(&d, &params).unwrap_err()),
+        out,
+        json!({ "probe": true, "allowed": false, "reason": "mail.not_campaign_dispatcher", "mailing": "c1", "mailbox": "mb1",
+            "hint": "only the dispatcher of a mailing, or anyone who may send from the mailbox (profile sender), steers its campaign" })
+    );
+    assert!(d.system_orders.borrow().is_empty());
+    let mut call = params.clone();
+    call["probe"] = json!(false);
+    assert_eq!(
+        err_id(&delete_campaign(&d, &call).unwrap_err()),
         "mail.not_campaign_dispatcher"
     );
+    // no right to create mails in the mailbox's room
+    let mut n = sending_host();
+    n.grants
+        .push(("r1".into(), "create@mail:Mail".into(), false));
+    mailing_of(&n, "approved", "acct-person");
+    let out = delete_campaign(&n, &params).unwrap();
+    assert_eq!(out["allowed"], false);
+    assert_eq!(out["reason"], "mail.not_sender");
+    // a mailing the caller cannot read: it is no dispatcher's mailing, nor the carrier's
+    let mut u = drafter_host();
+    mailing_of(&u, "approved", "acct-person");
+    u.hidden.push("c1".into());
+    u.grants
+        .push(("r1".into(), crate::guard::CAMPAIGN_WRITE.into(), true));
+    let out = delete_campaign(&u, &params).unwrap();
+    assert_eq!(out["allowed"], false);
+    assert_eq!(out["reason"], "mail.not_campaign_dispatcher");
+    assert_eq!(out["mailing"], "c1");
+    assert!(u.system_orders.borrow().is_empty());
+    // a mailbox it cannot read
+    let out = delete_campaign(
+        &h,
+        &json!({ "mailbox": "mb-unknown", "campaign": "c1", "probe": true }),
+    )
+    .unwrap();
+    assert_eq!(out["allowed"], false);
+    assert_eq!(out["reason"], "mail.not_a_mailbox");
+    assert_eq!(out["mailbox"], "mb-unknown");
+    // parameter errors still fail the probe
+    for p in [
+        json!({ "campaign": "c1", "probe": true }),
+        json!({ "mailbox": "mb1", "probe": true }),
+        json!({ "mailbox": "mb1", "campaign": "c1", "probe": 1 }),
+    ] {
+        assert_eq!(
+            err_id(&delete_campaign(&h, &p).unwrap_err()),
+            "mail.bad_params",
+            "{p}"
+        );
+    }
 }
 
 #[test]

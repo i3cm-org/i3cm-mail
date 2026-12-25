@@ -429,8 +429,11 @@ pub const RELEASE_CHUNK: usize = 50;
 /// 100), `open`, `sent`, `failed`, `more` and `until` as in `mail.campaign_in_use` (`open` counted
 /// up to 100, `more` when there are more), `deletable` whether a call would delete the campaign
 /// now (nothing to release, nothing open, nothing beyond the counts). Without a
-/// campaign `campaign` is null and `deletable` false. Parameters and rights are checked as for a
-/// call.
+/// campaign `campaign` is null and `deletable` false; a probe that may delete adds `allowed: true`.
+/// Parameters and rights are checked as for a call, but only a parameter error (`mail.bad_params`)
+/// fails a probe: a missing right or a mailing, mailbox or campaign it cannot read comes back as
+/// `{probe: true, allowed: false, reason, mailing, mailbox, hint}` (`reason` the error id), since
+/// a failed module call aborts the whole request of a module that probes.
 pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let probe = match params.get("probe") {
         None | Some(Value::Null) => false,
@@ -443,6 +446,44 @@ pub fn delete_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
             ));
         }
     };
+    if !probe {
+        return delete_or_probe(host, params, false);
+    }
+    match delete_or_probe(host, params, true) {
+        Ok(mut out) => {
+            out["allowed"] = json!(true);
+            Ok(out)
+        }
+        Err(e) => refused_probe(params, e),
+    }
+}
+
+/// A refused probe as data; a parameter error stays an error.
+fn refused_probe(params: &Value, e: String) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+    let reason = v
+        .get("error_id")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    if reason == "mail.bad_params" {
+        return Err(e);
+    }
+    let mut out = json!({
+        "probe": true, "allowed": false, "reason": reason,
+        "mailing": str_param(params, "campaign"), "mailbox": str_param(params, "mailbox"),
+    });
+    if let Some(h) = v
+        .get("hint")
+        .or_else(|| v.get("params").and_then(|p| p.get("hint")))
+        .filter(|h| h.is_string())
+    {
+        out["hint"] = h.clone();
+    }
+    Ok(out)
+}
+
+fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value, String> {
     let (mb, _, room, mailing) = call_params(host, params)?;
     // the mailing module's carrier deletes the campaigns of the mailings it retires
     if !campaign_writer(host, &room, &mailing)? {
