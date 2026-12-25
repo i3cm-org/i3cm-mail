@@ -1004,6 +1004,13 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if stripped.is_some() {
         out["recheck"] = json!(mail);
     }
+    // a delivery status notification arriving in a mailbox: its bounces are recorded at the mail
+    // it reports on, when the module sent that mail from this mailbox
+    if let Some(mb) = mailbox.as_deref()
+        && let Some(d) = crate::dsn::record(host, &original, mb, &mail)
+    {
+        out["dsn"] = d;
+    }
     if let Some(p) = settled.archive_pdf {
         out["archivePdf"] = json!(p);
     }

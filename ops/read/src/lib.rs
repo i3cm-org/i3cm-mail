@@ -5,9 +5,11 @@
 //! key. For messages too large to hold every part twice, [`parse::read_streaming`] reads the same
 //! way but hands the bytes of each part to a callback, one after the other, and returns
 //! descriptors (path, name, media type, size, SHA-256) and the same key. [`stored::Stored`] gives
-//! what the module keeps of a mail in the form a re-check compares it. Free of host bindings.
+//! what the module keeps of a mail in the form a re-check compares it; [`dsn::read`] reads a
+//! delivery status notification. Free of host bindings.
 
 pub mod clean;
+pub mod dsn;
 pub mod hash;
 pub mod html;
 pub mod parse;

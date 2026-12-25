@@ -73,6 +73,17 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   source's is `mail.module_only`, as at any create. The clone markers of the kernel (`@noClone` on `campaignRef`, `letterheadEdition`, `replaces`,
   `mail:SendLog`, `mail:Imported`) come with the kernel tag 0.13.0-beta.1: the kernel commit this
   version is built against does not know them yet, so they are prepared as comments.
+- **Bounces from delivery status notifications**: `import` into a mailbox reads a
+  `multipart/report` of type `delivery-status` (RFC 3464, new reader `mail_read::dsn`) and records
+  its bounces at the mail it reports on, as `recordDeliveryEvent` does (`source: "dsn"`, `report`
+  the imported report, `at` its `Arrival-Date`): matched by the `Message-ID` of the returned
+  message to a mail the module sent from the same mailbox object, only for recipients with
+  `Action: failed` that are envelope recipients of that mail. Each bounce is written as the
+  carrier in a transaction of its own; `version.changed` and `object.frozen` are tried once more,
+  other refusals are counted and never fail the import. The answer adds `dsn: {matched, recorded,
+  skipped, firstFailure}`. A forged report from outside can record bounces, as with any DSN; it
+  needs the `Message-ID`, an envelope recipient and the same mailbox. The report stays an ordinary
+  imported mail.
 - The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.
 
 ## 0.17.0-alpha.1 (2026-12-25)

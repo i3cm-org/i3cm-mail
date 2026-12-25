@@ -15506,6 +15506,7 @@ const MODULE_SOURCES: &[(&str, &str)] = &[
     ("original", include_str!("original.rs")),
     ("recheck", include_str!("recheck.rs")),
     ("release", include_str!("release.rs")),
+    ("dsn", include_str!("dsn.rs")),
     ("rendered", include_str!("rendered.rs")),
     ("reply", include_str!("reply.rs")),
     ("scope", include_str!("scope.rs")),
@@ -23690,4 +23691,188 @@ fn fail_cut_restart_names_a_reference_of_another_module_instead_of_failing_at_th
     let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
     assert_eq!(err_id(&e), "lock.held", "{e}");
     assert!(h.system_orders.borrow().is_empty());
+}
+
+/// A delivery status notification as Postfix sends it: `bob` failed, the message returned whole.
+const DSN_POSTFIX: &str = "From: MAILER-DAEMON@mx.example.com (Mail Delivery System)\r\nTo: anna@example.org\r\nSubject: Undelivered Mail Returned to Sender\r\nDate: Tue, 22 Dec 2026 10:05:00 +0100\r\nMessage-ID: <dsn-pf-1@mx.example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/report; report-type=delivery-status;\r\n\tboundary=\"PF.BOUNDARY\"\r\n\r\nThis is a MIME-encapsulated message.\r\n\r\n--PF.BOUNDARY\r\nContent-Description: Notification\r\nContent-Type: text/plain; charset=us-ascii\r\n\r\nI'm sorry to have to inform you that your message could not\r\nbe delivered to one or more recipients.\r\n\r\n--PF.BOUNDARY\r\nContent-Description: Delivery report\r\nContent-Type: message/delivery-status\r\n\r\nReporting-MTA: dns; mx.example.com\r\nX-Postfix-Queue-ID: 4ABC\r\nArrival-Date: Tue, 22 Dec 2026 10:00:00 +0100 (CET)\r\n\r\nFinal-Recipient: rfc822; bob@example.com\r\nOriginal-Recipient: rfc822;bob@example.com\r\nAction: failed\r\nStatus: 5.1.1\r\nDiagnostic-Code: smtp; 550 5.1.1 <bob@example.com>: Recipient address\r\n    rejected: User unknown\r\n\r\n--PF.BOUNDARY\r\nContent-Description: Undelivered Message\r\nContent-Type: message/rfc822\r\n\r\nFrom: Anna <anna@example.org>\r\nTo: bob@example.com, eve@example.com\r\nSubject: Out\r\nMessage-ID: <orig-1@example.org>\r\n\r\nHello.\r\n\r\n--PF.BOUNDARY--\r\n";
+
+/// As Exchange sends one: the recipient rewritten (`Final-Recipient` differs, `Original-Recipient`
+/// is the envelope's, in other case), the headers only, the status part quoted-printable.
+const DSN_EXCHANGE: &str = "From: postmaster@corp.example.net\r\nTo: anna@example.org\r\nSubject: Undeliverable: Out\r\nDate: Tue, 22 Dec 2026 11:00:00 +0000\r\nMessage-ID: <dsn-ex-1@corp.example.net>\r\nContent-Type: multipart/report; report-type=\"delivery-status\"; boundary=\"_000_ex_\"\r\nMIME-Version: 1.0\r\n\r\n--_000_ex_\r\nContent-Type: text/plain; charset=\"us-ascii\"\r\n\r\nDelivery has failed to these recipients or groups.\r\n\r\n--_000_ex_\r\nContent-Type: message/delivery-status\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nReporting-MTA: dns;corp.example.net\r\nReceived-From-MTA: dns;mail.example.org\r\nArrival-Date: Tue, 22 Dec 2026 10:59:00 +0000\r\n\r\nOriginal-Recipient: rfc822;Bob@Example.com\r\nFinal-Recipient: rfc822;robert.b@corp.example.net\r\nAction: failed\r\nStatus: 5.1.10\r\nDiagnostic-Code: smtp;550 5.1.10 RESOLVER.ADR.RecipientNotFound; Recipient not=\r\n found\r\n\r\n--_000_ex_\r\nContent-Type: text/rfc822-headers\r\n\r\nFrom: Anna <anna@example.org>\r\nTo: <bob@example.com>\r\nSubject: Out\r\nMessage-ID: <orig-1@example.org>\r\n\r\n--_000_ex_--\r\n";
+
+/// Gmail-like: the status part in base64, two recipients (`eve` failed, `bob` only delayed) and
+/// one the mail was not sent to.
+fn dsn_gmail() -> String {
+    let status = "Reporting-MTA: dns; googlemail.com\r\nArrival-Date: Tue, 22 Dec 2026 04:01:02 -0800 (PST)\r\n\r\nFinal-Recipient: rfc822; eve@example.com\r\nAction: failed\r\nStatus: 5.0.0\r\n\r\nFinal-Recipient: rfc822; bob@example.com\r\nAction: delayed\r\nStatus: 4.4.1\r\n\r\nFinal-Recipient: rfc822; mallory@example.com\r\nAction: failed\r\nStatus: 5.0.0\r\n";
+    format!(
+        "From: Mail Delivery Subsystem <mailer-daemon@googlemail.com>\r\nTo: anna@example.org\r\nSubject: Delivery Status Notification (Failure)\r\nDate: Tue, 22 Dec 2026 04:01:03 -0800\r\nMessage-ID: <dsn-g-1@mx.google.com>\r\nContent-Type: multipart/report; boundary=\"000g\"; report-type=delivery-status\r\n\r\n--000g\r\nContent-Type: multipart/related; boundary=\"000r\"\r\n\r\n--000r\r\nContent-Type: text/plain\r\n\r\nAddress not found\r\n\r\n--000r--\r\n\r\n--000g\r\nContent-Type: message/delivery-status\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n\r\n--000g\r\nContent-Type: message/rfc822\r\n\r\nFrom: Anna <anna@example.org>\r\nMessage-ID: <orig-1@example.org>\r\nSubject: Out\r\n\r\nHello.\r\n\r\n--000g--\r\n",
+        B64.encode(status)
+    )
+}
+
+/// A host with the sent mail `sent1` (`Message-ID` `orig-1@example.org`, to bob and eve) from
+/// `mailbox`, open or frozen.
+fn dsn_host(mailbox: &str, frozen: bool) -> Fake {
+    let h = Fake::new();
+    add_view(
+        &h,
+        "sent1",
+        json!({ "id": "sent1", "room": "r1", "_version": 3, "frozen": frozen,
+            "parts": [ { "type": MAIL, "attributes": { "subject": "Out", "messageId": "orig-1@example.org", "sendStatus": "sent", "recipients": ["bob@example.com", "eve@example.com"] } },
+                { "type": crate::order::SEND_LOG, "attributes": { "outcome": "sent" } } ],
+            "references": { "mailbox": [mailbox] } }),
+    );
+    h.found.borrow_mut().push((
+        "messageId = 'orig-1@example.org'".into(),
+        json!([{ "id": "sent1" }]),
+    ));
+    h
+}
+
+/// The send log values written at `sent1`.
+fn sent1_logs(h: &Fake) -> Vec<Value> {
+    sys_ops(h)
+        .into_iter()
+        .filter(|o| o["id"] == "sent1" && o["op"] == "update")
+        .map(|o| o["types"][crate::order::SEND_LOG].clone())
+        .collect()
+}
+
+#[test]
+fn the_reader_tells_a_delivery_status_notification_and_what_it_says() {
+    let r = crate::dsn_read::read(DSN_POSTFIX.as_bytes()).unwrap();
+    assert_eq!(r.message_id.as_deref(), Some("orig-1@example.org"));
+    assert_eq!(
+        r.arrival_date.as_deref(),
+        Some("Tue, 22 Dec 2026 10:00:00 +0100 (CET)")
+    );
+    assert_eq!(r.recipients.len(), 1);
+    assert_eq!(r.recipients[0].action, "failed");
+    assert_eq!(
+        r.recipients[0].final_recipient.as_deref(),
+        Some("bob@example.com")
+    );
+    let r = crate::dsn_read::read(DSN_EXCHANGE.as_bytes()).unwrap();
+    assert_eq!(r.message_id.as_deref(), Some("orig-1@example.org"));
+    assert_eq!(
+        r.recipients[0].original_recipient.as_deref(),
+        Some("bob@example.com")
+    );
+    let r = crate::dsn_read::read(dsn_gmail().as_bytes()).unwrap();
+    assert_eq!(
+        r.recipients
+            .iter()
+            .map(|x| x.action.as_str())
+            .collect::<Vec<_>>(),
+        vec!["failed", "delayed", "failed"]
+    );
+    // a plain mail and another report are none
+    assert!(crate::dsn_read::read(PLAIN.as_bytes()).is_none());
+    let mdn = DSN_POSTFIX.replace(
+        "report-type=delivery-status",
+        "report-type=disposition-notification",
+    );
+    assert!(crate::dsn_read::read(mdn.as_bytes()).is_none());
+}
+
+#[test]
+fn an_imported_delivery_status_notification_records_its_bounce_at_the_sent_mail() {
+    let h = dsn_host("mb1", false);
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(DSN_POSTFIX) })).unwrap();
+    assert_eq!(
+        out["dsn"],
+        json!({ "matched": 1, "recorded": 1, "skipped": 0, "firstFailure": null }),
+        "{out}"
+    );
+    let logs = sent1_logs(&h);
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let ev = &logs[0]["events"][0];
+    assert_eq!(ev["kind"], "bounce");
+    assert_eq!(ev["recipient"], "bob@example.com");
+    assert_eq!(ev["source"], "dsn");
+    assert_eq!(ev["report"], out["mail"]);
+    assert_eq!(ev["at"], "2026-12-22T09:00:00Z");
+    assert_eq!(logs[0]["bouncedRecipients"], json!(["bob@example.com"]));
+    // the report stays an imported mail
+    assert!(out["mail"].is_string());
+    // Exchange: matched by the original recipient
+    let h = dsn_host("mb1", false);
+    let out = import(
+        &h,
+        &json!({ "mailbox": "mb1", "base64": b64(DSN_EXCHANGE) }),
+    )
+    .unwrap();
+    assert_eq!(out["dsn"]["recorded"], 1, "{out}");
+    assert_eq!(
+        sent1_logs(&h)[0]["events"][0]["recipient"],
+        "bob@example.com"
+    );
+    // several recipients: only the failed envelope recipient, not the delayed one nor an address
+    // the mail was not sent to
+    let h = dsn_host("mb1", false);
+    let out = import(
+        &h,
+        &json!({ "mailbox": "mb1", "base64": b64(&dsn_gmail()) }),
+    )
+    .unwrap();
+    assert_eq!(out["dsn"]["recorded"], 1, "{out}");
+    let logs = sent1_logs(&h);
+    assert_eq!(logs[0]["events"][0]["recipient"], "eve@example.com");
+    assert_eq!(logs.len(), 1);
+}
+
+#[test]
+fn a_delivery_status_notification_for_a_frozen_mail_becomes_a_delivery_event() {
+    let h = dsn_host("mb1", true);
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(DSN_POSTFIX) })).unwrap();
+    assert_eq!(out["dsn"]["recorded"], 1, "{out}");
+    let ops = sys_ops(&h);
+    let ev = create(&ops, "event:sent1");
+    assert_eq!(ev["types"]["mail:DeliveryEvent"]["source"], "dsn");
+    assert!(ops.contains(&json!({ "op": "freeze", "id": "event:sent1" })));
+}
+
+#[test]
+fn a_delivery_status_notification_without_its_mail_is_only_imported() {
+    // the reported mail was sent from another mailbox
+    let h = dsn_host("mb2", false);
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(DSN_POSTFIX) })).unwrap();
+    assert_eq!(
+        out["dsn"],
+        json!({ "matched": 0, "recorded": 0, "skipped": 0, "firstFailure": null })
+    );
+    assert!(sent1_logs(&h).is_empty());
+    // no mail with that Message-ID
+    let h = Fake::new();
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(DSN_POSTFIX) })).unwrap();
+    assert_eq!(out["dsn"]["matched"], 0, "{out}");
+    // a mail not sent
+    let h = dsn_host("mb1", false);
+    set_view(
+        &h,
+        "sent1",
+        &["parts"],
+        json!([ { "type": MAIL, "attributes": { "messageId": "orig-1@example.org", "sendStatus": "draft", "recipients": ["bob@example.com"] } } ]),
+    );
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(DSN_POSTFIX) })).unwrap();
+    assert_eq!(out["dsn"]["matched"], 0, "{out}");
+    // a plain mail has no `dsn`
+    let h = Fake::new();
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(PLAIN) })).unwrap();
+    assert!(out.get("dsn").is_none(), "{out}");
+}
+
+#[test]
+fn a_bounce_that_cannot_be_written_does_not_fail_the_import() {
+    let h = dsn_host("mb1", false);
+    h.refuse_ids.borrow_mut().push("sent1".into());
+    let out = import(&h, &json!({ "mailbox": "mb1", "base64": b64(DSN_POSTFIX) })).unwrap();
+    assert_eq!(out["dsn"]["matched"], 1, "{out}");
+    assert_eq!(out["dsn"]["recorded"], 0, "{out}");
+    assert_eq!(out["dsn"]["skipped"], 1, "{out}");
+    assert_eq!(
+        out["dsn"]["firstFailure"]["error"], "rights.denied",
+        "{out}"
+    );
+    assert!(out["mail"].is_string());
 }

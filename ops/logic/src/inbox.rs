@@ -403,39 +403,78 @@ pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, S
     };
     let short =
         |k: &str| str_param(params, k).map(|s| crate::clean::cut_bytes(&s, 1000).to_string());
-    let recipient = short("recipient").map(|r| r.to_lowercase());
+    let event = Event {
+        kind: &kind,
+        at,
+        reporter,
+        recipient: short("recipient").map(|r| r.to_lowercase()),
+        source: short("source"),
+        report: short("report"),
+    };
+    let (order, ev) = event_order(host, &mail, &sv, &event)?;
+    // a mail frozen meanwhile fails the call (`version.changed`): a refused order aborts the
+    // request, so the caller reports again and the event goes beside the frozen mail
+    let created = host.order_as_system(&order)?;
+    Ok(match ev {
+        None => json!({ "mail": mail, "recorded": "sendLog" }),
+        Some(ev) => json!({ "mail": mail, "recorded": "event", "event": created.get(&ev) }),
+    })
+}
+
+/// A delivery event to record at a sent mail.
+pub(crate) struct Event<'a> {
+    pub kind: &'a str,
+    /// when it happened (RFC 3339)
+    pub at: String,
+    /// the account that reported it
+    pub reporter: String,
+    pub recipient: Option<String>,
+    pub source: Option<String>,
+    pub report: Option<String>,
+}
+
+/// The order that records `event` at the sent mail `mail` (its view `sv`, read as the carrier):
+/// into its send log while it is open (expecting the version read), else a frozen
+/// `mail:DeliveryEvent` beside it in its room (`mail.room_unknown` when that cannot be told);
+/// with the local name of the event in the second case.
+pub(crate) fn event_order(
+    host: &dyn Host,
+    mail: &str,
+    sv: &Value,
+    e: &Event<'_>,
+) -> Result<(Value, Option<String>), String> {
     let mut event = Map::new();
-    event.insert("kind".into(), json!(kind));
-    event.insert("at".into(), json!(at));
-    event.insert("reportedBy".into(), json!(reporter));
+    event.insert("kind".into(), json!(e.kind));
+    event.insert("at".into(), json!(e.at));
+    event.insert("reportedBy".into(), json!(e.reporter));
     for (k, v) in [
-        ("recipient", recipient.clone()),
-        ("source", short("source")),
-        ("report", short("report")),
+        ("recipient", &e.recipient),
+        ("source", &e.source),
+        ("report", &e.report),
     ] {
         if let Some(v) = v {
             event.insert(k.into(), json!(v));
         }
     }
-    if !is_frozen(&sv) {
-        let log = crate::order::log_of(&sv).cloned().unwrap_or_default();
+    if !is_frozen(sv) {
+        let log = crate::order::log_of(sv).cloned().unwrap_or_default();
         let mut events: Vec<Value> = log
             .get("events")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        events.push(Value::Object(event.clone()));
+        events.push(Value::Object(event));
         if events.len() > EVENTS_KEPT {
             events.drain(..events.len() - EVENTS_KEPT);
         }
         let count = |k: &str| log.get(k).and_then(Value::as_i64).unwrap_or(0);
         let mut values = Map::new();
         values.insert("events".into(), Value::Array(events));
-        if kind == "bounce" {
+        if e.kind == "bounce" {
             values.insert("bounces".into(), json!(count("bounces") + 1));
-            values.insert("lastBounceAt".into(), json!(at));
+            values.insert("lastBounceAt".into(), json!(e.at));
             let rcpt: Vec<String> =
-                attr_list(&part(&sv, MAIL).cloned().unwrap_or_default(), "recipients")
+                attr_list(&part(sv, MAIL).cloned().unwrap_or_default(), "recipients")
                     .iter()
                     .map(|r| r.to_lowercase())
                     .collect();
@@ -449,7 +488,7 @@ pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, S
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Some(r) = &recipient
+            if let Some(r) = &e.recipient
                 && rcpt.contains(r)
                 && !bounced.contains(r)
             {
@@ -462,34 +501,33 @@ pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, S
         } else {
             values.insert("complaints".into(), json!(count("complaints") + 1));
         }
-        let op = if crate::order::log_of(&sv).is_some() {
+        let op = if crate::order::log_of(sv).is_some() {
             json!({ "op": "update", "id": mail, "types": { crate::order::SEND_LOG: values } })
         } else {
             json!({ "op": "attach", "id": mail, "type": crate::order::SEND_LOG, "values": values })
         };
         let order = match sv.get("_version").and_then(Value::as_i64) {
-            Some(v) => json!({ "ops": [op], "expectVersions": { mail.clone(): v } }),
+            Some(v) => json!({ "ops": [op], "expectVersions": { mail: v } }),
             None => json!([op]),
         };
-        // a mail frozen meanwhile fails the call (`version.changed`): a refused order aborts the
-        // request, so the caller reports again and the event goes beside the frozen mail
-        host.order_as_system(&order)?;
-        return Ok(json!({ "mail": mail, "recorded": "sendLog" }));
+        return Ok((order, None));
     }
-    let room = crate::freeze::room_of_mail(host, &sv).ok_or_else(|| {
+    let room = crate::freeze::room_of_mail(host, sv).ok_or_else(|| {
         error(
             "mail.room_unknown",
             "the room of the frozen mail cannot be told, so the event has no place",
             json!({ "id": mail, "hint": "the mail's mailbox lies in no room the module can tell; an administrator places the mailbox, then report again" }),
         )
     })?;
-    let ev = crate::local_name("event", &mail);
-    let created = host.order_as_system(&json!([
-        { "op": "create", "ref": ev, "room": room, "types": { DELIVERY_EVENT: event } },
-        { "op": "link", "reference": LINK_EVENT_MAIL, "from": ev, "to": mail },
-        { "op": "freeze", "id": ev },
-    ]))?;
-    Ok(json!({ "mail": mail, "recorded": "event", "event": created.get(&ev) }))
+    let ev = crate::local_name("event", mail);
+    Ok((
+        json!([
+            { "op": "create", "ref": ev, "room": room, "types": { DELIVERY_EVENT: event } },
+            { "op": "link", "reference": LINK_EVENT_MAIL, "from": ev, "to": mail },
+            { "op": "freeze", "id": ev },
+        ]),
+        Some(ev),
+    ))
 }
 
 /// Items `upgrade_inbox` reads per page.

@@ -233,6 +233,9 @@ when the drone reports them sent; the schedule `freezeReady` freezes them once t
 - `import` takes `archive`, `origin` and `archivePdf`; `attachArchivePdf` adds an archive PDF made
   elsewhere to a stored mail; `recordDeliveryEvent` records bounces and complaints for holders of
   the profile `deliveryReporter` (marker `create@mail:DeliveryReport` at the mail).
+- From 0.18 `import` into a mailbox records the bounces of a delivery status notification
+  (`multipart/report`, `delivery-status`) at the mail the module sent from that mailbox with the
+  reported `Message-ID`, for its envelope recipients with `Action: failed` (answer `dsn`).
 
 ## Types
 

@@ -212,6 +212,19 @@ deleted objects do not count. What this means for mail:
   attachments the types of this module, or `dms:Document`). The module's hooks still keep
   received, sent and held mails from being deleted by anyone but the module.
 
+## Bounces from delivery status notifications
+
+When a mail server sends back a delivery status notification (a `multipart/report` of type
+`delivery-status`) and it is imported into the mailbox a mail was sent from, the module records
+the bounce at that mail: in its send log while it is open, as a delivery event once it is frozen.
+The report is matched by the `Message-ID` of the returned message and only counts for recipients
+the mail was sent to and only when it arrives in the same mailbox the mail was sent from;
+delayed and delivered notices are no bounce. Like every such report, a forged one from outside
+can record bounces for a mail whose `Message-ID` and recipients it knows: the module takes the
+report as mail servers send it and does not check where it came from. The report itself stays an
+ordinary mail in the mailbox; one that matches nothing is only imported. The answer of the import
+says what was matched and recorded (`dsn`).
+
 ## Cloning mails
 
 From kernel 0.13.0-beta.1 an object can be cloned. Only an ordinary draft of mail is cloned (with
