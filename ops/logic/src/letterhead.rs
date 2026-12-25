@@ -1,12 +1,13 @@
-//! Letterheads. A letterhead is a template series of the module `tpl` (`tpl:Template`, `kind`
-//! `other`) marked with the part type `mail:LetterheadSeries`. Each published edition
+//! Letterheads. A letterhead is a template series of the module `tpl` (`tpl:Template`) of `kind`
+//! `letterhead` (`tpl` 0.5.0-alpha.3 and later), or of `kind` `other` marked with the part type
+//! `mail:LetterheadSeries` (series made before `tpl` had the kind). Each published edition
 //! (`tpl:Edition`) holds the HTML frame as its content, with the slot `{{ content }}` where the
 //! text of a mail goes; its assets (`tpl:Asset`) are the files the frame names by their `name`
 //! (images, stylesheets, fonts), and the asset `letterhead.txt`, when there is one, is the frame of
 //! the text part. A draft points to the series through `letterheadSeries`; `send` and
 //! `depositPreview` build the message in the edition in force (`current`), and `send` records the
 //! edition it used in `letterheadEdition`. The hook `checkLetterheadSeries` lets a draft point
-//! only to a marked series with an edition in force that the writer may read.
+//! only to such a series with an edition in force that the writer may read.
 //!
 //! `mail:Letterhead` and `mail:LetterheadFile` of earlier versions are kept for the stock:
 //! `prepareStock` (phases `letterheads` and `letterheadDrafts`) makes a series with a published
@@ -40,9 +41,25 @@ pub const EDITION_OUTPUT: &str = "pdf";
 /// letterhead reads the series there: `tpl:user` assigned at that room.
 pub const TPL_ROOM: &str = "tpl";
 pub const LETTERHEAD_ROOM: &str = "letterheads";
-/// The kinds of a series that may be a letterhead: `tpl` 0.5 has `other`; a later one may have
-/// `letterhead`.
+/// The kinds of a series that may carry the mark `mail:LetterheadSeries`: `letterhead` (since
+/// `tpl` 0.5.0-alpha.3, where the mark is not needed) and `other` (series marked before).
 pub const SERIES_KINDS: [&str; 2] = ["other", "letterhead"];
+/// The kind of a template series that is a letterhead (`tpl` 0.5.0-alpha.3 and later).
+pub const LETTERHEAD_KIND: &str = "letterhead";
+
+/// Whether a series, as the carrier reads it, is a letterhead: a `tpl:Template` of kind
+/// `letterhead`, or of kind `other` (also without a kind) carrying the mark `mail:LetterheadSeries`
+/// (series marked before `tpl` had the kind). Any other kind is none, marked or not.
+pub(crate) fn is_letterhead_series(sv: &Value) -> bool {
+    let Some(t) = part(sv, TPL_TEMPLATE) else {
+        return false;
+    };
+    match t.get("kind").and_then(Value::as_str).unwrap_or("other") {
+        LETTERHEAD_KIND => true,
+        "other" => carries(sv, LETTERHEAD_SERIES),
+        _ => false,
+    }
+}
 /// Most assets the view of an edition names (and `tpl:publish` reads): the text frame counts.
 pub const MAX_ASSETS: usize = 100;
 /// What a reader of a letterhead needs, for the hints.
@@ -379,7 +396,7 @@ fn bad_series(id: &str, description: &str) -> String {
     error(
         "mail.bad_letterhead",
         description,
-        json!({ "letterhead": id, "hint": "link a template series marked as a letterhead (mail:LetterheadSeries) with a published edition: HTML with {{ content }} as its file, the files it names as assets" }),
+        json!({ "letterhead": id, "hint": "link a template series of kind letterhead (or one of kind other marked mail:LetterheadSeries) with a published edition: HTML with {{ content }} as its file, the files it names as assets" }),
     )
 }
 
@@ -401,13 +418,9 @@ fn unreadable_what(id: Option<&str>, description: &str) -> String {
 pub const READ_SERIES: &str = "read@tpl:Template";
 
 /// Why a series cannot frame new drafts, as the carrier reads it: not a `tpl:Template` of a
-/// letterhead kind, no mark, no edition in force, or retired.
+/// letterhead (kind `letterhead`, or kind `other` with the mark), no edition in force, or retired.
 pub(crate) fn series_refusal(sv: &Value) -> Option<&'static str> {
-    let Some(t) = part(sv, TPL_TEMPLATE) else {
-        return Some("the template series is not a letterhead");
-    };
-    let kind = t.get("kind").and_then(Value::as_str).unwrap_or("other");
-    if !carries(sv, LETTERHEAD_SERIES) || !SERIES_KINDS.contains(&kind) {
+    if !is_letterhead_series(sv) {
         return Some("the template series is not a letterhead");
     }
     if refs(sv, "current").is_empty() {
@@ -427,8 +440,9 @@ fn utf8(id: &str, bytes: Vec<u8>, what: &str) -> Result<String, String> {
 /// The series of a letterhead a draft points to, built into a frame. The caller must read the
 /// series (`read@tpl:Template`, asked first; else `mail.bad_letterhead` naming that right, without
 /// the id). Whether it is a series and which edition is in force is read as the carrier, since a
-/// sender with `tpl:user` at the series' room need not see the mark (it is not asked here: a draft
-/// linked to a series is built in it also after the mark was taken off). The edition, its content
+/// sender with `tpl:user` at the series' room need not see the mark. The series must still be a
+/// letterhead (kind `letterhead`, or kind `other` with the mark); a retired one, or one without
+/// an edition in force while the mail keeps the edition it was built in, still frames it. The edition, its content
 /// and its assets are read in the caller's identity: the edition `keep` when it is an edition of
 /// that series (the one the mail was built in before; one the caller cannot read is an error, not
 /// a reason to take another), else the edition in force. Its content is the HTML frame, the asset
@@ -450,6 +464,14 @@ pub(crate) fn series_frame(
             "the letterhead of the draft is not a template series",
         ));
     };
+    // a series whose kind was changed meanwhile is no letterhead any more (one of kind other
+    // keeps being one by its mark, which only the module takes off)
+    if !is_letterhead_series(&sv) {
+        return Err(bad_series(
+            series,
+            "the template series is not a letterhead",
+        ));
+    }
     let name = t
         .get("name")
         .and_then(Value::as_str)
@@ -570,12 +592,12 @@ fn module_only(id: &Value, what: &str, hint: &str) -> String {
 /// * Linking a mail to a series (`letterheadSeries`): the writer must read the series
 ///   (`read@tpl:Template`; the module's carrier, bringing drafts over, is not asked), else
 ///   `mail.bad_letterhead` "cannot be read", whatever the series is; then, as the carrier reads it,
-///   the series must be a `tpl:Template` of kind `other` (or `letterhead`) carrying
+///   the series must be a `tpl:Template` of kind `letterhead`, or of kind `other` carrying
 ///   `mail:LetterheadSeries`, with an edition in force (`current`), not retired
 ///   (`series_refusal`), else `mail.bad_letterhead`. That only a draft gets one, `checkMail`
 ///   checks at the end of the order.
 /// * Linking `letterheadEdition` of a mail is the module's alone (`mail.module_only`); unlinking
-///   it is free (a mail deleted ends its links).
+///   it is free.
 /// * Deleting at the mark (`delete` hooks of `mail:LetterheadSeries`): taking the mark off a
 ///   series (`detach`) is the module's alone (`mail.module_only`; a letterhead ends with
 ///   `tpl:retire`), and deleting a series that carries it needs `delete@tpl:Template` on it, so a
@@ -640,7 +662,7 @@ fn check_mark_kind(host: &dyn Host, params: &Value, id: &Value) -> Result<Value,
         Some(k) if !SERIES_KINDS.contains(&k.as_str()) => Err(error(
             "mail.bad_letterhead",
             "only a template series of kind other or letterhead can be a letterhead",
-            json!({ "letterhead": id, "kind": k, "hint": "mark a series of kind other; the letterhead editor needs tpl:user (or tpl:author) at the room of the series to see it" }),
+            json!({ "letterhead": id, "kind": k, "hint": "make the series of kind letterhead (it needs no mark), or mark a series of kind other; the letterhead editor needs tpl:user (or tpl:author) at the room of the series to see it" }),
         )),
         _ => Ok(json!({})),
     }
@@ -821,8 +843,9 @@ enum NotOver {
 
 /// Makes a series of `tpl` of one letterhead of an earlier version, as the carrier, in a
 /// transaction of its own: it holds the letterhead and expects the version read (a parallel run
-/// that brought it over first makes this one fail), makes the series (`kind` `other`, the
-/// letterhead's name and description, marked `mail:LetterheadSeries`) in `room`, a draft edition
+/// that brought it over first makes this one fail), makes the series (`kind` `letterhead`, the
+/// letterhead's name and description; no mark: the kind makes it a letterhead, and `convertedTo`
+/// keeps the run from bringing it over twice) in `room`, a draft edition
 /// with the HTML frame as its content, the text frame as the asset `letterhead.txt` and every file
 /// as an asset by its name (all contents inline: see `inline_op`), and records the series at the
 /// letterhead (`convertedTo`). Then
@@ -849,7 +872,7 @@ fn convert_one(
     let mut ops = vec![
         json!({ "op": "hold", "id": id }),
         json!({ "op": "create", "ref": s, "room": room,
-            "types": { TPL_TEMPLATE: { "name": name, "kind": "other" }, LETTERHEAD_SERIES: {} } }),
+            "types": { TPL_TEMPLATE: { "name": name, "kind": LETTERHEAD_KIND } } }),
         json!({ "op": "create", "ref": e, "room": room,
             "types": { TPL_EDITION: { "engine": EDITION_ENGINE, "output": EDITION_OUTPUT } } }),
         json!({ "op": "link", "reference": LINK_TPL_EDITION_TEMPLATE, "from": e, "to": s }),
@@ -1077,7 +1100,7 @@ pub(crate) fn convert_page(
             let published = sv.as_ref().is_some_and(|v| !refs(v, "current").is_empty());
             let waiting = sv
                 .as_ref()
-                .filter(|v| carries(v, LETTERHEAD_SERIES))
+                .filter(|v| is_letterhead_series(v))
                 .and_then(|v| waiting_draft(host, v));
             if published {
                 passed += 1;

@@ -79,7 +79,7 @@ export class Mailbox {
 
 /**
  * Kept for the stock: a letterhead of an earlier version. Letterheads are template series of the
- * module `tpl` now (`mail:LetterheadSeries`); `prepareStock` (phase `letterheads`) makes a series
+ * module `tpl` now (of kind `letterhead`); `prepareStock` (phase `letterheads`) makes a series
  * of each with a published first edition, in the room `letterheads` below `tpl`, and records its
  * id in `convertedTo` (written only by the module, `checkLetterhead`; a letterhead with it is never
  * brought over again), and phase `letterheadDrafts` moves the drafts that point here to it. No profile
@@ -110,8 +110,10 @@ export class LetterheadFile {
 }
 
 /**
- * The mark of a template series of the module `tpl` (`tpl:Template`, `kind` `other`) that is a
- * letterhead: the frame a mail's text is put into when the message is built. Each published edition
+ * The mark of a template series of the module `tpl` (`tpl:Template`) of `kind` `other` that is a
+ * letterhead, kept for series made before `tpl` 0.5.0-alpha.3: since then a series of `kind`
+ * `letterhead` is a letterhead without it, and `prepareStock` makes series of that kind. A
+ * letterhead is the frame a mail's text is put into when the message is built. Each published edition
  * of the series (`tpl:Edition`) holds the frame of the HTML part as its content, a template with
  * `{{ content }}` where the text goes; its asset named `letterhead.txt`, when there is one, is the
  * frame of the text part (also with `{{ content }}`; without it the text part is the text alone). A
@@ -120,14 +122,13 @@ export class LetterheadFile {
  * message, a remote reference is refused (`mail.remote_image`), and SVG images are not supported.
  * The edition's technique (`engine`, `output`) is what `tpl` requires of every edition; no drone
  * renders a letterhead. Authors write the series and its editions with the rights of `tpl`
- * (`tpl:author`) and attach this mark with `mail:letterheadEditor`; `tpl:publish` makes an edition
- * the one in force. The mark has no attributes: an author attaches it as it is. Nobody but the
+ * (`tpl:author`); `tpl:publish` makes an edition the one in force. The mark has no attributes and
+ * goes only onto a series of kind `other` or `letterhead` (`mail:letterheadEditor`). Nobody but the
  * module takes it off (`checkLetterheadSeries`); a letterhead ends with `tpl:retire`, which stops
- * new drafts from pointing to it. The mark is asked for only when a draft is linked: a draft
- * linked before is built in the series as long as the sender reads it and it has an edition in
- * force (or the edition the mail was built in). Deleting a series that carries the mark needs
- * `delete@tpl:Template` on it. The series is of `kind` `other` (or `letterhead`, should `tpl`
- * bring that kind).
+ * new drafts from pointing to it. A draft linked before is built in the series as long as the
+ * sender reads it, it is still a letterhead (its kind, or kind `other` with the mark) and it has
+ * an edition in force (or the edition the mail was built in). Deleting a series that carries the
+ * mark needs `delete@tpl:Template` on it.
  */
 @ns("mail") @requires(Template)
 export class LetterheadSeries {

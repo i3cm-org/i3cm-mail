@@ -19706,7 +19706,7 @@ fn delete_campaign_probe_only_looks() {
     mailing_of(&h, "approved", "acct-person");
     assert_eq!(
         delete_campaign(&h, &params).unwrap(),
-        json!({ "probe": true, "allowed": true, "campaign": null, "mailing": "c1", "mailbox": "mb1", "releasable": 0, "open": 0, "sent": 0, "failed": 0, "more": false, "until": null, "deletable": false })
+        json!({ "probe": true, "allowed": true, "campaign": null, "mailing": "c1", "mailbox": "mb1", "releasable": 0, "open": 0, "sent": 0, "failed": 0, "more": false, "until": null, "unlinkable": 0, "unlinkMore": false, "deletable": false })
     );
     // open mails and cancelled ones of the window: told, nothing written, no error
     campaign_found(&h, false, true);
@@ -21984,17 +21984,32 @@ fn a_draft_points_only_to_a_readable_marked_series_in_force() {
         check_letterhead_series(&h, &link("ts7")).unwrap_err(),
         unread
     );
-    // a series of kind `letterhead` (should tpl bring it) is a letterhead as `other` is; a marked
-    // series of another kind is not
-    for (s, kind, ok) in [("ts5", "letterhead", true), ("ts6", "invoice", false)] {
+    // a series of kind `letterhead` (tpl 0.5.0-alpha.3) is a letterhead with or without the mark;
+    // one of kind `other` only with it; a series of another kind is none, marked or not
+    for (s, kind, marked, ok) in [
+        ("ts5", "letterhead", true, true),
+        ("tk4", "letterhead", false, true),
+        ("tk3", "other", false, false),
+        ("ts6", "invoice", true, false),
+        ("tk8", "invoice", false, false),
+    ] {
+        let mut parts =
+            vec![json!({ "type": TPL_TEMPLATE, "attributes": { "name": "L", "kind": kind } })];
+        if marked {
+            parts.push(json!({ "type": LETTERHEAD_SERIES, "attributes": {} }));
+        }
         add_view(
             &h,
             s,
-            json!({ "id": s, "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "L", "kind": kind } }, { "type": LETTERHEAD_SERIES, "attributes": {} } ], "references": { "current": ["x"] } }),
+            json!({ "id": s, "parts": parts, "references": { "current": ["x"] } }),
         );
         h.grants
             .push((s.into(), crate::letterhead::READ_SERIES.into(), true));
-        assert_eq!(check_letterhead_series(&h, &link(s)).is_ok(), ok, "{kind}");
+        assert_eq!(
+            check_letterhead_series(&h, &link(s)).is_ok(),
+            ok,
+            "{kind} {marked}"
+        );
     }
     // unlinking is free; other ends are not this hook's
     let un = json!({ "phase": "before", "on": "unlink", "type": MAIL, "end": "letterheadSeries", "id": "d1", "other": "ts2" });
@@ -22141,11 +22156,12 @@ fn prepare_stock_makes_a_published_series_of_every_letterhead() {
     );
     let s = create(&ops, "lhs:lh1");
     assert_eq!(s["room"], "room-lh", "in the room letterheads below tpl");
+    // of kind letterhead (tpl 0.5.0-alpha.3): no mark, `convertedTo` keeps it from coming twice
     assert_eq!(
         s["types"][TPL_TEMPLATE],
-        json!({ "name": "Club", "kind": "other" })
+        json!({ "name": "Club", "kind": "letterhead" })
     );
-    assert_eq!(s["types"][LETTERHEAD_SERIES], json!({}));
+    assert!(s["types"].get(LETTERHEAD_SERIES).is_none(), "{s}");
     assert!(
         ops.iter()
             .filter(|o| o["op"] == "create")
@@ -22557,21 +22573,45 @@ fn prepare_stock_brings_each_letterhead_over_in_a_transaction_of_its_own() {
 }
 
 #[test]
-fn a_draft_linked_to_a_series_is_sent_also_after_the_mark_is_gone() {
-    // the mark taken off the series: the linked draft is built in it, a new link is refused
-    let h = series_host("Hi");
-    h.views
-        .borrow_mut()
-        .iter_mut()
-        .find(|(i, _)| i == "ts1")
-        .unwrap()
-        .1["parts"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|p| p["type"] != LETTERHEAD_SERIES);
-    send(&h, &json!({ "id": "d1" })).unwrap();
+fn a_series_frames_a_draft_by_its_kind_or_its_mark() {
+    let unmark = |h: &Fake| {
+        h.views
+            .borrow_mut()
+            .iter_mut()
+            .find(|(i, _)| i == "ts1")
+            .unwrap()
+            .1["parts"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|p| p["type"] != LETTERHEAD_SERIES);
+    };
+    let kind = |h: &Fake, k: &str| {
+        let mut v = h.views.borrow_mut();
+        let sv = &mut v.iter_mut().find(|(i, _)| i == "ts1").unwrap().1;
+        for p in sv["parts"].as_array_mut().unwrap() {
+            if p["type"] == TPL_TEMPLATE {
+                p["attributes"]["kind"] = json!(k);
+            }
+        }
+    };
     let link = json!({ "phase": "before", "on": "link", "type": MAIL, "end": "letterheadSeries", "id": "d2", "other": "ts1" });
+    // a series of kind other without the mark is no letterhead: neither sent in nor linked
+    let h = series_host("Hi");
+    unmark(&h);
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_letterhead", "{e}");
     let e = check_letterhead_series(&h, &link).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_letterhead", "{e}");
+    // one of kind letterhead (tpl 0.5.0-alpha.3) is, without the mark
+    let h = series_host("Hi");
+    unmark(&h);
+    kind(&h, "letterhead");
+    assert!(check_letterhead_series(&h, &link).is_ok());
+    send(&h, &json!({ "id": "d1" })).unwrap();
+    // a series whose kind was changed to another is none any more, marked or not
+    let h = series_host("Hi");
+    kind(&h, "invoice");
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.bad_letterhead", "{e}");
     // a sender who sees the series but not the mark (tpl:user only) sends in it
     let mut h = series_host("Hi");
@@ -23001,4 +23041,53 @@ fn blocked_tells_which_objects_are_in_the_way() {
             json!({ "id": "d3", "by": [], "reason": "object.frozen" })
         ]
     );
+}
+
+#[test]
+fn delete_campaign_probe_counts_the_mails_to_unlink_and_skips_deleted_ones() {
+    let params = json!({ "mailbox": "mb1", "campaign": "c1", "probe": true });
+    let open = "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false and (sendStatus.empty() or sendStatus != 'cancelled') and not(outcome = 'withdrawn')";
+    let holding = "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false";
+    let mut h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, false, true);
+    h.found.borrow_mut().push((open.into(), json!([])));
+    h.found
+        .borrow_mut()
+        .push((holding.into(), json!([{ "id": "x1" }, { "id": "x2" }])));
+    for id in ["x1", "x2"] {
+        add_view(
+            &h,
+            id,
+            json!({ "id": id, "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "cancelled", "campaign": "c1", "inWindow": false } } ], "references": { "campaignRef": ["camp1"] } }),
+        );
+        h.point(id, MAIL, "campaignRef", "camp1");
+    }
+    // x2 the caller deleted earlier in the same order: the carrier no longer reads it
+    h.orders
+        .borrow_mut()
+        .push(json!([{ "op": "delete", "id": "x2" }]));
+    h.system_hidden.push("x2".into());
+    let out = delete_campaign(&h, &params).unwrap();
+    assert_eq!(out["unlinkable"], 1, "{out}");
+    assert_eq!(out["unlinkMore"], false, "{out}");
+    assert_eq!(out["deletable"], true, "{out}");
+    assert!(
+        h.system_orders.borrow().is_empty(),
+        "a probe writes nothing"
+    );
+    // the call unlinks x1 only and deletes the campaign; nothing is in the way at the end
+    let out = delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
+    assert_eq!(out["deleted"], true, "{out}");
+    assert_eq!(out["unlinked"], 1, "{out}");
+    h.end_of_order().unwrap();
+    // more than a page to unlink: not deletable in one call
+    h.found.borrow_mut().retain(|(k, _)| k != holding);
+    h.found.borrow_mut().push((
+        holding.into(),
+        json!({ "items": [ { "id": "x1" } ], "next": "x1" }),
+    ));
+    let out = delete_campaign(&h, &params).unwrap();
+    assert_eq!(out["unlinkMore"], true, "{out}");
+    assert_eq!(out["deletable"], false, "{out}");
 }

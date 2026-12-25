@@ -39,7 +39,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail:clerk` | existing assignments only (deprecated) | the same as `sender`; kept so that existing assignments keep working. Assign `drafter` or `sender` instead |
 | `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part; a mailbox with live mails is not deleted) and names their readers (and `bounceWait`, how long sent mails wait for bounces); reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
 | `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes (`compose`; letterheads with `tpl:user`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
-| `mail:letterheadEditor` | whoever designs letterheads | attaches the mark `mail:LetterheadSeries` to template series of `tpl` of kind `other` or `letterhead` (in `tpl` and below; give it together with `tpl:user` or `tpl:author` at the series' room, else it cannot see the series); nobody takes it off, a letterhead ends with `tpl:retire`; writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
+| `mail:letterheadEditor` | kept for series of kind `other` (a series of kind `letterhead` needs no mark and no right of this module) | attaches the mark `mail:LetterheadSeries` to template series of `tpl` of kind `other` or `letterhead` (in `tpl` and below; give it together with `tpl:user` or `tpl:author` at the series' room, else it cannot see the series); nobody takes it off, a letterhead ends with `tpl:retire`; writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
 | `mail:deliveryReporter` | a drone or module that reports bounces and complaints (included in its own profile) | reads mails and reports their bounces and complaints (`recordDeliveryEvent`, marker `mail:DeliveryReport`) |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
 | `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes and campaigns; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
@@ -139,14 +139,16 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 
 ## Letterheads
 
-A letterhead is a template series of the module `tpl` (`tpl:Template`, `kind` `other`) with the
-mark `mail:LetterheadSeries`, kept in the room `tpl` or a room below it (those brought over from
+A letterhead is a template series of the module `tpl` (`tpl:Template`) of `kind` `letterhead`
+(`tpl` 0.5.0-alpha.3 or later), kept in the room `tpl` or a room below it (those brought over from
 earlier versions lie in `letterheads` below `tpl`). Each published edition
 holds the HTML frame with `{{ content }}` where the text goes as its file; its asset
 `letterhead.txt` is the optional text frame, and its other assets are the images, stylesheets and
 fonts, named as the frame uses them (no SVG; nothing loaded from the web). To make one: create the
-series and its draft with `tpl` (`tpl:author`), attach the mark (`mail:letterheadEditor`) and
-publish the draft (`tpl:publish`). A draft links one through `letterheadSeries` (only a marked
+series of kind `letterhead` and its draft with `tpl` (`tpl:author`) and publish the draft
+(`tpl:publish`); no right of this module is needed. Series of kind `other` made before carry the
+mark `mail:LetterheadSeries` and stay letterheads; without the mark a series of kind `other` is
+none. A draft links one through `letterheadSeries` (only a letterhead
 series with a published edition that the writer reads); a sent mail keeps the edition it was built
 in (`letterheadEdition`). Retire a series (`tpl:retire`) to stop new drafts from using it: drafts
 already linked to it are still built in it. The mark is not taken off (nobody holds that right);

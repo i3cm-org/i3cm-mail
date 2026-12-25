@@ -189,7 +189,8 @@ Before a mail is linked to a letterhead series (`letterheadSeries`), asks first 
 may read the series (`read@tpl:Template`) (the carrier itself, moving drafts in `prepareStock`, is not asked): if not,
 `mail.bad_letterhead` "cannot be read", the same for every series, so nothing is learned about one
 the writer cannot see. Then it reads the series as the carrier: it must be a `tpl:Template` of
-`kind` `other` or `letterhead` carrying `mail:LetterheadSeries`, have an edition in force
+`kind` `letterhead` (`tpl` 0.5.0-alpha.3), or of `kind` `other` carrying `mail:LetterheadSeries`
+(series made before), have an edition in force
 (`current`) and not be retired (`tpl:Retired`); otherwise `mail.bad_letterhead`. Whether the frame
 of the edition can be used is checked when a mail is built. `letterheadEdition` of a mail is
 linked only by the module (`mail.module_only`); unlinking it is free, so a mail can be deleted.

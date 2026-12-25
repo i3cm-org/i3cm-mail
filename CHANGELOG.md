@@ -25,7 +25,9 @@ checks against `dms` 0.7.0-alpha.15.
   `duplicateOf`): whoever deletes releases those first.
 - `deleteCampaign` unlinks the mails not frozen yet that still point to the campaign (cancelled,
   withdrawn) in the delete's order and answers `unlinked`; with more than 50 it unlinks 50 and
-  answers `{deleted: false, unlinked, more: true}`.
+  answers `{deleted: false, unlinked, more: true}`. Mails deleted already (also earlier in the
+  same order) need none. The probe answers `unlinkable` and `unlinkMore`, and `deletable` is false
+  while more than one page is left to unlink.
 - Runs over many objects ask the kernel first (`blockers`) and leave out what another module points
   at: `freezeStock` keeps such a deposit preview, which freezes with its mail
   (`deposits.referenced`); the stock upgrade (`upgradeStock`, `convertStock`) leaves such an
@@ -35,6 +37,14 @@ checks against `dms` 0.7.0-alpha.15.
   0.7.0-alpha.15 asks for `dms:Document` or a type of the document's own module, so a right on a
   type another module attached to a mail does not delete it. No profile of the module holds a
   delete right on a type it does not mean to delete whole objects with.
+- **Letterheads are series of kind `letterhead`** (`tpl` 0.5.0-alpha.3 or later, which CI checks
+  against): such a series is a letterhead without a mark. A series of kind `other` stays one only
+  with the mark `mail:LetterheadSeries` (series marked before); any other kind is none, marked or
+  not. `checkLetterheadSeries` and the build of a mail (`send`, `depositPreview`) ask this; a series
+  whose kind was changed away no longer frames a draft linked to it (`mail.bad_letterhead`).
+  `prepareStock` (phase `letterheads`) makes series of kind `letterhead` without the mark; it
+  brings each letterhead over once by `convertedTo`. `letterheadEditor` is kept for series of kind
+  `other`; a letterhead of kind `letterhead` needs no right of this module.
 - The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.
 
 ## 0.17.0-alpha.1 (2026-12-25)

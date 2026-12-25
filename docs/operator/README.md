@@ -10,7 +10,7 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 | Item | Requirement |
 |---|---|
 | Kernel | 0.13.0-beta.1 or later (`minKernel`, and the kernel features `module-transactions` and `failures` in `kernelFeatures`): from mail 0.18 the component imports `blockers` (what would stand in the way of a delete), which earlier kernels do not offer, and relies on references protecting their target. A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit, as a kernel before 0.13.0-beta.1 does for this one). Check a kept package before upgrading the kernel with `i3cm-server module check`. |
-| Modules | `base`, `tpl` 0.5.0-alpha.2 or later (from mail 0.17: letterheads are template series of `tpl`; it needs kernel 0.13.0-alpha.3 and `tasks`), and `dms` 0.7.0-alpha.9 or later (from mail 0.16.2: the filter `withoutChannel` reads `formerRooms` of a channel, and the documents of a channel move along when its mailbox changes room; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` fails on earlier versions with `object.not_found`). Upgrade `dms` right after the kernel and before `mail` |
+| Modules | `base`, `tpl` 0.5.0-alpha.3 or later (from mail 0.17: letterheads are template series of `tpl`; from mail 0.18 of kind `letterhead`, which `tpl` has from 0.5.0-alpha.3; it needs kernel 0.13.0-alpha.3 and `tasks`), and `dms` 0.7.0-alpha.9 or later (from mail 0.16.2: the filter `withoutChannel` reads `formerRooms` of a channel, and the documents of a channel move along when its mailbox changes room; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` fails on earlier versions with `object.not_found`). Upgrade `dms` right after the kernel and before `mail` |
 | Module world | the component is built against `i3cm:module@0.13.0` as of kernel 0.13.0-beta.1 (explicit transactions, `fail` and `blockers` for module code; `minKernel` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
 | Mandatory | yes: the module is active in every tenant |
 | Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are modules of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts` and display texts; they require `base`, `dms` and `mail`. They are **not yet packaged** (see [Way modules from source](#way-modules-from-source)). The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
@@ -171,8 +171,8 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 
 ## Upgrading to module 0.18: references protect their target
 
-Upgrade the kernel to 0.13.0-beta.1 or later first; this version does not install on earlier
-kernels. Nothing is to be run after the upgrade. From that kernel on a delete keeps the object's
+Upgrade the kernel to 0.13.0-beta.1 or later and `tpl` to 0.5.0-alpha.3 or later first; this
+version does not install on earlier kernels. Nothing is to be run after the upgrade. From that kernel on a delete keeps the object's
 links and is refused while a live object of another module points at it (`object.referenced`):
 the module releases its own references when a mail, attachment, campaign or letterhead of an
 earlier version is deleted (hook `releaseReferences`); references of other modules (tasks,

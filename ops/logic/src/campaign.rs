@@ -426,16 +426,19 @@ pub const RELEASE_CHUNK: usize = 50;
 /// A delete keeps the links (kernel 0.13.0-beta.1), and a live mail that still points to the
 /// campaign refuses it (`object.referenced`): the mails not frozen yet that point to it (cancelled
 /// or withdrawn) let go of it in the same order (`unlinked`); with more than 50 of them a call
-/// unlinks 50 and answers `{deleted: false, released, unlinked, more: true}`: call again. A
+/// unlinks 50 and answers `{deleted: false, released, unlinked, more: true}`: call again. Mails
+/// deleted already (also by the caller earlier in the same order) need no unlink. A
 /// reference of another module to the campaign still refuses the delete with the kernel's
 /// `object.referenced`.
 ///
 /// With `probe: true` it only looks: nothing is released or deleted, and the state of the campaign
 /// is no error. Answers `{probe: true, campaign, mailing, mailbox, releasable, open, sent, failed,
-/// more, until, deletable}`: `releasable` the cancelled mails a call would release (counted up to
+/// more, until, unlinkable, unlinkMore, deletable}`: `unlinkable` the mails still pointing to the
+/// campaign a call would unlink (up to 50 of a page), `unlinkMore` whether more are left beyond
+/// that page (a call then unlinks and does not delete yet); `releasable` the cancelled mails a call would release (counted up to
 /// 100), `open`, `sent`, `failed`, `more` and `until` as in `mail.campaign_in_use` (`open` counted
 /// up to 100, `more` when there are more), `deletable` whether a call would delete the campaign
-/// now (nothing to release, nothing open, nothing beyond the counts). Without a
+/// now (nothing to release, nothing open, nothing beyond the counts, at most one page to unlink). Without a
 /// campaign `campaign` is null and `deletable` false; a probe that may delete adds `allowed: true`.
 /// Parameters and rights are checked as for a call; the refusals `mail.not_a_mailbox`,
 /// `mail.not_sender` and `mail.not_campaign_dispatcher` come back as data, `{probe: true, allowed:
@@ -511,7 +514,7 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
     let Some(c) = find_campaign(host, &mailing, &mb)? else {
         if probe {
             return Ok(
-                json!({ "probe": true, "campaign": null, "mailing": mailing, "mailbox": mb, "releasable": 0, "open": 0, "sent": 0, "failed": 0, "more": false, "until": null, "deletable": false }),
+                json!({ "probe": true, "campaign": null, "mailing": mailing, "mailbox": mb, "releasable": 0, "open": 0, "sent": 0, "failed": 0, "more": false, "until": null, "unlinkable": 0, "unlinkMore": false, "deletable": false }),
             );
         }
         return Ok(
@@ -526,10 +529,13 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
         .0
         .len();
         let o = open_mails(host, &mailing, &mb)?;
+        // the mails still pointing to the campaign: a call unlinks up to 50 with the delete
+        let (unlinks, unlink_more) = holding_mails(host, &mailing, &mb, &c.id)?;
         return Ok(json!({
             "probe": true, "campaign": c.id, "mailing": mailing, "mailbox": mb,
             "releasable": releasable, "open": o.open, "sent": o.sent, "failed": o.failed,
-            "more": o.more, "until": null, "deletable": releasable == 0 && o.open == 0 && !o.more,
+            "more": o.more, "until": null, "unlinkable": unlinks.len(), "unlinkMore": unlink_more,
+            "deletable": releasable == 0 && o.open == 0 && !o.more && !unlink_more,
         }));
     }
     // the mailbox's version is read before the count: a `sendRendered` that queues into the
@@ -596,7 +602,8 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
 
 /// The unlinks of the mails of a campaign not frozen yet that still point to it (cancelled or
 /// withdrawn ones, once no open one is left), read as the carrier, at most `RELEASE_CHUNK`; and
-/// whether more mails are left to look at.
+/// whether more mails are left to look at. A mail the carrier no longer reads (deleted, also
+/// earlier in the same order) needs none: a deleted object holds no reference that counts.
 fn holding_mails(
     host: &dyn Host,
     mailing: &str,

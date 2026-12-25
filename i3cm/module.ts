@@ -2,7 +2,8 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
 
 /**
  * The mail module. Mails and attachments are documents of `dms`, so it requires that module;
- * letterheads are template series of `tpl` (0.5.0-alpha.2 or later), so it requires that one too. It is
+ * letterheads are template series of `tpl` of kind `letterhead` (0.5.0-alpha.3 or later), so it
+ * requires that one too. It is
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises). Requires kernel 0.13.0-beta.1 (`minKernel`; a pre-release that kernel reads as
  * SemVer) with the features `module-transactions` and `failures` (`kernelFeatures`): the
@@ -131,8 +132,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail" },
     { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail-private" } ] },
   /**
-   * Marks template series of `tpl` as letterheads (`mail:LetterheadSeries`), in `tpl` and the
-   * rooms below it. Nobody takes the mark off (no `delete`: a right to delete one type would
+   * Kept for series of kind `other`: since `tpl` 0.5.0-alpha.3 a series of kind `letterhead` is a
+   * letterhead without a mark, and nobody needs this profile to make one. It marks template series
+   * of `tpl` as letterheads (`mail:LetterheadSeries`), in `tpl` and the rooms below it. Nobody takes the mark off (no `delete`: a right to delete one type would
    * delete the whole series); a letterhead ends with `tpl:retire`. The series, its editions and
    * assets are written with the rights of `tpl` (`tpl:author`), and only `tpl:publish` makes an
    * edition the one in force. Give it together with `tpl:user` (or `tpl:author`) at the room of
@@ -597,8 +599,8 @@ export const filters: Record<string, FilterDef> = {
  *   (`multipart/alternative`); without a letterhead images stay links, with one they are embedded
  *   from its files (the assets of the edition) and a remote image is `mail.remote_image`; any other
  *   refusal of the builder is `mail.compose_failed`; a frame that cannot be used is
- *   `mail.bad_letterhead`; `checkLetterheadSeries` (hook) lets a draft point only to a series marked
- *   `mail:LetterheadSeries` with an edition in force, not retired, that the writer reads
+ *   `mail.bad_letterhead`; `checkLetterheadSeries` (hook) lets a draft point only to a letterhead series
+ *   (kind `letterhead`, or kind `other` marked `mail:LetterheadSeries`) with an edition in force, not retired, that the writer reads
  *   (`mail.bad_letterhead`; one the writer cannot read is only "cannot be read"), and lets only
  *   the module link `letterheadEdition` (`mail.module_only`); `checkLetterhead` (hook) still
  *   checks letterheads of earlier versions and lets only the module write `convertedTo`;
@@ -806,8 +808,8 @@ export const filters: Record<string, FilterDef> = {
  *   the error id of a mailbox that could not be read or planned; `mailbox` is `null` for one the
  *   caller cannot read). Then `letterheads` (for a caller who manages mailboxes, one published
  *   per call; a series whose publication was lost is published by the next call): each letterhead of an earlier version without a series becomes a template series of
- *   `tpl` in the room `letterheads` below `tpl`, made when missing in an ordinary order (that call answers `madeRoom` and goes on in the next) (`kind` `other`, marked
- *   `mail:LetterheadSeries`; the letterhead records it in `convertedTo`),
+ *   `tpl` in the room `letterheads` below `tpl`, made when missing in an ordinary order (that call answers `madeRoom` and goes on in the next) (`kind` `letterhead`,
+ *   no mark; the letterhead records it in `convertedTo`, so it is never brought over twice),
  *   its frame the content of a draft edition, its text frame the asset `letterhead.txt`, its files
  *   assets by their names, and `tpl:publish` makes that edition 1, in force; one that cannot be
  *   published counts in `failed` (`firstFailure`: `{letterhead, error, reason?}`) and stays; and

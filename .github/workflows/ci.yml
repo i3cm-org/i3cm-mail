@@ -21,10 +21,10 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners (see i3cm-org/.github)
       rust-toolchain: stable
       typecat: true
-      module-deps: |                     # required modules dms 0.7 (dms:Channel with formerRooms, adoptChannel, mayIngest) and tpl 0.5 (letterheads as template series), and tasks, which both require; their published packages
+      module-deps: |                     # required modules dms 0.7 (dms:Channel with formerRooms, adoptChannel, mayIngest) and tpl 0.5.0-alpha.3 (letterheads as template series of kind letterhead), and tasks, which both require; their published packages
         https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.11/tasks-0.7.0-alpha.11.tar.gz 1dbbc0d0c70160b684bdf82280664aa1dcfd272a7f1182db43db2c8b2c94126a
         https://github.com/i3cm-org/i3cm-dms/releases/download/v0.7.0-alpha.15/dms-0.7.0-alpha.15.tar.gz 1611e4489e47114deb2b19d27af77e6639dfd3dfd6f2f0965cb0717f4ad5e685
-        https://github.com/i3cm-org/i3cm-text/releases/download/v0.5.0-alpha.2/tpl-0.5.0-alpha.2.tar.gz a3aa07ec75dbc962ae3e2abff13eb67a3682b3b4bfd4feea2311bab439535a7b
+        https://github.com/i3cm-org/i3cm-text/releases/download/v0.5.0-alpha.3/tpl-0.5.0-alpha.3.tar.gz bb9ba5afdff2a49242fd3685eec278299d0b8b1b706d2b0cf330bd3d9bb9da0c
       # the kernel commit the WIT is copied from (it adds blockers; references protect their target);
       # set to v0.13.0-beta.1 once that tag exists
       kernel-ref: cf228d21286f3ad41680ef02601a8e23fdafa6b5
