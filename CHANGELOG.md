@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.17.0-alpha.1 (unreleased)
+## 0.17.0-alpha.1 (2026-12-25)
 
 Built against kernel 0.13.0-alpha.4 (WIT `i3cm:module@0.13.0`, unchanged); `minKernel` is
 0.13.0-alpha.3, as `tpl` requires. **Breaking: letterheads move to the module `tpl`**, which mail
