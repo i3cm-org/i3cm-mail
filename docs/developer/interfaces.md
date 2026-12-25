@@ -128,6 +128,7 @@ Every answer of `import` falls into one class, which tells an importer what to d
 | `mail.not_importer` | 404 | `stop` | yes | stops for this mailbox: no right to store mails there |
 | `mail.cannot_freeze` | 422 | `stop` | yes | stops: the target room lies where the module cannot freeze mails (outside its rooms) |
 | `rights.denied`, `object.not_found` (kernel) | 404 | `skip` | yes | leaves this message; many in a row mean a configuration error: stop |
+| `room.unknown` (kernel, since 0.13.0-alpha.2 also for a room the caller cannot read) | | `skip` | yes | as `rights.denied` |
 | `auth.invalid_token` (kernel) | 401 | `stop` | no | renews the token once, then stops |
 | `module.timeout` (kernel) | | `retry` | no | tries again two or three times with a growing pause, then `skip` (the server never repeats it) |
 | `mail.order_result` | 400 | `retry` | no | tries again later: the kernel answered the module unexpectedly |

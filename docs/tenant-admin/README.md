@@ -182,8 +182,9 @@ and mails whose sending failed never freeze; received mails freeze in every fold
 - Call `upgradeStock` until `inbox.more` is false and `next` is `null` (the schedule
   `convertStock` does part of it every 10 minutes): archive tasks become archive work of their
   mails and are deleted, mails waiting for TNEF get orders, open received mails get
-  `mail:Imported` (only `upgradeStock` does that). `inbox.failedCuts` counts uncut mails an
-  earlier version gave up: open them again with `retryCut`. Ask the operator to stop and update the archiving
+  `mail:Imported` (only `upgradeStock` does that). Since 0.16.2 uncut mails an earlier version
+  gave up are reported to the kernel's failure list (`inbox.cutFailures`): retry them there;
+  `inbox.failedCuts` counts those whose report was refused, which `retryCut` opens again. Ask the operator to stop and update the archiving
   worker, the TNEF worker and the cutting drone first.
 - `retryArchive` and `failTnef` are gone: a stuck archive PDF or TNEF attachment is a failure in
   the kernel's failure list (see Failures). Assign the cutting drone `mail:cutter` without a room.

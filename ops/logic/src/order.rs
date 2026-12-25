@@ -1223,8 +1223,11 @@ pub const UPGRADE_MAX: usize = 100;
 /// along, the kernel counts anew), a `failed` one a send log with the outcome `failed` (`withdrawn`
 /// when it was taken back with `cancelSend`), a `cancelled` one `withdrawn`; each then counts as a
 /// draft again (`sendStatus` `draft`) and loses the fields of the queue. Repeatable: what it
-/// finds tells what is left. Stop the sending drone of earlier versions first: a mail it holds
-/// fails the call (`lock.held`). Returns `{done, passed, next}` (`next`: call again with `after`).
+/// finds tells what is left. Each mail is written in a transaction of its own: a mail the sending
+/// drone of an earlier version holds (`lock.held`), or one changed meanwhile, is passed over
+/// (`passed`) and stays for a later call; stop that drone first so that none is left. Returns
+/// `{done, passed, next, inbox}` (`next`: call again with `after`; `inbox.next`: with
+/// `inboxAfter`).
 pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if !crate::freeze::manages_mailboxes(host)? {
         return Err(error(
@@ -1306,8 +1309,11 @@ pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> 
 }
 
 /// One page of the queue of earlier versions turned into orders and send logs (`where` selects
-/// the mails), until the time `budget` (shared with the inbox upgrade) is spent: `(done, passed,
-/// next)`, `next` the last mail handled when the budget ended the page early.
+/// the mails), each mail in a transaction of its own that expects the version read (`tx::alone`),
+/// until the time `budget` (shared with the inbox upgrade) is spent: `(done, passed, next)`,
+/// `next` the last mail handled when the budget, or a kernel without room for another
+/// transaction, ended the page early. A mail the kernel refuses (changed meanwhile, locked by a
+/// drone of an earlier version) counts in `passed` and stays for a later call; the others go on.
 fn upgrade_page(
     host: &dyn Host,
     where_: &str,
@@ -1320,9 +1326,7 @@ fn upgrade_page(
         filter["after"] = json!(a);
     }
     let page = host.query_as_system(MAIL, &filter)?;
-    let mut ops = vec![];
     let (mut done, mut passed) = (0, 0);
-    let mut versions = Map::new();
     let mut last: Option<String> = None;
     let mut stopped = false;
     for item in page
@@ -1338,7 +1342,8 @@ fn upgrade_page(
             stopped = true;
             break;
         }
-        last = Some(id.clone());
+        // the mail before this one: where the next call goes on when the kernel is busy here
+        let before = last.replace(id.clone());
         let Ok(sv) = host.get_as_system(&id) else {
             passed += 1;
             continue;
@@ -1393,18 +1398,27 @@ fn upgrade_page(
                 continue;
             }
         }
-        if let Some(v) = sv.get("_version").and_then(Value::as_i64) {
-            versions.insert(id.clone(), json!(v));
-        }
-        ops.extend(item_ops);
-        done += 1;
-    }
-    if !ops.is_empty() {
-        let ops = Value::Array(ops);
-        if versions.is_empty() {
-            host.order_as_system(&ops)?;
-        } else {
-            host.order_as_system(&json!({ "ops": ops, "expectVersions": versions }))?;
+        // each mail in a transaction of its own, expecting the version read: a mail the kernel
+        // refuses (changed meanwhile, locked by a drone of an earlier version) is passed over and
+        // stays for a later call; with no room for another transaction the page ends before it
+        let order = match sv.get("_version").and_then(Value::as_i64) {
+            Some(v) => json!({ "ops": item_ops, "expectVersions": { &id: v } }),
+            None => Value::Array(item_ops),
+        };
+        match crate::tx::alone(host, &order) {
+            Ok(_) => done += 1,
+            Err(e) if crate::tx::busy(&e) => {
+                if before.is_none() {
+                    return Err(e);
+                }
+                last = before;
+                stopped = true;
+                break;
+            }
+            Err(e) => {
+                eprintln!("mail: the queue upgrade passed over mail {id} ({e})");
+                passed += 1;
+            }
         }
     }
     let next = match (stopped, last) {

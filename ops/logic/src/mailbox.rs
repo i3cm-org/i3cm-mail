@@ -828,9 +828,13 @@ pub(crate) fn check_own_room(
 /// not depend on what the caller can read: the room must have been made with the mailbox (at most
 /// `ROOM_WINDOW_SECS` after it) and point to no other mailbox (`mail.no_room_of_its_own`), and no
 /// other mailbox may lie in it (`mail.room_shared`). Then `dms` adopts the mailbox's channel for
-/// that room, unless it is a channel with the right lists already. Returns `{mailbox, room,
-/// rehomed}`: `rehomed` tells whether `dms:adoptChannel` moved the channel's own room
-/// (`channelRoom`) to the mailbox's room in this call.
+/// that room, unless it is a channel with the right lists already and no move of it is under way.
+/// A channel moved to another room has its documents taken out of the old room by `dms`, a page
+/// per call: the call is repeated with the `next` `dms` answers (unchanged) and the documents it
+/// names in `align` are aligned (`dms:alignRooms`). Returns `{mailbox, room, rehomed, more?}`:
+/// `rehomed` tells whether `dms:adoptChannel` moved the channel's own room (`channelRoom`) to the
+/// mailbox's room in this call; `more: true` that the move needs further calls (call
+/// `linkMailboxRoom` again).
 pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let given = str_param(params, "id").ok_or_else(|| {
         error(
@@ -897,7 +901,15 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
     // the rooms its import creates in follow the room
     let adopted = crate::channel::ensure_answer(host, &id, &room)?;
     let rehomed = crate::channel::rehomed(adopted.as_ref());
-    Ok(json!({ "mailbox": id, "room": room, "rehomed": rehomed }))
+    let mut out = json!({ "mailbox": id, "room": room, "rehomed": rehomed });
+    // a move of the channel's documents out of the old room that needs further calls: the next
+    // `linkMailboxRoom` goes on with it
+    if let Some(a) = &adopted
+        && a.get("more").and_then(Value::as_bool) == Some(true)
+    {
+        out["more"] = json!(true);
+    }
+    Ok(out)
 }
 
 /// The events of a hook call in phase `commit`: `triggers`, or the parameters themselves for one

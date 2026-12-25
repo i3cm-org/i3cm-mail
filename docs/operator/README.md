@@ -9,9 +9,9 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 
 | Item | Requirement |
 |---|---|
-| Kernel | 0.12 (rights at rooms, profiles without conditions, filter and lifecycle hooks, mandatory modules). Module 0.13.1 is built and checked against kernel 0.12.4 (tag `v0.12.4-rc.1`) and `dms` 0.5.0. It is not meant to run on kernel 0.11.x. |
-| Modules | `base`, and `dms` 0.5.0 or later |
-| Module world | the component is built against `i3cm:module@0.12.0` (kernel 0.12.7 or later, as `dms` 0.6 requires; `minKernel` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
+| Kernel | 0.13.0-alpha.2 or later (`minKernel`, and the kernel features `module-transactions` and `failures` in `kernelFeatures`). A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit). Check a kept package before upgrading the kernel with `i3cm-server module check`. |
+| Modules | `base`, and `dms` 0.6.0 or later (0.7.0-alpha.6 or later moves the documents of a channel along when its mailbox changes room) |
+| Module world | the component is built against `i3cm:module@0.13.0` (explicit transactions and `fail` for module code; `minKernel` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
 | Mandatory | yes: the module is active in every tenant |
 | Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are modules of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts` and display texts; they require `base`, `dms` and `mail`. They are **not yet packaged** (see [Way modules from source](#way-modules-from-source)). The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
 
@@ -186,10 +186,12 @@ inbox and archive work are orders the kernel counts, like sending.
   `mail:TnefOrder` at each TNEF attachment and leave `mail-work/tnef`. A mailbox administrator
   runs `mail:upgradeStock` once after the upgrade, passing `after: next` and
   `inboxAfter: inbox.next` of each answer, until both are `null`: only it gives open received
-  mails `mail:Imported`, and it counts uncut mails an earlier version gave up
-  (`inbox.failedCuts`; `retryCut` opens them again). Items the carrier may not write (asked before writing) count in
-  `inbox.failed` (the first in `inbox.firstFailure`); rely on these fields, as the lines the
-  module writes to its standard error need not be collected.
+  mails `mail:Imported`, and it reports uncut mails an earlier version gave up to the kernel's
+  failure list (`inbox.cutFailures`; retry them there; `inbox.failedCuts` counts those whose
+  report was refused, which `retryCut` opens again). Each item is written in a transaction of
+  its own: items the kernel refuses count in `inbox.failed` (the first in
+  `inbox.firstFailure`) and the others go on; rely on these fields, as the lines the module
+  writes to its standard error need not be collected.
 - After the upgrade the kernel's sync report may list `requiresUnmet` for `mail:Mailbox`:
   mailboxes of earlier versions carry no `dms:Channel` until `prepareStock` has run its phase
   `channel`. Run `prepareStock` until it answers `next: null`. Mailboxes of mailbox connections

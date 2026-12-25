@@ -449,7 +449,17 @@ pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {
     if !host.offers(ALIGN_ROOMS) {
         return Ok(());
     }
-    let ids = attachments_deep(host, mail);
+    align_ids(host, &attachments_deep(host, mail))
+}
+
+/// Lets `dms` align the rooms of the loose objects of documents `ids` (`dms:alignRooms`, as the
+/// carrier), as `align_rooms` does: 50 ids per call, each call repeated with its `next` (passed
+/// unchanged) while it answers `more`, at most `MAX_ALIGN` times. Nothing to do without ids, or
+/// where the kernel does not offer the operation.
+pub fn align_ids(host: &dyn Host, ids: &[String]) -> Result<(), String> {
+    if ids.is_empty() || !host.offers(ALIGN_ROOMS) {
+        return Ok(());
+    }
     for batch in ids.chunks(ALIGN_BATCH) {
         let mut params = json!({ "ids": batch });
         for _ in 0..MAX_ALIGN {

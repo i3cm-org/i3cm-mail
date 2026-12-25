@@ -86,7 +86,19 @@ pub fn adopt(
     Ok(adopt_answer(host, id, name, room, connection)?.is_some())
 }
 
-/// As `adopt`, but returns the answer of `dms:adoptChannel` (none where it was not called).
+/// Most calls of `dms:adoptChannel` per adoption while it answers `more` (a channel moved to
+/// another room: `dms` takes its documents out of the old room one page of 100 per call). What is
+/// left then is taken up by the next adoption of the mailbox: a channel whose `formerRooms` are not
+/// empty counts as not adopted (`adopted`), so `linkMailboxRoom` or the phase `channel` of
+/// `prepareStock` calls again.
+pub const MAX_ADOPT_CALLS: usize = 10;
+
+/// As `adopt`, but returns the answer of `dms:adoptChannel` (none where it was not called). While
+/// it answers `more` (dms 0.7.0-alpha.6 and later, a channel moved to another room), the call is
+/// repeated with its `next`, passed unchanged, at most `MAX_ADOPT_CALLS` times; the documents each
+/// answer names in `align` (with loose images or parts) are then aligned (`dms:alignRooms`). The
+/// answer is the first one (`rehomed`), with `moved` and `skippedCount` summed over the calls,
+/// `align` all documents named and `more` (with `next`) when calls are left.
 fn adopt_answer(
     host: &dyn Host,
     id: &str,
@@ -97,11 +109,65 @@ fn adopt_answer(
     if !host.offers(ADOPT_CHANNEL) {
         return Ok(None);
     }
-    let params = json!({
+    let mut params = json!({
         "id": id, "kind": KIND_MAILBOX, "name": name, "room": room,
         "ingestTypes": INGEST_TYPES, "ingestRooms": ingest_rooms(host, room, connection)?,
     });
-    host.call_as_system(ADOPT_CHANNEL, &params).map(Some)
+    let mut first: Option<Value> = None;
+    let (mut moved, mut skipped) = (0, 0);
+    let mut align: Vec<String> = vec![];
+    let mut left: Option<Value> = None;
+    for _ in 0..MAX_ADOPT_CALLS {
+        let answer = host.call_as_system(ADOPT_CHANNEL, &params)?;
+        moved += answer.get("moved").and_then(Value::as_u64).unwrap_or(0);
+        skipped += answer
+            .get("skippedCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        for d in answer
+            .get("align")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !align.iter().any(|a| a == d) {
+                align.push(d.to_string());
+            }
+        }
+        let more = answer.get("more").and_then(Value::as_bool) == Some(true);
+        let next = answer.get("next").filter(|n| n.is_object()).cloned();
+        first.get_or_insert(answer);
+        match (more, next) {
+            // the parameters of the next call, as `dms` handed them out
+            (true, Some(n)) => {
+                left = Some(n.clone());
+                params = n;
+            }
+            // a `more` without `next` would only repeat the same call
+            _ => {
+                left = None;
+                break;
+            }
+        }
+    }
+    crate::work::align_ids(host, &align)?;
+    let mut out = first.unwrap_or_else(|| json!({}));
+    if moved > 0 || skipped > 0 || !align.is_empty() || left.is_some() {
+        out["moved"] = json!(moved);
+        out["skippedCount"] = json!(skipped);
+        out["align"] = json!(align);
+        out["more"] = json!(left.is_some());
+        match left {
+            Some(n) => out["next"] = n,
+            None => {
+                if let Some(o) = out.as_object_mut() {
+                    o.remove("next");
+                }
+            }
+        }
+    }
+    Ok(Some(out))
 }
 
 fn strings(v: Option<&Value>) -> Vec<String> {
@@ -118,11 +184,19 @@ fn strings(v: Option<&Value>) -> Vec<String> {
 }
 
 /// Whether the mailbox (`view`, read as the carrier) is a channel with a room and the ingest lists
-/// a mailbox in `room` needs.
+/// a mailbox in `room` needs, and no move of it is under way (`formerRooms` of dms 0.7.0-alpha.6:
+/// the rooms of a move whose documents are not through yet; `dms:adoptChannel` with the channel's
+/// room goes on with them).
 pub fn adopted(host: &dyn Host, view: &Value, room: &str) -> Result<bool, String> {
     let Some(c) = part(view, CHANNEL) else {
         return Ok(false);
     };
+    if c.get("formerRooms")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+    {
+        return Ok(false);
+    }
     let has_room = view
         .get("references")
         .and_then(|r| r.get(END_CHANNEL_ROOM))

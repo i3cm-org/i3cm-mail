@@ -1,13 +1,15 @@
-//! Local names of an order, kept apart between the orders of one request.
+//! Local names of an order, kept apart between the orders of one operation.
 //!
-//! The kernel keeps one set of local names (`ref`) for the whole request: every frame, hook and
-//! call of every module adds to it, and a name used twice is refused (`order.duplicate_ref`),
-//! which aborts the request. The module's code names what it creates freely (`m`, `m_a1`,
-//! `campaign`, `pdf:<id>` …) and never refers to a local name of an earlier order, so every order
-//! it writes is scoped on the way to the kernel: each local name gets a suffix of its own for that
-//! order (`scope`), and the answer is mapped back to the names the code used (`unscope`). Another
-//! module calling `compose` twice in one request, or a hook running twice, then never meets a name
-//! it used before.
+//! Since kernel 0.13.0-alpha.2 the local names (`ref`) of `order()` belong to one frame of module
+//! code (a run of an operation, a call, a hook): each frame starts with none, and the caller's
+//! names come back when a call returns, so names no longer meet across modules, calls or hooks.
+//! Within a frame they stay: a later `order()` of the same operation sees the names of the earlier
+//! ones, and a name created twice is refused (`order.duplicate_ref`). The module's code names what
+//! it creates freely (`m`, `m_a1`, `campaign`, `pdf:<id>` …) and never refers to a local name of
+//! an earlier order, so every order it writes is scoped on the way to the kernel: each local name
+//! gets a suffix of its own for that order (`scope`), and the answer is mapped back to the names
+//! the code used (`unscope`). An operation that writes two orders creating the same name (a loop
+//! over items) then never meets a name it used before.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -29,16 +31,11 @@ const NAME_FIELDS: [&str; 8] = [
 /// Fields of `sameRoomsAs` (when it is an object) that name objects.
 const SAME_ROOMS_FIELDS: [&str; 2] = ["of", "fallback"];
 
-/// A suffix no other order of the request uses: random (from the host's random source, which the
-/// standard library's hash keys draw on), with a counter of this instance for two orders drawn at
-/// once.
+/// A suffix no other order of the operation uses: a counter of this instance. Local names belong
+/// to one frame of module code, which runs in one instance, so the counter keeps its orders apart.
 pub fn fresh_tag() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
     static N: AtomicU64 = AtomicU64::new(0);
-    let mut h = RandomState::new().build_hasher();
-    h.write_u64(N.fetch_add(1, Ordering::Relaxed));
-    format!("{:016x}", h.finish())
+    format!("{:x}", N.fetch_add(1, Ordering::Relaxed))
 }
 
 /// The scoped form of local name `name` in the order with suffix `tag`.

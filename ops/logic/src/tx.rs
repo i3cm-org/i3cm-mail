@@ -1,0 +1,100 @@
+//! Writes of one item in an explicit transaction of its own (kernel 0.13.0-alpha.2, WIT
+//! `i3cm:module@0.13.0`).
+//!
+//! A refused `order` of module code aborts the whole request, also when the code catches the error
+//! and goes on. A run over many items (the schedules `freezeReady` and `convertStock`,
+//! `freezeStock`, the upgrade of the stock) therefore wrote each item in an order of its own and
+//! asked the kernel's rights first, passing over an item it would refuse; a lock another holds
+//! could not be asked for and still aborted the run. In a transaction of its own an item's
+//! operations run beside the open order: a refusal (rights, a hook, a lock, a changed version)
+//! comes back as an error the module catches, aborts only that transaction, and the run goes on
+//! with the next item. What an ended transaction wrote stays committed when the run fails later.
+//!
+//! Rules the callers keep: an object the open order wrote never goes into a transaction (the
+//! kernel refuses it with `tx.written_in_order`), so a run writes either every item in a
+//! transaction of its own or in the open order; and every transaction is ended or rolled back
+//! before the next one is opened, so a run holds at most one open transaction of the carrier.
+
+use serde_json::{Value, json};
+
+use crate::{Host, error};
+
+/// The deadline of an item's transaction, in seconds: far beyond the 10 s of module code, so that
+/// an end never runs out of time, and short, so that a transaction a failed run left open (a trap,
+/// the deadline of module code) is rolled back soon and counts against the carrier's open
+/// transactions only briefly.
+pub const TTL_SECS: u64 = 60;
+
+/// How often an end answered with `order.retry` (a lock the end ran into; the transaction stays
+/// open) is tried again before the item is rolled back and left for a later run.
+const END_TRIES: usize = 3;
+
+/// Errors that say the kernel has no room for another transaction now (too many open ones of the
+/// carrier, no slot for side requests): a run stops there and goes on later, instead of passing
+/// over every item that follows.
+const BUSY: [&str; 2] = ["tx.too_many", "server.busy"];
+
+/// Whether an error of `alone` means the kernel is busy and the run should stop (see `BUSY`).
+pub fn busy(e: &str) -> bool {
+    crate::mailbox::error_id(e).is_some_and(|id| BUSY.contains(&id.as_str()))
+}
+
+/// The refusal of a host that offers no transactions.
+pub(crate) fn not_offered() -> String {
+    error(
+        "mail.no_transactions",
+        "this kernel does not offer transactions to module code",
+        json!({ "hint": "run the module on kernel 0.13.0-alpha.2 or later" }),
+    )
+}
+
+/// Writes `ops` (operations, or `{ops, expectVersions}`) as the carrier `system` in a transaction
+/// of its own and ends it: the answer of the order (`{local name: id}`), or the error that refused
+/// it. A refusal aborts only this transaction; whatever failed, the transaction is rolled back
+/// (an aborted one needs nothing, the error of that rollback is ignored). An end answered with
+/// `order.retry` is tried again up to `END_TRIES` times. A host without transactions (`Host::
+/// transactions`) writes in the open order instead, where a refusal aborts the request.
+pub fn alone(host: &dyn Host, ops: &Value) -> Result<Value, String> {
+    if !host.transactions() {
+        return host.order_as_system(ops);
+    }
+    let tx = host.begin_transaction_as_system(&json!({ "ttl": TTL_SECS }))?;
+    let Some(id) = tx.get("id").and_then(Value::as_str).map(String::from) else {
+        return Err(error(
+            "mail.order_result",
+            "the kernel did not name the transaction it opened",
+            json!({ "hint": "report this to the operator of the instance" }),
+        ));
+    };
+    let (list, expect) = match ops.get("ops") {
+        Some(l) => (l.clone(), ops.get("expectVersions").cloned()),
+        None => (ops.clone(), None),
+    };
+    let mut order = json!({ "ops": list });
+    if let Some(e) = expect {
+        order["expectVersions"] = e;
+    }
+    let r = host
+        .order_in_transaction_as_system(&id, &order)
+        .and_then(|answer| end(host, &id).map(|_| answer));
+    if r.is_err() {
+        let _ = host.rollback_transaction_as_system(&id);
+    }
+    r
+}
+
+/// Ends transaction `id`, trying again while the end answers `order.retry`.
+fn end(host: &dyn Host, id: &str) -> Result<Value, String> {
+    let mut tries = 0;
+    loop {
+        match host.end_transaction_as_system(id, &json!({})) {
+            Err(e)
+                if tries + 1 < END_TRIES
+                    && crate::mailbox::error_id(&e).as_deref() == Some("order.retry") =>
+            {
+                tries += 1;
+            }
+            r => return r,
+        }
+    }
+}

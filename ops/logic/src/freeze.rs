@@ -164,23 +164,29 @@ pub(crate) const PART_OF_REFERENCES: [(&str, &str); 5] = [
 ];
 
 /// The first object of `ops` (the order of one item) that the carrier may not write as the order
-/// would, with the right that failed (`(id, art)`), asked before writing (`may_as_system`): a
-/// refused order aborts the whole request, also when the module goes on after it (kernel 0.13), so
-/// a run over many items asks first and passes over an item that would be refused. The check
-/// approximates what the kernel asks; it covers the operations the module writes. Asked per op:
-/// `delete` for a delete; `write@<type>` for each type an update gives; `create@<type>` for an
+/// would, with the right that failed (`(id, art)`), asked before writing (`may_as_system`). Runs
+/// over many items write each item in a transaction of its own (`tx::alone`), where a refusal
+/// skips only that item; this check is what a dry run (`freezeStock {dryRun: true}`) asks instead.
+/// It approximates what the kernel asks and covers the operations the module writes. Asked per
+/// op: `delete` for a delete; `write@<type>` for each type an update gives; `create@<type>` for an
 /// attach (on the object) and for a create (at its room, per type); `delete@<type>` for a detach;
 /// `remove` on the object for a remove or a move (the kernel also asks at the rooms involved,
 /// which the interface cannot ask for ahead, so a move or remove may still be refused); `freeze`
 /// for a freeze (the kernel asks it for the whole with its parts); for a link `write@<holder type>`
 /// on the end that holds the reference (`from`), and for a reference in `PART_OF_REFERENCES` also
 /// `write@<target type>` on the other end (`to`; for other references that end is a lookup and
-/// needs only read, which the module has where it found the object); for an unlink by end
-/// `write@<holder type>` on `id`, and for a reference in `PART_OF_REFERENCES` whose end is the
-/// holder's also `write@<target type>` on each object it points to (read as the carrier); any
+/// needs only read, which the module has where it found the object). Linking an existing object
+/// as a part (`PART_OF_REFERENCES`) also makes it lie in the rooms of its whole, which the kernel
+/// checks as reading and placing it there: neither is asked here, so such a link may still be
+/// refused. An unlink by end names the end of `id`: at the holder's end (the field of the
+/// reference) it asks `write@<holder type>` on `id` and, for a `@partOf` reference,
+/// `write@<target type>` on each object the end points to; at the other end it asks, for a
+/// `@partOf` reference, `write@<target type>` on `id`, and `write@<holder type>` on each object
+/// at that end (the holders). With `target` only that object is asked, not every one at the end.
+/// The objects at an end are read as the carrier; when that read fails the check reports the
+/// right on `id` as refused, so an item it cannot judge counts as one that would be refused. Any
 /// other op on an existing object asks `write` (all its types), which approximates the right of
-/// that op. Objects the same order creates are not asked. A lock another holds cannot be asked
-/// for and still aborts the request (`lock.held`); the caller calls again later.
+/// that op. Objects the same order creates are not asked. Locks are not asked.
 pub(crate) fn refused_by_carrier(
     host: &dyn Host,
     ops: &[Value],
@@ -233,8 +239,7 @@ pub(crate) fn refused_by_carrier(
             Some("remove" | "move") => (at("id"), vec!["remove".into()]),
             Some("freeze") => (at("id"), vec!["freeze".into()]),
             Some("link") => (at("from"), vec![holder(op)]),
-            // an unlink by link id names no object; by end it ends a link the object holds
-            Some("unlink") if op.get("end").is_some() => (at("id"), vec![holder(op)]),
+            // an unlink by link id names no object; one by end is asked below
             Some("unlink") => (None, vec![]),
             // approximated: `write` on all types stands for the right of any other op
             _ => (at("id"), vec!["write".into()]),
@@ -244,31 +249,53 @@ pub(crate) fn refused_by_carrier(
             None => vec![],
         };
         // a `@partOf` reference writes its target too
-        if let Some(t) = part_of(op) {
-            let art = format!("write@{t}");
-            match op["op"].as_str() {
-                Some("link") => {
-                    if let Some(to) = at("to") {
-                        checks.push((to.to_string(), art));
+        let target_art = part_of(op).map(|t| format!("write@{t}"));
+        if op["op"] == "link"
+            && let (Some(art), Some(to)) = (&target_art, at("to"))
+        {
+            checks.push((to.to_string(), art.clone()));
+        }
+        // an unlink by end: the end named is the holder's (the field of the reference) or the
+        // other one
+        if op["op"] == "unlink"
+            && let (Some(i), Some(end)) = (at("id"), op["end"].as_str())
+        {
+            let field = op["reference"]
+                .as_str()
+                .and_then(|r| r.rsplit_once('.'))
+                .map(|(_, f)| f);
+            let holder_side = field == Some(end);
+            // what the end of `i` points to (only `target`, when the unlink names it), where its
+            // rights count: at the holder's end of a lookup reference none
+            let need_others = !holder_side || target_art.is_some();
+            let others: Vec<String> = match op["target"].as_str() {
+                _ if !need_others => vec![],
+                Some(t) => vec![t.to_string()],
+                None => match host.get_as_system(i) {
+                    Ok(v) => refs(&v, end),
+                    Err(_) => {
+                        let art = if holder_side {
+                            holder(op)
+                        } else {
+                            target_art.clone().unwrap_or_else(|| "write".into())
+                        };
+                        return Ok(Some((i.to_string(), art)));
                     }
+                },
+            };
+            let others = others
+                .into_iter()
+                .filter(|o| !created.contains(&o.as_str()));
+            if holder_side {
+                checks.push((i.to_string(), holder(op)));
+                if let Some(art) = &target_art {
+                    checks.extend(others.map(|o| (o, art.clone())));
                 }
-                Some("unlink") => {
-                    let field = op["reference"]
-                        .as_str()
-                        .and_then(|r| r.rsplit_once('.'))
-                        .map(|(_, f)| f);
-                    if let (Some(i), Some(end)) = (at("id"), op["end"].as_str())
-                        && field == Some(end)
-                        && let Ok(v) = host.get_as_system(i)
-                    {
-                        for target in refs(&v, end) {
-                            if !created.contains(&target.as_str()) {
-                                checks.push((target, art.clone()));
-                            }
-                        }
-                    }
+            } else {
+                if let Some(art) = &target_art {
+                    checks.push((i.to_string(), art.clone()));
                 }
-                _ => {}
+                checks.extend(others.map(|o| (o, holder(op))));
             }
         }
         for (id, a) in checks {
@@ -278,12 +305,6 @@ pub(crate) fn refused_by_carrier(
         }
     }
     Ok(None)
-}
-
-/// The refusal a run logs for an item it passed over because the kernel would refuse it
-/// (`refused_by_carrier`): neutral, as no order was written.
-pub(crate) fn would_be_refused(mail: &str, at: &str, art: &str) -> Value {
-    json!({ "mail": mail, "error": "mail.would_be_refused", "at": at, "art": art })
 }
 
 /// The refusal of `import` into a room where the carrier may not freeze.
@@ -383,14 +404,17 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// kept for callers of earlier versions). Left alone: mails the caller does not read,
 /// whose mailbox it may not write, or whose room cannot be told, and mails in a room where the
 /// module's carrier may not freeze (`skipped`, by reason in `skippedFor`). The caller must manage
-/// a mailbox (`rights.denied` otherwise); each mail is written as the carrier in an order of its
-/// own, asked first: a mail whose order the carrier may not write (a part it may not freeze) is
-/// skipped as `cannotFreeze` while the others go on (a refused order would abort the whole call). With
-/// `dryRun: true` nothing is written and the counts say what a run would do. Unknown parameters
-/// are `mail.bad_params`. Answers `{frozen, waiting, archiveOrders, open, skipped, deposits:
-/// {deleted, failed}, next, dryRun}` (`waiting`: mails whose send or archive order or inbox work
-/// hangs); call again with `after` = `next` until `next` is null. Running it again
-/// freezes nothing twice.
+/// a mailbox (`rights.denied` otherwise); each mail is written as the carrier in a transaction of
+/// its own: a mail the kernel refuses (a part the carrier may not freeze, a lock another holds, a
+/// hook) is skipped as `cannotFreeze` while the others go on, and the first one is named in
+/// `firstFailure` (`{mail, error}`). When the kernel has no room for another transaction
+/// (`tx.too_many`, `server.busy`) the call ends before that mail (`next`), or answers that error
+/// when it is the first. With `dryRun: true` nothing is written and the counts say what a run
+/// would do, the carrier's rights asked instead (`mail.would_be_refused`). Unknown parameters are
+/// `mail.bad_params`. Answers `{frozen, waiting, archiveOrders, open, skipped, deposits: {deleted,
+/// failed}, firstFailure, next, dryRun}` (`waiting`: mails whose send or archive order or inbox
+/// work hangs); call again with `after` = `next` until `next` is null. Running it again freezes
+/// nothing twice.
 pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(o) = params.as_object()
         && let Some(k) = o.keys().find(|k| !STOCK_PARAMS.contains(&k.as_str()))
@@ -487,17 +511,31 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // room where the module's carrier may not freeze
     let (mut not_writable, mut cannot, mut uncut) = (0, 0, 0);
     let (mut deleted, mut failed) = (0, 0);
-    // each mail is written in an order of its own, asked first: a mail whose order the carrier may
-    // not write (a part it may not freeze, an object it may not change) is skipped
-    // (`cannotFreeze`); a refused order would abort the whole request
-    let write = |ops: Vec<Value>| -> Result<bool, String> {
-        if refused_by_carrier(host, &ops)?.is_some() {
-            return Ok(false);
+    let mut first: Option<Value> = None;
+    // each mail is written as the carrier in a transaction of its own (`tx::alone`): a mail whose
+    // order the kernel refuses (a part the carrier may not freeze, an object it may not change, a
+    // lock another holds, a hook) is skipped (`cannotFreeze`) while the others go on. A dry run
+    // writes nothing and asks the carrier's rights instead (`refused_by_carrier`)
+    let write = |ops: Vec<Value>| -> Result<Written, String> {
+        if dry {
+            return Ok(match refused_by_carrier(host, &ops)? {
+                Some((at, art)) => Written::Refused(
+                    json!({ "error_id": "mail.would_be_refused", "params": { "id": at, "art": art } })
+                        .to_string(),
+                ),
+                None => Written::Done,
+            });
         }
-        if !dry {
-            host.order_as_system(&Value::Array(ops))?;
-        }
-        Ok(true)
+        Ok(match crate::tx::alone(host, &Value::Array(ops)) {
+            Ok(_) => Written::Done,
+            Err(e) if crate::tx::busy(&e) => Written::Busy(e),
+            Err(e) => Written::Refused(e),
+        })
+    };
+    // a refused mail is counted, the first one named
+    let refused = |id: &str, e: &str, first: &mut Option<Value>| {
+        eprintln!("mail: freezeStock passed over mail {id} ({e})");
+        first.get_or_insert_with(|| json!({ "mail": id, "error": crate::mailbox::error_id(e) }));
     };
     for item in page.iter() {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
@@ -507,7 +545,8 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             stopped = true;
             break;
         }
-        last = Some(id.to_string());
+        // the mail before this one: where a call goes on when the kernel is busy at this one
+        let before = last.replace(id.to_string());
         let sv = host.get_as_system(id)?;
         if is_frozen(&sv) || !refs(&sv, "carrier").is_empty() || part(&sv, MAIL).is_none() {
             continue;
@@ -555,11 +594,21 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 continue;
             }
             crate::inbox::Ready::Order(o) => {
-                if write(o)? {
-                    archive_orders += 1;
-                } else {
-                    skipped += 1;
-                    cannot += 1;
+                match write(o)? {
+                    Written::Done => archive_orders += 1,
+                    Written::Refused(e) => {
+                        refused(id, &e, &mut first);
+                        skipped += 1;
+                        cannot += 1;
+                    }
+                    Written::Busy(e) => match before {
+                        Some(b) => {
+                            last = Some(b);
+                            stopped = true;
+                            break;
+                        }
+                        None => return Err(e),
+                    },
                 }
                 continue;
             }
@@ -590,13 +639,26 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             }
         }
         ops.extend(freeze);
-        if write(ops)? {
-            frozen += 1;
-            deleted += del;
-            failed += fail;
-        } else {
-            skipped += 1;
-            cannot += 1;
+        match write(ops)? {
+            Written::Done => {
+                frozen += 1;
+                deleted += del;
+                failed += fail;
+            }
+            Written::Refused(e) => {
+                refused(id, &e, &mut first);
+                skipped += 1;
+                cannot += 1;
+            }
+            // the kernel has no room for a transaction now: the call ends before this mail
+            Written::Busy(e) => match before {
+                Some(b) => {
+                    last = Some(b);
+                    stopped = true;
+                    break;
+                }
+                None => return Err(e),
+            },
         }
     }
     let next = if stopped { last } else { next };
@@ -608,9 +670,19 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "skipped": skipped,
         "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot, "waiting": uncut },
         "deposits": { "deleted": deleted, "failed": failed },
+        "firstFailure": first,
         "next": next,
         "dryRun": dry,
     }))
+}
+
+/// How the write of one mail of `freezeStock` went.
+enum Written {
+    Done,
+    /// refused by the kernel (or, in a dry run, by the carrier's rights): the error
+    Refused(String),
+    /// the kernel has no room for a transaction now (`tx::busy`): the error
+    Busy(String),
 }
 
 fn bump(e: &mut Value, k: &str) {

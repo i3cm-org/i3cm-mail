@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.16.2-alpha.1 (unreleased)
+
+Built against kernel 0.13.0-alpha.2 (not yet tagged) and WIT `i3cm:module@0.13.0`.
+
+- **Requires kernel 0.13.0-alpha.2** (`minKernel: "0.13.0-alpha.2"`, which that kernel orders as
+  SemVer, so 0.13.0-alpha.1 does not meet it) with the kernel features `module-transactions` and
+  `failures` (`kernelFeatures`). The component is built against WIT `i3cm:module@0.13.0`; kernels
+  from 0.12.2 to 0.13.0-alpha.1 refuse the package (`module.bad_part`) instead of failing to link
+  its code at start.
+- **Runs over many mails write each mail in a transaction of its own.** The schedules
+  `freezeReady` and `convertStock`, `freezeStock`, and the queue and inbox parts of `upgradeStock`
+  no longer ask the kernel's rights before every write to keep a refused order from aborting the
+  whole call: each mail (or archive task) is written as the carrier in an explicit transaction of
+  its own. A refusal of any kind (a right, a hook, a changed version, a lock another holds) aborts
+  only that transaction; the item is counted and passed over (`failed`, `passed`,
+  `skippedFor.cannotFreeze`) and tried again later, and the others go on. A lock a drone or worker
+  of an earlier version holds no longer fails the call. `firstFailure` now names the kernel's
+  error (`{mail, error}` or `{id, error}`) instead of `mail.would_be_refused` with `at` and `art`;
+  `freezeStock` answers `firstFailure` too. When the kernel has no room for another transaction
+  (`tx.too_many`, `server.busy`) a call ends before that item (`more`, `next`), or answers that
+  error when it is the first. `freezeStock {dryRun: true}` still asks the rights instead of
+  writing (`mail.would_be_refused`), and asks them more exactly: an unlink by end names the end
+  of its object (the holder's or the other), with `target` only that object is asked, and an
+  object whose end cannot be read counts as refused.
+- **Given-up cuts go to the kernel's failure list.** `upgradeStock` reports every uncut mail an
+  earlier version gave up (`cutStatus` `failed`) as a final failure of its `mail:CutRecord`
+  (`fail` from module code) and opens its record again as `retryCut` does; retrying the failure
+  in the failure list hands the mail to the cutting drone again. New phase `cuts` in
+  `inbox.next`, new count `inbox.cutFailures`; `inbox.failedCuts` now counts the cuts whose
+  report the kernel refused (they stay given up; `retryCut` still opens them).
+- **Moving a mailbox's channel goes on until its documents are through** (`dms` 0.7.0-alpha.6 and
+  later). When `dms:adoptChannel` moves a channel to another room it answers a page at a time:
+  the module repeats the call with the `next` it answers, unchanged, up to 10 times, and aligns
+  the rooms of the documents it names in `align` (`dms:alignRooms`). A channel whose
+  `formerRooms` are not empty counts as not adopted, so `linkMailboxRoom` and the phase `channel`
+  of `prepareStock` go on with it; `linkMailboxRoom` answers `more: true` while calls are left.
+- Local names of orders: since kernel 0.13.0-alpha.2 they belong to one frame of module code, so
+  the suffix that keeps the orders of one operation apart is a plain counter.
+- Kernel errors after 0.13.0-alpha.2: an object the caller cannot read is `object.not_found`
+  before any other check of an order, and a refusal at a room the caller cannot read is
+  `room.unknown`; both pass through unchanged. The module matches no kernel error that changed.
+  Importers treat `room.unknown` like `rights.denied` (`skip`).
+- Docs: `mail.not_sender` of `compose` with `original` always names `mail:Mail` in
+  `params.missing`.
+
+### Upgrade notes
+
+- Order of the upgrade: the kernel to 0.13.0-alpha.2 first, then `dms` (0.7.0-alpha.6 or later;
+  0.7.0-alpha.7 recommended), then `mail`. Install `massmail` 0.4.1 together with mail 0.16.1 or
+  later (not 0.4.0).
+- Before upgrading the kernel, check the kept packages with the new kernel image
+  (`i3cm-server module check <modules dir>/.packages/*.tar.gz`): a component built against WIT
+  0.13.0 must never be installed on kernel 0.13.0-alpha.1, and the new kernel refuses code that
+  does not fit (`module.code_mismatch`) at installation.
+- Pause the drones and workers of the module (sending, depositing, cutting, archiving, TNEF)
+  during the upgrade, and update them with it.
+- Then run `prepareStock` until `next` is `null`, and `upgradeStock` (passing `after: next` and
+  `inboxAfter: inbox.next`) until both `next` and `inbox.next` are `null`.
+- Importers storing into mail 0.16 need `i3cm-import` v0.1.0-rc.8 or later.
+
 ## 0.16.1-alpha.1 (2026-12-25)
 
 - `deleteCampaign {probe: true}` no longer fails when the caller may not use the mailbox, queue

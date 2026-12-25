@@ -1,4 +1,4 @@
-//! The mail module's code as a WebAssembly component (world `i3cm:module`): dispatches operations
+//! The mail module's code as a WebAssembly component (world `i3cm:module@0.13.0`): dispatches operations
 //! by name to `mail-logic`, with the kernel's connection as host. Contents are always written
 //! through upload handles. An unknown operation name gives `mail.unknown_operation`; parameters that are not JSON
 //! count as none.
@@ -92,8 +92,8 @@ impl mail_logic::Host for Kernel<'_> {
         parse(self.0.query(type_, &filter.to_string())?)
     }
 
-    // every order's local names are scoped (`mail_logic::scope`): the kernel keeps one set of
-    // them for the whole request
+    // every order's local names are scoped (`mail_logic::scope`): the kernel keeps them for the
+    // whole frame (the operation), across its orders
     fn order(&self, ops: &Value) -> Result<Value, String> {
         mail_logic::scope::write_scoped(ops, |o| parse(self.0.order(&o.to_string())?))
     }
@@ -210,6 +210,51 @@ impl mail_logic::Host for Kernel<'_> {
         // the catalog names carriers qualified with the module
         let system = self.0.impersonate("mail:system")?;
         mail_logic::scope::write_scoped(ops, |o| parse(system.order(&o.to_string())?))
+    }
+
+    // explicit transactions of the carrier (WIT 0.13.0): beside the open order, their errors come
+    // back to the code and abort nothing but the transaction
+    fn transactions(&self) -> bool {
+        true
+    }
+
+    fn begin_transaction_as_system(&self, request: &Value) -> Result<Value, String> {
+        parse(
+            self.0
+                .impersonate("mail:system")?
+                .begin_transaction(&request.to_string())?,
+        )
+    }
+
+    fn order_in_transaction_as_system(&self, tx: &str, order: &Value) -> Result<Value, String> {
+        let system = self.0.impersonate("mail:system")?;
+        let mut order = order.clone();
+        order["transaction"] = json!(tx);
+        mail_logic::scope::write_scoped(&order, |o| parse(system.order(&o.to_string())?))
+    }
+
+    fn end_transaction_as_system(&self, tx: &str, request: &Value) -> Result<Value, String> {
+        parse(
+            self.0
+                .impersonate("mail:system")?
+                .end_transaction(tx, &request.to_string())?,
+        )
+    }
+
+    fn rollback_transaction_as_system(&self, tx: &str) -> Result<Value, String> {
+        parse(
+            self.0
+                .impersonate("mail:system")?
+                .rollback_transaction(tx)?,
+        )
+    }
+
+    fn fail_as_system(&self, id: &str, request: &Value) -> Result<Value, String> {
+        parse(
+            self.0
+                .impersonate("mail:system")?
+                .fail(id, &request.to_string())?,
+        )
     }
 }
 

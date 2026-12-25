@@ -235,11 +235,12 @@ pub fn settle_for_freeze(host: &dyn Host, id: &str, view: &Value) -> Result<Read
 }
 
 /// `freezeReady` (schedule, every 10 minutes, as the carrier; nobody else may run it,
-/// `mail.module_only`): freezes up to `FREEZE_PAGE` mails of the filter `readyToFreeze`, each in an
-/// order of its own. A mail the carrier may not freeze as a whole (a type of another module it may
-/// not freeze, an attachment in a room where it may not) is asked for first and passed over
-/// (`failed`): a refused order would abort the whole run. A lock another holds cannot be asked for
-/// and still aborts the run; the next run goes on. It pages on through the filter (pages of
+/// `mail.module_only`): freezes up to `FREEZE_PAGE` mails of the filter `readyToFreeze`, each in a
+/// transaction of its own (`tx::alone`). A mail the kernel refuses (a type of another module the
+/// carrier may not freeze, an attachment in a room where it may not, a lock another holds, a hook)
+/// is passed over (`failed`, the first named in `firstFailure` as `{mail, error}`) and the run goes
+/// on; the next run tries it again. When the kernel has no room for another transaction
+/// (`tx.too_many`, `server.busy`) the run ends there (`more`). It pages on through the filter (pages of
 /// `FREEZE_PAGE`) until that many are frozen, the filter ends or the time budget is spent, so that
 /// mails that keep failing at the head of the filter do not stall the ones behind them. A mail
 /// whose archive PDF is wanted and not made gets its archive order instead (`archiveOrders`).
@@ -280,18 +281,19 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
                 Ready::Order(ops) => (ops, false),
                 Ready::Freeze(ops) => (ops, true),
             };
-            // asked first: a refused order would abort the whole run
-            if let Some((at, art)) = crate::freeze::refused_by_carrier(host, &ops)? {
-                failed += 1;
-                eprintln!(
-                    "mail: freezeReady passed over mail {id} (the kernel would refuse {art} at {at})"
-                );
-                if first.is_none() {
-                    first = Some(crate::freeze::would_be_refused(id, &at, &art));
+            // in a transaction of its own: a refusal passes over this mail only
+            if let Err(e) = crate::tx::alone(host, &Value::Array(ops)) {
+                if crate::tx::busy(&e) {
+                    more = true;
+                    break 'pages;
                 }
+                failed += 1;
+                eprintln!("mail: freezeReady passed over mail {id} ({e})");
+                first.get_or_insert_with(
+                    || json!({ "mail": id, "error": crate::mailbox::error_id(&e) }),
+                );
                 continue;
             }
-            host.order_as_system(&Value::Array(ops))?;
             if freezes {
                 frozen += 1;
             } else {
@@ -494,8 +496,9 @@ pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, S
 
 /// Items `upgrade_inbox` reads per page.
 pub const UPGRADE_PAGE: usize = 20;
-/// Uncut mails given up by an earlier version that `upgradeStock` counts (at most).
-pub const FAILED_CUTS_READ: usize = 100;
+/// The cuts an earlier version gave up (`cutStatus` `failed`), which `upgradeStock` reports to
+/// the kernel.
+const FAILED_CUTS: &str = "cutStatus = 'failed'";
 
 /// Pages through the filter `where_` on `type_` as the carrier (pages of `UPGRADE_PAGE`, on with
 /// the cursor past items that fail), from `start` (the id to go on after; `None` from the
@@ -508,7 +511,7 @@ fn walk(
     type_: &str,
     where_: &str,
     start: Option<String>,
-    mut each: impl FnMut(&str) -> Result<(), String>,
+    mut each: impl FnMut(&str) -> Result<Step, String>,
 ) -> Result<Option<Option<String>>, String> {
     let mut after = start;
     loop {
@@ -525,7 +528,9 @@ fn walk(
             if budget.spent(host) {
                 return Ok(Some(last));
             }
-            each(id)?;
+            if let Step::Stop = each(id)? {
+                return Ok(Some(last));
+            }
             last = Some(id.to_string());
         }
         match next {
@@ -537,15 +542,21 @@ fn walk(
     }
 }
 
+/// Whether a walk goes on after an item, or stops before it (the kernel has no room for another
+/// transaction now; the next call takes the item up).
+enum Step {
+    Go,
+    Stop,
+}
+
 /// The phases of `upgrade_inbox`, in order, as named in its cursor.
-const PHASES: [&str; 3] = ["archiveTasks", "tnef", "imported"];
+const PHASES: [&str; 4] = ["archiveTasks", "tnef", "imported", "cuts"];
 
 /// The inbox and archive work of earlier versions turned into orders, as the carrier, each item in
-/// an order of its own, asked first (one the carrier may not write is counted in `failed`, passed
-/// over and tried again next time: a refused order would abort the whole call; a task a worker of
-/// an earlier version still locks cannot be asked for and aborts the call, which is called again
-/// later), paging on through each
-/// kind until it ends or the time budget is spent (`more`):
+/// a transaction of its own (`tx::alone`: one the kernel refuses, also for a lock a worker of an
+/// earlier version still holds, is counted in `failed`, passed over and tried again next time),
+/// paging on through each kind until it ends, the time budget is spent or the kernel has no room
+/// for another transaction (`more`):
 ///
 /// * every archive task of a frozen mail becomes an open `mail:ArchivePdf` of the mail (`state`
 ///   `open`, `source` the mail) and is deleted; when the mail already has an archive PDF (open or
@@ -559,13 +570,21 @@ const PHASES: [&str; 3] = ["archiveTasks", "tnef", "imported"];
 ///   archive order when it has no other inbox work. Mails of this version never match (an import
 ///   attaches it, a draft has `sendStatus` `draft`).
 ///
-/// The counters of earlier versions do not go along: the kernel counts anew. With `imported` it
-/// also counts the uncut mails an earlier version gave up (`cutStatus` `failed`, up to 100,
-/// `failedCuts`): they stay open until `retryCut` opens them again. An item whose operations cannot
-/// be made (its attachments or work cannot be read) counts in `failed` as well. `after` is the
-/// `next` of the previous answer (`<phase>:<id>`): the call goes on there, so items that keep
-/// failing at the head of a phase do not stall the rest. Answers `{archiveTasks, tnef, imported,
-/// failed, firstFailure, failedCuts, more, next}` (`next` null once everything was walked).
+/// * with `imported`, last: every uncut mail an earlier version gave up (`cutStatus` `failed`) is
+///   reported to the kernel as a final failure of its `mail:CutRecord` (`fail`, with the record's
+///   `cutError` as the message), so that it shows in the failure list like the cuts of this
+///   version, and its record is opened again as `retryCut` does (a new round, the state of the
+///   cut cleared): retrying the failure in the failure list then hands the mail to the cutting
+///   drone again. One the kernel has a failure for already (`failure.open`) only gets its record
+///   opened; one whose report is refused counts in `failedCuts` (and in `failed`) and stays given
+///   up for a later run (`retryCut` still opens it). Reported ones count in `cutFailures`.
+///
+/// The counters of earlier versions do not go along: the kernel counts anew. An item whose
+/// operations cannot be made (its attachments or work cannot be read) counts in `failed` as well.
+/// `after` is the `next` of the previous answer (`<phase>:<id>`): the call goes on there, so items
+/// that keep failing at the head of a phase do not stall the rest. Answers `{archiveTasks, tnef,
+/// imported, cutFailures, failed, firstFailure, failedCuts, more, next}` (`next` null once
+/// everything was walked).
 pub fn upgrade_inbox(
     host: &dyn Host,
     imported: bool,
@@ -590,42 +609,28 @@ pub fn upgrade_inbox(
     let start_of = |i: usize| if i == phase0 { start.clone() } else { None };
     let (mut tasks, mut tnef, mut done_imported, mut failed) = (0, 0, 0, 0);
     let mut first: Option<Value> = None;
-    // one item: its operations (or the error that kept them from being made) in an order of its
-    // own, asked first (a refused order would abort the whole call); an item the carrier may not
-    // write, or whose operations could not be made, is counted and the walk goes on
+    // one item: its operations (or the error that kept them from being made) in a transaction of
+    // its own; an item the kernel refuses, or whose operations could not be made, is counted and
+    // the walk goes on. When the kernel has no room for another transaction the walk stops before
+    // the item (`Stop`), which the next call takes up
     let mut try_order = |id: &str, ops: Result<Vec<Value>, String>, n: &mut usize| {
         let r = match ops {
-            Ok(ops) if ops.is_empty() => return Ok(()),
-            Ok(ops) => match crate::freeze::refused_by_carrier(host, &ops)? {
-                Some((at, art)) => {
-                    failed += 1;
-                    eprintln!(
-                        "mail: the upgrade passed over {id} (the kernel would refuse {art} at {at})"
-                    );
-                    if first.is_none() {
-                        first = Some(
-                            json!({ "id": id, "error": "mail.would_be_refused", "at": at, "art": art }),
-                        );
-                    }
-                    return Ok(());
-                }
-                None => {
-                    host.order_as_system(&Value::Array(ops))?;
-                    Ok(())
-                }
-            },
+            Ok(ops) if ops.is_empty() => return Ok(Step::Go),
+            Ok(ops) => crate::tx::alone(host, &Value::Array(ops)).map(|_| ()),
             Err(e) => Err(e),
         };
         match r {
             Ok(()) => *n += 1,
+            Err(e) if crate::tx::busy(&e) => return Ok(Step::Stop),
             Err(e) => {
                 failed += 1;
+                eprintln!("mail: the upgrade passed over {id} ({e})");
                 if first.is_none() {
                     first = Some(json!({ "id": id, "error": crate::mailbox::error_id(&e) }));
                 }
             }
         }
-        Ok::<(), String>(())
+        Ok::<Step, String>(Step::Go)
     };
     let mut no_room = 0;
     let mut stopped: Option<(usize, Option<String>)> = None;
@@ -638,7 +643,7 @@ pub fn upgrade_inbox(
             start_of(0),
             |t| {
                 let Ok(tv) = host.get_as_system(t) else {
-                    return Ok(());
+                    return Ok(Step::Go);
                 };
                 let mut ops = vec![];
                 if let Some(mail) = refs(&tv, "source").into_iter().next()
@@ -651,7 +656,7 @@ pub fn upgrade_inbox(
                             let Some(room) = crate::freeze::room_of_mail(host, &mv) else {
                                 // the task stays until the room of the mail can be told
                                 no_room += 1;
-                                return Ok(());
+                                return Ok(Step::Go);
                             };
                             // one PDF per task, named after it
                             let p = crate::local_name("pdf", t);
@@ -663,8 +668,7 @@ pub fn upgrade_inbox(
                     }
                 }
                 ops.push(json!({ "op": "delete", "id": t }));
-                try_order(t, Ok(ops), &mut tasks)?;
-                Ok(())
+                try_order(t, Ok(ops), &mut tasks)
             },
         )?;
         stopped = w.map(|c| (0, c));
@@ -673,7 +677,7 @@ pub fn upgrade_inbox(
     if stopped.is_none() && phase0 <= 1 {
         let w = walk(host, budget, MAIL, "@tnefStock", start_of(1), |m| {
             let Ok(mv) = host.get_as_system(m) else {
-                return Ok(());
+                return Ok(Step::Go);
             };
             let ops = (|| -> Result<Vec<Value>, String> {
                 let mut ops = vec![
@@ -709,18 +713,17 @@ pub fn upgrade_inbox(
                 }
                 Ok(ops)
             })();
-            try_order(m, ops, &mut tnef)?;
-            Ok(())
+            try_order(m, ops, &mut tnef)
         })?;
         stopped = w.map(|c| (1, c));
     }
     if imported && stopped.is_none() {
         let w = walk(host, budget, MAIL, "@importedStock", start_of(2), |m| {
             let Ok(mv) = host.get_as_system(m) else {
-                return Ok(());
+                return Ok(Step::Go);
             };
             if is_imported(&mv) || is_frozen(&mv) {
-                return Ok(());
+                return Ok(Step::Go);
             }
             let ops = inbox_pending(host, m, &mv, &[]).map(|others| {
                 let mut ops = vec![imported_op(
@@ -733,26 +736,77 @@ pub fn upgrade_inbox(
                 ops.extend(inbox_done_ops(host, m, &mv, others));
                 ops
             });
-            try_order(m, ops, &mut done_imported)?;
-            Ok(())
+            try_order(m, ops, &mut done_imported)
         })?;
         stopped = w.map(|c| (2, c));
+    }
+    let (mut cut_failures, mut failed_cuts) = (0, 0);
+    if imported && stopped.is_none() {
+        let w = walk(
+            host,
+            budget,
+            crate::CUT_RECORD,
+            FAILED_CUTS,
+            start_of(3),
+            |m| {
+                let Ok(mv) = host.get_as_system(m) else {
+                    return Ok(Step::Go);
+                };
+                let cut = part(&mv, crate::CUT_RECORD);
+                let attr = |k: &str| cut.and_then(|a| a.get(k));
+                if attr("cutStatus").and_then(Value::as_str) != Some("failed") {
+                    return Ok(Step::Go);
+                }
+                // reported before the record is written (the kernel refuses `fail` on an object the
+                // open order wrote); a failure the kernel holds already is that report
+                let message = attr("cutError")
+                    .and_then(Value::as_str)
+                    .filter(|e| !e.trim().is_empty())
+                    .map(|e| crate::clean::cut_bytes(e, 2000))
+                    .unwrap_or(
+                        "cutting this mail was given up by an earlier version of the mail module",
+                    );
+                let report = json!({ "type": crate::CUT_RECORD, "message": message, "final": true,
+                "tool": "mail", "toolVersion": env!("CARGO_PKG_VERSION") });
+                match host.fail_as_system(m, &report) {
+                    Ok(_) => {}
+                    Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("failure.open") => {}
+                    Err(e) if crate::tx::busy(&e) => return Ok(Step::Stop),
+                    Err(e) => {
+                        failed_cuts += 1;
+                        return try_order(m, Err(e), &mut cut_failures);
+                    }
+                }
+                // opened again as `retryCut` does: the kernel's failure holds the mail until it is
+                // retried or discarded
+                let round = attr("cutRound").and_then(Value::as_u64).unwrap_or(0).max(1) + 1;
+                let op = json!({ "op": "update", "id": m, "types": { crate::CUT_RECORD: {
+                "cutStatus": null, "cutTries": null, "cutRetryAfter": null, "cutError": null,
+                "cutRestarts": null, "cutGroups": null, "cutKey": null, "cutTotals": null,
+                "cutRound": round } } });
+                let order = match mv.get("_version").and_then(Value::as_i64) {
+                    Some(v) => json!({ "ops": [op], "expectVersions": { m: v } }),
+                    None => json!([op]),
+                };
+                let step = match crate::tx::alone(host, &order) {
+                    Ok(_) => {
+                        cut_failures += 1;
+                        Step::Go
+                    }
+                    Err(e) if crate::tx::busy(&e) => Step::Stop,
+                    Err(e) => {
+                        failed_cuts += 1;
+                        try_order(m, Err(e), &mut cut_failures)?
+                    }
+                };
+                Ok(step)
+            },
+        )?;
+        stopped = w.map(|c| (3, c));
     }
     let more = stopped.is_some();
     let next = stopped.map(|(i, c)| format!("{}:{}", PHASES[i], c.unwrap_or_default()));
     failed += no_room;
-    // uncut mails an earlier version gave up (`cutStatus` `failed`): module code cannot report
-    // them to the kernel's failure list, so they are named here; `retryCut` opens one again
-    let failed_cuts = if imported {
-        crate::import::items(&host.query_as_system(
-            crate::CUT_RECORD,
-            &json!({ "where": "cutStatus = 'failed'", "limit": FAILED_CUTS_READ }),
-        )?)
-        .0
-        .len()
-    } else {
-        0
-    };
     if failed > 0 {
         eprintln!("mail: upgrading the inbox work left {failed} item(s) for a later run");
     }
@@ -760,6 +814,7 @@ pub fn upgrade_inbox(
         "archiveTasks": tasks,
         "tnef": tnef,
         "imported": done_imported,
+        "cutFailures": cut_failures,
         "failed": failed,
         "firstFailure": first,
         "failedCuts": failed_cuts,

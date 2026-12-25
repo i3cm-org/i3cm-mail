@@ -34,8 +34,11 @@ queue and reports back. Received and sent mails are frozen: they can no longer b
 deleted. An archiving worker (also a separate program) makes a PDF/A copy of each frozen mail,
 which the module stores beside the mail. The module does not fetch or send mail itself.
 
-From 0.13 it needs kernel 0.12 (built against the kernel's current main branch, not yet tagged)
-and `dms` 0.6.0 or later (inbound channels: `dms:Channel`, `dms:adoptChannel`, `dms:mayIngest`), and it is mandatory: active in every tenant. Rights act at rooms and
+From 0.16.2 it needs kernel 0.13.0-alpha.2 (`minKernel`, with the kernel features
+`module-transactions` and `failures`): the component is built against WIT `i3cm:module@0.13.0`.
+Runs over many mails (the schedules `freezeReady` and `convertStock`, `freezeStock`, `upgradeStock`)
+write each mail in a transaction of its own, so a mail the kernel refuses is passed over without
+stopping the others. From 0.13 it needs `dms` 0.6.0 or later (inbound channels: `dms:Channel`, `dms:adoptChannel`, `dms:mayIngest`), and it is mandatory: active in every tenant. Rights act at rooms and
 profiles carry no conditions (see Rooms and Profiles). The module checks every link of a mailbox to
 a room itself (see Mailboxes); this is a rule of the module and stays in force on kernels that
 check room links as well.
@@ -143,8 +146,9 @@ when the drone reports them sent; the schedule `freezeReady` freezes them once t
   archive PDFs of their frozen mails (or archive orders of open ones) and are deleted (only deleted
   when the frozen mail has an archive PDF; kept, and counted in `failed`, when its room cannot be
   told); mails waiting for TNEF get `mail:TnefOrder` at their TNEF attachments (or their archive
-  order when none is left to unpack); open received mails get `mail:Imported`. `failedCuts` counts
-  uncut mails an earlier version gave up; `retryCut` opens them again. Stop the archiving and TNEF
+  order when none is left to unpack); open received mails get `mail:Imported`. Since 0.16.2 uncut
+  mails an earlier version gave up are reported to the kernel's failure list (`cutFailures`);
+  `failedCuts` counts those whose report was refused, which `retryCut` opens again. Stop the archiving and TNEF
   workers of earlier versions first.
 - Mails freeze in every folder: `Trash` and `Drafts` are no longer exempt. A mail whose archive
   PDF is wanted and not made gets its archive order and freezes only once the PDF is stored.
@@ -1347,8 +1351,8 @@ i3cm/
 ops/
   logic/               reading messages and building orders (plain Rust, tested on the host);
                        uses the kernel's crate i3cm-text (pinned git revision) to build messages
-  component/           WebAssembly component (world i3cm:module@0.12.0)
-  wit/module.wit       the kernel's WIT world (a copy; its first line names the kernel tag)
+  component/           WebAssembly component (world i3cm:module@0.13.0)
+  wit/module.wit       the kernel's WIT world (a copy; its first line names the kernel revision)
 ways/
   mail-smtp/i3cm/      way module "mail-smtp" of the sending drone: profile dispatcher
   mail-imap/i3cm/      way module "mail-imap" of the fetching drone: empty for now

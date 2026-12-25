@@ -197,6 +197,21 @@ struct Fake {
     aborted: RefCell<Option<String>>,
     /// the ids and local names of mailboxes created by the orders
     new_mailboxes: RefCell<Vec<String>>,
+    /// a kernel without transactions for module code (`tx::alone` writes in the open order)
+    no_tx: bool,
+    /// transactions opened so far, and the orders of the open ones by id (applied at their end)
+    tx_count: RefCell<u32>,
+    tx_pending: RefCell<Vec<(String, Value)>>,
+    /// what happened to transactions: `begin:<id>`, `end:<id>`, `rollback:<id>`, `abort:<id>`
+    tx_log: RefCell<Vec<String>>,
+    /// how many ends answer `order.retry` (the transaction stays open) before one goes through
+    end_retries: std::cell::Cell<u32>,
+    /// ids whose transactions the end refuses (as a hook of the end would; `integrity.violated`)
+    refuse_end_ids: RefCell<Vec<String>>,
+    /// failed attempts reported with `fail` as the carrier (`(id, request)`), and their answers in
+    /// turn (then `{"counted": true}`)
+    failures: RefCell<Vec<(String, Value)>>,
+    fail_answers: RefCell<Vec<Result<Value, String>>>,
 }
 
 /// The account of the module's carrier `system` in the fake kernel.
@@ -278,11 +293,26 @@ impl Fake {
             order_tags: RefCell::new(0),
             aborted: RefCell::new(None),
             new_mailboxes: RefCell::new(vec![]),
+            no_tx: false,
+            tx_count: RefCell::new(0),
+            tx_pending: RefCell::new(vec![]),
+            tx_log: RefCell::new(vec![]),
+            end_retries: std::cell::Cell::new(0),
+            refuse_end_ids: RefCell::new(vec![]),
+            failures: RefCell::new(vec![]),
+            fail_answers: RefCell::new(vec![]),
         }
     }
 
     /// What the kernel does with an order of the carrier (`order_as_system` without the abort).
     fn system_order(&self, ops: &Value) -> Result<Value, String> {
+        let r = self.system_order_checked(ops)?;
+        self.system_orders.borrow_mut().push(ops.clone());
+        Ok(r)
+    }
+
+    /// The checks of an order of the carrier and its answer, without recording it.
+    fn system_order_checked(&self, ops: &Value) -> Result<Value, String> {
         if let Some(e) = &self.fail_system_order {
             if self.uploads_gone {
                 self.uploads.as_ref().unwrap().borrow_mut().clear();
@@ -302,7 +332,6 @@ impl Fake {
         // handles of the request's parameters can)
         uploads_owned(ops, "put-")?;
         self.check_order(ops, true)?;
-        self.system_orders.borrow_mut().push(ops.clone());
         let mut r = result_for(ops);
         if let Some(c) = &self.conflicts {
             r["conflicts"] = c.clone();
@@ -767,6 +796,98 @@ impl Host for Fake {
 
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
         self.aborting(|| self.system_order(ops))
+    }
+
+    fn transactions(&self) -> bool {
+        !self.no_tx
+    }
+
+    // as the kernel: a transaction runs beside the open order; its errors abort only it
+    fn begin_transaction_as_system(&self, request: &Value) -> Result<Value, String> {
+        let id = {
+            let mut n = self.tx_count.borrow_mut();
+            *n += 1;
+            format!("tx{n}")
+        };
+        self.tx_log.borrow_mut().push(format!("begin:{id}"));
+        Ok(json!({ "id": id, "state": "open", "ttl": request["ttl"] }))
+    }
+
+    fn order_in_transaction_as_system(&self, tx: &str, order: &Value) -> Result<Value, String> {
+        assert!(
+            order.get("ops").is_some(),
+            "an order of a transaction is {{ops, …}}"
+        );
+        match self.system_order_checked(order) {
+            Ok(r) => {
+                // recorded as `order_as_system` would get it: the operations, with the versions
+                // they expect
+                let recorded = if order.get("expectVersions").is_some() {
+                    order.clone()
+                } else {
+                    order["ops"].clone()
+                };
+                self.tx_pending
+                    .borrow_mut()
+                    .push((tx.to_string(), recorded));
+                Ok(r)
+            }
+            Err(e) => {
+                self.tx_pending.borrow_mut().retain(|(t, _)| t != tx);
+                self.tx_log.borrow_mut().push(format!("abort:{tx}"));
+                Err(e)
+            }
+        }
+    }
+
+    fn end_transaction_as_system(&self, tx: &str, _request: &Value) -> Result<Value, String> {
+        if self.end_retries.get() > 0 {
+            self.end_retries.set(self.end_retries.get() - 1);
+            return Err(error("order.retry", "an object is busy", json!({})));
+        }
+        let ops: Vec<Value> = self
+            .tx_pending
+            .borrow()
+            .iter()
+            .filter(|(t, _)| t == tx)
+            .map(|(_, o)| o.clone())
+            .collect();
+        self.tx_pending.borrow_mut().retain(|(t, _)| t != tx);
+        let text = Value::Array(ops.clone()).to_string();
+        if let Some(id) = self
+            .refuse_end_ids
+            .borrow()
+            .iter()
+            .find(|i| text.contains(&format!("\"id\":\"{i}\"")))
+        {
+            self.tx_log.borrow_mut().push(format!("abort:{tx}"));
+            return Err(error(
+                "integrity.violated",
+                "refused at the end",
+                json!({ "id": id }),
+            ));
+        }
+        self.tx_log.borrow_mut().push(format!("end:{tx}"));
+        self.system_orders.borrow_mut().extend(ops);
+        Ok(json!({}))
+    }
+
+    fn rollback_transaction_as_system(&self, tx: &str) -> Result<Value, String> {
+        self.tx_pending.borrow_mut().retain(|(t, _)| t != tx);
+        self.tx_log.borrow_mut().push(format!("rollback:{tx}"));
+        Ok(json!({ "id": tx, "state": "rolled_back" }))
+    }
+
+    fn fail_as_system(&self, id: &str, request: &Value) -> Result<Value, String> {
+        self.failures
+            .borrow_mut()
+            .push((id.to_string(), request.clone()));
+        let mut a = self.fail_answers.borrow_mut();
+        if a.is_empty() {
+            Ok(json!({ "counted": true, "failed": request["final"] == true }))
+        } else {
+            a.remove(0)
+        }
     }
     fn uploads(&self) -> bool {
         self.uploads.is_some()
@@ -11523,7 +11644,7 @@ fn freeze_stock_freezes_waits_and_counts() {
     let out = freeze_stock(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 4, "waiting": 1, "archiveOrders": 0, "open": 0, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0, "waiting": 0 }, "deposits": { "deleted": 1, "failed": 1 }, "next": "s8", "dryRun": false })
+        json!({ "frozen": 4, "waiting": 1, "archiveOrders": 0, "open": 0, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0, "waiting": 0 }, "deposits": { "deleted": 1, "failed": 1 }, "firstFailure": null, "next": "s8", "dryRun": false })
     );
     assert_eq!(h.system_orders.borrow().len(), 4, "one order per mail");
     let ops = sys_ops(&h);
@@ -11562,6 +11683,99 @@ fn freeze_stock_freezes_waits_and_counts() {
             && decl.contains("importedAt.exists()")
             && decl.contains("bounceUntil <= now()")
     );
+}
+
+#[test]
+fn freeze_stock_writes_each_mail_alone_and_passes_over_refused_ones() {
+    // a mail the kernel refuses (here at the end of its transaction, as a hook would) is skipped
+    // as cannotFreeze; the others are frozen
+    let h = stock_host();
+    h.refuse_end_ids.borrow_mut().push("s2".into());
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 3, "{out}");
+    assert_eq!(out["skippedFor"]["cannotFreeze"], 1, "{out}");
+    assert_eq!(
+        out["firstFailure"],
+        json!({ "mail": "s2", "error": "integrity.violated" })
+    );
+    assert!(!sys_ops(&h).contains(&json!({ "op": "freeze", "id": "s2" })));
+    assert!(h.tx_pending.borrow().is_empty());
+    assert!(h.aborted.borrow().is_none(), "the request is not aborted");
+    // with no room for another transaction at the first mail the call answers that error
+    let busy = Fake {
+        fail_system_order: Some(error("tx.too_many", "too many", json!({}))),
+        ..stock_host()
+    };
+    assert_eq!(
+        err_id(&freeze_stock(&busy, &json!({})).unwrap_err()),
+        "tx.too_many"
+    );
+}
+
+#[test]
+fn freeze_stock_ends_before_a_mail_when_the_kernel_is_busy() {
+    // the first mail (s1) goes through, then the kernel has no slot: `next` names s1, where the
+    // next call goes on
+    let h = stock_host();
+    let r = {
+        // the end of the second transaction runs out of slots
+        struct Busy<'a>(&'a Fake, std::cell::Cell<u32>);
+        impl Host for Busy<'_> {
+            fn get(&self, id: &str) -> Result<Value, String> {
+                self.0.get(id)
+            }
+            fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+                self.0.query(t, f)
+            }
+            fn order(&self, o: &Value) -> Result<Value, String> {
+                self.0.order(o)
+            }
+            fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+                self.0.order_as_system(o)
+            }
+            fn get_as_system(&self, id: &str) -> Result<Value, String> {
+                self.0.get_as_system(id)
+            }
+            fn query_as_system(&self, t: &str, f: &Value) -> Result<Value, String> {
+                self.0.query_as_system(t, f)
+            }
+            fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+                self.0.may(id, art)
+            }
+            fn may_as_system(&self, id: &str, art: &str) -> Result<bool, String> {
+                self.0.may_as_system(id, art)
+            }
+            fn rooms(&self) -> Result<Value, String> {
+                self.0.rooms()
+            }
+            fn now(&self) -> chrono::DateTime<Utc> {
+                self.0.now()
+            }
+            fn transactions(&self) -> bool {
+                true
+            }
+            fn begin_transaction_as_system(&self, r: &Value) -> Result<Value, String> {
+                let n = self.1.get();
+                self.1.set(n + 1);
+                if n >= 1 {
+                    return Err(error("server.busy", "no slot", json!({})));
+                }
+                self.0.begin_transaction_as_system(r)
+            }
+            fn order_in_transaction_as_system(&self, tx: &str, o: &Value) -> Result<Value, String> {
+                self.0.order_in_transaction_as_system(tx, o)
+            }
+            fn end_transaction_as_system(&self, tx: &str, r: &Value) -> Result<Value, String> {
+                self.0.end_transaction_as_system(tx, r)
+            }
+            fn rollback_transaction_as_system(&self, tx: &str) -> Result<Value, String> {
+                self.0.rollback_transaction_as_system(tx)
+            }
+        }
+        freeze_stock(&Busy(&h, std::cell::Cell::new(0)), &json!({})).unwrap()
+    };
+    assert_eq!(r["frozen"], 1, "{r}");
+    assert_eq!(r["next"], "s1", "{r}");
 }
 
 #[test]
@@ -13710,6 +13924,75 @@ fn link_mailbox_room_reports_whether_dms_moved_the_channel_room() {
     assert_eq!(adopt_calls(&h).len(), 2);
 }
 
+#[test]
+fn link_mailbox_room_goes_on_with_a_move_of_the_channel_and_aligns_its_documents() {
+    let mut h = admin_host();
+    h.offers = true;
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+    // dms moves the channel's documents a page per call: `more` with `next`, documents to align
+    let next1 = json!({ "id": "mb1", "kind": "mailbox", "name": "n", "room": "r1", "at": 100, "clean": false, "opaque": "x" });
+    let next2 = json!({ "id": "mb1", "kind": "mailbox", "name": "n", "room": "r1", "at": 0, "clean": true });
+    h.answers.borrow_mut().extend([
+        Ok(json!({ "id": "mb1", "rehomed": true, "moved": 100, "skipped": [], "skippedCount": 2, "align": ["d1", "d2"], "more": true, "next": next1 })),
+        Ok(json!({ "id": "mb1", "adopted": false, "moved": 5, "skippedCount": 0, "align": ["d2", "d3"], "more": true, "next": next2 })),
+        Ok(json!({ "id": "mb1", "adopted": false, "moved": 0, "skippedCount": 0 })),
+    ]);
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(out["rehomed"], true);
+    assert!(out.get("more").is_none(), "{out}");
+    let calls = h.calls.borrow().clone();
+    let adopts: Vec<&Value> = calls
+        .iter()
+        .filter(|(o, _)| o == crate::channel::ADOPT_CHANNEL)
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(adopts.len(), 3);
+    // `next` passed unchanged
+    assert_eq!(adopts[1], &next1);
+    assert_eq!(adopts[2], &next2);
+    let aligned: Vec<&Value> = calls
+        .iter()
+        .filter(|(o, _)| o == crate::work::ALIGN_ROOMS)
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(aligned, vec![&json!({ "ids": ["d1", "d2", "d3"] })]);
+    // a move that needs more calls than one adoption makes: `more`, and the channel with former
+    // rooms counts as not adopted, so the next call goes on
+    let mut g = admin_host();
+    g.offers = true;
+    g.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+    for _ in 0..crate::channel::MAX_ADOPT_CALLS {
+        g.answers.borrow_mut().push(Ok(
+            json!({ "id": "mb1", "moved": 100, "more": true, "next": { "id": "mb1", "at": 100 } }),
+        ));
+    }
+    let out = link_mailbox_room(&g, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(
+        g.calls
+            .borrow()
+            .iter()
+            .filter(|(o, _)| o == crate::channel::ADOPT_CHANNEL)
+            .count(),
+        crate::channel::MAX_ADOPT_CALLS
+    );
+    // the channel as dms leaves it: lists and room set; a move under way keeps `formerRooms`
+    let mut v = g.get_as_system("mb1").unwrap();
+    for p in v["parts"].as_array_mut().unwrap() {
+        if p["type"] == crate::channel::CHANNEL {
+            p["attributes"]["ingestRooms"] = json!(["r1"]);
+            p["attributes"]["ingestTypes"] = json!([MAIL, ATTACHMENT]);
+        }
+    }
+    assert!(crate::channel::adopted(&g, &v, "r1").unwrap());
+    for p in v["parts"].as_array_mut().unwrap() {
+        if p["type"] == crate::channel::CHANNEL {
+            p["attributes"]["formerRooms"] = json!(["r-old"]);
+        }
+    }
+    assert!(!crate::channel::adopted(&g, &v, "r1").unwrap());
+}
+
 /// A mailbox that is a channel, the caller blind to it, `dms:mayIngest` answering `ok`.
 fn channel_host(ok: bool, readable: bool, state: Option<&str>) -> Fake {
     let mut h = Fake::new();
@@ -14974,6 +15257,7 @@ const MODULE_SOURCES: &[(&str, &str)] = &[
     ("send", include_str!("send.rs")),
     ("source", include_str!("source.rs")),
     ("tnef", include_str!("tnef.rs")),
+    ("tx", include_str!("tx.rs")),
     ("uncut", include_str!("uncut.rs")),
     ("window", include_str!("window.rs")),
     ("work", include_str!("work.rs")),
@@ -17020,15 +17304,18 @@ fn upgrade_stock_turns_the_queue_of_earlier_versions_into_orders() {
     let out = upgrade_stock(&h, &json!({ "limit": 5 })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
+        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
     );
     let orders = h.system_orders.borrow().clone();
-    assert_eq!(orders.len(), 1, "one order per page");
-    assert_eq!(
-        orders[0]["expectVersions"],
-        json!({ "q1": 3, "f1": 3, "f2": 3, "c1": 3 })
-    );
-    let ops = orders[0]["ops"].as_array().unwrap().clone();
+    assert_eq!(orders.len(), 4, "one transaction per mail");
+    for (o, id) in orders.iter().zip(["q1", "f1", "f2", "c1"]) {
+        assert_eq!(o["expectVersions"], json!({ id: 3 }));
+        assert!(o["ops"].as_array().unwrap().iter().all(|op| op["id"] == id));
+    }
+    let ops: Vec<Value> = orders
+        .iter()
+        .flat_map(|o| o["ops"].as_array().unwrap().clone())
+        .collect();
     let mail_of = |id: &str| {
         ops.iter()
             .find(|o| o["op"] == "update" && o["id"] == id && o["types"].get(MAIL).is_some())
@@ -17403,7 +17690,9 @@ fn no_filter_names_an_attribute_that_several_attachable_types_declare() {
 fn the_module_declares_the_order_types_filters_and_hooks() {
     let m = include_str!("../../../i3cm/module.ts");
     let t = include_str!("../../../i3cm/types/mail.ts");
-    assert!(m.contains("minKernel: \"0.13.0\""));
+    assert!(m.contains(
+        "minKernel: \"0.13.0-alpha.2\", kernelFeatures: [\"module-transactions\", \"failures\"]"
+    ));
     assert!(t.contains("@ns(\"mail\") @requires(Mail) @noFreeze @retries(5) @failureContext(\"send\")\nexport class SendOrder"));
     assert!(t.contains("export class SendLog"));
     for f in [
@@ -17670,7 +17959,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
     let out = convert_stock(&h, &json!({ "scheduled": true })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 2, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
+        json!({ "done": 2, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
     );
     let ops = sys_ops(&h);
     assert!(attach_of(&ops, "w1", crate::order::SEND_ORDER).is_some());
@@ -17690,7 +17979,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
         .push(("inWindow = false".into(), json!([])));
     assert_eq!(
         convert_stock(&e, &json!({})).unwrap(),
-        json!({ "done": 0, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
+        json!({ "done": 0, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
     );
     assert!(e.system_orders.borrow().is_empty());
 }
@@ -18042,8 +18331,23 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     let q = h.queries.borrow().last().unwrap().1.clone();
     assert_eq!(q["where"], "@readyToFreeze");
     assert_eq!(q["limit"], 50);
-    // a mail the carrier may not freeze (a type of another module) is asked for first, counted
-    // and passed over; the rest goes on
+    // each mail in a transaction of its own, ended before the next one is opened
+    assert_eq!(
+        h.tx_log.borrow().clone(),
+        [
+            "begin:tx1",
+            "end:tx1",
+            "begin:tx2",
+            "end:tx2",
+            "begin:tx3",
+            "end:tx3",
+            "begin:tx4",
+            "end:tx4"
+        ]
+    );
+    assert_eq!(h.tx_pending.borrow().len(), 0);
+    // a mail the kernel refuses (a type of another module the carrier may not freeze) is counted
+    // and passed over, its transaction rolled back; the rest goes on
     let mut f = open_mails_host();
     f.system = true;
     f.refuse_ids.borrow_mut().push("r1m".into());
@@ -18053,11 +18357,11 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     ));
     let out = freeze_ready(&f, &json!({})).unwrap();
     assert_eq!(out["failed"], 1, "{out}");
-    assert_eq!(out["firstFailure"]["mail"], "r1m");
-    assert_eq!(out["firstFailure"]["error"], "mail.would_be_refused");
-    assert_eq!(out["firstFailure"]["at"], "r1m");
-    // the first right the kernel would refuse (here the archive order the mail gets first)
-    assert_eq!(out["firstFailure"]["art"], "create@mail:ArchiveOrder");
+    assert_eq!(out["archiveOrders"], 1, "{out}");
+    assert_eq!(
+        out["firstFailure"],
+        json!({ "mail": "r1m", "error": "rights.denied" })
+    );
     assert!(
         !f.system_orders
             .borrow()
@@ -18065,17 +18369,74 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
             .any(|o| o.to_string().contains("\"r1m\"")),
         "nothing written for it"
     );
-    // a refusal the module could not ask for aborts the whole run, as in the kernel
+    assert!(f.tx_log.borrow().contains(&"rollback:tx1".to_string()));
+    // a lock another holds, which no right can ask for, now passes over that mail only; as does
+    // a refusal at the end of its transaction (a hook of the end)
     let mut g = open_mails_host();
     g.system = true;
     g.fail_system_order = Some(error("lock.held", "locked", json!({})));
     g.found
         .borrow_mut()
         .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+    let out = freeze_ready(&g, &json!({})).unwrap();
     assert_eq!(
-        err_id(&freeze_ready(&g, &json!({})).unwrap_err()),
-        "lock.held"
+        out,
+        json!({ "frozen": 0, "archiveOrders": 0, "failed": 1, "firstFailure": { "mail": "s1m", "error": "lock.held" }, "more": false })
     );
+    let mut e = open_mails_host();
+    e.system = true;
+    e.refuse_end_ids.borrow_mut().push("s1m".into());
+    e.found.borrow_mut().push((
+        "@readyToFreeze".into(),
+        json!([{ "id": "s1m" }, { "id": "r1m" }]),
+    ));
+    let out = freeze_ready(&e, &json!({})).unwrap();
+    assert_eq!(out["failed"], 1, "{out}");
+    assert_eq!(out["firstFailure"]["error"], "integrity.violated");
+    assert!(
+        e.system_orders
+            .borrow()
+            .iter()
+            .any(|o| o.to_string().contains("\"r1m\""))
+    );
+    // an end that runs into a lock is ended again
+    let mut r = open_mails_host();
+    r.system = true;
+    r.end_retries.set(2);
+    r.found
+        .borrow_mut()
+        .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+    let out = freeze_ready(&r, &json!({})).unwrap();
+    assert_eq!(out["failed"], 0, "{out}");
+    assert_eq!(r.system_orders.borrow().len(), 1);
+    // with no room for another transaction the run ends there, with candidates left
+    let mut b = open_mails_host();
+    b.system = true;
+    b.fail_system_order = Some(error("server.busy", "busy", json!({})));
+    b.found.borrow_mut().push((
+        "@readyToFreeze".into(),
+        json!([{ "id": "s1m" }, { "id": "r1m" }]),
+    ));
+    let out = freeze_ready(&b, &json!({})).unwrap();
+    assert_eq!(out["failed"], 0, "{out}");
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(
+        b.tx_log.borrow().len(),
+        3,
+        "one transaction, then the run stops"
+    );
+    // a host without transactions writes in the open order, where a refusal aborts the whole
+    // request at its end, whatever the run answers
+    let mut o = open_mails_host();
+    o.system = true;
+    o.no_tx = true;
+    o.fail_system_order = Some(error("lock.held", "locked", json!({})));
+    o.found
+        .borrow_mut()
+        .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+    let _ = freeze_ready(&o, &json!({}));
+    assert!(o.tx_log.borrow().is_empty());
+    assert_eq!(err_id(o.aborted.borrow().as_deref().unwrap()), "lock.held");
 }
 
 #[test]
@@ -18457,7 +18818,7 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
     assert_eq!(
         out,
-        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null })
+        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 3, "each item in an order of its own");
@@ -18504,15 +18865,14 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     f.found
         .borrow_mut()
         .push(("@importedStock".into(), json!([{ "id": "om" }])));
-    // a refusal the module could not ask for (a concurrent change) aborts the call, which is
-    // called again; one it can ask for is counted and passed over
+    // a refusal no right can ask for (a concurrent change) is counted and passed over, as a
+    // refused right is
     f.fail_system_order = Some(error("version.changed", "changed", json!({})));
+    let out = crate::inbox::upgrade_inbox(&f, true, None, &crate::work::Budget::start(&f)).unwrap();
+    assert_eq!(out["failed"], 1, "{out}");
     assert_eq!(
-        err_id(
-            &crate::inbox::upgrade_inbox(&f, true, None, &crate::work::Budget::start(&f))
-                .unwrap_err()
-        ),
-        "version.changed"
+        out["firstFailure"],
+        json!({ "id": "om", "error": "version.changed" })
     );
     f.fail_system_order = None;
     f.next_operation();
@@ -18828,19 +19188,48 @@ fn the_upgrade_keeps_a_task_it_cannot_place_and_passes_over_refused_ones() {
     h.found
         .borrow_mut()
         .push(("@tnefStock".into(), json!([{ "id": "wn" }])));
-    // an uncut mail an earlier version gave up is named
-    h.found
-        .borrow_mut()
-        .push(("cutStatus = 'failed'".into(), json!([{ "id": "u1" }])));
+    // uncut mails an earlier version gave up are reported to the kernel and opened again: u1;
+    // u2 whose report the kernel refuses stays given up; u3 the kernel has a failure for already
+    let cut = |id: &str| {
+        json!({ "id": id, "_version": 7, "room": "r1", "parts": [ { "type": MAIL, "attributes": {} },
+            { "type": CUT_RECORD, "attributes": { "cutStatus": "failed", "cutError": "mail.cut_failed: boom", "cutRound": 2, "cutTries": 3 } } ] })
+    };
+    for id in ["u1", "u2", "u3"] {
+        add_view(&h, id, cut(id));
+    }
+    h.found.borrow_mut().push((
+        "cutStatus = 'failed'".into(),
+        json!([{ "id": "u1" }, { "id": "u2" }, { "id": "u3" }]),
+    ));
+    h.fail_answers.borrow_mut().extend([
+        Ok(json!({ "counted": true, "failed": true })),
+        Err(error("rights.denied", "refused", json!({}))),
+        Err(error("failure.open", "a failure hangs", json!({}))),
+    ]);
     let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
     assert_eq!(out["archiveTasks"], 2, "{out}");
-    assert_eq!(out["failed"], 2);
+    assert_eq!(out["failed"], 3);
     assert_eq!(out["firstFailure"]["id"], "k3");
     assert_eq!(out["failedCuts"], 1);
+    assert_eq!(out["cutFailures"], 2);
     assert_eq!(out["more"], false);
     assert_eq!(out["tnef"], 1);
+    let reported = h.failures.borrow().clone();
+    assert_eq!(reported.len(), 3);
+    assert_eq!(reported[0].0, "u1");
+    assert_eq!(reported[0].1["type"], CUT_RECORD);
+    assert_eq!(reported[0].1["final"], true);
+    assert_eq!(reported[0].1["message"], "mail.cut_failed: boom");
     let orders = h.system_orders.borrow().clone();
-    assert_eq!(orders.len(), 3);
+    assert_eq!(orders.len(), 5);
+    for (o, id) in [(&orders[3], "u1"), (&orders[4], "u3")] {
+        assert_eq!(o["expectVersions"][id], 7);
+        let op = &o["ops"][0];
+        assert_eq!(op["id"], id);
+        assert_eq!(op["types"][CUT_RECORD]["cutStatus"], Value::Null);
+        assert_eq!(op["types"][CUT_RECORD]["cutRound"], 3);
+    }
+    assert!(!sys_ops(&h).iter().any(|o| o["id"] == "u2"));
     assert_eq!(orders[0], json!([{ "op": "delete", "id": "k2" }]));
     assert_eq!(orders[1], json!([{ "op": "delete", "id": "k4" }]));
     assert!(
@@ -20544,4 +20933,71 @@ fn compose_with_original_finds_a_duplicate_id_with_quotes_and_without_rooms() {
         json!({ "id": "m6", "rooms": ["r9"], "parts": [ { "type": MAIL, "attributes": {} } ] }),
     );
     compose(&h, &original_params(eml.as_bytes())).unwrap();
+}
+
+#[test]
+fn an_item_alone_is_one_transaction_with_its_expected_versions() {
+    let h = Fake::new();
+    let out = crate::tx::alone(
+        &h,
+        &json!({ "ops": [ { "op": "create", "ref": "m", "room": "r1", "types": { MAIL: {} } } ], "expectVersions": { "x": 4 } }),
+    )
+    .unwrap();
+    assert_eq!(out["m"], "id-m");
+    assert_eq!(
+        h.system_orders.borrow().clone(),
+        vec![
+            json!({ "ops": [ { "op": "create", "ref": "m", "room": "r1", "types": { MAIL: {} } } ], "expectVersions": { "x": 4 } })
+        ]
+    );
+    assert_eq!(h.tx_log.borrow().clone(), ["begin:tx1", "end:tx1"]);
+    // an end that keeps running into a lock is tried three times, then rolled back
+    h.end_retries.set(5);
+    let e = crate::tx::alone(&h, &json!([{ "op": "freeze", "id": "a" }])).unwrap_err();
+    assert_eq!(err_id(&e), "order.retry");
+    assert_eq!(
+        h.tx_log.borrow()[2..].to_vec(),
+        ["begin:tx2", "rollback:tx2"]
+    );
+    assert_eq!(h.end_retries.get(), 2);
+    assert_eq!(h.system_orders.borrow().len(), 1);
+    assert!(h.aborted.borrow().is_none());
+    assert!(crate::tx::busy(&error("tx.too_many", "", json!({}))));
+    assert!(crate::tx::busy(&error("server.busy", "", json!({}))));
+    assert!(!crate::tx::busy(&error("lock.held", "", json!({}))));
+}
+
+#[test]
+fn the_queue_upgrade_passes_over_a_refused_mail_and_stops_when_the_kernel_is_busy() {
+    let mut h = Fake::new();
+    h.system = true;
+    let mail = |id: &str| json!({ "id": id, "_version": 2, "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "failed" } } ], "references": { "mailbox": ["mb1"] } });
+    for id in ["f1", "f2", "f3"] {
+        add_view(&h, id, mail(id));
+    }
+    h.refuse_ids.borrow_mut().push("f2".into());
+    h.found.borrow_mut().push((
+        "sendStatus = 'failed'".into(),
+        json!({ "items": [ { "id": "f1" }, { "id": "f2" }, { "id": "f3" } ], "next": null }),
+    ));
+    let out = convert_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["done"], 2, "{out}");
+    assert_eq!(out["passed"], 1, "{out}");
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 2);
+    assert_eq!(orders[0]["expectVersions"], json!({ "f1": 2 }));
+    assert_eq!(orders[1]["expectVersions"], json!({ "f3": 2 }));
+    // with no room for another transaction at the first mail the run answers that error
+    let mut b = Fake::new();
+    b.system = true;
+    add_view(&b, "f1", mail("f1"));
+    b.fail_system_order = Some(error("tx.too_many", "too many", json!({})));
+    b.found.borrow_mut().push((
+        "sendStatus = 'failed'".into(),
+        json!({ "items": [ { "id": "f1" } ], "next": null }),
+    ));
+    assert_eq!(
+        err_id(&convert_stock(&b, &json!({})).unwrap_err()),
+        "tx.too_many"
+    );
 }

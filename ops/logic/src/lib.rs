@@ -61,6 +61,7 @@ pub mod scope;
 pub mod send;
 pub mod source;
 pub mod tnef;
+pub mod tx;
 pub mod uncut;
 pub mod window;
 pub mod work;
@@ -314,6 +315,39 @@ pub trait Host {
             "this kernel does not name the module rooms",
             json!({ "hint": "give parent (the id of the room)" }),
         ))
+    }
+    /// Whether the kernel offers explicit transactions to module code (WIT 0.13.0): the methods
+    /// `…_transaction_as_system` below. Without them `tx::alone` writes in the open order.
+    fn transactions(&self) -> bool {
+        false
+    }
+    /// Opens an explicit transaction of the carrier `system` for this module (`request` as
+    /// `POST /v1/transactions`: `ttl`, `expect`); answers the transaction (`id`, `state`, …). It
+    /// runs beside the open order: its errors never abort the request.
+    fn begin_transaction_as_system(&self, _request: &Value) -> Result<Value, String> {
+        Err(tx::not_offered())
+    }
+    /// Applies `order` (`{ops, expectVersions?}`) as a request of transaction `tx` of the carrier;
+    /// returns `{local name: id}`. A refusal that is no temporary conflict aborts the transaction.
+    fn order_in_transaction_as_system(&self, _tx: &str, _order: &Value) -> Result<Value, String> {
+        Err(tx::not_offered())
+    }
+    /// Ends transaction `tx` of the carrier (`request`: `expect`, `dry_run`); what it commits
+    /// stays committed when the open order fails later. A failed end aborts the transaction,
+    /// except `order.retry` (it stays open: end again).
+    fn end_transaction_as_system(&self, _tx: &str, _request: &Value) -> Result<Value, String> {
+        Err(tx::not_offered())
+    }
+    /// Throws transaction `tx` of the carrier away.
+    fn rollback_transaction_as_system(&self, _tx: &str) -> Result<Value, String> {
+        Err(tx::not_offered())
+    }
+    /// Reports a failed attempt of processing work on object `id` as the carrier (`request` as
+    /// `POST /v1/objects/{id}/fail`: `type`, `message`, `final`, `tool`, `toolVersion`, `log`),
+    /// counted at once beside the open order; its errors never abort the request. An object the
+    /// open order wrote is refused (`failure.written_in_order`): report before writing it.
+    fn fail_as_system(&self, _id: &str, _request: &Value) -> Result<Value, String> {
+        Err(tx::not_offered())
     }
 }
 
