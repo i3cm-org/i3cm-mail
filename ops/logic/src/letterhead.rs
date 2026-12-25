@@ -621,26 +621,21 @@ fn check_mark_kind(host: &dyn Host, params: &Value, id: &Value) -> Result<Value,
         .and_then(|t| t.get("kind"))
         .and_then(Value::as_str)
         .map(String::from);
-    let kind = match written {
-        Some(k) => Some(k),
-        None => match id.as_str() {
-            Some(i) => match host.get_as_system(i) {
-                Ok(v) => match part(&v, TPL_TEMPLATE) {
-                    Some(t) => Some(
-                        t.get("kind")
-                            .and_then(Value::as_str)
-                            .unwrap_or("other")
-                            .to_string(),
-                    ),
-                    // the kernel lets the mark only onto a series (`@requires`)
-                    None => None,
-                },
-                Err(_) => None,
-            },
-            // a series made with the mark in one operation, without a kind: `tpl`'s default
-            None => Some("other".to_string()),
-        },
+    // a series made with the mark in one operation without a kind has `tpl`'s default; the kernel
+    // lets the mark only onto a series (`@requires`), so one that is none is not this hook's
+    let stored = || {
+        id.as_str().map_or(Some("other".to_string()), |i| {
+            host.get_as_system(i).ok().and_then(|v| {
+                part(&v, TPL_TEMPLATE).map(|t| {
+                    t.get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("other")
+                        .to_string()
+                })
+            })
+        })
     };
+    let kind = written.or_else(stored);
     match kind {
         Some(k) if !SERIES_KINDS.contains(&k.as_str()) => Err(error(
             "mail.bad_letterhead",
