@@ -583,7 +583,11 @@ export const filters: Record<string, FilterDef> = {
  *   counted in the send window (`inWindow: false`, 50 per call, `{deleted: false, released, more}`
  *   while more are left), then deletes the campaign once no open (neither frozen nor cancelled) mail
  *   of it is left, else `mail.campaign_in_use` with the number of open mails (`open`, `sent`, `failed`,
- *   `until`); rights as for `pauseCampaign`;
+ *   `until`); rights as for `pauseCampaign`; with `probe: true` it only looks and answers
+ *   `{probe: true, allowed: true, ..., deletable}`, while the refusals `mail.not_a_mailbox`,
+ *   `mail.not_sender` and `mail.not_campaign_dispatcher` come back as data,
+ *   `{probe: true, allowed: false, reason, mailing, mailbox, hint?}` (check `allowed` before
+ *   `deletable`); other errors still fail the probe;
  * - `sendRendered` with `campaign` creates the campaign with the first mails and links each mail to
  *   it (`campaignRef`, ended when the mail freezes); it queues nothing into a cancelled campaign
  *   (`mail.campaign_cancelled`), and the mails of a paused one wait outside the window;

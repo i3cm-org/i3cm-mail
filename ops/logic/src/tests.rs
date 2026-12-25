@@ -19252,6 +19252,91 @@ fn delete_campaign_probe_answers_refusals_as_data() {
     }
 }
 
+/// Only the refusals of the probe come back as data: a kernel or host failure on the way (here
+/// reading the caller's account, or the carrier's query of the campaign) fails the probe as it
+/// fails a call. A refused answer names the ids trimmed, as an allowed one does.
+#[test]
+fn delete_campaign_probe_fails_on_host_errors() {
+    struct Failing {
+        inner: Fake,
+        me: Option<String>,
+        query: Option<String>,
+    }
+    impl Host for Failing {
+        fn get(&self, id: &str) -> Result<Value, String> {
+            self.inner.get(id)
+        }
+        fn get_as_system(&self, id: &str) -> Result<Value, String> {
+            self.inner.get_as_system(id)
+        }
+        fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+            self.inner.query(t, f)
+        }
+        fn query_as_system(&self, t: &str, f: &Value) -> Result<Value, String> {
+            match &self.query {
+                Some(e) => Err(e.clone()),
+                None => self.inner.query_as_system(t, f),
+            }
+        }
+        fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+            self.inner.may(id, art)
+        }
+        fn me(&self) -> Result<String, String> {
+            match &self.me {
+                Some(e) => Err(e.clone()),
+                None => self.inner.me(),
+            }
+        }
+        fn rooms(&self) -> Result<Value, String> {
+            self.inner.rooms()
+        }
+        fn order(&self, o: &Value) -> Result<Value, String> {
+            self.inner.order(o)
+        }
+        fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+            self.inner.order_as_system(o)
+        }
+    }
+    let params = json!({ "mailbox": "mb1", "campaign": "c1", "probe": true });
+    let host = |me: Option<String>, query: Option<String>| {
+        let inner = rendering_host();
+        mailing_of(&inner, "approved", "acct-person");
+        Failing { inner, me, query }
+    };
+    // the delegating host answers as the fake does
+    assert_eq!(
+        delete_campaign(&host(None, None), &params).unwrap()["allowed"],
+        true
+    );
+    // a failure that is no JSON error passes through unchanged
+    let h = host(Some("impersonation denied".into()), None);
+    assert_eq!(
+        delete_campaign(&h, &params).unwrap_err(),
+        "impersonation denied"
+    );
+    // a kernel error of the carrier's query passes through unchanged
+    let kernel = error(
+        "query.failed",
+        "the query failed",
+        json!({ "hint": "try again" }),
+    );
+    let h = host(None, Some(kernel.clone()));
+    assert_eq!(delete_campaign(&h, &params).unwrap_err(), kernel);
+    assert!(h.inner.system_orders.borrow().is_empty());
+    // a refusal names the ids trimmed
+    let d = drafter_host();
+    mailing_of(&d, "approved", "acct-other");
+    let out = delete_campaign(
+        &d,
+        &json!({ "mailbox": " mb1 ", "campaign": " c1 ", "probe": true }),
+    )
+    .unwrap();
+    assert_eq!(out["allowed"], false);
+    assert_eq!(out["reason"], "mail.not_campaign_dispatcher");
+    assert_eq!(out["mailing"], "c1");
+    assert_eq!(out["mailbox"], "mb1");
+}
+
 #[test]
 fn an_order_sends_again_at_once_only_once() {
     // the first unclear attempt: sent again, and the order notes it
