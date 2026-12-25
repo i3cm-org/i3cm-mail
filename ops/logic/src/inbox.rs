@@ -717,7 +717,7 @@ pub fn upgrade_inbox(
         })?;
         stopped = w.map(|c| (1, c));
     }
-    if imported && stopped.is_none() {
+    if imported && stopped.is_none() && phase0 <= 2 {
         let w = walk(host, budget, MAIL, "@importedStock", start_of(2), |m| {
             let Ok(mv) = host.get_as_system(m) else {
                 return Ok(Step::Go);

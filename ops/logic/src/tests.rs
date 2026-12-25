@@ -21001,3 +21001,47 @@ fn the_queue_upgrade_passes_over_a_refused_mail_and_stops_when_the_kernel_is_bus
         "tx.too_many"
     );
 }
+
+#[test]
+fn the_upgrade_goes_on_in_the_phase_cuts_without_walking_the_others_again() {
+    let mut h = Fake::new();
+    h.system = true;
+    add_view(
+        &h,
+        "u9",
+        json!({ "id": "u9", "room": "r1", "parts": [ { "type": MAIL, "attributes": {} },
+            { "type": CUT_RECORD, "attributes": { "cutStatus": "failed" } } ] }),
+    );
+    h.found
+        .borrow_mut()
+        .push(("cutStatus = 'failed'".into(), json!([{ "id": "u9" }])));
+    let out =
+        crate::inbox::upgrade_inbox(&h, true, Some("cuts:u1"), &crate::work::Budget::start(&h))
+            .unwrap();
+    assert_eq!(out["cutFailures"], 1, "{out}");
+    // the message names what happened when the record has no error of its own
+    assert!(
+        h.failures.borrow()[0].1["message"]
+            .as_str()
+            .unwrap()
+            .contains("given up")
+    );
+    let walked: Vec<String> = h
+        .queries
+        .borrow()
+        .iter()
+        .filter_map(|(_, f)| f["where"].as_str().map(String::from))
+        .collect();
+    assert!(
+        walked.iter().all(|w| w == "cutStatus = 'failed'"),
+        "{walked:?}"
+    );
+    // a cursor of an unknown phase is refused
+    assert_eq!(
+        err_id(
+            &crate::inbox::upgrade_inbox(&h, true, Some("nope:x"), &crate::work::Budget::start(&h))
+                .unwrap_err()
+        ),
+        "mail.bad_params"
+    );
+}
