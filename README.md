@@ -38,7 +38,7 @@ From 0.16.2 it needs kernel 0.13.0-alpha.2 (`minKernel`, with the kernel feature
 `module-transactions` and `failures`): the component is built against WIT `i3cm:module@0.13.0`.
 Runs over many mails (the schedules `freezeReady` and `convertStock`, `freezeStock`, `upgradeStock`)
 write each mail in a transaction of its own, so a mail the kernel refuses is passed over without
-stopping the others. From 0.13 it needs `dms` 0.6.0 or later (inbound channels: `dms:Channel`, `dms:adoptChannel`, `dms:mayIngest`), from 0.16.2 `dms` 0.7.0-alpha.6 or later (`formerRooms` of a channel), and it is mandatory: active in every tenant. Rights act at rooms and
+stopping the others. From 0.13 it needs `dms` 0.6.0 or later (inbound channels: `dms:Channel`, `dms:adoptChannel`, `dms:mayIngest`), from 0.16.2 `dms` 0.7.0-alpha.9 or later (`formerRooms` of a channel; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` needs 0.7.0-alpha.9), and it is mandatory: active in every tenant. Rights act at rooms and
 profiles carry no conditions (see Rooms and Profiles). The module checks every link of a mailbox to
 a room itself (see Mailboxes); this is a rule of the module and stays in force on kernels that
 check room links as well.

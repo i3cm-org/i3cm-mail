@@ -79,9 +79,12 @@ has no images, so run it on 0.13.0-alpha.3 or later.
 
 ### Upgrade notes
 
-- Order of the upgrade: the kernel to 0.13.0-alpha.2 first, then `dms` (0.7.0-alpha.6 or later,
-  which the filter `withoutChannel` needs for `formerRooms`; built and checked against
-  0.7.0-alpha.8), then `mail`. Install `massmail` 0.4.1 together with mail 0.16.1 or
+- Order of the upgrade: the kernel to 0.13.0-alpha.3 first (the tag 0.13.0-alpha.2 has no
+  images), then at once `dms` 0.7.0-alpha.9 or later (on kernel 0.13.0-alpha.2 and later earlier
+  versions fail in `dms:adoptChannel` with `object.not_found`, and the filter `withoutChannel`
+  needs `formerRooms` of 0.7.0-alpha.6 and later), then `mail`; call nothing of `mail` in
+  between. Checked in this order from kernel 0.13.0-alpha.1, dms 0.6.0-alpha.5 and mail
+  0.16.1-alpha.1. Install `massmail` 0.4.1 together with mail 0.16.1 or
   later (not 0.4.0).
 - Before upgrading the kernel, check the kept packages with the new kernel image
   (`i3cm-server module check <modules dir>/.packages/*.tar.gz`): a component built against WIT
