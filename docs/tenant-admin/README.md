@@ -219,11 +219,14 @@ When a mail server sends back a delivery status notification (a `multipart/repor
 the bounce at that mail: in its send log while it is open, as a delivery event once it is frozen.
 The report is matched by the `Message-ID` of the returned message and only counts for recipients
 the mail was sent to and only when it arrives in the same mailbox the mail was sent from;
-delayed and delivered notices are no bounce. Like every such report, a forged one from outside
+delayed and delivered notices are no bounce, and a recipient already bounced from a report is not
+recorded twice. Like every such report, a forged one from outside
 can record bounces for a mail whose `Message-ID` and recipients it knows: the module takes the
 report as mail servers send it and does not check where it came from. The report itself stays an
 ordinary mail in the mailbox; one that matches nothing is only imported. The answer of the import
-says what was matched and recorded (`dsn`).
+says what was matched and recorded (`dsn`) to a caller who may read the matched mail. A report
+stored uncut (too large for the module to read) and an import into a room instead of a mailbox
+are not evaluated; report such bounces with `recordDeliveryEvent`.
 
 ## Cloning mails
 

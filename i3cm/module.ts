@@ -508,7 +508,8 @@ export const filters: Record<string, FilterDef> = {
  *   stores an RFC 822 original (an `upload` of any size the kernel takes; `base64`, at most
  *   16 MiB, only for code in a module and for tests) as a mail with header data, texts,
  *   attachments and nested mails in one order; a mail already in the same room is refused (`mail.duplicate`, naming only the id), one in another
- *   room is linked as `duplicateOf`; into a mailbox that is a channel of `dms` the caller must be
+ *   room is linked as `duplicateOf`; a delivery status notification into a mailbox records its
+ *   bounces at the mail the module sent from it (answer `dsn`); into a mailbox that is a channel of `dms` the caller must be
  *   allowed to deliver into it (`dms:mayIngest` in the caller's identity: create mails and
  *   attachments in every room of its `ingestRooms`; no read right needed), into one not adopted yet
  *   it must read it and be allowed to create mails and attachments at it (`importer` or `fetcher`);

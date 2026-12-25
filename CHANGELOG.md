@@ -79,9 +79,14 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   the imported report, `at` its `Arrival-Date`): matched by the `Message-ID` of the returned
   message to a mail the module sent from the same mailbox object, only for recipients with
   `Action: failed` that are envelope recipients of that mail. Each bounce is written as the
-  carrier in a transaction of its own; `version.changed` and `object.frozen` are tried once more,
-  other refusals are counted and never fail the import. The answer adds `dsn: {matched, recorded,
-  skipped, firstFailure}`. A forged report from outside can record bounces, as with any DSN; it
+  carrier, all bounces of a report in one transaction of its own; `version.changed` and
+  `object.frozen` are tried once more, the kernel busy, the call's time spent or other refusals
+  are counted and never fail the import. A recipient already bounced from a report is not
+  recorded again; the `Arrival-Date` counts only between the mail's sending and now. The answer
+  adds `dsn: {matched, recorded, already, skipped, firstFailure}` when the caller may read the
+  matched mail. Only the header section of a message is read to tell a report; of a report at
+  most 256 KiB, of the returned message its headers. Uncut reports and imports into a room are not
+  evaluated. `recordDeliveryEvent` builds its order with the same code. A forged report from outside can record bounces, as with any DSN; it
   needs the `Message-ID`, an envelope recipient and the same mailbox. The report stays an ordinary
   imported mail.
 - The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.

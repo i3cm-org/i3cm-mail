@@ -1,14 +1,18 @@
-//! Reading delivery status notifications (RFC 3464): a message of type `multipart/report` with
-//! `report-type=delivery-status`, as mail servers send back when they cannot deliver. [`read`]
-//! gives what the report says about the message it reports on: its `Message-ID` (from the
-//! returned message or its headers), the envelope id, the arrival date and, per recipient, the
-//! addresses and the action. Free of host bindings; it reads the bytes itself and only as far as
-//! a report needs.
+//! Reading delivery status notifications (RFC 3464): a message whose top-level type is
+//! `multipart/report` with `report-type=delivery-status` (or `global-delivery-status`, RFC 6533),
+//! as mail servers send back when they cannot deliver. [`read`] gives what the report says about
+//! the message it reports on: its `Message-ID` (from the headers of the returned message), the
+//! envelope id, the arrival date and, per recipient, the addresses and the action. Free of host
+//! bindings. It reads the header section of a message first and gives up at once on any other
+//! type; of a report it reads at most [`MAX_REPORT`] bytes, of the returned message only its
+//! header section, so a large or hostile message costs no more than that.
 
-/// Parts looked at, all levels together.
-const MAX_PARTS: usize = 64;
-/// Levels of `multipart` a report may sit in.
-const MAX_DEPTH: usize = 3;
+/// Bytes of the header section of the message looked at.
+pub const MAX_HEADER: usize = 64 * 1024;
+/// Bytes of a report (after its header section) looked at.
+pub const MAX_REPORT: usize = 256 * 1024;
+/// Parts of a report looked at.
+const MAX_PARTS: usize = 16;
 /// Recipients read from one report.
 pub const MAX_RECIPIENTS: usize = 100;
 
@@ -17,7 +21,7 @@ pub const MAX_RECIPIENTS: usize = 100;
 pub struct Recipient {
     /// `Final-Recipient`, the address only, lower case
     pub final_recipient: Option<String>,
-    /// `Original-Recipient`, the address only, lower case
+    /// `Original-Recipient`, the address only (`xtext` decoded), lower case
     pub original_recipient: Option<String>,
     /// `Action`, lower case (`failed`, `delayed`, `delivered`, `relayed`, `expanded`)
     pub action: String,
@@ -35,64 +39,37 @@ pub struct Report {
     pub recipients: Vec<Recipient>,
 }
 
-/// The report in `raw`, when it is a delivery status notification (at the top or inside a
-/// `multipart` up to three levels deep); `None` for every other message.
+/// The report in `raw` when it is a delivery status notification; `None` for every other
+/// message, decided on its header section alone.
 pub fn read(raw: &[u8]) -> Option<Report> {
-    let text = String::from_utf8_lossy(raw);
-    let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
-    let mut seen = 0;
-    find(&lines, 0, &mut seen)
-}
-
-fn find(lines: &[&str], depth: usize, seen: &mut usize) -> Option<Report> {
-    let (headers, body) = headers(lines);
-    let ct = header(&headers, "content-type")?;
-    let media = media_type(&ct);
-    if !media.starts_with("multipart/") || depth > MAX_DEPTH {
-        return None;
-    }
-    let boundary = param(&ct, "boundary")?;
-    let parts = split(body, &boundary);
-    let report_type = param(&ct, "report-type").map(|r| r.to_ascii_lowercase());
-    if media == "multipart/report"
-        && matches!(
-            report_type.as_deref(),
+    let (head, body) = head_and_body(raw, MAX_HEADER)?;
+    let head = String::from_utf8_lossy(head);
+    let h = fields(&lines(&head));
+    let ct = header(&h, "content-type")?;
+    if media_type(&ct) != "multipart/report"
+        || !matches!(
+            param(&ct, "report-type")
+                .map(|r| r.to_ascii_lowercase())
+                .as_deref(),
             Some("delivery-status" | "global-delivery-status")
         )
     {
-        return Some(report(&parts, seen));
+        return None;
     }
-    for p in parts {
-        *seen += 1;
-        if *seen > MAX_PARTS {
-            return None;
-        }
-        if let Some(r) = find(p, depth + 1, seen) {
-            return Some(r);
-        }
-    }
-    None
-}
-
-fn report(parts: &[&[&str]], seen: &mut usize) -> Report {
+    let boundary = param(&ct, "boundary").filter(|b| !b.is_empty() && b.len() <= 200)?;
+    let body = String::from_utf8_lossy(&body[..body.len().min(MAX_REPORT)]);
+    let body: Vec<&str> = lines(&body);
     let mut out = Report::default();
-    for p in parts {
-        *seen += 1;
-        if *seen > MAX_PARTS {
-            break;
-        }
-        let (h, body) = headers(p);
-        let media = header(&h, "content-type")
+    for p in split(&body, &boundary).into_iter().take(MAX_PARTS) {
+        let (ph, pb) = section(p);
+        let ph = fields(ph);
+        let media = header(&ph, "content-type")
             .map(|c| media_type(&c))
             .unwrap_or_else(|| "text/plain".into());
-        let decoded = decode(body, header(&h, "content-transfer-encoding").as_deref());
-        let lines: Vec<&str> = decoded
-            .split('\n')
-            .map(|l| l.trim_end_matches('\r'))
-            .collect();
         match media.as_str() {
             "message/delivery-status" | "message/global-delivery-status" => {
-                status(&lines, &mut out)
+                let text = decode(pb, header(&ph, "content-transfer-encoding").as_deref());
+                status(&lines(&text), &mut out);
             }
             "message/rfc822"
             | "text/rfc822-headers"
@@ -100,8 +77,9 @@ fn report(parts: &[&[&str]], seen: &mut usize) -> Report {
             | "message/global-headers"
                 if out.message_id.is_none() =>
             {
-                let (oh, _) = headers(&lines);
-                out.message_id = header(&oh, "message-id")
+                // the returned message: its header section only
+                let (oh, _) = section(pb);
+                out.message_id = header(&fields(oh), "message-id")
                     .map(|m| {
                         m.trim()
                             .trim_start_matches('<')
@@ -114,99 +92,166 @@ fn report(parts: &[&[&str]], seen: &mut usize) -> Report {
             _ => {}
         }
     }
-    out
+    Some(out)
 }
 
-/// The fields of the `message/delivery-status` part: the fields of the message, then one group
-/// per recipient, groups apart by an empty line.
-fn status(lines: &[&str], out: &mut Report) {
-    let mut rest = lines;
-    loop {
-        while let Some((first, more)) = rest.split_first() {
-            if first.trim().is_empty() {
-                rest = more;
-            } else {
-                break;
+/// The header section of `raw` (up to the first empty line, at most `max` bytes) and the rest;
+/// `None` when no empty line ends a header section within `max`.
+fn head_and_body(raw: &[u8], max: usize) -> Option<(&[u8], &[u8])> {
+    let window = &raw[..raw.len().min(max)];
+    let mut i = 0;
+    while i < window.len() {
+        if window[i] == b'\n' {
+            let rest = &window[i + 1..];
+            if rest.first() == Some(&b'\n') {
+                return Some((&raw[..i], &raw[i + 2..]));
+            }
+            if rest.starts_with(b"\r\n") {
+                return Some((&raw[..i], &raw[i + 3..]));
             }
         }
-        if rest.is_empty() {
-            break;
+        i += 1;
+    }
+    None
+}
+
+fn lines(s: &str) -> Vec<&str> {
+    s.split('\n').map(|l| l.trim_end_matches('\r')).collect()
+}
+
+/// The fields of the `message/delivery-status` part: the fields of the message, then the fields
+/// of each recipient. A recipient begins with its `Original-Recipient` or `Final-Recipient`; an
+/// empty line ends it, and so does a second field of the same kind (a sender that leaves out the
+/// empty lines between recipients).
+fn status(lines: &[&str], out: &mut Report) {
+    let mut current: Option<Recipient> = None;
+    let push = |r: Option<Recipient>, out: &mut Report| {
+        if let Some(r) = r
+            && out.recipients.len() < MAX_RECIPIENTS
+        {
+            out.recipients.push(r);
         }
+    };
+    let mut fresh = || Recipient {
+        final_recipient: None,
+        original_recipient: None,
+        action: String::new(),
+    };
+    let mut rest = lines;
+    while !rest.is_empty() {
         let end = rest
             .iter()
             .position(|l| l.trim().is_empty())
             .unwrap_or(rest.len());
-        let (group, _) = headers(&rest[..end]);
+        for (name, value) in fields(&rest[..end]) {
+            match name.as_str() {
+                "final-recipient" | "original-recipient" => {
+                    let original = name == "original-recipient";
+                    let taken = current.as_ref().is_some_and(|c| {
+                        !c.action.is_empty()
+                            || (original && c.original_recipient.is_some())
+                            || (!original && c.final_recipient.is_some())
+                    });
+                    if taken {
+                        push(current.take(), out);
+                    }
+                    let r = current.get_or_insert_with(&mut fresh);
+                    let a = address(&value);
+                    if original {
+                        r.original_recipient = a;
+                    } else {
+                        r.final_recipient = a;
+                    }
+                }
+                "action" => {
+                    if let Some(r) = current.as_mut() {
+                        r.action = value
+                            .split(|c: char| c.is_whitespace() || c == '(')
+                            .next()
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                    }
+                }
+                "original-envelope-id" if current.is_none() && out.envelope_id.is_none() => {
+                    out.envelope_id = Some(value.trim().to_string()).filter(|v| !v.is_empty());
+                }
+                "arrival-date" if current.is_none() && out.arrival_date.is_none() => {
+                    out.arrival_date = Some(value.trim().to_string()).filter(|v| !v.is_empty());
+                }
+                _ => {}
+            }
+        }
+        push(current.take(), out);
         rest = &rest[end..];
-        let final_recipient = header(&group, "final-recipient").and_then(|v| address(&v));
-        let original_recipient = header(&group, "original-recipient").and_then(|v| address(&v));
-        if final_recipient.is_some() || original_recipient.is_some() {
-            if out.recipients.len() < MAX_RECIPIENTS {
-                out.recipients.push(Recipient {
-                    final_recipient,
-                    original_recipient,
-                    action: header(&group, "action")
-                        .map(|a| {
-                            a.split(|c: char| c.is_whitespace() || c == '(')
-                                .next()
-                                .unwrap_or_default()
-                                .to_ascii_lowercase()
-                        })
-                        .unwrap_or_default(),
-                });
-            }
-        } else {
-            if out.envelope_id.is_none() {
-                out.envelope_id = header(&group, "original-envelope-id")
-                    .map(|v| v.trim().to_string())
-                    .filter(|v| !v.is_empty());
-            }
-            if out.arrival_date.is_none() {
-                out.arrival_date = header(&group, "arrival-date")
-                    .map(|v| v.trim().to_string())
-                    .filter(|v| !v.is_empty());
-            }
+        while rest.first().is_some_and(|l| l.trim().is_empty()) {
+            rest = &rest[1..];
         }
     }
 }
 
-/// The address of a recipient field (`rfc822; user@example.com`): after the address type, without
-/// angle brackets and comments, lower case.
+/// The address of a recipient field (`rfc822; user@example.com`): after the address type, `xtext`
+/// decoded (`+2B` is `+`, RFC 3461), without angle brackets and comments, lower case.
 fn address(v: &str) -> Option<String> {
     let a = match v.split_once(';') {
         Some((_, a)) => a,
         None => v,
     };
     let a = a.split('(').next().unwrap_or_default();
-    let a = a
-        .trim()
-        .trim_start_matches('<')
-        .trim_end_matches('>')
-        .trim();
-    (!a.is_empty() && a.contains('@')).then(|| a.to_lowercase())
+    let a = xtext(
+        a.trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .trim(),
+    );
+    (!a.is_empty() && a.contains('@') && a.len() <= 320).then(|| a.to_lowercase())
 }
 
-/// The header fields of `lines` up to the first empty line (folded lines joined), names in lower
-/// case, and the lines after it.
-fn headers<'a, 'b>(lines: &'b [&'a str]) -> (Vec<(String, String)>, &'b [&'a str]) {
-    let mut out: Vec<(String, String)> = vec![];
+fn xtext(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
-    while i < lines.len() {
-        let l = lines[i];
-        if l.trim().is_empty() {
-            return (out, &lines[i + 1..]);
+    let hex = |c: u8| (c as char).to_digit(16);
+    while i < b.len() {
+        if b[i] == b'+'
+            && let (Some(h), Some(l)) = (
+                b.get(i + 1).and_then(|c| hex(*c)),
+                b.get(i + 2).and_then(|c| hex(*c)),
+            )
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
         }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The header lines of `lines` up to the first empty line, and the lines after it.
+fn section<'a, 'b>(lines: &'b [&'a str]) -> (&'b [&'a str], &'b [&'a str]) {
+    match lines.iter().position(|l| l.trim().is_empty()) {
+        Some(i) => (&lines[..i], &lines[i + 1..]),
+        None => (lines, &lines[lines.len()..]),
+    }
+}
+
+/// The header fields of `lines` (folded lines joined), names in lower case.
+fn fields(lines: &[&str]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for l in lines {
         if l.starts_with([' ', '\t']) {
-            if let Some((_, v)) = out.last_mut() {
+            if let Some((_, v)) = out.last_mut()
+                && v.len() < 4096
+            {
                 v.push(' ');
                 v.push_str(l.trim());
             }
         } else if let Some((n, v)) = l.split_once(':') {
             out.push((n.trim().to_ascii_lowercase(), v.trim().to_string()));
         }
-        i += 1;
     }
-    (out, &lines[lines.len()..])
+    out
 }
 
 fn header(h: &[(String, String)], name: &str) -> Option<String> {
@@ -221,11 +266,31 @@ fn media_type(ct: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// A parameter of a header value (`; name=value` or `; name="value"`), the name in any case.
+/// A parameter of a header value (`; name=value` or `; name="value"`, a quoted value may hold
+/// `;`), the name in any case.
 fn param(v: &str, name: &str) -> Option<String> {
-    v.split(';').skip(1).find_map(|p| {
+    let mut parts: Vec<String> = vec![];
+    let (mut cur, mut quoted, mut escaped) = (String::new(), false, false);
+    for c in v.chars() {
+        if escaped {
+            cur.push(c);
+            escaped = false;
+        } else if quoted && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = !quoted;
+        } else if c == ';' && !quoted {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    parts.push(cur);
+    parts.iter().skip(1).find_map(|p| {
         let (n, val) = p.split_once('=')?;
-        (n.trim().eq_ignore_ascii_case(name)).then(|| val.trim().trim_matches('"').to_string())
+        n.trim()
+            .eq_ignore_ascii_case(name)
+            .then(|| val.trim().to_string())
     })
 }
 
@@ -246,6 +311,9 @@ fn split<'a, 'b>(body: &'b [&'a str], boundary: &str) -> Vec<&'b [&'a str]> {
         if t == open {
             if let Some(s) = start {
                 parts.push(&body[s..i]);
+            }
+            if parts.len() >= MAX_PARTS {
+                return parts;
             }
             start = Some(i + 1);
         }
@@ -268,6 +336,7 @@ fn decode(body: &[&str], encoding: Option<&str>) -> String {
     }
 }
 
+/// Base64 as far as it goes: characters outside the alphabet are passed over, `=` ends it.
 fn base64(s: &str) -> Vec<u8> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
