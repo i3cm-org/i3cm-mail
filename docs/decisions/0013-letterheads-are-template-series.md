@@ -17,21 +17,30 @@ database but is gone for the API, so its objects could no longer be read to brin
 
 ## Decision
 
-1. A letterhead is a series `tpl:Template` with `kind` `other`, marked by the part type
-   `mail:LetterheadSeries` (`@requires(tpl:Template)`). The mark has no required attribute, so an
-   author attaches it as it is; its only attribute, `convertedFrom`, is written by the module.
+1. A letterhead is a series `tpl:Template` with `kind` `other` (or `letterhead`, should `tpl`
+   bring it), marked by the part type `mail:LetterheadSeries` (`@requires(tpl:Template)`). The
+   mark has no attributes, so an author attaches it as it is.
 2. A published edition holds the HTML frame as its content; its asset `letterhead.txt` is the text
    frame, its other assets are the files the frame names. The frame rules are unchanged
    (`{{ content }}`, no other values, no remote references, no SVG). The edition's technique is
    what `tpl` requires of every edition; no drone renders a letterhead.
 3. A draft points to the series (`letterheadSeries`); the hook `checkLetterheadSeries` asks for
-   the mark, an edition in force, a series that is not retired and a writer who reads it, since
+   a writer who reads it (asked first, so an unreadable series tells nothing), the mark, an
+   edition in force and a series that is not retired, since
    the hooks of `tpl` do not look at part types of other modules. `send` builds in the edition in
    force and records it in `letterheadEdition`; a mail built again keeps that edition while it
    points to the series.
 4. `prepareStock` makes a series with a published edition 1 of every letterhead of an earlier
-   version, through `tpl:publish` (only the carrier of `tpl` freezes editions), and moves the
-   drafts. The old types stay declared, kept for the stock, and are dropped by a later version.
+   version, through `tpl:publish` (only the carrier of `tpl` freezes editions), in a room of its
+   own, `letterheads` below `tpl`; the letterhead records the series in `convertedTo` (written
+   only by the module), which makes the phase idempotent whatever happens to the mark later. Then
+   it moves the drafts. The old types stay declared, kept for the stock, and are dropped by a
+   later version.
+5. mail's profiles grant read on the mark only, not on `tpl`'s types: a profile right names
+   `root`, a declared room, the park room or a room of a required module, not a room made in the
+   tenant, so a right on `tpl:Template` in `tpl` would open every template (invoices, dunning
+   letters, drafts). Whoever builds with a letterhead gets `tpl:user` at the room of the series;
+   `send` names that right when it is missing.
 
 ## Alternatives considered
 
@@ -49,8 +58,8 @@ database but is gone for the API, so its objects could no longer be read to brin
 
 - One place to design letterheads for letters and mails; authors work with the rights and
   operations of `tpl`, and a published edition never changes under a sent mail.
-- mail requires `tpl` (and through it `tasks`) and reads its series, editions and assets in the
-  room `tpl` for drafters, senders and mailbox users.
+- mail requires `tpl` (and through it `tasks`); the kernel activates both wherever mail is. Senders
+  need `tpl:user` at the room of the letterhead series, assigned by the tenant administrator.
 - A letterhead series could be asked for as a document through `tpl:request`; its technique would
   then fail at the drone. The mark tells mail's series apart; `tpl` does not know it.
 - Whether a published frame can be used is checked when a mail is built, not at publication.

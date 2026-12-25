@@ -733,11 +733,11 @@ pub(crate) fn letterhead_of(
         None => {
             // the caller's view leaves out a letterhead it cannot read: never build without the frame
             let all = host.get_as_system(mail)?;
-            if let Some(l) = refs(&all, "letterheadSeries")
-                .into_iter()
-                .chain(refs(&all, "letterhead"))
-                .next()
-            {
+            if !refs(&all, "letterheadSeries").is_empty() {
+                // nothing about a series the caller cannot read, not even its id
+                return Err(crate::letterhead::unreadable(None));
+            }
+            if let Some(l) = refs(&all, "letterhead").into_iter().next() {
                 return Err(bad_letterhead(
                     &l,
                     "the letterhead of the draft cannot be read",

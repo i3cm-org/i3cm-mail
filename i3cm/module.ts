@@ -4,8 +4,8 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * The mail module. Mails and attachments are documents of `dms`, so it requires that module;
  * letterheads are template series of `tpl` (0.5.0-alpha.2 or later), so it requires that one too. It is
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
- * when it rises). Requires kernel 0.13.0-alpha.2 (`minKernel`, a pre-release that kernel reads as
- * SemVer: 0.13.0-alpha.1 does not meet it) with the features `module-transactions` and `failures`
+ * when it rises). Requires kernel 0.13.0-alpha.3 (`minKernel`, as `tpl` does; a pre-release that
+ * kernel reads as SemVer) with the features `module-transactions` and `failures`
  * (`kernelFeatures`): the component is built against WIT `i3cm:module@0.13.0`, whose explicit
  * transactions let a run over many mails write each one alone, and whose `fail` reports work to
  * the kernel's failure list. Sending is an order on the mail (`mail:SendOrder`, a processing type
@@ -13,7 +13,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.17.0-alpha.1", minKernel: "0.13.0-alpha.2", kernelFeatures: ["module-transactions", "failures"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.17.0-alpha.1", minKernel: "0.13.0-alpha.3", kernelFeatures: ["module-transactions", "failures"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -78,10 +78,11 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["delete", "place", "remove"], types: ["mail:ArchivePdf"], room: "mail" },
     // a deposit is made, confirmed and queued only through the operations; deleting one cancels it
     { sign: "+", art: ["delete"], types: ["mail:Deposit"], room: "mail" },
-    // letterheads frame the drafts a drafter deposits and a sender sends: the series of `tpl`
-    // marked as letterheads, their editions and assets (in `tpl` and the rooms below it), and the
-    // letterheads of earlier versions, kept for the stock
-    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired", "mail:LetterheadSeries"], room: "tpl" },
+    // letterheads frame the drafts a drafter deposits and a sender sends: the mark of a series of
+    // `tpl` (it holds nothing; the series, its editions and assets are read with `tpl:user`
+    // assigned at their room, by default the room `letterheads` below `tpl`), and the letterheads
+    // of earlier versions, kept for the stock
+    { sign: "+", art: ["read"], types: ["mail:LetterheadSeries"], room: "tpl" },
     { sign: "+", art: ["read"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
     // archive tasks of earlier versions, until upgradeStock or convertStock turned them into
     // open archive PDFs
@@ -118,7 +119,7 @@ export const profiles: ProfileDef[] = [
    */
   { name: "mailboxUser", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired", "mail:LetterheadSeries"], room: "tpl" },
+    { sign: "+", art: ["read"], types: ["mail:LetterheadSeries"], room: "tpl" },
     { sign: "+", art: ["create"], types: ["mail:OwnMailbox"], room: "mail" } ] },
   /**
    * For whoever reports bounces and complaints of sent mails (a drone reading delivery status
@@ -250,10 +251,11 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write"], types: ["mail:Letterhead"], room: "mail-private" },
     { sign: "+", art: ["read"], types: ["mail:LetterheadFile"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:LetterheadFile"], room: "mail-private" },
-    // letterheads are series of `tpl`: the hook `checkLetterheadSeries` and `send` read them, and
+    // letterheads are series of `tpl`: the hook `checkLetterheadSeries` reads them, and
     // `prepareStock` makes a series with its draft edition and assets of every letterhead of an
-    // earlier version and has `tpl:publish` publish it (which asks for write on the series); it
-    // marks the series and names the letterhead it was made from. `tpl` freezes the edition itself
+    // earlier version in the room `letterheads` below `tpl` (made with the right on `base:Room`
+    // at the root) and has `tpl:publish` publish it (which asks for write on the series); it
+    // marks the series. `tpl` freezes the edition itself
     { sign: "+", art: ["read", "create", "write"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "mail:LetterheadSeries"], room: "tpl" },
     { sign: "+", art: ["read"], types: ["tpl:Retired"], room: "tpl" },
     // the parts of a TNEF attachment (addTnefParts), its unpacking state, and the RTF body as text of
@@ -480,9 +482,9 @@ export const filters: Record<string, FilterDef> = {
   /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   reachedOverImap: { type: "mail:Mailbox", where: "access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail'" },
-  /** For the phase `letterheads` of `prepareStock`: the letterheads of earlier versions. Whether one
-   * has its series already is looked at per letterhead (the end `series` is the mark's). */
-  stockLetterhead: { type: "mail:Letterhead", where: "name.exists()" },
+  /** For the phase `letterheads` of `prepareStock`: the letterheads of earlier versions not
+   * brought over yet. */
+  stockLetterhead: { type: "mail:Letterhead", where: "not(convertedTo.exists())" },
   /** For the phase `letterheadDrafts` of `prepareStock`: mails that still point to a letterhead of
    * an earlier version. */
   onOldLetterhead: { type: "mail:Mail", where: "not(letterhead.empty())" },
@@ -588,9 +590,9 @@ export const filters: Record<string, FilterDef> = {
  *   refusal of the builder is `mail.compose_failed`; a frame that cannot be used is
  *   `mail.bad_letterhead`; `checkLetterheadSeries` (hook) lets a draft point only to a series marked
  *   `mail:LetterheadSeries` with an edition in force, not retired, that the writer reads
- *   (`mail.bad_letterhead`), and lets only the module write `letterheadEdition` and
- *   `convertedFrom` (`mail.module_only`); `checkLetterhead` (hook) still checks letterheads of
- *   earlier versions;
+ *   (`mail.bad_letterhead`; one the writer cannot read is only "cannot be read"), and lets only
+ *   the module link `letterheadEdition` (`mail.module_only`); `checkLetterhead` (hook) still
+ *   checks letterheads of earlier versions and lets only the module write `convertedTo`;
  * - `sendRendered {mailbox, replyTo?, fromName?, headers?, campaign?, attachments?, items}` (deprecated:
  *   replaced by `compose` with `original`) queues
  *   up to 50 mails rendered elsewhere (`items: [{key?, to, cc?, bcc?, subject, parts: {text, html?,
@@ -795,7 +797,8 @@ export const filters: Record<string, FilterDef> = {
  *   the error id of a mailbox that could not be read or planned; `mailbox` is `null` for one the
  *   caller cannot read). Then `letterheads` (for a caller who manages mailboxes, at most 10 per
  *   call): each letterhead of an earlier version without a series becomes a template series of
- *   `tpl` in the room `tpl` (`kind` `other`, marked `mail:LetterheadSeries` with `convertedFrom`),
+ *   `tpl` in the room `letterheads` below `tpl`, made when missing (`kind` `other`, marked
+ *   `mail:LetterheadSeries`; the letterhead records it in `convertedTo`),
  *   its frame the content of a draft edition, its text frame the asset `letterhead.txt`, its files
  *   assets by their names, and `tpl:publish` makes that edition 1, in force; one that cannot be
  *   published counts in `failed` (`firstFailure`: `{letterhead, error, reason?}`) and stays; and
@@ -937,9 +940,6 @@ export const hooks: HookDef[] = [
   // mail was built in is the module's record
   { type: "mail:Mail", on: "link", end: "letterheadSeries", phase: "before", op: "checkLetterheadSeries" },
   { type: "mail:Mail", on: "link", end: "letterheadEdition", phase: "before", op: "checkLetterheadSeries" },
-  { type: "mail:Mail", on: "unlink", end: "letterheadEdition", phase: "before", op: "checkLetterheadSeries" },
-  { type: "mail:LetterheadSeries", on: "link", end: "convertedFrom", phase: "before", op: "checkLetterheadSeries" },
-  { type: "mail:LetterheadSeries", on: "unlink", end: "convertedFrom", phase: "before", op: "checkLetterheadSeries" },
   // a queued mail keeps its mailbox; a mail follows its mailbox into the mailbox's room
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "before", op: "checkMail" },

@@ -143,7 +143,6 @@ pub const LINK_DEPOSIT: &str = "mail:Deposit.mail";
 pub const LINK_LETTERHEAD: &str = "mail:Mail.letterhead";
 pub const LINK_LETTERHEAD_SERIES: &str = "mail:Mail.letterheadSeries";
 pub const LINK_LETTERHEAD_EDITION: &str = "mail:Mail.letterheadEdition";
-pub const LINK_CONVERTED_FROM: &str = "mail:LetterheadSeries.convertedFrom";
 pub const LINK_TPL_EDITION_TEMPLATE: &str = "tpl:Edition.template";
 pub const LINK_TPL_ASSET_EDITION: &str = "tpl:Asset.edition";
 pub const LINK_RECHECK_MAIL: &str = "mail:Recheck.mail";

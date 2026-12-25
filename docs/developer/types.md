@@ -262,13 +262,13 @@ A queued deposit lies in the work room of its way (`mail-work/imap-proposal`) as
 ## `mail:LetterheadSeries`, `mail:Letterhead` and `mail:LetterheadFile`
 
 `mail:LetterheadSeries` (`@requires(tpl:Template)`) marks a template series of `tpl` as a
-letterhead; it has no required attribute. `mail:Letterhead` and `mail:LetterheadFile` are kept for
+letterhead; it has no attributes. `mail:Letterhead` and `mail:LetterheadFile` are kept for
 the stock of earlier versions.
 
 | Type | Attributes |
 |---|---|
-| `mail:LetterheadSeries` | `convertedFrom?` (`Ref<Letterhead, "series", "0..1">`, written only by the module: the letterhead it was made from) |
-| `mail:Letterhead` | `name` (indexed), `html` (the frame of the HTML part, with `{{ content }}`), `txt?` (the frame of the text part, with `{{ content }}`), `description?` |
+| `mail:LetterheadSeries` | none |
+| `mail:Letterhead` | `name` (indexed), `html` (the frame of the HTML part, with `{{ content }}`), `txt?` (the frame of the text part, with `{{ content }}`), `description?`, `convertedTo?` (indexed; the id of the series `prepareStock` brought it over to, written only by the module) |
 | `mail:LetterheadFile` | content (an image, stylesheet or font; no SVG), `letterhead` (`@partOf @inheritsRights`, other end `files`), `name` (the name the frame uses, such as `logo.png`) |
 
 ## `mail:Report`

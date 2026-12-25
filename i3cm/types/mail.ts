@@ -80,8 +80,9 @@ export class Mailbox {
 /**
  * Kept for the stock: a letterhead of an earlier version. Letterheads are template series of the
  * module `tpl` now (`mail:LetterheadSeries`); `prepareStock` (phase `letterheads`) makes a series
- * of each with a published first edition and records it at the mark (`convertedFrom`, end
- * `series` here), and phase `letterheadDrafts` moves the drafts that point here to it. No profile
+ * of each with a published first edition, in the room `letterheads` below `tpl`, and records its
+ * id in `convertedTo` (written only by the module, `checkLetterhead`; a letterhead with it is never
+ * brought over again), and phase `letterheadDrafts` moves the drafts that point here to it. No profile
  * writes letterheads any more; a mail still built in one (sent, or failed and sent again) is
  * built as before. `html` is the frame of the HTML part with `{{ content }}`, `txt` that of the text
  * part; the files the frame names are `mail:LetterheadFile`. The hook `checkLetterhead` still
@@ -93,6 +94,8 @@ export class Letterhead {
   html!: string;
   txt?: string;
   description?: string;
+  /** The id of the series of `tpl` the letterhead was brought over to (`prepareStock`). */
+  @indexed convertedTo?: string;
 }
 
 /**
@@ -118,12 +121,12 @@ export class LetterheadFile {
  * The edition's technique (`engine`, `output`) is what `tpl` requires of every edition; no drone
  * renders a letterhead. Authors write the series and its editions with the rights of `tpl`
  * (`tpl:author`) and attach this mark with `mail:letterheadEditor`; `tpl:publish` makes an edition
- * the one in force. Nothing of it is required: an author attaches it as it is. `convertedFrom`
- * (written only by the module) names the letterhead of an earlier version the series was made from.
+ * the one in force. The mark has no attributes: an author attaches it as it is, and takes it off
+ * to end a series' use as a letterhead (new drafts only; `tpl:retire` does the same). The series
+ * is of `kind` `other` (or `letterhead`, should `tpl` bring that kind).
  */
 @ns("mail") @requires(Template)
 export class LetterheadSeries {
-  convertedFrom?: Ref<Letterhead, "series", "0..1">;
 }
 
 /**

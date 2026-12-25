@@ -596,7 +596,7 @@ impl Fake {
 fn no_reference_path(filter: &Value) {
     // the Struct attributes of the module's types, which the kernel's filters do not reach
     const STRUCTS: [&str; 4] = ["started", "begun", "entries", "events"];
-    const ENDS: [&str; 31] = [
+    const ENDS: [&str; 30] = [
         "archiveCopies",
         "archivePdf",
         "archiveTask",
@@ -612,7 +612,6 @@ fn no_reference_path(filter: &Value) {
         "letterheadSeries",
         "letterheadEdition",
         "series",
-        "convertedFrom",
         "mail",
         "mailbox",
         "mails",
@@ -17742,7 +17741,7 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
     let m = include_str!("../../../i3cm/module.ts");
     let t = include_str!("../../../i3cm/types/mail.ts");
     assert!(m.contains(
-        "minKernel: \"0.13.0-alpha.2\", kernelFeatures: [\"module-transactions\", \"failures\"]"
+        "minKernel: \"0.13.0-alpha.3\", kernelFeatures: [\"module-transactions\", \"failures\"]"
     ));
     assert!(t.contains("@ns(\"mail\") @requires(Mail) @noFreeze @retries(5) @failureContext(\"send\")\nexport class SendOrder"));
     assert!(t.contains("export class SendLog"));
@@ -21725,6 +21724,24 @@ fn a_series_that_is_no_letterhead_or_has_no_edition_stops_the_build() {
     h.hidden.push("ts1".into());
     let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.bad_letterhead", "{e}");
+    assert!(e.contains("tpl:user"), "the right it lacks named: {e}");
+}
+
+#[test]
+fn a_retired_series_still_frames_the_drafts_linked_to_it() {
+    let h = series_host("Hi");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "ts1")
+        .unwrap()
+        .1["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": TPL_RETIRED, "attributes": { "retiredSince": "2026-12-01T00:00:00Z" } }));
+    send(&h, &json!({ "id": "d1" })).unwrap();
+    let parsed = crate::parse::parse(stored(&h, "d1").as_bytes(), None).unwrap();
+    assert!(parsed.mail.txt.unwrap().contains("Club"));
 }
 
 #[test]
@@ -21762,9 +21779,15 @@ fn the_link_to_the_series_ends_when_the_mail_is_sent() {
 fn a_draft_points_only_to_a_readable_marked_series_in_force() {
     let mut h = series_host("Hi");
     let link = |other: &str| json!({ "phase": "before", "on": "link", "type": MAIL, "end": "letterheadSeries", "id": "d1", "other": other });
-    // the writer may not read it
-    let e = check_letterhead_series(&h, &link("ts1")).unwrap_err();
-    assert_eq!(err_id(&e), "mail.bad_letterhead", "{e}");
+    // the writer may not read it: "cannot be read", naming neither the series nor what it is
+    let unread = check_letterhead_series(&h, &link("ts1")).unwrap_err();
+    assert_eq!(err_id(&unread), "mail.bad_letterhead", "{unread}");
+    assert!(
+        unread.contains("cannot be read") && !unread.contains("ts1"),
+        "{unread}"
+    );
+    let e = check_letterhead_series(&h, &link("nowhere")).unwrap_err();
+    assert_eq!(e, unread, "a series that is gone reads the same");
     h.grants.push(("ts1".into(), "read".into(), true));
     assert_eq!(
         check_letterhead_series(&h, &link("ts1")).unwrap(),
@@ -21786,25 +21809,38 @@ fn a_draft_points_only_to_a_readable_marked_series_in_force() {
         "ts4",
         json!({ "id": "ts4", "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "Old" } }, { "type": LETTERHEAD_SERIES, "attributes": {} }, { "type": TPL_RETIRED, "attributes": { "retiredSince": "2026-12-01T00:00:00Z" } } ], "references": { "current": ["x"] } }),
     );
-    for s in ["ts2", "ts3", "ts4", "mb1", "nowhere"] {
+    for s in ["ts2", "ts3", "ts4", "mb1"] {
+        let e = check_letterhead_series(&h, &link(s)).unwrap_err();
+        assert_eq!(
+            e, unread,
+            "{s}: nothing said about a series the writer cannot read"
+        );
         h.grants.push((s.into(), "read".into(), true));
         let e = check_letterhead_series(&h, &link(s)).unwrap_err();
         assert_eq!(err_id(&e), "mail.bad_letterhead", "{s}: {e}");
+        assert!(!e.contains("cannot be read"), "{s}: {e}");
+    }
+    // a series of kind `letterhead` (should tpl bring it) is a letterhead as `other` is; a marked
+    // series of another kind is not
+    for (s, kind, ok) in [("ts5", "letterhead", true), ("ts6", "invoice", false)] {
+        add_view(
+            &h,
+            s,
+            json!({ "id": s, "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "L", "kind": kind } }, { "type": LETTERHEAD_SERIES, "attributes": {} } ], "references": { "current": ["x"] } }),
+        );
+        h.grants.push((s.into(), "read".into(), true));
+        assert_eq!(check_letterhead_series(&h, &link(s)).is_ok(), ok, "{kind}");
     }
     // unlinking is free; other ends are not this hook's
     let un = json!({ "phase": "before", "on": "unlink", "type": MAIL, "end": "letterheadSeries", "id": "d1", "other": "ts2" });
     assert!(check_letterhead_series(&h, &un).is_ok());
-    // the edition a mail was built in, and the letterhead a series was made from, only the module
-    for (t, end) in [
-        (MAIL, "letterheadEdition"),
-        (LETTERHEAD_SERIES, "convertedFrom"),
-    ] {
-        for on in ["link", "unlink"] {
-            let p = json!({ "phase": "before", "on": on, "type": t, "end": end, "id": "x1", "other": "y1" });
-            let e = check_letterhead_series(&h, &p).unwrap_err();
-            assert_eq!(err_id(&e), "mail.module_only", "{end} {on}");
-        }
-    }
+    // the edition a mail was built in is linked only by the module; unlinking is free (a mail
+    // deleted ends its links)
+    let p = json!({ "phase": "before", "on": "link", "type": MAIL, "end": "letterheadEdition", "id": "x1", "other": "y1" });
+    let e = check_letterhead_series(&h, &p).unwrap_err();
+    assert_eq!(err_id(&e), "mail.module_only", "{e}");
+    let p = json!({ "phase": "before", "on": "unlink", "type": MAIL, "end": "letterheadEdition", "id": "x1", "other": "y1" });
+    assert!(check_letterhead_series(&h, &p).is_ok());
     h.system = true;
     let p = json!({ "phase": "before", "on": "link", "type": MAIL, "end": "letterheadEdition", "id": "d1", "other": "te2" });
     assert!(check_letterhead_series(&h, &p).is_ok());
@@ -21835,9 +21871,10 @@ fn only_a_draft_gets_a_letterhead_series() {
 }
 
 /// A host for the letterhead phases of `prepareStock`: the caller manages mailboxes, the kernel
-/// offers calls; the room `tpl` lies beside the module room `mail` below the root room; the
-/// letterheads `lh1` (with a text frame, a description and the file `lf1`), `lh2` (brought over
-/// before) and `lh3` (a frame without the slot).
+/// offers calls; the room `tpl` lies beside the module room `mail` below the root room, the room
+/// `letterheads` below it; the letterheads `lh1` (with a text frame, a description and the file
+/// `lf1`), `lh2` (brought over before) and `lh3` (a frame without the slot); `ts1` a marked series
+/// in force.
 fn letterhead_stock_host() -> Fake {
     let mut h = Fake::with_uploads(&[]);
     h.may = true;
@@ -21856,6 +21893,18 @@ fn letterhead_stock_host() -> Fake {
         ]),
     ));
     h.found.borrow_mut().push((
+        "name = 'letterheads'".into(),
+        json!([
+            { "id": "room-y", "references": { "parent": ["root"] } },
+            { "id": "room-lh", "references": { "parent": ["room-tpl"] } },
+        ]),
+    ));
+    add_view(
+        &h,
+        "ts1",
+        json!({ "id": "ts1", "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "Club", "kind": "other" } }, { "type": LETTERHEAD_SERIES, "attributes": {} } ], "references": { "current": ["te1"] } }),
+    );
+    h.found.borrow_mut().push((
         "@stockLetterhead".into(),
         json!([ { "id": "lh1" }, { "id": "lh2" }, { "id": "lh3" } ]),
     ));
@@ -21873,7 +21922,7 @@ fn letterhead_stock_host() -> Fake {
     add_view(
         &h,
         "lh2",
-        json!({ "id": "lh2", "parts": [ { "type": LETTERHEAD, "attributes": { "name": "Done", "html": "<p>{{ content }}</p>" } } ], "references": { "series": ["ts0"] } }),
+        json!({ "id": "lh2", "parts": [ { "type": LETTERHEAD, "attributes": { "name": "Done", "html": "<p>{{ content }}</p>", "convertedTo": "ts0" } } ], "references": {} }),
     );
     add_view(
         &h,
@@ -21899,21 +21948,26 @@ fn prepare_stock_makes_a_published_series_of_every_letterhead() {
     let orders = h.system_orders.borrow().clone();
     assert_eq!(
         orders.len(),
-        1,
-        "one order for the one letterhead brought over"
+        2,
+        "the series of the one letterhead brought over, then its record at the letterhead"
+    );
+    assert_eq!(
+        orders[1],
+        json!([ { "op": "update", "id": "lh1", "types": { LETTERHEAD: { "convertedTo": "id-lhs:lh1" } } } ])
     );
     let ops = orders[0].as_array().unwrap().clone();
     let s = create(&ops, "lhs:lh1");
-    assert_eq!(s["room"], "room-tpl", "in the room tpl below the root");
+    assert_eq!(s["room"], "room-lh", "in the room letterheads below tpl");
     assert_eq!(
         s["types"][TPL_TEMPLATE],
         json!({ "name": "Club", "kind": "other" })
     );
     assert_eq!(s["types"][LETTERHEAD_SERIES], json!({}));
-    assert!(ops.iter().any(|o| o["op"] == "link"
-        && o["reference"] == LINK_CONVERTED_FROM
-        && o["from"] == "lhs:lh1"
-        && o["to"] == "lh1"));
+    assert!(
+        ops.iter()
+            .filter(|o| o["op"] == "create")
+            .all(|o| o["room"] == "room-lh")
+    );
     let e = create(&ops, "lhe:lh1");
     assert_eq!(
         e["types"][TPL_EDITION],
@@ -21997,7 +22051,12 @@ fn prepare_stock_brings_letterheads_over_only_for_who_manages_mailboxes() {
 #[test]
 fn prepare_stock_moves_drafts_to_the_series_of_their_letterhead() {
     let h = letterhead_stock_host();
-    set_refs(&h, "lh1", "series", json!(["ts1"]));
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "lh1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["convertedTo"] = json!("ts1");
     let mail = |id: &str, status: &str, lh: &str| {
         json!({ "id": id, "parts": [ { "type": MAIL, "attributes": { "sendStatus": status } } ],
             "references": { "mailbox": ["mbA"], "letterhead": [lh] } })
@@ -22024,6 +22083,158 @@ fn prepare_stock_moves_drafts_to_the_series_of_their_letterhead() {
         json!([
             { "op": "unlink", "id": "m1", "end": "letterhead", "reference": LINK_LETTERHEAD },
             { "op": "link", "reference": LINK_LETTERHEAD_SERIES, "from": "m1", "to": "ts1" },
+        ])
+    );
+}
+
+#[test]
+fn prepare_stock_makes_the_room_of_letterheads_below_tpl_when_it_is_missing() {
+    let h = letterhead_stock_host();
+    h.found
+        .borrow_mut()
+        .retain(|(k, _)| k != "name = 'letterheads'");
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(
+        orders[0],
+        json!([
+            { "op": "create", "ref": "lhroom:room-tpl", "room": "room-tpl", "types": { ROOM: { "name": "letterheads" } } },
+            { "op": "link", "reference": LINK_PARENT, "from": "lhroom:room-tpl", "to": "room-tpl" },
+        ])
+    );
+    assert_eq!(
+        create(orders[1].as_array().unwrap(), "lhs:lh1")["room"],
+        "id-lhroom:room-tpl"
+    );
+}
+
+#[test]
+fn prepare_stock_never_writes_a_letterhead_over_twice() {
+    // the record is the letterhead's: a series that lost its mark does not bring it over again
+    let h = letterhead_stock_host();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "lh1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["convertedTo"] = json!("ts1");
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+    assert_eq!(
+        (&out["done"], &out["passed"]),
+        (&json!(0), &json!(2)),
+        "{out}"
+    );
+    assert!(h.calls.borrow().is_empty());
+    // only the module writes the record
+    let mut h = letterhead_stock_host();
+    h.system = false;
+    let p = json!({ "phase": "before", "on": "write", "type": LETTERHEAD, "id": "lh3",
+        "op": { "op": "update", "id": "lh3", "types": { LETTERHEAD: { "convertedTo": "ts9" } } } });
+    let e = check_letterhead(&h, &p).unwrap_err();
+    assert_eq!(err_id(&e), "mail.module_only", "{e}");
+    h.system = true;
+    assert!(check_letterhead(&h, &p).is_ok());
+}
+
+#[test]
+fn prepare_stock_checks_a_letterhead_as_tpl_checks_an_edition() {
+    let file = |h: &Fake, id: &str, name: &str| {
+        h.views.borrow_mut().retain(|(i, _)| i != id);
+        add_view(
+            h,
+            id,
+            json!({ "id": id, "parts": [ { "type": LETTERHEAD_FILE, "attributes": { "name": name } } ], "content": { "filename": "x.png", "mediaType": "image/png" } }),
+        );
+    };
+    let failed_lh1 = |h: &Fake, why: &str| {
+        let out = prepare_stock(h, &json!({ "after": "letterheads:" })).unwrap();
+        assert_eq!(
+            (&out["done"], &out["failed"]),
+            (&json!(0), &json!(2)),
+            "{why}: {out}"
+        );
+        assert_eq!(out["firstFailure"]["letterhead"], "lh1", "{why}");
+        assert!(h.calls.borrow().is_empty(), "{why}: nothing published");
+        assert!(
+            h.system_orders.borrow().is_empty(),
+            "{why}: nothing written"
+        );
+    };
+    // a name that is blank once trimmed
+    let h = letterhead_stock_host();
+    file(&h, "lf1", "   ");
+    failed_lh1(&h, "blank name");
+    // two names alike once trimmed
+    let h = letterhead_stock_host();
+    file(&h, "lf2", " logo.png ");
+    set_refs(&h, "lh1", "files", json!(["lf1", "lf2"]));
+    failed_lh1(&h, "names alike");
+    // more assets than an edition takes, the text frame counted
+    let h = letterhead_stock_host();
+    let ids: Vec<String> = (0..100).map(|i| format!("lfx{i}")).collect();
+    for (i, id) in ids.iter().enumerate() {
+        file(&h, id, &format!("f{i}.png"));
+    }
+    set_refs(&h, "lh1", "files", json!(ids));
+    failed_lh1(&h, "too many assets");
+    // a refusal of tpl:publish names the letterhead and the way past it
+    let h = letterhead_stock_host();
+    h.answers
+        .borrow_mut()
+        .push(Err(error("tpl.bad_edition", "refused", json!({}))));
+    let e = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.letterhead_not_published", "{e}");
+    assert!(
+        e.contains("lh1") && e.contains("letterheads:lh1") && e.contains("tpl.bad_edition"),
+        "{e}"
+    );
+}
+
+#[test]
+fn prepare_stock_leaves_drafts_whose_series_can_frame_no_new_draft() {
+    let h = letterhead_stock_host();
+    let mail = |id: &str, lh: &str| {
+        json!({ "id": id, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft" } } ],
+            "references": { "mailbox": ["mbA"], "letterhead": [lh] } })
+    };
+    for (lh, series) in [("lh1", "ts1"), ("lh2", "ts0"), ("lh3", "ts7")] {
+        h.views
+            .borrow_mut()
+            .iter_mut()
+            .find(|(i, _)| i == lh)
+            .unwrap()
+            .1["parts"][0]["attributes"]["convertedTo"] = json!(series);
+    }
+    // ts0 retired, ts7 gone
+    add_view(
+        &h,
+        "ts0",
+        json!({ "id": "ts0", "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "Done", "kind": "other" } }, { "type": LETTERHEAD_SERIES, "attributes": {} }, { "type": TPL_RETIRED, "attributes": {} } ], "references": { "current": ["x"] } }),
+    );
+    add_view(&h, "m1", mail("m1", "lh2"));
+    add_view(&h, "m2", mail("m2", "lh1"));
+    add_view(&h, "m3", mail("m3", "lh3"));
+    h.found.borrow_mut().insert(
+        0,
+        (
+            "@onOldLetterhead".into(),
+            json!({ "items": [ { "id": "m1" }, { "id": "m2" }, { "id": "m3" } ], "next": null }),
+        ),
+    );
+    let out = prepare_stock(&h, &json!({ "after": "letterheadDrafts:" })).unwrap();
+    assert_eq!(
+        (&out["done"], &out["failed"]),
+        (&json!(1), &json!(2)),
+        "{out}"
+    );
+    assert_eq!(out["firstFailure"]["mail"], "m1");
+    assert_eq!(out["firstFailure"]["reason"], "the letterhead is retired");
+    assert_eq!(
+        last_sys(&h),
+        json!([
+            { "op": "unlink", "id": "m2", "end": "letterhead", "reference": LINK_LETTERHEAD },
+            { "op": "link", "reference": LINK_LETTERHEAD_SERIES, "from": "m2", "to": "ts1" },
         ])
     );
 }
