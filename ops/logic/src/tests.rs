@@ -848,6 +848,28 @@ impl Host for Fake {
             order.get("ops").is_some(),
             "an order of a transaction is {{ops, …}}"
         );
+        // as the kernel: a pickup ticket module code made (`put-upload`, `content-ticket`) lies in
+        // the open order and is not valid in a transaction of its own; a room is not written in
+        // a transaction
+        for (i, op) in order["ops"].as_array().into_iter().flatten().enumerate() {
+            let bad = if op["op"] == "content"
+                && (op.get("upload").is_some() || op.get("ticket").is_some())
+            {
+                Some(("ticket.invalid", "the ticket is not valid here"))
+            } else if op["op"] == "create" && op["types"].get(ROOM).is_some() {
+                Some((
+                    "tx.unsupported",
+                    "room_anc cannot be written in a transaction",
+                ))
+            } else {
+                None
+            };
+            if let Some((e, d)) = bad {
+                self.tx_pending.borrow_mut().retain(|(t, _)| t != tx);
+                self.tx_log.borrow_mut().push(format!("abort:{tx}"));
+                return Err(error(e, d, json!({ "op_index": i })));
+            }
+        }
         match self.system_order_checked(order) {
             Ok(r) => {
                 // recorded as `order_as_system` would get it: the operations, with the versions
@@ -21950,6 +21972,8 @@ fn letterhead_stock_host() -> Fake {
         "lf1",
         json!({ "id": "lf1", "parts": [ { "type": LETTERHEAD_FILE, "attributes": { "name": "logo.png" } } ], "content": { "filename": "logo.png", "mediaType": "image/png" } }),
     );
+    h.contents
+        .push(("lf1".into(), B64.decode(PNG_1X1).unwrap()));
     add_view(
         &h,
         "lh2",
@@ -22024,8 +22048,9 @@ fn prepare_stock_makes_a_published_series_of_every_letterhead() {
         .unwrap();
     assert_eq!(html["mediaType"], "text/html");
     assert_eq!(
-        h.upload(html["upload"].as_str().unwrap()).unwrap(),
-        SERIES_HTML.as_bytes()
+        B64.decode(html["base64"].as_str().unwrap()).unwrap(),
+        SERIES_HTML.as_bytes(),
+        "inline: no ticket of module code is valid in the transaction"
     );
     let names: Vec<Value> = ops
         .iter()
@@ -22039,9 +22064,14 @@ fn prepare_stock_makes_a_published_series_of_every_letterhead() {
             .all(|o| o["to"] == "lhe:lh1")
     );
     assert!(
-        ops.iter()
-            .any(|o| o["op"] == "content" && o["upload"] == "ticket-lf1"),
-        "the file by a content ticket"
+        ops.iter().any(|o| o["op"] == "content"
+            && o["mediaType"] == "image/png"
+            && o["base64"] == B64.encode(B64.decode(PNG_1X1).unwrap())),
+        "the file inline, read as the carrier"
+    );
+    assert!(
+        !ops.iter()
+            .any(|o| o.get("upload").is_some() || o.get("ticket").is_some())
     );
     assert!(
         ops.iter().any(|o| o["op"] == "text"
@@ -22135,18 +22165,115 @@ fn prepare_stock_makes_the_room_of_letterheads_below_tpl_when_it_is_missing() {
         .borrow_mut()
         .retain(|(k, _)| k != "name = 'letterheads'");
     let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
-    assert_eq!(out["done"], 1, "{out}");
-    let orders = h.system_orders.borrow().clone();
+    // made in an order of the carrier, outside any transaction (a room cannot be written in one);
+    // the letterheads go into it from the next call on
     assert_eq!(
-        orders[0],
-        json!([
+        (&out["done"], &out["madeRoom"], &out["next"]),
+        (&json!(0), &json!("letterheads"), &json!("letterheads:")),
+        "{out}"
+    );
+    assert!(h.tx_log.borrow().is_empty(), "no transaction");
+    assert_eq!(
+        h.system_orders.borrow().clone(),
+        vec![json!([
             { "op": "create", "ref": "lhroom:room-tpl", "room": "room-tpl", "types": { ROOM: { "name": "letterheads" } } },
             { "op": "link", "reference": LINK_PARENT, "from": "lhroom:room-tpl", "to": "room-tpl" },
-        ])
+        ])]
+    );
+    assert!(h.calls.borrow().is_empty());
+    // two runs made one each: every run takes the same, the smallest id
+    let h = letterhead_stock_host();
+    h.found
+        .borrow_mut()
+        .retain(|(k, _)| k != "name = 'letterheads'");
+    h.found.borrow_mut().push((
+        "name = 'letterheads'".into(),
+        json!([
+            { "id": "room-lh2", "references": { "parent": ["room-tpl"] } },
+            { "id": "room-lh1", "references": { "parent": ["room-tpl"] } },
+        ]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(
+        create(h.system_orders.borrow()[0].as_array().unwrap(), "lhs:lh1")["room"],
+        "room-lh1"
+    );
+}
+
+#[test]
+fn a_letterhead_with_a_blank_file_name_fails_alone() {
+    // as the stock of an earlier version can hold it: the others are still brought over
+    let h = letterhead_stock_host();
+    add_view(
+        &h,
+        "lf3",
+        json!({ "id": "lf3", "parts": [ { "type": LETTERHEAD_FILE, "attributes": { "name": "   " } } ], "content": { "filename": "x.png", "mediaType": "image/png" } }),
+    );
+    put_view(
+        &h,
+        "lh3",
+        json!({ "id": "lh3", "parts": [ { "type": LETTERHEAD, "attributes": { "name": "Blank", "html": "<p>{{ content }}</p>" } } ], "references": { "files": ["lf3"] } }),
+    );
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+    assert_eq!(
+        (&out["done"], &out["passed"], &out["failed"]),
+        (&json!(1), &json!(1), &json!(1)),
+        "{out}"
     );
     assert_eq!(
-        create(orders[1].as_array().unwrap(), "lhs:lh1")["room"],
-        "id-lhroom:room-tpl"
+        out["firstFailure"],
+        json!({ "letterhead": "lh3", "error": "mail.bad_letterhead", "reason": "file lf3 has no name" })
+    );
+}
+
+#[test]
+fn the_mark_goes_only_onto_a_series_of_a_letterhead_kind() {
+    let h = series_host("Hi");
+    let attach = |id: &str| {
+        json!({ "phase": "before", "on": "create", "type": LETTERHEAD_SERIES, "id": id,
+            "op": { "op": "attach", "id": id, "types": { LETTERHEAD_SERIES: {} } } })
+    };
+    for (s, kind, ok) in [
+        ("ts5", "letterhead", true),
+        ("ts6", "invoice", false),
+        ("ts8", "other", true),
+    ] {
+        add_view(
+            &h,
+            s,
+            json!({ "id": s, "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "L", "kind": kind } } ], "references": {} }),
+        );
+        let r = check_letterhead_series(&h, &attach(s));
+        assert_eq!(r.is_ok(), ok, "{kind}: {r:?}");
+        if let Err(e) = r {
+            assert_eq!(err_id(&e), "mail.bad_letterhead");
+            assert!(e.contains("tpl:user"), "{e}");
+        }
+    }
+    // a series made with the mark: the kind written counts
+    let made = |kind: &str| {
+        json!({ "phase": "before", "on": "create", "type": LETTERHEAD_SERIES,
+            "op": { "op": "create", "types": { TPL_TEMPLATE: { "name": "N", "kind": kind }, LETTERHEAD_SERIES: {} } } })
+    };
+    assert!(check_letterhead_series(&h, &made("other")).is_ok());
+    assert!(check_letterhead_series(&h, &made("dunning")).is_err());
+}
+
+#[test]
+fn another_module_may_update_an_attachment_with_an_open_order() {
+    // dms writes `contentHash` of a document whose attachment waits for unpacking: no value of the
+    // order's type is written
+    let h = Fake::new();
+    let p = json!({ "phase": "before", "on": "update", "type": "mail:TnefOrder", "id": "a1",
+        "op": { "op": "update", "id": "a1", "types": { DOCUMENT: { "contentHash": null } } } });
+    assert!(check_module_only(&h, &p).is_ok());
+    // a value of the order is still the module's
+    let p = json!({ "phase": "before", "on": "update", "type": "mail:TnefOrder", "id": "a1",
+        "op": { "op": "update", "id": "a1", "types": { "mail:TnefOrder": { "status": "done" } } } });
+    assert_eq!(
+        err_id(&check_module_only(&h, &p).unwrap_err()),
+        "mail.module_only"
     );
 }
 

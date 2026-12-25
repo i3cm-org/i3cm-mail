@@ -178,7 +178,8 @@ Breaking. Letterheads are no longer kept by this module but as template series o
    0.13.0-alpha.3 or later; the module requires it, and the kernel activates `tpl` and `tasks` in
    every tenant where mail is.
 2. After the upgrade, let the tenant administrator (someone who manages mailboxes) call
-   `mail:prepareStock` with `after: "letterheads:"` until it answers `next: null`. The phase
+   `mail:prepareStock` with `after: "letterheads:"` until it answers `next: null` (the first call
+   only makes the room `letterheads` and answers `madeRoom`). The phase
    `letterheads` makes a series with a published edition 1 in the room `letterheads` below `tpl`
    (made when missing) of every letterhead (at most 5 per call, each in a transaction of its own,
    through `tpl:publish`), and
@@ -190,8 +191,9 @@ Breaking. Letterheads are no longer kept by this module but as template series o
    and go on with the others. Let an author mend that edition and publish it with `tpl:publish`.
    Passing over a letterhead with `after: "letterheads:<its id>"` is for emergencies only.
 3. Give the authors of letterheads `tpl:author` at the room of their series (with
-   `mail:letterheadEditor`, which now only attaches the mark; nobody takes it off, a letterhead
-   ends with `tpl:retire`). `mail:Letterhead` and
+   `mail:letterheadEditor`, which now only attaches the mark and needs `tpl:user` or `tpl:author`
+   at the series' room to see the series; nobody takes the mark off, a letterhead ends with
+   `tpl:retire`; on kernel 0.13.0-alpha.4 a marked series cannot be deleted). `mail:Letterhead` and
    `mail:LetterheadFile` stay in the database for the stock; nobody but the module writes them, and
    a later version drops them.
 4. Assign `tpl:user` at the room `letterheads` below `tpl` to whoever drafts or sends with a

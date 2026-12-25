@@ -15,7 +15,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Mail` | content, text | before | `checkMail` |
 | `mail:Mail` | link at `letterhead`, `letterheadSeries` | commit | `checkMail` |
 | `mail:Mail` | link at `letterheadSeries`, `letterheadEdition` | before | `checkLetterheadSeries` |
-| `mail:LetterheadSeries` | delete (and detach) | before | `checkLetterheadSeries` |
+| `mail:LetterheadSeries` | create (and attach), delete (and detach) | before | `checkLetterheadSeries` |
 | `mail:Mail` | link, unlink at `mailbox`, `carrier`, `concerns`, `duplicateOf`; delete | before | `checkMail` |
 | `mail:Mail` | link, unlink at `mailbox` | after | `followMailbox` |
 | `mail:Letterhead` | create, update | before | `checkLetterhead` |
@@ -197,10 +197,21 @@ check. A series retired or unmarked later is not this hook's: building a linked 
 that the sender reads the series and that it has an edition in force (or the one the mail was
 built in); the mark is not asked for again.
 
+On `create` of the mark (attached, or a series made with it): the series must be of kind `other`
+or `letterhead`, as the order writes it or as the carrier reads the series
+(`mail.bad_letterhead`, naming that whoever attaches it needs `tpl:user` or `tpl:author` to see
+the series).
+
 On `delete` of the mark: taking it off a series (`detach`) is the module's alone
 (`mail.module_only`; a letterhead ends with `tpl:retire`), and deleting an object that carries it
 needs `delete@tpl:Template` on it (`rights.denied`), so that a right on the mark alone never
-deletes a series. No profile of mail holds `delete` on the mark.
+deletes a series. No profile of mail holds `delete` on the mark; on kernel 0.13.0-alpha.4, where
+deleting an object needs `delete` on each of its types, a marked series is therefore not deleted
+at all (the kernel refuses before this hook), only retired.
+
+`checkModuleOnly` lets through an update that names only part types of other modules (for
+example `dms` writing `contentHash` at an attachment with an open `mail:TnefOrder`); a value of
+one of mail's types is the module's.
 
 ## `checkLetterhead`
 

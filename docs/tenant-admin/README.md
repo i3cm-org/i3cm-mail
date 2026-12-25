@@ -39,7 +39,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail:clerk` | existing assignments only (deprecated) | the same as `sender`; kept so that existing assignments keep working. Assign `drafter` or `sender` instead |
 | `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part) and names their readers (and `bounceWait`, how long sent mails wait for bounces); reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
 | `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes (`compose`; letterheads with `tpl:user`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
-| `mail:letterheadEditor` | whoever designs letterheads | attaches the mark `mail:LetterheadSeries` to template series of `tpl` (in `tpl` and below); nobody takes it off, a letterhead ends with `tpl:retire`; writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
+| `mail:letterheadEditor` | whoever designs letterheads | attaches the mark `mail:LetterheadSeries` to template series of `tpl` of kind `other` or `letterhead` (in `tpl` and below; give it together with `tpl:user` or `tpl:author` at the series' room, else it cannot see the series); nobody takes it off, a letterhead ends with `tpl:retire`; writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
 | `mail:deliveryReporter` | a drone or module that reports bounces and complaints (included in its own profile) | reads mails and reports their bounces and complaints (`recordDeliveryEvent`, marker `mail:DeliveryReport`) |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
 | `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes and campaigns; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
@@ -150,7 +150,8 @@ publish the draft (`tpl:publish`). A draft links one through `letterheadSeries` 
 series with a published edition that the writer reads); a sent mail keeps the edition it was built
 in (`letterheadEdition`). Retire a series (`tpl:retire`) to stop new drafts from using it: drafts
 already linked to it are still built in it. The mark is not taken off (nobody holds that right);
-deleting a marked series needs `delete@tpl:Template` on it.
+deleting a marked series needs `delete@tpl:Template` on it, and on kernel 0.13.0-alpha.4 is not
+possible at all (deleting needs `delete` on every type, none is given on the mark): retire it.
 
 Points to watch:
 

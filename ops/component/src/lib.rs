@@ -133,6 +133,10 @@ impl mail_logic::Host for Kernel<'_> {
         self.0.content_ticket(id)
     }
 
+    fn content_as_system(&self, id: &str) -> Result<Vec<u8>, String> {
+        self.0.impersonate("mail:system")?.content(id)
+    }
+
     fn content_ticket_as_system(&self, id: &str) -> Result<String, String> {
         self.0.impersonate("mail:system")?.content_ticket(id)
     }

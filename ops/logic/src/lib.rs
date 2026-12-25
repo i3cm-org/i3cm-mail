@@ -251,6 +251,10 @@ pub trait Host {
             json!({ "id": id, "hint": "run the operation in the kernel" }),
         ))
     }
+    /// `content` as the carrier `system`.
+    fn content_as_system(&self, id: &str) -> Result<Vec<u8>, String> {
+        self.content(id)
+    }
     /// One text of an object the caller can read, by text type (for example `dms:md`).
     fn text(&self, id: &str, _text_type: &str) -> Result<String, String> {
         Err(error(

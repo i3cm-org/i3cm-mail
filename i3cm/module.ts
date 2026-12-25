@@ -133,7 +133,9 @@ export const profiles: ProfileDef[] = [
    * rooms below it. Nobody takes the mark off (no `delete`: a right to delete one type would
    * delete the whole series); a letterhead ends with `tpl:retire`. The series, its editions and
    * assets are written with the rights of `tpl` (`tpl:author`), and only `tpl:publish` makes an
-   * edition the one in force.
+   * edition the one in force. Give it together with `tpl:user` (or `tpl:author`) at the room of
+   * the series: the kernel shows the series only to who reads it. The mark goes only onto a series
+   * of kind `other` or `letterhead` (`checkLetterheadSeries`).
    * Letterheads of earlier versions (`mail:Letterhead`) are no longer written by anyone but the
    * module.
    */
@@ -795,9 +797,9 @@ export const filters: Record<string, FilterDef> = {
  *   `root_room` or `room_of_another_channel`, `mail.mailbox_outside_module` with `reason`
  *   `outside_module_room` for a mailbox outside `mail` in `mailboxRooms`, or, without `reason`,
  *   the error id of a mailbox that could not be read or planned; `mailbox` is `null` for one the
- *   caller cannot read). Then `letterheads` (for a caller who manages mailboxes, at most 10 per
+ *   caller cannot read). Then `letterheads` (for a caller who manages mailboxes, at most 5 per
  *   call): each letterhead of an earlier version without a series becomes a template series of
- *   `tpl` in the room `letterheads` below `tpl`, made when missing (`kind` `other`, marked
+ *   `tpl` in the room `letterheads` below `tpl`, made when missing in an ordinary order (that call answers `madeRoom` and goes on in the next) (`kind` `other`, marked
  *   `mail:LetterheadSeries`; the letterhead records it in `convertedTo`),
  *   its frame the content of a draft edition, its text frame the asset `letterhead.txt`, its files
  *   assets by their names, and `tpl:publish` makes that edition 1, in force; one that cannot be
@@ -940,6 +942,7 @@ export const hooks: HookDef[] = [
   // mail was built in is the module's record
   { type: "mail:Mail", on: "link", end: "letterheadSeries", phase: "before", op: "checkLetterheadSeries" },
   { type: "mail:Mail", on: "link", end: "letterheadEdition", phase: "before", op: "checkLetterheadSeries" },
+  { type: "mail:LetterheadSeries", on: "create", phase: "before", op: "checkLetterheadSeries" },
   { type: "mail:LetterheadSeries", on: "delete", phase: "before", op: "checkLetterheadSeries" },
   // a queued mail keeps its mailbox; a mail follows its mailbox into the mailbox's room
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "before", op: "checkMail" },

@@ -584,6 +584,7 @@ pub fn check_letterhead_series(host: &dyn Host, params: &Value) -> Result<Value,
     let id = params.get("id").cloned().unwrap_or(Value::Null);
     match params.get("on").and_then(Value::as_str) {
         Some("delete") => return check_mark_delete(host, params, &id),
+        Some("create") => return check_mark_kind(host, params, &id),
         Some("link") => {}
         _ => return Ok(json!({})),
     }
@@ -607,6 +608,45 @@ pub fn check_letterhead_series(host: &dyn Host, params: &Value) -> Result<Value,
             }
             Ok(json!({}))
         }
+        _ => Ok(json!({})),
+    }
+}
+
+/// The `create` hooks of the mark (attaching it, or a series made with it): the series must be of
+/// a letterhead kind (`SERIES_KINDS`), as the order writes it or, attached to an existing series,
+/// as the carrier reads it; else `mail.bad_letterhead`.
+fn check_mark_kind(host: &dyn Host, params: &Value, id: &Value) -> Result<Value, String> {
+    let written = params
+        .pointer(&format!("/op/types/{}", TPL_TEMPLATE.replace('/', "~1")))
+        .and_then(|t| t.get("kind"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    let kind = match written {
+        Some(k) => Some(k),
+        None => match id.as_str() {
+            Some(i) => match host.get_as_system(i) {
+                Ok(v) => match part(&v, TPL_TEMPLATE) {
+                    Some(t) => Some(
+                        t.get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or("other")
+                            .to_string(),
+                    ),
+                    // the kernel lets the mark only onto a series (`@requires`)
+                    None => None,
+                },
+                Err(_) => None,
+            },
+            // a series made with the mark in one operation, without a kind: `tpl`'s default
+            None => Some("other".to_string()),
+        },
+    };
+    match kind {
+        Some(k) if !SERIES_KINDS.contains(&k.as_str()) => Err(error(
+            "mail.bad_letterhead",
+            "only a template series of kind other or letterhead can be a letterhead",
+            json!({ "letterhead": id, "kind": k, "hint": "mark a series of kind other; the letterhead editor needs tpl:user (or tpl:author) at the room of the series to see it" }),
+        )),
         _ => Ok(json!({})),
     }
 }
@@ -639,8 +679,12 @@ fn check_mark_delete(host: &dyn Host, params: &Value, id: &Value) -> Result<Valu
 }
 
 /// The room `letterheads` below the room `tpl` (which lies directly below the root room, beside
-/// the module rooms), as the carrier sees it; made in an order of the carrier when it is missing.
-fn letterhead_room(host: &dyn Host, budget: &crate::work::Budget) -> Result<String, String> {
+/// the module rooms), as the carrier sees it: `Ok(Some(id))`; of several (two runs made one each)
+/// the one with the smallest id, so every run takes the same. When it is missing it is made in an
+/// order of the carrier (a room cannot be written in a transaction) and `Ok(None)` comes back: the
+/// series go into it from the next call on, once that order is committed (a transaction may not
+/// use what the open order wrote).
+fn letterhead_room(host: &dyn Host) -> Result<Option<String>, String> {
     let missing = || {
         error(
             "mail.no_room",
@@ -657,7 +701,8 @@ fn letterhead_room(host: &dyn Host, budget: &crate::work::Budget) -> Result<Stri
         Ok(page
             .iter()
             .filter(|r| parent.is_none_or(|p| refs(r, "parent").iter().any(|x| x == p)))
-            .find_map(|r| r.get("id").and_then(Value::as_str).map(String::from)))
+            .filter_map(|r| r.get("id").and_then(Value::as_str).map(String::from))
+            .min())
     };
     let mail_room = crate::work::room_id(host, crate::work::MODULE_ROOM)?;
     let root = refs(&host.get_as_system(&mail_room)?, "parent")
@@ -665,23 +710,14 @@ fn letterhead_room(host: &dyn Host, budget: &crate::work::Budget) -> Result<Stri
         .next();
     let tpl = below(TPL_ROOM, root.as_deref())?.ok_or_else(missing)?;
     if let Some(r) = below(LETTERHEAD_ROOM, Some(&tpl))? {
-        return Ok(r);
+        return Ok(Some(r));
     }
-    // in a transaction of its own: the series are made in transactions, which may not name an
-    // object the open order wrote
     let r = crate::local_name("lhroom", &tpl);
-    let made = crate::tx::alone(
-        host,
-        &json!([
-            { "op": "create", "ref": r, "room": tpl, "types": { ROOM: { "name": LETTERHEAD_ROOM } } },
-            { "op": "link", "reference": LINK_PARENT, "from": r, "to": tpl },
-        ]),
-        budget,
-    )?;
-    made.get(&r)
-        .and_then(Value::as_str)
-        .map(String::from)
-        .ok_or_else(missing)
+    host.order_as_system(&json!([
+        { "op": "create", "ref": r, "room": tpl, "types": { ROOM: { "name": LETTERHEAD_ROOM } } },
+        { "op": "link", "reference": LINK_PARENT, "from": r, "to": tpl },
+    ]))?;
+    Ok(None)
 }
 
 /// What keeps a letterhead of an earlier version from becoming a series whose first edition `tpl`
@@ -767,21 +803,18 @@ fn convertible(
     Ok((name, html, txt, files))
 }
 
-/// The content operation for bytes the order writes, by upload handle when the kernel offers them.
-fn bytes_op(
-    host: &dyn Host,
-    id: &str,
-    data: &[u8],
-    media: &str,
-    filename: &str,
-) -> Result<Value, String> {
-    let mut op = json!({ "op": "content", "id": id, "mediaType": media, "filename": filename });
-    if host.uploads() {
-        op["upload"] = json!(host.put_upload_as_system(data, media, filename)?);
-    } else {
-        op["base64"] = json!(B64.encode(data));
+/// The content operation for bytes an order of a transaction writes, inline (`base64`): a pickup
+/// ticket module code makes (`put-upload`, `content-ticket`) lies in the open order and is not
+/// valid in a transaction of its own (`ticket.invalid`).
+fn inline_op(id: &str, data: &[u8], media: Option<&str>, filename: Option<&str>) -> Value {
+    let mut op = json!({ "op": "content", "id": id, "base64": B64.encode(data) });
+    if let Some(m) = media {
+        op["mediaType"] = json!(m);
     }
-    Ok(op)
+    if let Some(f) = filename {
+        op["filename"] = json!(f);
+    }
+    op
 }
 
 /// Why a letterhead of an earlier version was not brought over: refused before anything was
@@ -796,7 +829,8 @@ enum NotOver {
 /// that brought it over first makes this one fail), makes the series (`kind` `other`, the
 /// letterhead's name and description, marked `mail:LetterheadSeries`) in `room`, a draft edition
 /// with the HTML frame as its content, the text frame as the asset `letterhead.txt` and every file
-/// as an asset by its name, and records the series at the letterhead (`convertedTo`). Then
+/// as an asset by its name (all contents inline: see `inline_op`), and records the series at the
+/// letterhead (`convertedTo`). Then
 /// `tpl:publish` makes the edition 1, in force (a call cannot run in a transaction of module
 /// code). Answers the series, or why the letterhead was not brought over (nothing written then).
 /// A refusal of `tpl:publish` aborts the whole call (the kernel's rule for calls); the series
@@ -824,7 +858,12 @@ fn convert_one(
         json!({ "op": "create", "ref": e, "room": room,
             "types": { TPL_EDITION: { "engine": EDITION_ENGINE, "output": EDITION_OUTPUT } } }),
         json!({ "op": "link", "reference": LINK_TPL_EDITION_TEMPLATE, "from": e, "to": s }),
-        bytes_op(host, &e, html.as_bytes(), "text/html", "letterhead.html")?,
+        inline_op(
+            &e,
+            html.as_bytes(),
+            Some("text/html"),
+            Some("letterhead.html"),
+        ),
     ];
     if let Some(d) = part(view, LETTERHEAD)
         .and_then(|a| a.get("description"))
@@ -841,21 +880,27 @@ fn convert_one(
     };
     if let Some(t) = &txt {
         let r = asset(&mut ops, 0, TEXT_FRAME);
-        ops.push(bytes_op(host, &r, t.as_bytes(), "text/plain", TEXT_FRAME)?);
+        ops.push(inline_op(
+            &r,
+            t.as_bytes(),
+            Some("text/plain"),
+            Some(TEXT_FRAME),
+        ));
     }
+    // the files' bytes, read as the carrier, inline (no ticket is valid in the transaction); at
+    // most what a message takes of them
+    let mut size = 0;
     for (i, (f, n, fv)) in files.iter().enumerate() {
-        let r = asset(&mut ops, i + 1, n);
-        let mut op =
-            json!({ "op": "content", "id": r, "upload": host.content_ticket_as_system(f)? });
-        for k in ["mediaType", "filename"] {
-            if let Some(v) = fv
-                .pointer(&format!("/content/{k}"))
-                .filter(|v| !v.is_null())
-            {
-                op[k] = v.clone();
-            }
+        let data = host.content_as_system(f)?;
+        size += data.len();
+        if size > MAX_ORIGINAL {
+            return Ok(Err(NotOver::Refused(format!(
+                "the files of the letterhead are larger than one message takes ({MAX_ORIGINAL} bytes)"
+            ))));
         }
-        ops.push(op);
+        let r = asset(&mut ops, i + 1, n);
+        let meta = |k: &str| fv.pointer(&format!("/content/{k}")).and_then(Value::as_str);
+        ops.push(inline_op(&r, &data, meta("mediaType"), meta("filename")));
     }
     let mut first = json!({ "ops": ops });
     if let Some(v) = view.get("_version").and_then(Value::as_i64) {
@@ -957,6 +1002,7 @@ pub(crate) fn convert_page(
     let mut last: Option<String> = None;
     let mut stopped = false;
     let mut room: Option<String> = None;
+    let mut made_room = false;
     let readable = |id: &str| host.get(id).is_ok();
     let refused = |id: &str, reason: &str| {
         if readable(id) {
@@ -1019,11 +1065,17 @@ pub(crate) fn convert_page(
         }
         let r = match &room {
             Some(r) => r.clone(),
-            None => {
-                let r = letterhead_room(host, &budget)?;
-                room = Some(r.clone());
-                r
-            }
+            None => match letterhead_room(host)? {
+                Some(r) => {
+                    room = Some(r.clone());
+                    r
+                }
+                // the room was made now: the page goes on with this letterhead in the next call
+                None => {
+                    made_room = true;
+                    break;
+                }
+            },
         };
         match convert_one(host, id, &view, &r, &budget) {
             Ok(Ok(_)) => done += 1,
@@ -1046,6 +1098,7 @@ pub(crate) fn convert_page(
         }
         last = Some(id.to_string());
     }
+    let stopped = stopped || made_room;
     let next = match (stopped, last, next) {
         (true, Some(id), _) | (false, _, Some(id)) => Some(format!("letterheads:{id}")),
         (true, None, _) => Some(format!("letterheads:{after}")),
@@ -1053,6 +1106,9 @@ pub(crate) fn convert_page(
     };
     let mut out = json!({ "phase": "letterheads", "done": done, "skipped": skipped, "passed": passed,
         "failed": failed, "next": next });
+    if made_room {
+        out["madeRoom"] = json!(LETTERHEAD_ROOM);
+    }
     if let Some(f) = first_failure {
         out["firstFailure"] = f;
     }

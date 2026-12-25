@@ -143,7 +143,8 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
   `tpl` would refuse (no slot, an SVG file, a file without a name, two files of one name once
   trimmed, a file named `template` or `letterhead.txt`, more than 100 assets with the text frame)
   is checked before anything is written, counts in `failed` with `firstFailure` and stays; make
-  its series by hand. Each letterhead is written in a transaction of its own (one that fails
+  its series by hand. The first call makes the room `letterheads` (answering `madeRoom`) and goes
+  on with the letterheads in the next one. Each letterhead is written in a transaction of its own (one that fails
   counts in `failed`, the run goes on), at most 5 per call. Should `tpl:publish` still refuse one,
   the call stops with `mail.letterhead_not_published` naming it (a refused call cannot be caught
   by module code); its series stays with the draft edition and later calls count it in `failed`
@@ -160,7 +161,9 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
   module; a mail still pointing to one (sent, or placed for sending) is built in it as before. A
   later version drops them.
 - `letterheadEditor` no longer writes `mail:Letterhead`: it attaches the mark
-  `mail:LetterheadSeries` in `tpl`, and cannot take it off (no `delete`: a right to delete one type
+  `mail:LetterheadSeries` in `tpl` (only to a series of kind `other` or `letterhead`, and only to
+  one it can see: give it together with `tpl:user` or `tpl:author` at the series' room), and cannot
+  take it off (no `delete`: a right to delete one type
   of an object would delete the whole series); a letterhead ends with `tpl:retire`. Authors need
   `tpl:author` at the room of the series to write and publish it. `drafter`, `sender` and
   `mailboxUser` hold no right in `tpl`; the series, editions and assets are read with `tpl:user`
@@ -544,7 +547,10 @@ Authors keep a letterhead with the rights and operations of `tpl` (`tpl:author`:
 `publish`, `retire`, …) and attach the mark with `mail:letterheadEditor`. The mark has no
 attributes, so an author attaches it as it is; the hooks of `tpl` do not look at it. Nobody but
 the module takes it off (a letterhead ends with `tpl:retire`), and deleting a series that carries
-it needs `delete@tpl:Template` on it.
+it needs `delete@tpl:Template` on it; on kernel 0.13.0-alpha.4, where deleting needs `delete` on
+every type of the object, a marked series cannot be deleted at all: retire it. The mark goes only
+onto a series of kind `other` or `letterhead`, and the one who attaches it must see the series
+(`letterheadEditor` together with `tpl:user` or `tpl:author` at its room).
 A draft points to its letterhead through `letterheadSeries`. The hook `checkLetterheadSeries` lets
 it point only to a series that carries the mark, has an edition in force (`current`), is not
 retired, and that the writer may read (`read@tpl:Template`, asked first; a series the writer

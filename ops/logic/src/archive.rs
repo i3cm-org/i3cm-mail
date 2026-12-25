@@ -672,6 +672,18 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
     if crate::guard::kernel_resolves(host, params) {
         return Ok(json!({}));
     }
+    // an update of the object that writes only part types of other modules (as `dms` setting
+    // `contentHash` of an attachment with an open order) leaves the module's parts as they are:
+    // let through. A value of any type of this module (an order, its failure part, the mail's or
+    // attachment's own data, which other hooks guard) is still refused here
+    if params.get("on").and_then(Value::as_str) == Some("update")
+        && params
+            .pointer("/op/types")
+            .and_then(Value::as_object)
+            .is_some_and(|ts| !ts.is_empty() && ts.keys().all(|t| !t.starts_with("mail:")))
+    {
+        return Ok(json!({}));
+    }
     // attaching an order is sending (the rights decide who may; the hook `placeSendOrder` fills
     // it in), and the one who places it may ask to send again when an attempt is unclear.
     // Detaching it is the module's (`withdrawSending`) and the kernel's: the kernel discards an

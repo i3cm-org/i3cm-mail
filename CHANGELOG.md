@@ -65,6 +65,24 @@ so `tpl` and `tasks` become active in every tenant where mail is.
   error, not a reason to take the edition in force. The hook asks `read@tpl:Template` too.
 - Dropping `mail:Letterhead` and `mail:LetterheadFile` in a later version will need a right of the
   carrier to delete them, given by that version.
+- **Marking:** a new `create` hook on the mark refuses it on a series of a kind other than
+  `other` or `letterhead` (`mail.bad_letterhead`). The kernel shows the series to whoever attaches
+  the mark only with a read right on it: give `letterheadEditor` together with `tpl:user` (or
+  `tpl:author`) at the room of the series. On kernel 0.13.0-alpha.4 deleting an object needs
+  `delete` on each of its types, and no profile has it on the mark: a marked series cannot be
+  deleted there, retire it (`tpl:retire`) instead.
+- **Upgrade, first run:** the room `letterheads` is made in an ordinary order of the carrier (the
+  kernel writes no room in a transaction); that call answers `madeRoom` and goes on with the
+  letterheads in the next call. Of several such rooms (two runs at once) every run takes the one
+  with the smallest id. The contents of a series brought over go inline into its transaction
+  (a pickup ticket module code makes belongs to the open order and is not valid there); the files
+  are read as the carrier, at most what one message takes of them.
+- **Fix:** `checkModuleOnly` refused every update of another module at an object carrying one of
+  mail's order types, also one that writes only that module's part types. `dms` (0.7.0-alpha.11 and
+  later) setting `contentHash` in its `upgradeStock` failed so at an attachment waiting for TNEF
+  unpacking. An update that names only part types of other modules is let through now; values of
+  mail's own types stay the module's. This also affects an upgrade from 0.16.2 with `dms`
+  0.7.0-alpha.13.
 - CI: kernel tag v0.13.0-alpha.4 and the package of `tpl` 0.5.0-alpha.2 among the module
   dependencies.
 
