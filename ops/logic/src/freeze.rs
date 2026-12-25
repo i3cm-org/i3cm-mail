@@ -135,16 +135,19 @@ pub fn room_of_mail(host: &dyn Host, view: &Value) -> Option<String> {
     work::home_room(host, view)
 }
 
-/// The operation that ends the link of a mail to its letterhead, when it has one. A frozen mail
-/// would hold the link for good, and the letterhead could then never be deleted; the mail keeps
-/// the name `send` recorded in `letterheadName`.
+/// The operations that end the links of a mail to its letterhead (`letterhead` of an earlier
+/// version, `letterheadSeries`), when it has them. A frozen mail would hold the link for good, and
+/// the letterhead could then never be deleted; the mail keeps the name `send` recorded in
+/// `letterheadName`, and `letterheadEdition`, the frozen edition it was built in.
 pub fn letterhead_ops(mail: &str, view: &Value) -> Vec<Value> {
-    if refs(view, "letterhead").is_empty() {
-        return vec![];
+    let mut ops = vec![];
+    if !refs(view, "letterhead").is_empty() {
+        ops.push(json!({ "op": "unlink", "id": mail, "end": "letterhead", "reference": crate::LINK_LETTERHEAD }));
     }
-    vec![
-        json!({ "op": "unlink", "id": mail, "end": "letterhead", "reference": crate::LINK_LETTERHEAD }),
-    ]
+    if !refs(view, "letterheadSeries").is_empty() {
+        ops.push(json!({ "op": "unlink", "id": mail, "end": "letterheadSeries", "reference": crate::LINK_LETTERHEAD_SERIES }));
+    }
+    ops
 }
 
 /// The operation that freezes a top mail with its parts.

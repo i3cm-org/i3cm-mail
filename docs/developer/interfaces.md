@@ -544,7 +544,7 @@ and takes the work by lock from `@mail:readyToRecheck` (open mails) or `@mail:ne
 
 A module that keeps its own letters and sends them through the sending drone calls
 `mail:compose` to build the finished message (it stores nothing) and needs only the profile
-`mailboxUser` (reads mailboxes and letterheads). Attachments are documents the caller reads, or
+`mailboxUser` (reads mailboxes and letterheads: the marked template series of `tpl`). Attachments are documents the caller reads, or
 upload handles.
 
 ## Mailing modules

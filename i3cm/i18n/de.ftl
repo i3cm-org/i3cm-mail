@@ -40,6 +40,8 @@ mail-Letterhead-name = { $name }
 mail-Letterhead-description = Briefpapier für Mails
 mail-LetterheadFile-name = { $name }
 mail-LetterheadFile-description = Datei eines Briefpapiers
+mail-LetterheadSeries-name = Briefpapier
+mail-LetterheadSeries-description = Vorlagenreihe, die als Briefpapier für Mails dient
 
 ## Sicht mailbox
 mail-mailbox--label-_name = Mail-Ablage

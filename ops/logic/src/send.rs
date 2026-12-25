@@ -13,8 +13,9 @@ use crate::import::{MAX_ORIGINAL, mail_attributes, part};
 use crate::parse;
 use crate::reply::{address_ok, id_ok};
 use crate::{
-    ATTACHMENT, Host, LETTERHEAD, LETTERHEAD_FILE, LINK_ATTACHMENT, LINK_LETTERHEAD, LINK_MAILBOX,
-    MAIL, MAILBOX, TEXT_HTML, TEXT_MD, TEXT_TXT, clean, error,
+    ATTACHMENT, Host, LETTERHEAD, LETTERHEAD_FILE, LINK_ATTACHMENT, LINK_LETTERHEAD,
+    LINK_LETTERHEAD_EDITION, LINK_LETTERHEAD_SERIES, LINK_MAILBOX, MAIL, MAILBOX, TEXT_HTML,
+    TEXT_MD, TEXT_TXT, clean, error,
 };
 use i3cm_text::compose::{self, Address, Body, Format, Images, Message};
 
@@ -426,11 +427,12 @@ pub(crate) fn draft_with(
 pub use i3cm_text::compose::Attachment as File;
 
 /// A letterhead resolved for building: its name, the frame, and its files by the names the frame
-/// uses for them.
+/// uses for them; for a letterhead series of `tpl`, the edition it was built from.
 pub struct Frame {
     pub name: String,
     pub letterhead: compose::Letterhead,
     pub assets: compose::Assets,
+    pub edition: Option<String>,
 }
 
 /// What goes into the message.
@@ -712,19 +714,30 @@ fn bad_letterhead(id: &str, description: &str) -> String {
 /// Most files of one letterhead.
 pub const MAX_LETTERHEAD_FILES: usize = 100;
 
-/// The letterhead a draft points to (`letterhead`), read in the caller's identity with its files.
-/// `mail.bad_letterhead` when it cannot be read or its frame is not usable.
+/// The letterhead a draft points to, read in the caller's identity with its files: the series of
+/// `tpl` it points to (`letterheadSeries`, built in the edition the mail was built in before, else
+/// in the edition in force: `letterhead::series_frame`), else a letterhead of an earlier version
+/// (`letterhead`, kept for the stock). `mail.bad_letterhead` when it cannot be read or its frame
+/// is not usable.
 pub(crate) fn letterhead_of(
     host: &dyn Host,
     mail: &str,
     view: &Value,
 ) -> Result<Option<Frame>, String> {
+    if let Some(series) = refs(view, "letterheadSeries").into_iter().next() {
+        let keep = refs(view, "letterheadEdition").into_iter().next();
+        return crate::letterhead::series_frame(host, &series, keep.as_deref()).map(Some);
+    }
     let id = match refs(view, "letterhead").into_iter().next() {
         Some(id) => id,
         None => {
             // the caller's view leaves out a letterhead it cannot read: never build without the frame
             let all = host.get_as_system(mail)?;
-            if let Some(l) = refs(&all, "letterhead").into_iter().next() {
+            if let Some(l) = refs(&all, "letterheadSeries")
+                .into_iter()
+                .chain(refs(&all, "letterhead"))
+                .next()
+            {
                 return Err(bad_letterhead(
                     &l,
                     "the letterhead of the draft cannot be read",
@@ -820,6 +833,7 @@ pub(crate) fn letterhead_of(
         name,
         letterhead,
         assets,
+        edition: None,
     }))
 }
 
@@ -1223,6 +1237,19 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             None => {}
         }
     }
+    // the edition of the letterhead series the message was built in; it stays with the mail
+    let had = refs(&sv, "letterheadEdition");
+    let edition = p.frame.as_ref().and_then(|f| f.edition.clone());
+    if had.first() != edition.as_ref() {
+        if !had.is_empty() {
+            ops.push(json!({ "op": "unlink", "id": id, "end": "letterheadEdition", "reference": LINK_LETTERHEAD_EDITION }));
+        }
+        if let Some(e) = &edition {
+            ops.push(
+                json!({ "op": "link", "reference": LINK_LETTERHEAD_EDITION, "from": id, "to": e }),
+            );
+        }
+    }
     ops.extend(crate::order::place_ops(
         host,
         &id,
@@ -1554,6 +1581,11 @@ pub(crate) fn settle_sent_ops(
     if !refs(&sv, "letterhead").is_empty() {
         list.push(
             json!({ "op": "unlink", "id": id, "end": "letterhead", "reference": LINK_LETTERHEAD }),
+        );
+    }
+    if !refs(&sv, "letterheadSeries").is_empty() {
+        list.push(
+            json!({ "op": "unlink", "id": id, "end": "letterheadSeries", "reference": LINK_LETTERHEAD_SERIES }),
         );
     }
     if crate::inbox::archive_wanted(&sv) {

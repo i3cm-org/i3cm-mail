@@ -13,7 +13,9 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Mailbox` | link, unlink at `room` | commit | `checkMailboxRoom` |
 | `mail:Mail` | create, update | before | `checkForwarded`, `checkMail` |
 | `mail:Mail` | content, text | before | `checkMail` |
-| `mail:Mail` | link at `letterhead` | commit | `checkMail` |
+| `mail:Mail` | link at `letterhead`, `letterheadSeries` | commit | `checkMail` |
+| `mail:Mail` | link at `letterheadSeries`; link, unlink at `letterheadEdition` | before | `checkLetterheadSeries` |
+| `mail:LetterheadSeries` | link, unlink at `convertedFrom` | before | `checkLetterheadSeries` |
 | `mail:Mail` | link, unlink at `mailbox`, `carrier`, `concerns`, `duplicateOf`; delete | before | `checkMail` |
 | `mail:Mail` | link, unlink at `mailbox` | after | `followMailbox` |
 | `mail:Letterhead` | create, update | before | `checkLetterhead` |
@@ -94,8 +96,9 @@ Guards the queue, the send window and the mails that are not frozen yet.
   does the same for the attachments of a frozen mail and for a new attachment linked to one. Links
   whose reference is held by an object of another type (an archive PDF or a delivery event pointing
   to the mail) run no hook of the module.
-- **Letterheads only at drafts.** At the end of an order that links a letterhead to a mail, the
-  mail must be a draft (`mail.not_a_draft`).
+- **Letterheads only at drafts.** At the end of an order that links a letterhead (a series at
+  `letterheadSeries`, or one of an earlier version at `letterhead`) to a mail, the mail must be a
+  draft (`mail.not_a_draft`).
 
 ## `checkForwarded`
 
@@ -179,9 +182,19 @@ After an update of a mailbox that writes `sendWindow`, the oldest waiting mails 
 the free places in the window, as the carrier. See
 [architecture.md](../architecture.md#send-window).
 
+## `checkLetterheadSeries`
+
+Before a mail is linked to a letterhead series (`letterheadSeries`), reads the series as the
+carrier: it must be a `tpl:Template` carrying `mail:LetterheadSeries`, have an edition in force
+(`current`) and not be retired (`tpl:Retired`), and the writer must read it (the carrier itself,
+moving drafts in `prepareStock`, is not asked); otherwise `mail.bad_letterhead`. Whether the frame
+of the edition can be used is checked when a mail is built. `letterheadEdition` of a mail and
+`convertedFrom` of the mark are linked and unlinked only by the module (`mail.module_only`). The
+hooks of `tpl` do not look at part types of other modules at a series: this is mail's own check.
+
 ## `checkLetterhead`
 
-Refuses a letterhead whose frame cannot be used (`mail.bad_letterhead`): no `name`, no
+Kept for the stock: letterheads of earlier versions. Refuses a letterhead whose frame cannot be used (`mail.bad_letterhead`): no `name`, no
 `{{ content }}` slot in `html` (or in `txt` when given), values other than `content`, a remote
 reference (image, stylesheet or CSS `url(…)` on the web), or an SVG image (also as an inline
 `data:image/svg+xml` URL). A letterhead file that is SVG (by name, media type or file name of its

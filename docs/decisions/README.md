@@ -17,8 +17,9 @@ New records start from [the template](0000-template.md).
 | [0005](0005-one-room-per-mailbox.md) | Each mailbox has a room of its own, and its readers read that room | accepted, amended by 0010 |
 | [0006](0006-send-through-a-window-with-module-only-queue-states.md) | Mails are sent through a queue with a send window; queue states are written only by the module | accepted |
 | [0007](0007-reports-written-as-the-carrier.md) | Reports of drones and workers are checked against the caller and written as the carrier | accepted, amended by 0010 |
-| [0008](0008-one-message-builder.md) | Every outgoing message is built in one place, from Markdown, optionally in a letterhead | accepted |
+| [0008](0008-one-message-builder.md) | Every outgoing message is built in one place, from Markdown, optionally in a letterhead | accepted, amended by 0013 |
 | [0009](0009-deposit-only-what-was-confirmed.md) | A draft is deposited only as the exact bytes an account confirmed | accepted |
 | [0010](0010-freeze-mails-with-kernel-0-12.md) | Mails freeze on import and when sent; the module becomes mandatory | accepted |
 | [0011](0011-links-to-a-frozen-mail-lie-at-the-other-object.md) | Links to a frozen mail lie at the other object; the module never writes `concerns` | accepted |
 | [0012](0012-large-mails-are-cut-by-a-drone.md) | Mails the module cannot read are stored uncut and cut by a drone | accepted |
+| [0013](0013-letterheads-are-template-series.md) | Letterheads are template series of `tpl`, marked by a part type of the module | accepted |

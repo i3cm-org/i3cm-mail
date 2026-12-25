@@ -21,10 +21,11 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners (see i3cm-org/.github)
       rust-toolchain: stable
       typecat: true
-      module-deps: |                     # required module dms 0.7 (dms:Channel with formerRooms, adoptChannel, mayIngest) and tasks, which dms requires; their published packages
+      module-deps: |                     # required modules dms 0.7 (dms:Channel with formerRooms, adoptChannel, mayIngest) and tpl 0.5 (letterheads as template series), and tasks, which both require; their published packages
         https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.11/tasks-0.7.0-alpha.11.tar.gz 1dbbc0d0c70160b684bdf82280664aa1dcfd272a7f1182db43db2c8b2c94126a
         https://github.com/i3cm-org/i3cm-dms/releases/download/v0.7.0-alpha.9/dms-0.7.0-alpha.9.tar.gz ed493c11598e10ec9cd51f02575fcc7069be9c2aee459893b4b3b23685745999
-      kernel-ref: v0.13.0-alpha.3  # kernel 0.13.0-alpha.3 (alpha.2 has no images): its typecat reads a pre-release minKernel and kernelFeatures
+        https://github.com/i3cm-org/i3cm-text/releases/download/v0.5.0-alpha.2/tpl-0.5.0-alpha.2.tar.gz a3aa07ec75dbc962ae3e2abff13eb67a3682b3b4bfd4feea2311bab439535a7b
+      kernel-ref: v0.13.0-alpha.4  # kernel 0.13.0-alpha.4 (WIT i3cm:module@0.13.0 unchanged since alpha.2): its typecat reads a pre-release minKernel and kernelFeatures
       test-command: cargo test --locked -p mail-read -p mail-logic
       clippy-args: -p mail-read -p mail-logic --all-targets -- -D warnings
 

@@ -39,7 +39,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail:clerk` | existing assignments only (deprecated) | the same as `sender`; kept so that existing assignments keep working. Assign `drafter` or `sender` instead |
 | `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part) and names their readers (and `bounceWait`, how long sent mails wait for bounces); reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
 | `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes and letterheads (`compose`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
-| `mail:letterheadEditor` | whoever designs letterheads | writes letterheads and their files |
+| `mail:letterheadEditor` | whoever designs letterheads | attaches and takes off the mark `mail:LetterheadSeries` at template series of `tpl` (in `tpl` and below); writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
 | `mail:deliveryReporter` | a drone or module that reports bounces and complaints (included in its own profile) | reads mails and reports their bounces and complaints (`recordDeliveryEvent`, marker `mail:DeliveryReport`) |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
 | `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes and campaigns; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
@@ -83,8 +83,8 @@ an importer a connection mailbox, assign `mail:reader` or `mail:importer` at the
 
 Points to watch:
 
-- **`letterheadEditor`** decides what every mail framed by that letterhead shows: give it with
-  care.
+- **Whoever publishes a letterhead's editions** (`tpl:author` at the room of the series) decides
+  what every mail framed by that letterhead shows: give it with care.
 - **Drone and worker profiles** carry plain write rights on the objects in their work rooms; give
   them only to their programs.
 - **Moving mailboxes.** Do not grant `place` or `remove` on `mail:Mailbox` in profiles of your own:
@@ -139,10 +139,18 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 
 ## Letterheads
 
-A letterhead (`mail:Letterhead`) has a `name`, an HTML frame with `{{ content }}` where the text
-goes, an optional text frame, and its files (`mail:LetterheadFile`: images, stylesheets, fonts,
-named as the frame uses them; no SVG; nothing loaded from the web). A draft links one through
-`letterhead`; deleting a letterhead unlinks the drafts that use it.
+A letterhead is a template series of the module `tpl` (`tpl:Template`, `kind` `other`) with the
+mark `mail:LetterheadSeries`, kept in the room `tpl` or a room below it. Each published edition
+holds the HTML frame with `{{ content }}` where the text goes as its file; its asset
+`letterhead.txt` is the optional text frame, and its other assets are the images, stylesheets and
+fonts, named as the frame uses them (no SVG; nothing loaded from the web). To make one: create the
+series and its draft with `tpl` (`tpl:author`), attach the mark (`mail:letterheadEditor`) and
+publish the draft (`tpl:publish`). A draft links one through `letterheadSeries` (only a marked
+series with a published edition that the writer reads); a sent mail keeps the edition it was built
+in (`letterheadEdition`). Retire a series (`tpl:retire`) to stop new drafts from using it.
+
+Letterheads of earlier versions (`mail:Letterhead`, `mail:LetterheadFile`) are brought over by
+`prepareStock` (phases `letterheads` and `letterheadDrafts`); see the operator guide.
 
 ## Failures
 

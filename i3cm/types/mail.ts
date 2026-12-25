@@ -1,6 +1,7 @@
 import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Channel, Document } from "@i3cm/dms";
+import { Template, Edition } from "@i3cm/tpl";
 
 /**
  * A mailbox (one IMAP account). It lives in a room of its own and points to it through `room`; the
@@ -77,16 +78,14 @@ export class Mailbox {
 }
 
 /**
- * A letterhead: the frame a mail's text is put into when the message is built. `html` is the frame
- * of the HTML part, a template with `{{ content }}` where the text goes; `txt`, when given, the
- * frame of the text part (also with `{{ content }}`; without it the text part is the text alone).
- * A frame takes no other values. Images, stylesheets and fonts the frame names are its files
- * (`mail:LetterheadFile`), looked up by their `name`; they are embedded in the message, and a
- * remote reference is refused (`mail.remote_image`). The hook `checkLetterhead` refuses a frame
- * that could not be used (`mail.bad_letterhead`): no `name`, no slot, values other than `content`,
- * or a remote reference. Its editor decides what every mail framed by it shows. Written with the
- * profile `letterheadEditor`;
- * `drafter` (and so `sender`) and `mailboxUser` read letterheads.
+ * Kept for the stock: a letterhead of an earlier version. Letterheads are template series of the
+ * module `tpl` now (`mail:LetterheadSeries`); `prepareStock` (phase `letterheads`) makes a series
+ * of each with a published first edition and records it at the mark (`convertedFrom`, end
+ * `series` here), and phase `letterheadDrafts` moves the drafts that point here to it. No profile
+ * writes letterheads any more; a mail still built in one (sent, or failed and sent again) is
+ * built as before. `html` is the frame of the HTML part with `{{ content }}`, `txt` that of the text
+ * part; the files the frame names are `mail:LetterheadFile`. The hook `checkLetterhead` still
+ * checks every write. A later version drops the type.
  */
 @ns("mail")
 export class Letterhead {
@@ -97,15 +96,34 @@ export class Letterhead {
 }
 
 /**
- * A file of a letterhead (an image, a stylesheet or a font): the content is the file, `name` the
- * name the frame uses for it (for example `logo.png` or `css/site.css`; two files of one letterhead
- * with the same name make it unusable). Part of its letterhead and
- * read and written with the rights on it.
+ * Kept for the stock: a file of a letterhead of an earlier version (an image, a stylesheet or a
+ * font): the content is the file, `name` the name the frame uses for it. `prepareStock` makes it an
+ * asset (`tpl:Asset`) of the first edition of the letterhead's series, by the same name.
  */
 @ns("mail") @hasContent()
 export class LetterheadFile {
   @partOf @inheritsRights letterhead!: Ref<Letterhead, "files">;
   name!: string;
+}
+
+/**
+ * The mark of a template series of the module `tpl` (`tpl:Template`, `kind` `other`) that is a
+ * letterhead: the frame a mail's text is put into when the message is built. Each published edition
+ * of the series (`tpl:Edition`) holds the frame of the HTML part as its content, a template with
+ * `{{ content }}` where the text goes; its asset named `letterhead.txt`, when there is one, is the
+ * frame of the text part (also with `{{ content }}`; without it the text part is the text alone). A
+ * frame takes no other values. Images, stylesheets and fonts the frame names are assets of the
+ * edition (`tpl:Asset`, `role` `asset`), looked up by their `name`; they are embedded in the
+ * message, a remote reference is refused (`mail.remote_image`), and SVG images are not supported.
+ * The edition's technique (`engine`, `output`) is what `tpl` requires of every edition; no drone
+ * renders a letterhead. Authors write the series and its editions with the rights of `tpl`
+ * (`tpl:author`) and attach this mark with `mail:letterheadEditor`; `tpl:publish` makes an edition
+ * the one in force. Nothing of it is required: an author attaches it as it is. `convertedFrom`
+ * (written only by the module) names the letterhead of an earlier version the series was made from.
+ */
+@ns("mail") @requires(Template)
+export class LetterheadSeries {
+  convertedFrom?: Ref<Letterhead, "series", "0..1">;
 }
 
 /**
@@ -151,9 +169,10 @@ export class Campaign {
  * its mailbox, `sender` its display name (else the address), the text in `md`, no content and no `contentHash`. `send` builds the
  * message, stores it as the content with its header data and key, and queues the mail (folder
  * `Sent`); `sentAt` is set once the drone has reported it as sent. The text is Markdown; the message
- * has a text and an HTML part. A draft may point to a `letterhead` that frames it; `send` builds the
- * message in it and records its name in `letterheadName`; the reference goes once the drone reports
- * the mail sent (a failed mail keeps its frame). `sendRendered` queues mails rendered elsewhere
+ * has a text and an HTML part. A draft may point to a letterhead that frames it (`letterheadSeries`, a
+ * template series of `tpl`); `send` builds the message in its edition in force, records the edition
+ * in `letterheadEdition` and its name in `letterheadName`; the reference to the series goes once the
+ * drone reports the mail sent (a failed mail keeps its frame). `sendRendered` queues mails rendered elsewhere
  * directly (no draft, `prerendered`); `campaign` then names the mailing they belong to,
  * `campaignRef` its `mail:Campaign` and `campaignKey` the item. Such mails are never rebuilt, get no copy in the IMAP sent folder and no
  * archive PDF.
@@ -229,8 +248,18 @@ export class Mail extends Document {
    * identity when the message is built: attachments of the forwarded mail (the same objects, not
    * copies), or the forwarded mail itself as the file `<subject>.eml`. */
   forwarded?: string[];
-  /** At a draft (only there, `checkMail`): the letterhead the message is built in. Removed once the mail is sent; deleting the letterhead unlinks it. */
+  /** Kept for the stock: the letterhead of an earlier version the message is built in, at a draft
+   * (only there, `checkMail`) until `prepareStock` moves it to the letterhead's series. Removed once
+   * the mail is sent. */
   letterhead?: Ref<Letterhead, "mails">;
+  /** At a draft (only there, `checkMail`): the letterhead the message is built in, a template series
+   * of `tpl` marked `mail:LetterheadSeries` with an edition in force that the writer reads (hook
+   * `checkLetterheadSeries`). Removed once the mail is sent. */
+  letterheadSeries?: Ref<Template, "letterheadMails", "0..n">;
+  /** The edition of the letterhead series the message was built in, linked by `send` (only the
+   * module writes it). A mail built again (it failed) is built in the same edition while it points
+   * to that series. It stays after sending: a published edition is frozen and never changes. */
+  letterheadEdition?: Ref<Edition, "letterheadMails", "0..n">;
   /** The name of the letterhead the message was built in, written by `send`. */
   letterheadName?: string;
   /** The id of the mailing a mail queued by `sendRendered` belongs to (an id, not a reference: the

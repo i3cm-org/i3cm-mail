@@ -33,6 +33,8 @@ mail-Letterhead-name = { $name }
 mail-Letterhead-description = Letterhead for mails
 mail-LetterheadFile-name = { $name }
 mail-LetterheadFile-description = File of a letterhead
+mail-LetterheadSeries-name = Letterhead
+mail-LetterheadSeries-description = Template series that is a letterhead for mails
 
 ## Aspect mailbox
 mail-mailbox--label-_name = Mailbox

@@ -104,7 +104,9 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `waitsFor?` | `Enum<"tnef">`, indexed | written by earlier versions (a mail waiting for the TNEF worker); `upgradeStock` and `convertStock` clear it and attach `mail:TnefOrder` instead |
 | `archive?` | `boolean` | whether an archive PDF is made before the mail freezes; missing counts as `true`; `false` at mails of `sendRendered`, from `import` with `archive: false`, and when an administrator discards the failure of its archive order; module only while the mail is protected |
 | `forwarded?` | `string[]` | at a draft from `forward`: ids of objects sent along as files |
-| `letterhead?` | `Ref<Letterhead, "mails">` | only at a draft; removed once the mail is sent |
+| `letterhead?` | `Ref<Letterhead, "mails">` | kept for the stock: a letterhead of an earlier version, only at a draft; removed once the mail is sent |
+| `letterheadSeries?` | `Ref<tpl:Template, "letterheadMails", "0..n">` | the letterhead series, only at a draft (`checkLetterheadSeries`); removed once the mail is sent |
+| `letterheadEdition?` | `Ref<tpl:Edition, "letterheadMails", "0..n">` | the edition the message was built in; written only by the module (`send`) |
 | `letterheadName?` | `string` | name of the letterhead the message was built in |
 | `campaign?` | `string`, indexed | id of the mailing (an id, not a reference); module only |
 | `campaignRef?` | `Ref<Campaign, "mails">` | the campaign of the mailing from the mail's mailbox; linked by `sendRendered`, ended when the mail freezes; only the module links and unlinks it (`checkMail`). Missing at mails queued before 0.16 |
@@ -257,10 +259,15 @@ written only by the module.
 
 A queued deposit lies in the work room of its way (`mail-work/imap-proposal`) as well.
 
-## `mail:Letterhead` and `mail:LetterheadFile`
+## `mail:LetterheadSeries`, `mail:Letterhead` and `mail:LetterheadFile`
+
+`mail:LetterheadSeries` (`@requires(tpl:Template)`) marks a template series of `tpl` as a
+letterhead; it has no required attribute. `mail:Letterhead` and `mail:LetterheadFile` are kept for
+the stock of earlier versions.
 
 | Type | Attributes |
 |---|---|
+| `mail:LetterheadSeries` | `convertedFrom?` (`Ref<Letterhead, "series", "0..1">`, written only by the module: the letterhead it was made from) |
 | `mail:Letterhead` | `name` (indexed), `html` (the frame of the HTML part, with `{{ content }}`), `txt?` (the frame of the text part, with `{{ content }}`), `description?` |
 | `mail:LetterheadFile` | content (an image, stylesheet or font; no SVG), `letterhead` (`@partOf @inheritsRights`, other end `files`), `name` (the name the frame uses, such as `logo.png`) |
 

@@ -1,7 +1,8 @@
 import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
 
 /**
- * The mail module. Mails and attachments are documents of `dms`, so it requires that module. It is
+ * The mail module. Mails and attachments are documents of `dms`, so it requires that module;
+ * letterheads are template series of `tpl` (0.5.0-alpha.2 or later), so it requires that one too. It is
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises). Requires kernel 0.13.0-alpha.2 (`minKernel`, a pre-release that kernel reads as
  * SemVer: 0.13.0-alpha.1 does not meet it) with the features `module-transactions` and `failures`
@@ -12,7 +13,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.16.2-alpha.1", minKernel: "0.13.0-alpha.2", kernelFeatures: ["module-transactions", "failures"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.17.0-alpha.1", minKernel: "0.13.0-alpha.2", kernelFeatures: ["module-transactions", "failures"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -77,7 +78,10 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["delete", "place", "remove"], types: ["mail:ArchivePdf"], room: "mail" },
     // a deposit is made, confirmed and queued only through the operations; deleting one cancels it
     { sign: "+", art: ["delete"], types: ["mail:Deposit"], room: "mail" },
-    // letterheads frame the drafts a drafter deposits and a sender sends
+    // letterheads frame the drafts a drafter deposits and a sender sends: the series of `tpl`
+    // marked as letterheads, their editions and assets (in `tpl` and the rooms below it), and the
+    // letterheads of earlier versions, kept for the stock
+    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired", "mail:LetterheadSeries"], room: "tpl" },
     { sign: "+", art: ["read"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
     // archive tasks of earlier versions, until upgradeStock or convertStock turned them into
     // open archive PDFs
@@ -114,6 +118,7 @@ export const profiles: ProfileDef[] = [
    */
   { name: "mailboxUser", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "tpl:Retired", "mail:LetterheadSeries"], room: "tpl" },
     { sign: "+", art: ["create"], types: ["mail:OwnMailbox"], room: "mail" } ] },
   /**
    * For whoever reports bounces and complaints of sent mails (a drone reading delivery status
@@ -125,9 +130,15 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["mail:Mail"], room: "mail-private" },
     { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail" },
     { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail-private" } ] },
-  /** Writes letterheads and their files (`checkLetterhead` checks each frame, and refuses SVG files). */
+  /**
+   * Marks template series of `tpl` as letterheads (`mail:LetterheadSeries`) and takes the mark off,
+   * in `tpl` and the rooms below it. The series, its editions and assets are written with the
+   * rights of `tpl` (`tpl:author`), and only `tpl:publish` makes an edition the one in force.
+   * Letterheads of earlier versions (`mail:Letterhead`) are no longer written by anyone but the
+   * module.
+   */
   { name: "letterheadEditor", rights: [
-    { sign: "+", art: ["read", "create", "write", "delete", "place", "remove"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" } ] },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:LetterheadSeries"], room: "tpl" } ] },
   /**
    * For the archiving worker: reads mailboxes, mails, attachments and archive PDFs, and locks the
    * orders to archive (`mail:ArchiveOrder`, filter `readyToArchive`) and, for mails frozen before
@@ -239,6 +250,12 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write"], types: ["mail:Letterhead"], room: "mail-private" },
     { sign: "+", art: ["read"], types: ["mail:LetterheadFile"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:LetterheadFile"], room: "mail-private" },
+    // letterheads are series of `tpl`: the hook `checkLetterheadSeries` and `send` read them, and
+    // `prepareStock` makes a series with its draft edition and assets of every letterhead of an
+    // earlier version and has `tpl:publish` publish it (which asks for write on the series); it
+    // marks the series and names the letterhead it was made from. `tpl` freezes the edition itself
+    { sign: "+", art: ["read", "create", "write"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "mail:LetterheadSeries"], room: "tpl" },
+    { sign: "+", art: ["read"], types: ["tpl:Retired"], room: "tpl" },
     // the parts of a TNEF attachment (addTnefParts), its unpacking state, and the RTF body as text of
     // the attachment or the mail (texts and content belong to the document part)
     { sign: "+", art: ["read", "create", "write"], types: ["mail:MailAttachment", "dms:Document"], room: "mail" },
@@ -463,6 +480,12 @@ export const filters: Record<string, FilterDef> = {
   /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   reachedOverImap: { type: "mail:Mailbox", where: "access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail'" },
+  /** For the phase `letterheads` of `prepareStock`: the letterheads of earlier versions. Whether one
+   * has its series already is looked at per letterhead (the end `series` is the mark's). */
+  stockLetterhead: { type: "mail:Letterhead", where: "name.exists()" },
+  /** For the phase `letterheadDrafts` of `prepareStock`: mails that still point to a letterhead of
+   * an earlier version. */
+  onOldLetterhead: { type: "mail:Mail", where: "not(letterhead.empty())" },
 };
 
 /**
@@ -549,8 +572,11 @@ export const filters: Record<string, FilterDef> = {
  * - `send {id}` builds the final RFC 822 message of a draft (or of a mail whose sending failed),
  *   stores it as the content with its key, texts and a new Message-ID and queues it (`queued`,
  *   folder `Sent`, `recipients` fixed as the envelope, earlier sending state cleared); Bcc stays
- *   out of the message; a draft's `letterhead` frames the message and its name is kept in
- *   `letterheadName` (the reference goes when the drone reports the mail sent); a failed mail of
+ *   out of the message; a draft's letterhead (`letterheadSeries`, a template series of `tpl`)
+ *   frames the message in its edition in force, which is linked as `letterheadEdition`, and its
+ *   name is kept in `letterheadName` (the reference to the series goes when the drone reports the
+ *   mail sent; a mail built again keeps the edition it was built in while it points to that
+ *   series); a letterhead of an earlier version (`letterhead`) still frames as before; a failed mail of
  *   `sendRendered` is queued again unchanged; it returns the builder's `warnings`; the caller must
  *   be allowed to write the mail (`mail.not_a_mail` otherwise; rights of `drafter`) and to send
  *   from its mailbox (`create@mail:SendRight` at its room, profile `sender`; `mail.not_sender`
@@ -558,9 +584,13 @@ export const filters: Record<string, FilterDef> = {
  *   channel is `retired` (`mail.mailbox_retired`, 409); a `paused` one still sends;
  * - every message is built in one place: the `md` text as Markdown becomes a text and an HTML part
  *   (`multipart/alternative`); without a letterhead images stay links, with one they are embedded
- *   from its files and a remote image is `mail.remote_image`; any other refusal of the builder is
- *   `mail.compose_failed`; `checkLetterhead` (hook) refuses a letterhead whose frame cannot be used
- *   (`mail.bad_letterhead`);
+ *   from its files (the assets of the edition) and a remote image is `mail.remote_image`; any other
+ *   refusal of the builder is `mail.compose_failed`; a frame that cannot be used is
+ *   `mail.bad_letterhead`; `checkLetterheadSeries` (hook) lets a draft point only to a series marked
+ *   `mail:LetterheadSeries` with an edition in force, not retired, that the writer reads
+ *   (`mail.bad_letterhead`), and lets only the module write `letterheadEdition` and
+ *   `convertedFrom` (`mail.module_only`); `checkLetterhead` (hook) still checks letterheads of
+ *   earlier versions;
  * - `sendRendered {mailbox, replyTo?, fromName?, headers?, campaign?, attachments?, items}` (deprecated:
  *   replaced by `compose` with `original`) queues
  *   up to 50 mails rendered elsewhere (`items: [{key?, to, cc?, bcc?, subject, parts: {text, html?,
@@ -763,7 +793,14 @@ export const filters: Record<string, FilterDef> = {
  *   `root_room` or `room_of_another_channel`, `mail.mailbox_outside_module` with `reason`
  *   `outside_module_room` for a mailbox outside `mail` in `mailboxRooms`, or, without `reason`,
  *   the error id of a mailbox that could not be read or planned; `mailbox` is `null` for one the
- *   caller cannot read).
+ *   caller cannot read). Then `letterheads` (for a caller who manages mailboxes, at most 10 per
+ *   call): each letterhead of an earlier version without a series becomes a template series of
+ *   `tpl` in the room `tpl` (`kind` `other`, marked `mail:LetterheadSeries` with `convertedFrom`),
+ *   its frame the content of a draft edition, its text frame the asset `letterhead.txt`, its files
+ *   assets by their names, and `tpl:publish` makes that edition 1, in force; one that cannot be
+ *   published counts in `failed` (`firstFailure`: `{letterhead, error, reason?}`) and stays; and
+ *   last `letterheadDrafts`: the drafts that point to a letterhead brought over point to its series
+ *   instead (`letterheadSeries`); other mails keep their letterhead.
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */
@@ -840,7 +877,11 @@ export const operations: OperationDef[] = [
   { name: "draftsFolderFound", impersonates: ["system"] },
   { name: "createConnectionMailbox", impersonates: ["system"] },
   { name: "checkDeposit", impersonates: ["system"] },
+  // letterheads of earlier versions, kept for the stock
   { name: "checkLetterhead", impersonates: ["system"] },
+  // a draft points only to a series marked as a letterhead with an edition in force; reads the
+  // series as the carrier
+  { name: "checkLetterheadSeries", impersonates: ["system"], hookOnly: true },
   // knows the module's own writes by the carrier
   { name: "checkMail", impersonates: ["system"] },
   // reads the queued mails of a campaign and cancels them as the carrier, after its own checks
@@ -891,6 +932,14 @@ export const hooks: HookDef[] = [
   { type: "mail:Mail", on: "content", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "text", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "letterhead", phase: "commit", op: "checkMail" },
+  { type: "mail:Mail", on: "link", end: "letterheadSeries", phase: "commit", op: "checkMail" },
+  // a letterhead series: marked, with an edition in force, readable by the writer; the edition a
+  // mail was built in is the module's record
+  { type: "mail:Mail", on: "link", end: "letterheadSeries", phase: "before", op: "checkLetterheadSeries" },
+  { type: "mail:Mail", on: "link", end: "letterheadEdition", phase: "before", op: "checkLetterheadSeries" },
+  { type: "mail:Mail", on: "unlink", end: "letterheadEdition", phase: "before", op: "checkLetterheadSeries" },
+  { type: "mail:LetterheadSeries", on: "link", end: "convertedFrom", phase: "before", op: "checkLetterheadSeries" },
+  { type: "mail:LetterheadSeries", on: "unlink", end: "convertedFrom", phase: "before", op: "checkLetterheadSeries" },
   // a queued mail keeps its mailbox; a mail follows its mailbox into the mailbox's room
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "before", op: "checkMail" },
@@ -925,7 +974,7 @@ export const hooks: HookDef[] = [
   { on: "activate", op: "setup" },
   { on: "upgrade", op: "setup" },
   { on: "upgrade", op: "upgradeSending" },
-  // a letterhead must be able to frame a mail
+  // a letterhead of an earlier version (kept for the stock) must be able to frame a mail
   { type: "mail:Letterhead", on: "create", phase: "before", op: "checkLetterhead" },
   { type: "mail:Letterhead", on: "update", phase: "before", op: "checkLetterhead" },
   // no SVG files: the builder does not rasterize them

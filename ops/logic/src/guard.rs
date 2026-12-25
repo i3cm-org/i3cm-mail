@@ -435,8 +435,10 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 .cloned()
                 .unwrap_or_default();
             let links = triggers.iter().any(|t| {
-                t.get("end").and_then(Value::as_str) == Some("letterhead")
-                    && t.get("on").and_then(Value::as_str) == Some("link")
+                matches!(
+                    t.get("end").and_then(Value::as_str),
+                    Some("letterhead" | "letterheadSeries")
+                ) && t.get("on").and_then(Value::as_str) == Some("link")
             });
             let Some(mail) = id.as_str().filter(|_| links) else {
                 return Ok(json!({}));

@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.17.0-alpha.1 (unreleased)
+
+Built against kernel 0.13.0-alpha.4 (WIT `i3cm:module@0.13.0`, unchanged). **Breaking: letterheads
+move to the module `tpl`**, which mail now requires (0.5.0-alpha.2 or later; it needs kernel
+0.13.0-alpha.3 and `tasks`).
+
+- **A letterhead is a template series of `tpl`.** A series `tpl:Template` with `kind` `other` is
+  a letterhead when it carries the new part type `mail:LetterheadSeries` (no required attribute;
+  `convertedFrom` is written only by the module). Its published editions hold the HTML frame as
+  their content, the asset `letterhead.txt` is the text frame, the other assets are the images,
+  stylesheets and fonts the frame names. Frames follow the same rules as before. `tpl` 0.5 has no
+  kind for letterheads and keeps `purpose` unique per room, so the mark is how mail tells its
+  series apart; the edition's technique (`typst`, `pdf` for series brought over) is only what
+  `tpl` requires of every edition, and no drone renders a letterhead (see decision 0013).
+- **Drafts point to the series** through the new reference `letterheadSeries`. The new hook
+  `checkLetterheadSeries` lets a draft point only to a marked series with an edition in force
+  that is not retired and that the writer reads (`mail.bad_letterhead`); only a draft gets one
+  (`mail.not_a_draft`). `send` and `depositPreview` build in the edition in force; `send` links
+  the edition used as `letterheadEdition` (written only by the module, `mail.module_only`), and a
+  mail built again after a failure is built in that edition while it points to the series. The
+  link to the series ends when the mail is reported sent or freezes; `letterheadEdition` stays.
+- **Upgrade:** `prepareStock` has two new last phases. `letterheads` (for a caller who manages a
+  mailbox, at most 10 per call) makes of every `mail:Letterhead` a series in the room `tpl`,
+  marked and linked to it (`convertedFrom`), with a draft edition (the frame as its content, the
+  text frame and the files as assets, the description as the series' text) that `tpl:publish`
+  publishes as edition 1. A letterhead `tpl:publish` would refuse is checked before anything is
+  written and counts in `failed` (`firstFailure: {letterhead, error, reason}`). `letterheadDrafts`
+  moves the drafts of brought-over letterheads to their series. A kernel that does not let
+  module code call `tpl:publish` gets `mail.no_call`. New named filters `stockLetterhead` and
+  `onOldLetterhead`.
+- **Kept for the stock:** `mail:Letterhead`, `mail:LetterheadFile`, the reference `letterhead` of
+  a mail and the hook `checkLetterhead`. Nobody but the module writes letterheads of earlier
+  versions any more; a mail that still points to one is built in it as before. A later version
+  drops them (the kernel keeps what a version no longer declares, but the API can no longer read
+  it, so the types stay until the stock is brought over).
+- **Profiles:** `letterheadEditor` no longer writes `mail:Letterhead` and its files; it attaches
+  and takes off the mark `mail:LetterheadSeries` in `tpl` and below. Authors write and publish the
+  series with `tpl:author`. `drafter` (and so `sender`) and `mailboxUser` read `tpl:Template`,
+  `tpl:Edition`, `tpl:Asset`, `tpl:Retired` and the mark in `tpl` and below. The carrier reads,
+  creates and writes series, editions, assets and the mark there (for the upgrade and
+  `tpl:publish`, which asks for write on the series).
+- CI: kernel tag v0.13.0-alpha.4 and the package of `tpl` 0.5.0-alpha.2 among the module
+  dependencies.
+
 ## 0.16.2-alpha.1 (2026-12-25)
 
 Built against kernel 0.13.0-alpha.3 and WIT `i3cm:module@0.13.0`; the kernel tag v0.13.0-alpha.2

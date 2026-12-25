@@ -10,8 +10,9 @@
 //!   mail, with its attachments (or the mail itself) referenced, not copied.
 //! * `compose` builds a finished message without storing it. Every message the module writes is
 //!   built in one place (`send::build_message`, on `i3cm_text::compose`): the Markdown text becomes
-//!   a text and an HTML part, optionally framed by a letterhead (`mail:Letterhead`, checked by the
-//!   hook `checkLetterhead`).
+//!   a text and an HTML part, optionally framed by a letterhead: a template series of the module
+//!   `tpl` marked `mail:LetterheadSeries` (checked by the hook `checkLetterheadSeries`), or a
+//!   `mail:Letterhead` of an earlier version, kept for the stock.
 //!   With `original` it builds nothing and stores a finished message unchanged (`original`).
 //! * `sendRendered` queues mails rendered elsewhere (a mailing), one per item, for the sending drone.
 //!   The mails of one mailing from one mailbox share a `mail:Campaign` (`campaign`), which
@@ -81,7 +82,7 @@ pub use freeze::freeze_stock;
 pub use guard::check_mail;
 pub use import::import;
 pub use inbox::{freeze_ready, on_order_detached, record_delivery_event};
-pub use letterhead::check_letterhead;
+pub use letterhead::{check_letterhead, check_letterhead_series};
 pub use mailbox::{
     check_mailbox_room, create_connection_mailbox, create_mailbox, create_own_mailbox,
     link_mailbox_room,
@@ -117,6 +118,13 @@ pub const CAMPAIGN: &str = "mail:Campaign";
 pub const DEPOSIT: &str = "mail:Deposit";
 pub const LETTERHEAD: &str = "mail:Letterhead";
 pub const LETTERHEAD_FILE: &str = "mail:LetterheadFile";
+/// The mark of a template series of `tpl` that is a letterhead.
+pub const LETTERHEAD_SERIES: &str = "mail:LetterheadSeries";
+/// The types of the module `tpl` a letterhead is kept in.
+pub const TPL_TEMPLATE: &str = "tpl:Template";
+pub const TPL_EDITION: &str = "tpl:Edition";
+pub const TPL_ASSET: &str = "tpl:Asset";
+pub const TPL_RETIRED: &str = "tpl:Retired";
 
 pub const LINK_ATTACHMENT: &str = "mail:MailAttachment.mail";
 pub const LINK_CARRIER: &str = "mail:Mail.carrier";
@@ -133,6 +141,11 @@ pub const LINK_SOURCE_MAIL: &str = "mail:Source.mail";
 pub const LINK_FROM_TNEF: &str = "mail:MailAttachment.fromTnef";
 pub const LINK_DEPOSIT: &str = "mail:Deposit.mail";
 pub const LINK_LETTERHEAD: &str = "mail:Mail.letterhead";
+pub const LINK_LETTERHEAD_SERIES: &str = "mail:Mail.letterheadSeries";
+pub const LINK_LETTERHEAD_EDITION: &str = "mail:Mail.letterheadEdition";
+pub const LINK_CONVERTED_FROM: &str = "mail:LetterheadSeries.convertedFrom";
+pub const LINK_TPL_EDITION_TEMPLATE: &str = "tpl:Edition.template";
+pub const LINK_TPL_ASSET_EDITION: &str = "tpl:Asset.edition";
 pub const LINK_RECHECK_MAIL: &str = "mail:Recheck.mail";
 pub const LINK_RECHECK_REPLACEMENT: &str = "mail:Recheck.replacement";
 pub const LINK_REPLACES: &str = "mail:Mail.replaces";

@@ -50,7 +50,8 @@ flowchart LR
 | `mail:SendOrder`, `mail:SendLog` | The order to send a mail (a processing type) and what happened to its sending. |
 | `mail:DeliveryEvent` | A bounce or complaint for a mail that froze before it came. |
 | `mail:Deposit` | A draft frozen for the drafts folder of its mailbox: the exact message and where it goes. Part of its mail. |
-| `mail:Letterhead`, `mail:LetterheadFile` | A frame for the text of outgoing mails, and its images, stylesheets and fonts. |
+| `mail:LetterheadSeries` | The mark of a template series of `tpl` that frames the text of outgoing mails: its published editions hold the frame, their assets the images, stylesheets and fonts. |
+| `mail:Letterhead`, `mail:LetterheadFile` | Kept for the stock: letterheads of earlier versions, brought over to `tpl` by `prepareStock`. |
 | `mail:Report` | An empty marker type of the work rooms: nobody creates objects of it; the right to create it marks the drone that may report on an object in its work room (depositing drone, mails queued by earlier versions). |
 | `mail:CampaignWrite`, `mail:SendRight`, `mail:OwnMailbox` | Empty marker types: the right to create them is the right to change unsent campaign mails (the mailing module's carrier), to send from a mailbox, and to make an own mailbox. |
 
@@ -295,7 +296,8 @@ Ordinary writes through the API are checked by hooks of the module
 | `onOrderDetached` | when an administrator discards a failure of the inbox or archive work, the mail is marked `incomplete` (or gets `archive: false`) and freezes as it is |
 | `checkArchivePdf` | an archive PDF points to exactly one mail (`source`, or `mail` for earlier versions) |
 | `checkDeposit` | deposits are written only by the module's operations |
-| `checkLetterhead` | a letterhead can frame a mail; no SVG files |
+| `checkLetterheadSeries` | a draft points only to a marked series with an edition in force that the writer reads; `letterheadEdition` and `convertedFrom` only from the module |
+| `checkLetterhead` | a letterhead of an earlier version can frame a mail; no SVG files |
 
 Other hooks keep the rooms in order: `placeWork` (filter hooks) puts the objects of the sending and
 depositing drones into their work rooms and takes them out again, `followMailbox` keeps a mail in the room of its mailbox, and

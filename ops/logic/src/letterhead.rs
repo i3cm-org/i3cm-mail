@@ -1,15 +1,42 @@
-//! Letterheads: `mail:Letterhead` holds an HTML frame (and optionally a text frame) with the slot
-//! `{{ content }}` where the text of a mail goes; its files (`mail:LetterheadFile`: images,
-//! stylesheets, fonts) are named in the frame by their `name`. A draft points to one through
-//! `letterhead`; `send` and `depositPreview` build the message in it. The hook `checkLetterhead`
-//! refuses a letterhead that could never frame a mail.
+//! Letterheads. A letterhead is a template series of the module `tpl` (`tpl:Template`, `kind`
+//! `other`) marked with the part type `mail:LetterheadSeries`. Each published edition
+//! (`tpl:Edition`) holds the HTML frame as its content, with the slot `{{ content }}` where the
+//! text of a mail goes; its assets (`tpl:Asset`) are the files the frame names by their `name`
+//! (images, stylesheets, fonts), and the asset `letterhead.txt`, when there is one, is the frame of
+//! the text part. A draft points to the series through `letterheadSeries`; `send` and
+//! `depositPreview` build the message in the edition in force (`current`), and `send` records the
+//! edition it used in `letterheadEdition`. The hook `checkLetterheadSeries` lets a draft point
+//! only to a marked series with an edition in force that the writer may read.
+//!
+//! `mail:Letterhead` and `mail:LetterheadFile` of earlier versions are kept for the stock:
+//! `prepareStock` (phases `letterheads` and `letterheadDrafts`) makes a series with a published
+//! first edition of each, and moves the drafts to it. The hook `checkLetterhead` still checks them.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Map, Value, json};
 
 use i3cm_text::compose::{self, Assets, Body, ErrorKind, Format, Images, Letterhead};
 
-use crate::import::part;
-use crate::{Host, LETTERHEAD, LETTERHEAD_FILE, error};
+use crate::freeze::refs;
+use crate::import::{MAX_ORIGINAL, part};
+use crate::send::{Frame, MAX_LETTERHEAD_FILES};
+use crate::{
+    Host, LETTERHEAD, LETTERHEAD_FILE, LETTERHEAD_SERIES, LINK_CONVERTED_FROM, LINK_LETTERHEAD,
+    LINK_LETTERHEAD_SERIES, LINK_TPL_ASSET_EDITION, LINK_TPL_EDITION_TEMPLATE, MAIL, ROOM,
+    TPL_ASSET, TPL_EDITION, TPL_RETIRED, TPL_TEMPLATE, error,
+};
+
+/// The name of the asset of an edition that is the frame of the text part.
+pub const TEXT_FRAME: &str = "letterhead.txt";
+/// The technique a letterhead edition is given: `tpl` requires one, and no drone renders a
+/// letterhead (mail builds the message itself).
+pub const EDITION_ENGINE: &str = "typst";
+pub const EDITION_OUTPUT: &str = "pdf";
+/// The room of the module `tpl` the series made from letterheads of earlier versions go to.
+pub const TPL_ROOM: &str = "tpl";
+/// Most letterheads of earlier versions one call of `prepareStock` brings over.
+pub const CONVERT_MAX: usize = 10;
 
 fn bad(id: Option<&Value>, description: &str) -> String {
     error(
@@ -316,4 +343,582 @@ pub fn check_letterhead(host: &dyn Host, params: &Value) -> Result<Value, String
     let txt = value("txt").filter(|t| !t.trim().is_empty());
     check_frame(&html, txt.as_deref()).map_err(|e| bad(id, &e))?;
     Ok(json!({}))
+}
+
+/// Whether a view carries the part type `t` (also one without attributes).
+pub(crate) fn carries(view: &Value, t: &str) -> bool {
+    view.get("parts")
+        .and_then(Value::as_array)
+        .is_some_and(|a| {
+            a.iter()
+                .any(|p| p.get("type").and_then(Value::as_str) == Some(t))
+        })
+}
+
+fn bad_series(id: &str, description: &str) -> String {
+    error(
+        "mail.bad_letterhead",
+        description,
+        json!({ "letterhead": id, "hint": "link a template series marked as a letterhead (mail:LetterheadSeries) with a published edition: HTML with {{ content }} as its file, the files it names as assets" }),
+    )
+}
+
+/// The text of `bytes`, or `mail.bad_letterhead` for the series `id`.
+fn utf8(id: &str, bytes: Vec<u8>, what: &str) -> Result<String, String> {
+    String::from_utf8(bytes).map_err(|_| bad_series(id, &format!("{what} is not UTF-8 text")))
+}
+
+/// The series of a letterhead a draft points to, built into a frame, read in the caller's
+/// identity: the edition `keep` when it is an edition of that series (the one the mail was built
+/// in before), else the edition in force. Its content is the HTML frame, the asset `letterhead.txt`
+/// the text frame, the other assets (`role` other than `attachment`) the files the frame names.
+/// `mail.bad_letterhead` when the series or one of its parts cannot be read, it is no letterhead,
+/// it has no edition in force, or the frame is not usable.
+pub(crate) fn series_frame(
+    host: &dyn Host,
+    series: &str,
+    keep: Option<&str>,
+) -> Result<Frame, String> {
+    let sv = host
+        .get(series)
+        .map_err(|_| bad_series(series, "the letterhead of the draft cannot be read"))?;
+    let Some(t) = part(&sv, TPL_TEMPLATE).filter(|_| carries(&sv, LETTERHEAD_SERIES)) else {
+        return Err(bad_series(
+            series,
+            "the template series of the draft is not a letterhead",
+        ));
+    };
+    let name = t
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let kept = keep.and_then(|e| {
+        host.get(e)
+            .ok()
+            .filter(|ev| refs(ev, "template").iter().any(|s| s == series))
+            .map(|ev| (e.to_string(), ev))
+    });
+    let (edition, ev) = match kept {
+        Some(k) => k,
+        None => {
+            let Some(e) = refs(&sv, "current").into_iter().next() else {
+                return Err(bad_series(
+                    series,
+                    "the letterhead has no published edition",
+                ));
+            };
+            let ev = host
+                .get(&e)
+                .map_err(|_| bad_series(series, "the edition of the letterhead cannot be read"))?;
+            (e, ev)
+        }
+    };
+    if part(&ev, TPL_EDITION).is_none() || !ev.get("content").is_some_and(Value::is_object) {
+        return Err(bad_series(
+            series,
+            "the edition of the letterhead has no HTML frame",
+        ));
+    }
+    let html = utf8(
+        series,
+        host.content(&edition).map_err(crate::send::too_large)?,
+        "the frame",
+    )?;
+    let assets_ids = refs(&ev, "assets");
+    let truncated = ev
+        .get("referencesTruncated")
+        .and_then(Value::as_array)
+        .is_some_and(|t| t.iter().any(|x| x.as_str() == Some("assets")));
+    if truncated || assets_ids.len() > MAX_LETTERHEAD_FILES + 1 {
+        return Err(bad_series(
+            series,
+            "the letterhead has more files than one message takes",
+        ));
+    }
+    let mut assets = Assets::default();
+    let mut txt: Option<String> = None;
+    let mut size = 0;
+    for a in assets_ids {
+        let av = host
+            .get(&a)
+            .map_err(|_| bad_series(series, "a file of the letterhead cannot be read"))?;
+        let Some(aa) = part(&av, TPL_ASSET) else {
+            continue;
+        };
+        if aa.get("role").and_then(Value::as_str) == Some("attachment") {
+            continue;
+        }
+        let c = av.get("content").filter(|c| c.is_object());
+        let (Some(n), Some(c)) = (aa.get("name").and_then(Value::as_str), c) else {
+            continue;
+        };
+        let media = c.get("mediaType").and_then(Value::as_str).map(String::from);
+        if n == TEXT_FRAME {
+            txt = Some(utf8(
+                series,
+                host.content(&a).map_err(crate::send::too_large)?,
+                "the text frame",
+            )?);
+            continue;
+        }
+        if is_svg(n, media.as_deref()) {
+            return Err(bad_series(series, &format!("file {n}: {SVG_UNSUPPORTED}")));
+        }
+        if assets.get(n).is_some() {
+            return Err(bad_series(
+                series,
+                &format!(
+                    "two files of the letterhead have the name {}",
+                    compose::normalize_name(n)
+                ),
+            ));
+        }
+        let data = host.content(&a).map_err(crate::send::too_large)?;
+        size += data.len();
+        if size > MAX_ORIGINAL {
+            return Err(error(
+                "mail.too_large",
+                "the files of the letterhead are larger than module code can write",
+                json!({ "letterhead": series, "limit": MAX_ORIGINAL, "hint": "use smaller images" }),
+            ));
+        }
+        assets.insert(n, data, media);
+    }
+    let txt = txt.filter(|t| !t.trim().is_empty());
+    check_frame(&html, txt.as_deref()).map_err(|e| bad_series(series, &e))?;
+    let letterhead =
+        Letterhead::new(&html, txt.as_deref()).map_err(|e| bad_series(series, &e.message))?;
+    Ok(Frame {
+        name,
+        letterhead,
+        assets,
+        edition: Some(edition),
+    })
+}
+
+fn module_only(id: &Value, what: &str, hint: &str) -> String {
+    error("mail.module_only", what, json!({ "id": id, "hint": hint }))
+}
+
+/// `checkLetterheadSeries`: hook in phase `before`.
+///
+/// * Linking a mail to a series (`letterheadSeries`): the series must carry
+///   `mail:LetterheadSeries`, have an edition in force (`current`) and not be retired, and the
+///   writer must read it (the module's carrier, bringing drafts over, is not asked);
+///   otherwise `mail.bad_letterhead`. That only a draft gets one, `checkMail` checks at the end of
+///   the order.
+/// * `letterheadEdition` of a mail, and `convertedFrom` of the mark, are written only by the
+///   module (`mail.module_only`).
+pub fn check_letterhead_series(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = params.get("id").cloned().unwrap_or(Value::Null);
+    let on = params.get("on").and_then(Value::as_str);
+    if !matches!(on, Some("link" | "unlink")) {
+        return Ok(json!({}));
+    }
+    let end = params.get("end").and_then(Value::as_str).unwrap_or("");
+    match end {
+        "letterheadEdition" if !host.is_system()? => Err(module_only(
+            &id,
+            "the edition a mail was built in is written only by the module",
+            "send records it when it builds the message in the letterhead",
+        )),
+        "convertedFrom" if !host.is_system()? => Err(module_only(
+            &id,
+            "the letterhead a series was made from is written only by the module",
+            "prepareStock records it when it brings a letterhead of an earlier version over",
+        )),
+        "letterheadSeries" if on == Some("link") => {
+            let Some(series) = params.get("other").and_then(Value::as_str) else {
+                return Ok(json!({}));
+            };
+            let sv = host
+                .get_as_system(series)
+                .map_err(|_| bad_series(series, "the letterhead cannot be read"))?;
+            if part(&sv, TPL_TEMPLATE).is_none() || !carries(&sv, LETTERHEAD_SERIES) {
+                return Err(bad_series(
+                    series,
+                    "the template series is not a letterhead",
+                ));
+            }
+            if refs(&sv, "current").is_empty() {
+                return Err(bad_series(
+                    series,
+                    "the letterhead has no published edition",
+                ));
+            }
+            if carries(&sv, TPL_RETIRED) {
+                return Err(bad_series(series, "the letterhead is retired"));
+            }
+            if !host.is_system()? && !host.may(series, "read")? {
+                return Err(bad_series(series, "the letterhead cannot be read"));
+            }
+            Ok(json!({}))
+        }
+        _ => Ok(json!({})),
+    }
+}
+
+/// The room `tpl` (directly below the root room, beside the module rooms), as the carrier sees it.
+fn tpl_room(host: &dyn Host) -> Result<String, String> {
+    let missing = || {
+        error(
+            "mail.no_room",
+            "the room of the module tpl is not known",
+            json!({ "room": TPL_ROOM, "hint": "activate the module tpl in the tenant: its rooms are made then" }),
+        )
+    };
+    let mail_room = crate::work::room_id(host, crate::work::MODULE_ROOM)?;
+    let root = refs(&host.get_as_system(&mail_room)?, "parent")
+        .into_iter()
+        .next();
+    let found = host.query_as_system(
+        ROOM,
+        &json!({ "where": format!("name = '{TPL_ROOM}'"), "limit": 20, "references": true }),
+    )?;
+    let (page, _) = crate::import::items(&found);
+    page.iter()
+        .filter(|r| root.is_none() || refs(r, "parent") == root.iter().cloned().collect::<Vec<_>>())
+        .find_map(|r| r.get("id").and_then(Value::as_str).map(String::from))
+        .ok_or_else(missing)
+}
+
+/// What keeps a letterhead of an earlier version from becoming a series whose first edition `tpl`
+/// publishes: checked before anything is written, since a refused call of `tpl:publish` would
+/// abort the whole call. Answers the files as `(id, name, view)` and the text frame.
+#[allow(clippy::type_complexity)]
+fn convertible(
+    host: &dyn Host,
+    view: &Value,
+) -> Result<(String, String, Option<String>, Vec<(String, String, Value)>), String> {
+    let a = part(view, LETTERHEAD).ok_or("not a letterhead")?;
+    let name = a
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or("the letterhead has no name")?
+        .to_string();
+    let html = a
+        .get("html")
+        .and_then(Value::as_str)
+        .filter(|h| !h.trim().is_empty())
+        .ok_or("the letterhead has no html")?
+        .to_string();
+    let txt = a
+        .get("txt")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .map(String::from);
+    check_frame(&html, txt.as_deref())?;
+    let ids = refs(view, "files");
+    let truncated = view
+        .get("referencesTruncated")
+        .and_then(Value::as_array)
+        .is_some_and(|t| t.iter().any(|x| x.as_str() == Some("files")));
+    if truncated || ids.len() > MAX_LETTERHEAD_FILES {
+        return Err("the letterhead has more files than one message takes".into());
+    }
+    let mut files: Vec<(String, String, Value)> = vec![];
+    for f in ids {
+        let fv = host
+            .get_as_system(&f)
+            .map_err(|_| format!("file {f} cannot be read"))?;
+        let Some(fa) = part(&fv, LETTERHEAD_FILE) else {
+            continue;
+        };
+        let c = fv.get("content").filter(|c| c.is_object());
+        let Some(c) = c else {
+            continue;
+        };
+        let Some(n) = fa
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| c.get("filename").and_then(Value::as_str))
+            .map(String::from)
+        else {
+            continue;
+        };
+        let media = c.get("mediaType").and_then(Value::as_str);
+        if is_svg(&n, media) {
+            return Err(format!("file {n}: {SVG_UNSUPPORTED}"));
+        }
+        let norm = compose::normalize_name(&n);
+        if norm == "template" || norm == TEXT_FRAME {
+            return Err(format!("file {n}: the name is reserved in an edition"));
+        }
+        if files
+            .iter()
+            .any(|(_, m, _)| compose::normalize_name(m) == norm)
+        {
+            return Err(format!("two files of the letterhead have the name {norm}"));
+        }
+        files.push((f, n, fv));
+    }
+    Ok((name, html, txt, files))
+}
+
+/// The content operation for bytes the order writes, by upload handle when the kernel offers them.
+fn bytes_op(
+    host: &dyn Host,
+    id: &str,
+    data: &[u8],
+    media: &str,
+    filename: &str,
+) -> Result<Value, String> {
+    let mut op = json!({ "op": "content", "id": id, "mediaType": media, "filename": filename });
+    if host.uploads() {
+        op["upload"] = json!(host.put_upload_as_system(data, media, filename)?);
+    } else {
+        op["base64"] = json!(B64.encode(data));
+    }
+    Ok(op)
+}
+
+/// Makes a series of `tpl` of one letterhead of an earlier version, as the carrier: the series
+/// (`kind` `other`, the letterhead's name and description, marked `mail:LetterheadSeries` with
+/// `convertedFrom`), a draft edition with the HTML frame as its content, the text frame as the
+/// asset `letterhead.txt` and every file as an asset by its name; then `tpl:publish` makes it
+/// edition 1, in force. Answers the series.
+fn convert_one(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+    room: &str,
+) -> Result<Result<String, String>, String> {
+    let (name, html, txt, files) = match convertible(host, view) {
+        Ok(x) => x,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let s = crate::local_name("lhs", id);
+    let e = crate::local_name("lhe", id);
+    let mut ops = vec![
+        json!({ "op": "create", "ref": s, "room": room,
+            "types": { TPL_TEMPLATE: { "name": name, "kind": "other" }, LETTERHEAD_SERIES: {} } }),
+        json!({ "op": "link", "reference": LINK_CONVERTED_FROM, "from": s, "to": id }),
+        json!({ "op": "create", "ref": e, "room": room,
+            "types": { TPL_EDITION: { "engine": EDITION_ENGINE, "output": EDITION_OUTPUT } } }),
+        json!({ "op": "link", "reference": LINK_TPL_EDITION_TEMPLATE, "from": e, "to": s }),
+        bytes_op(host, &e, html.as_bytes(), "text/html", "letterhead.html")?,
+    ];
+    if let Some(d) = part(view, LETTERHEAD)
+        .and_then(|a| a.get("description"))
+        .and_then(Value::as_str)
+        .filter(|d| !d.trim().is_empty())
+    {
+        ops.push(json!({ "op": "text", "id": s, "textType": "tpl:description", "content": d }));
+    }
+    let asset = |ops: &mut Vec<Value>, i: usize, name: &str| -> String {
+        let r = crate::local_name(&format!("lha{i}"), id);
+        ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { TPL_ASSET: { "name": name } } }));
+        ops.push(json!({ "op": "link", "reference": LINK_TPL_ASSET_EDITION, "from": r, "to": e }));
+        r
+    };
+    if let Some(t) = &txt {
+        let r = asset(&mut ops, 0, TEXT_FRAME);
+        ops.push(bytes_op(host, &r, t.as_bytes(), "text/plain", TEXT_FRAME)?);
+    }
+    for (i, (f, n, fv)) in files.iter().enumerate() {
+        let r = asset(&mut ops, i + 1, n);
+        let mut op =
+            json!({ "op": "content", "id": r, "upload": host.content_ticket_as_system(f)? });
+        for k in ["mediaType", "filename"] {
+            if let Some(v) = fv
+                .pointer(&format!("/content/{k}"))
+                .filter(|v| !v.is_null())
+            {
+                op[k] = v.clone();
+            }
+        }
+        ops.push(op);
+    }
+    let made = host.order_as_system(&Value::Array(ops))?;
+    let created = |r: &str| {
+        made.get(r)
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| {
+                error(
+                    "mail.bad_params",
+                    "the kernel named no id for an object the order created",
+                    json!({ "ref": r, "hint": "run prepareStock again" }),
+                )
+            })
+    };
+    let (series, edition) = (created(&s)?, created(&e)?);
+    host.call_as_system(
+        "tpl:publish",
+        &json!({ "template": series, "draft": edition }),
+    )?;
+    Ok(Ok(series))
+}
+
+/// Phase `letterheads` of `prepareStock`: one page (at most `CONVERT_MAX`) of the letterheads of
+/// earlier versions (`@stockLetterhead`); each that has no series yet (end `series`, looked at per
+/// letterhead: one brought over counts in `passed`) is made a series of `tpl` with a published
+/// first edition (`convert_one`). Only for a caller who manages mailboxes (else
+/// every letterhead counts in `skipped`). One that cannot be brought over (its frame or files would
+/// make `tpl:publish` refuse) counts in `failed`, the first in `firstFailure`, and stays for a later
+/// call. `next` goes on in the phase, then to `letterheadDrafts`.
+pub(crate) fn convert_page(
+    host: &dyn Host,
+    after: &str,
+    limit: usize,
+    next_phase: Option<&str>,
+) -> Result<Value, String> {
+    let budget = crate::work::Budget::start(host);
+    let mut q = json!({ "where": "@stockLetterhead", "limit": limit.min(CONVERT_MAX) });
+    if !after.is_empty() {
+        q["after"] = json!(after);
+    }
+    let (page, next) = crate::import::items(&host.query_as_system(LETTERHEAD, &q)?);
+    let admin = page.is_empty() || crate::freeze::manages_mailboxes(host)?;
+    let (mut done, mut skipped, mut passed, mut failed) = (0, 0, 0, 0);
+    let mut first_failure: Option<Value> = None;
+    let mut last: Option<String> = None;
+    let mut stopped = false;
+    let mut room: Option<String> = None;
+    for item in &page {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !admin {
+            skipped += 1;
+            last = Some(id.to_string());
+            continue;
+        }
+        if last.is_some() && budget.spent(host) {
+            stopped = true;
+            break;
+        }
+        last = Some(id.to_string());
+        let view = match host.get_as_system(id) {
+            Ok(v) => v,
+            Err(e) => {
+                failed += 1;
+                first_failure.get_or_insert_with(
+                    || json!({ "letterhead": id, "error": crate::mailbox::error_id(&e) }),
+                );
+                continue;
+            }
+        };
+        if !refs(&view, "series").is_empty() {
+            passed += 1;
+            continue;
+        }
+        if !host.offers("tpl:publish") {
+            return Err(error(
+                "mail.no_call",
+                "this kernel does not let the module call tpl:publish",
+                json!({ "op": "tpl:publish", "hint": "activate the module tpl and run the module on a kernel that offers calls" }),
+            ));
+        }
+        let r = match &room {
+            Some(r) => r.clone(),
+            None => {
+                let r = tpl_room(host)?;
+                room = Some(r.clone());
+                r
+            }
+        };
+        match convert_one(host, id, &view, &r)? {
+            Ok(_) => done += 1,
+            Err(reason) => {
+                failed += 1;
+                first_failure.get_or_insert_with(
+                    || json!({ "letterhead": id, "error": "mail.bad_letterhead", "reason": reason }),
+                );
+            }
+        }
+    }
+    let next = match (stopped, last, next) {
+        (true, Some(id), _) | (false, _, Some(id)) => Some(format!("letterheads:{id}")),
+        (true, None, _) => Some(format!("letterheads:{after}")),
+        _ => next_phase.map(|p| format!("{p}:")),
+    };
+    let mut out = json!({ "phase": "letterheads", "done": done, "skipped": skipped, "passed": passed,
+        "failed": failed, "next": next });
+    if let Some(f) = first_failure {
+        out["firstFailure"] = f;
+    }
+    Ok(out)
+}
+
+/// Phase `letterheadDrafts` of `prepareStock`: one page of the mails that still point to a
+/// letterhead of an earlier version (`@onOldLetterhead`). A draft (not placed for sending, not
+/// sent) whose letterhead has its series now points to the series instead, as the carrier; it
+/// needs a caller who may write the draft's mailbox (else `skipped`). Any other mail keeps its
+/// link (`passed`): a mail built before is built again in the same frame. A draft whose letterhead
+/// was not brought over yet counts in `skipped` too.
+pub(crate) fn move_drafts(
+    host: &dyn Host,
+    after: &str,
+    limit: usize,
+    next_phase: Option<&str>,
+) -> Result<Value, String> {
+    let mut q = json!({ "where": "@onOldLetterhead", "limit": limit, "references": true });
+    if !after.is_empty() {
+        q["after"] = json!(after);
+    }
+    let (page, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
+    let (mut done, mut skipped, mut passed) = (0, 0, 0);
+    let mut writable: Map<String, Value> = Map::new();
+    let mut ops: Vec<Value> = vec![];
+    for item in &page {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let view = host.get_as_system(id)?;
+        let Some(lh) = refs(&view, "letterhead").into_iter().next() else {
+            passed += 1;
+            continue;
+        };
+        let status = part(&view, MAIL)
+            .and_then(|a| a.get("sendStatus"))
+            .and_then(Value::as_str);
+        if status != Some("draft")
+            || crate::order::has_order(&view)
+            || crate::order::is_sent(&view)
+            || crate::freeze::is_frozen(&view)
+        {
+            passed += 1;
+            continue;
+        }
+        let may = match refs(&view, "mailbox").into_iter().next() {
+            Some(mb) => match writable.get(&mb) {
+                Some(v) => v.as_bool() == Some(true),
+                None => {
+                    let m = host.may(&mb, "write@mail:Mailbox")?;
+                    writable.insert(mb, json!(m));
+                    m
+                }
+            },
+            None => host.may(id, "write@mail:Mail")?,
+        };
+        let series = host
+            .get_as_system(&lh)
+            .ok()
+            .and_then(|l| refs(&l, "series").into_iter().next());
+        let (true, Some(series)) = (may, series) else {
+            skipped += 1;
+            continue;
+        };
+        ops.push(
+            json!({ "op": "unlink", "id": id, "end": "letterhead", "reference": LINK_LETTERHEAD }),
+        );
+        if refs(&view, "letterheadSeries").is_empty() {
+            ops.push(json!({ "op": "link", "reference": LINK_LETTERHEAD_SERIES, "from": id, "to": series }));
+        }
+        done += 1;
+    }
+    if !ops.is_empty() {
+        host.order_as_system(&Value::Array(ops))?;
+    }
+    let next = match next {
+        Some(id) => Some(format!("letterheadDrafts:{id}")),
+        None => next_phase.map(|p| format!("{p}:")),
+    };
+    Ok(
+        json!({ "phase": "letterheadDrafts", "done": done, "skipped": skipped, "passed": passed, "next": next }),
+    )
 }

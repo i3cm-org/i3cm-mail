@@ -661,7 +661,7 @@ const ROOMS_MAX: usize = 50;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 9] = [
+const PHASES: [(&str, &str, &str); 11] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("channel", MAILBOX, "@withoutChannel"),
@@ -671,6 +671,10 @@ const PHASES: [(&str, &str, &str); 9] = [
     ("ways", DEPOSIT, "way.empty()"),
     ("deposits", DEPOSIT, "@needsDeposit"),
     ("recheck", MAIL, "@recheckStock"),
+    // letterheads of earlier versions become template series of `tpl` (`letterhead::convert_page`),
+    // then the drafts that point to them point to the series (`letterhead::move_drafts`)
+    ("letterheads", crate::LETTERHEAD, "@stockLetterhead"),
+    ("letterheadDrafts", MAIL, "@onOldLetterhead"),
 ];
 
 /// Whether a mail of the query (with its references) already lies where phase `rooms` would put
@@ -770,6 +774,13 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ));
     };
     let (_, t, filter) = PHASES[n];
+    let following = PHASES.get(n + 1).map(|(p, _, _)| *p);
+    if phase == "letterheads" {
+        return crate::letterhead::convert_page(host, after, limit, following);
+    }
+    if phase == "letterheadDrafts" {
+        return crate::letterhead::move_drafts(host, after, limit, following);
+    }
     let limit = if phase == "rooms" {
         limit.min(ROOMS_MAX)
     } else {

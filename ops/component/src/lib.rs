@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 63] = [
+const OPERATIONS: [&str; 64] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -23,6 +23,7 @@ const OPERATIONS: [&str; 63] = [
     "sendJob",
     "sendRendered",
     "checkLetterhead",
+    "checkLetterheadSeries",
     "checkMail",
     "cancelCampaign",
     "pauseCampaign",
@@ -170,7 +171,10 @@ impl mail_logic::Host for Kernel<'_> {
     /// and `mayIngest`. The interface offers no way to ask for an operation first while a refused
     /// call aborts the order, so nothing else is offered.
     fn offers(&self, op: &str) -> bool {
-        matches!(op, "dms:alignRooms" | "dms:adoptChannel" | "dms:mayIngest")
+        matches!(
+            op,
+            "dms:alignRooms" | "dms:adoptChannel" | "dms:mayIngest" | "tpl:publish"
+        )
     }
 
     fn me(&self) -> Result<String, String> {
@@ -282,6 +286,9 @@ impl Guest for Mail {
             "sendRendered" => mail_logic::send_rendered(&host, &params).map(|v| v.to_string()),
             "checkLetterhead" => {
                 mail_logic::check_letterhead(&host, &params).map(|v| v.to_string())
+            }
+            "checkLetterheadSeries" => {
+                mail_logic::check_letterhead_series(&host, &params).map(|v| v.to_string())
             }
             "checkMail" => mail_logic::check_mail(&host, &params).map(|v| v.to_string()),
             "cancelCampaign" => mail_logic::cancel_campaign(&host, &params).map(|v| v.to_string()),

@@ -43,6 +43,10 @@ profiles carry no conditions (see Rooms and Profiles). The module checks every l
 a room itself (see Mailboxes); this is a rule of the module and stays in force on kernels that
 check room links as well.
 
+From 0.17 letterheads are template series of the module `tpl` (0.5.0-alpha.2 or later), which it
+requires: a series marked `mail:LetterheadSeries`, whose published editions hold the frame and
+whose assets are the images (see Letterheads).
+
 From 0.9 a draft can be put into the drafts folder of its mailbox instead of being sent: an
 account that may write the draft (from 0.11 a person or an agent) confirms exactly what will lie
 there, and a depositing drone appends it over IMAP (see Deposit).
@@ -125,6 +129,25 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
   freeze like every folder).
 - Operations that take `upload` also take `ticket`, the name kernels from 0.12 use.
 
+**Upgrading to 0.17: letterheads move to `tpl`.** This version breaks the way letterheads are kept.
+- Activate `tpl` 0.5.0-alpha.2 or later in the tenant (it is required now).
+- Run `prepareStock` (as someone who manages mailboxes) through its phases `letterheads` and
+  `letterheadDrafts`, or start with `after: "letterheads:"`: every `mail:Letterhead` becomes a
+  series in the room `tpl` with a published edition 1 (the frame as its content, the text frame as
+  the asset `letterhead.txt`, each file an asset by its name), and the drafts that point to it
+  point to the series (`letterheadSeries`). A letterhead `tpl:publish` would refuse (no slot, an
+  SVG file, two files of one name, a file named `template` or `letterhead.txt`) counts in
+  `failed` with `firstFailure` and stays; make its series by hand.
+- `mail:Letterhead` and `mail:LetterheadFile` are kept for the stock and written by nobody but the
+  module; a mail still pointing to one (sent, or placed for sending) is built in it as before. A
+  later version drops them.
+- `letterheadEditor` no longer writes `mail:Letterhead`: it attaches the mark
+  `mail:LetterheadSeries` in `tpl`. Authors need `tpl:author` at the room of the series to write
+  and publish it. `drafter`, `sender` and `mailboxUser` read the series, editions and assets in
+  `tpl` and below.
+- New at the mail: `letterheadSeries` (the series a draft is framed by) and `letterheadEdition`
+  (the edition it was built in, written by `send`); `letterhead` is kept for the stock.
+
 **Upgrading to 0.16:** writing and sending are separate profiles. `drafter` holds what `clerk`
 held: it writes drafts, attachments and deposits, but does not send. `sender` is `drafter` with the
 right to send (`send`, `cancelSend`, `sendRendered` without a mailing), given by the marker
@@ -189,10 +212,11 @@ when the drone reports them sent; the schedule `freezeReady` freezes them once t
 | `mail:Campaign` | The state of the mails of one mailing sent from one mailbox, an object in the mailbox's room (never frozen): `mailing` (the mailing's id, a plain value), `queueMailbox` (the mailbox's id), `slot` (`<mailing>\|<mailbox>`, unique), `paused`?, `cancelled`? (other end: `mails`, the open mails pointing to it through `campaignRef`). Created by `sendRendered` with the first mails of a mailing, changed by `pauseCampaign`, `resumeCampaign` and `cancelCampaign`, deleted by `deleteCampaign`. Written only by the module (`checkModuleOnly`). |
 | `mail:Source` | A further origin of a mail: `mail`? (other end: `sources`), `origin` (`imap`, `import`, `send`, `deposit`, `client`), `account`, `path`?, `at`. Written only by the module, through `addSource` (see Sources). |
 | `mail:Deposit` | A draft frozen for the drafts folder of its mailbox (content `message/rfc822`, the message as it will lie there): `mail` (other end: `deposit`), `depositStatus` (`preview`, `confirmed`, `queued`, `deposited`, `failed`), `fingerprint`, `target` (JSON), `access`, `depositId`, `messageId`, `previewAt`?, `confirmedBy`? (account id), `confirmedAt`?, `queuedAt`?, `depositAttempts`?, `retryAfter`?, `depositError`? (`{class, code}` as JSON), `folder`?, `uid`?, `uidValidity`?, `depositedAt`?, `letterheadName`?, `way`? (the way module that deposits it, `mail-imap-proposal` for a mailbox reached over IMAP or DavMail). Part of its mail and in its room (a queued deposit also in the work room of its way), at most one per mail; only the module writes it (see Deposit). |
-| `mail:Letterhead` | The frame a mail's text is put into: `name`, `html` (with `{{ content }}` where the text goes), `txt`? (the frame of the text part, also with `{{ content }}`), `description`? (see Letterheads). |
+| `mail:Letterhead` | Kept for the stock: a letterhead of an earlier version: `name`, `html` (with `{{ content }}` where the text goes), `txt`? (the frame of the text part, also with `{{ content }}`), `description`?. `prepareStock` makes a template series of `tpl` of each (other end of the mark's `convertedFrom`: `series`); nobody but the module writes it (see Letterheads). |
+| `mail:LetterheadSeries` | The mark of a template series of `tpl` (`tpl:Template`) that is a letterhead, without required attributes: `convertedFrom`? (the letterhead of an earlier version it was made from, written only by the module). See Letterheads. |
 | `mail:OwnMailbox` | An empty marker type: nobody creates objects of it. `mailboxUser` may create it at `mail`, and `createOwnMailbox` asks for that right there. |
 | `mail:Report` | An empty marker type of the work rooms: nobody creates objects of it. A drone or worker may create it in its work room only, and its reports ask for that right at the work room the object reported on lies in (`create@mail:Report`). |
-| `mail:LetterheadFile` | A file of a letterhead (image, stylesheet or font; no SVG image: `checkLetterhead` refuses a name ending in `.svg` and SVG content): `letterhead` (other end: `files`), `name` (the name the frame uses for it). Part of its letterhead, read and written with the rights on it. |
+| `mail:LetterheadFile` | Kept for the stock: a file of a letterhead of an earlier version (image, stylesheet or font; no SVG image: `checkLetterhead` refuses a name ending in `.svg` and SVG content): `letterhead` (other end: `files`), `name` (the name the frame uses for it). Part of its letterhead. `prepareStock` makes it an asset of the first edition of the letterhead's series. |
 
 ### Inbound channels
 
@@ -242,7 +266,8 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `fillWindow` | as a hook | `{}`; runs after every update of a `mail:Mailbox` that writes `sendWindow`: the oldest waiting mails take the free places (see Send window) |
 | `checkMail` | as a hook | `{}`; runs before every create and update of a `mail:Mail` and before new content or a new `txt` or `html` text of one. Only from the module (`mail.module_only`; a value written back unchanged passes): `archive`, `sentCopy`, `campaign`, `campaignKey`, `campaignSlot`, `prerendered`, `inWindow`, `queueMailbox`, `queuedAt` and `retryAfter`; a `sendStatus` that sets or ends `queued` or `cancelled`; and, while a mail is placed for sending, uncut or queued by an earlier version, any change of its attributes, its content and its `txt` and `html` texts (it is sent as it was placed and cannot be withdrawn by editing it). A received or sent mail until it freezes, and an unsent mail of a campaign (except for the mailing module's carrier, `create@mail:CampaignWrite`), keep their header data, content, message texts, `archive` and links; their `folder`, `flags` and attachable types stay free. Nested mails share the protection of their top mail. Also before every link or unlink of `mailbox`, `carrier`, `concerns` and `duplicateOf` and before every delete of such a mail (`mail.module_only`; an unsent campaign mail may be deleted); only `contentHash`, which `dms` derives, and the derived texts pass. And at the end of every order that links a letterhead to a mail (only a draft: `mail.not_a_draft`) |
 | `checkMailboxRoom` | `id` (a mailbox; no read right needed: a caller who cannot read it gets the same error ids without the rooms or mailboxes involved) | `{}` when the mailbox points to no room or to its own room, and for an id that is no mailbox or does not exist; runs as a hook at the end of every order that creates a mailbox, or links one to a room or unlinks it, and before every create to refuse attaching `mail:Mailbox` to an existing object (`mail.no_attach`); before every create and update it refuses a `sendRate` outside 1 to 600 or not a whole number (`mail.bad_send_rate`; a `bounceWait` outside 1 to 365: `mail.bad_bounce_wait`; a `sendFrom` that is not an address: `mail.bad_params`), and a `queueSeq` written by anyone but the module (`mail.module_only`) |
-| `checkLetterhead` | as a hook | `{}`; runs before every create and update of a `mail:Letterhead` (see Letterheads) |
+| `checkLetterhead` | as a hook | `{}`; runs before every create and update of a `mail:Letterhead` of an earlier version, kept for the stock (see Letterheads) |
+| `checkLetterheadSeries` | as a hook | `{}`; runs before every link of a mail at `letterheadSeries` (a series marked `mail:LetterheadSeries`, with an edition in force, not retired, read by the writer; else `mail.bad_letterhead`) and before every link or unlink at `letterheadEdition` of a mail and `convertedFrom` of the mark (only the module: `mail.module_only`); see Letterheads |
 | `reply` | `id` (a mail) | `{"to", "subject", "inReplyTo", "references", "markdown", "eml", "warnings"}`: a reply draft (a message, base64); nothing is written or sent |
 | `compose` | `mailbox` (id), `to`?, `cc`?, `bcc`?, `replyTo`?, `fromName`? (as for `draft`), `subject`?, `markdown`?, `inReplyTo`? and `references`? (message ids), `attachments`? (`[{document, filename?}]` or `[{upload, filename?, mediaType}]`, at most 50) | `{"eml", "rcpt", "from", "messageId", "contentHash"}`: a finished message (base64) as `send` builds it; nothing is stored |
 | `compose` with `original` | `mailbox` (id), `original` (`{ticket, sha256}` of the uploaded finished message), `to`?, `cc`?, `bcc`? (the envelope; `To` and `Cc` must match the original, which holds no `Bcc`), `campaign`? and `key`? (as for `sendRendered`, but the mailing's approval is not asked; `key` only with `campaign`), `archive`? and `sentCopy`? (booleans; false by default with `campaign`) | `{"mail", "messageId", "contentHash", "attachments", "embedded", "dateAdded", "sendStatus": "draft", "state": "draft"}`: the message stored unchanged (only a missing `Date` is added) and not built again; `mail.header_mismatch` (409) when `From`, `To` or `Cc` do not match or a `Bcc` header is in it |
@@ -306,15 +331,17 @@ back, the module itself never connects to a server.
   `draft` checks them, since they may have been edited (`mail.bad_params` with `params.address`,
   `mail.no_recipient`, at most 100). Then the `md` text as Markdown, built into a text and an HTML
   part (see Building; a plain empty text part when the mail has no `md`, an error when it cannot
-  be read), framed by the draft's `letterhead` if it has one; every attachment of the mail and every object in `forwarded` (together at most 50,
+  be read), framed by the draft's letterhead if it has one (`letterheadSeries`, or a letterhead of an earlier version at `letterhead`); every attachment of the mail and every object in `forwarded` (together at most 50,
   else `mail.too_many_parts`) as a part of `multipart/mixed`, base64, with its media type (only `charset` kept, for `text/*`; `application/octet-stream` for
   `message/*`, `multipart/*` and types that are not valid; a forwarded mail see Forwarding) and file name (repeated names get `_2`, `_3`). Bcc never goes into the message; it stays
   at the mail for the envelope. The message is read like an import and stored as the content with
   its header data, `contentHash`, `txt` and `html`, so a later import of the sent copy into the
   same mailbox is a duplicate; a `txt` or `html` of an earlier message that the new one has
-  not is ended. The name of the letterhead goes to `letterheadName` (cleared without one); the
+  not is ended. The name of the letterhead goes to `letterheadName` (cleared without one), and the
+  edition of the series it was built in to `letterheadEdition`; the
   reference to the letterhead stays until the drone reports the mail sent (`sent` removes it), so a
-  mail sent again after a failure is built in the same frame. A failed mail of `sendRendered`
+  mail sent again after a failure is built in the same frame, and in the same edition while it
+  points to that series. A failed mail of `sendRendered`
   (`prerendered`) is never rebuilt: `send` checks its campaign again and queues the stored message
   unchanged, with its `Message-ID`. The mail becomes `queued` with `queuedAt`, folder `Sent` (it stays there if the
   sending fails) and `recipients` fixed as the envelope; a new sending starts afresh:
@@ -418,7 +445,8 @@ back, the module itself never connects to a server.
   `mail.not_queued` (nothing left to report) only when the earlier report ended the sending;
   after an earlier `retry` it is taken and counted like any report.
 - A module that only sends from a mailbox (for example with `compose`) needs to read it: the
-  profile `mailboxUser` gives exactly that (and reads letterheads).
+  profile `mailboxUser` gives exactly that (and reads letterheads: the series of `tpl` marked as
+  letterheads, their editions and assets in the room `tpl` and below).
 - `sendRate` of the mailbox (mails per minute, default 30) comes with every `sendJob`; the drone
   keeps it. A value outside 1 to 600 or not a whole number is refused when the mailbox is written
   (`mail.bad_send_rate`).
@@ -474,28 +502,44 @@ back from `depositPreview` as `warnings` (strings). The module still makes `Mess
 and cleans addresses and header values before building; `Bcc` is written only into a deposited
 draft, and `X-I3cm-Deposit-Id` is a header of its own.
 
-**Letterheads:** a `mail:Letterhead` frames the text of a mail. `html` is the frame of the HTML part
-and must contain `{{ content }}`, where the text goes; `txt`, when given, is the frame of the text
-part and must contain it too (without it the text part is the text alone). A frame takes no other
-values. Images, stylesheets and fonts the frame (or the text) names are `mail:LetterheadFile`s of
-the letterhead, found by their `name` (`logo.png`, `css/site.css`; `./a.png` and `a.png` are the
-same); stylesheets are inlined. SVG images are not supported (use PNG or JPEG): a frame or a
-file of a letterhead that uses one is refused (`mail.bad_letterhead`, also for a file named
-`.svg` when it is written (a name left out of an update: the stored one), for content written
-with an SVG media type or file name, and for an inline `data:image/svg+xml` URL in the frame, escaped or
-not), and a draft whose text names one fails with `mail.compose_failed`.
-At most 100 files. The hook
-`checkLetterhead` refuses, before every create and update, a letterhead whose frame cannot be used
-(`mail.bad_letterhead`); `send` and `depositPreview` give the same error when the letterhead of a
-draft cannot be read (also when the caller's view leaves the reference out: the module looks as
-its carrier, and never builds such a draft without its frame) or used, or when two of its files
-have the same name. The hook also needs a `name`, and refuses a frame with a remote reference (an
-image, stylesheet or CSS `url(…)` on the web): it renders the frame with empty content and its
-images embedded, standing in for files it names that are missing (those are checked when a mail is
-built). A draft points to its letterhead through `letterhead`, read in the caller's identity; only
-a draft can get one (`mail.not_a_draft`). Deleting a letterhead unlinks the drafts that use it. The
-profile `letterheadEditor` writes letterheads; `drafter`, `sender` and `mailboxUser` read them. Whoever holds
-`letterheadEditor` decides what every mail framed by a letterhead shows.
+**Letterheads:** a letterhead is a template series of the module `tpl` (`tpl:Template`, `kind`
+`other`) that carries the mark `mail:LetterheadSeries`; it lies in the room `tpl` or a room below it.
+Each published edition (`tpl:Edition`) holds the frame of the HTML part as its content (the file,
+`text/html`), which must contain `{{ content }}`, where the text goes. Its asset named
+`letterhead.txt`, when there is one, is the frame of the text part and must contain it too (without
+it the text part is the text alone). A frame takes no other values. Images, stylesheets and fonts
+the frame (or the text) names are the other assets of the edition (`tpl:Asset`, `role` `asset`;
+assets with `role` `attachment` are not used), found by their `name` (`logo.png`, `css/site.css`;
+`./a.png` and `a.png` are the same); stylesheets are inlined. SVG images are not supported (use PNG
+or JPEG): a frame that uses one, an inline `data:image/svg+xml` URL in it (escaped or not) or an
+SVG asset makes the build fail with `mail.bad_letterhead`, and a draft whose text names one fails
+with `mail.compose_failed`. At most 100 files. The edition's technique (`engine`, `output`) is what
+`tpl` requires of every edition (`typst` and `pdf` for series brought over); no drone renders a
+letterhead, the module builds the message itself.
+
+Authors keep a letterhead with the rights and operations of `tpl` (`tpl:author`: `draft`,
+`publish`, `retire`, …) and attach or take off the mark with `mail:letterheadEditor`. The mark has
+no required attribute, so an author attaches it as it is; the hooks of `tpl` do not look at it.
+A draft points to its letterhead through `letterheadSeries`. The hook `checkLetterheadSeries` lets
+it point only to a series that carries the mark, has an edition in force (`current`), is not
+retired, and that the writer may read (`mail.bad_letterhead`); only a draft can get one
+(`mail.not_a_draft`, at the end of the order). `send` and `depositPreview` build the message in the
+edition in force, read in the caller's identity; `send` records that edition in
+`letterheadEdition` (written only by the module), and a mail built again after a failure is built
+in the same edition while it points to that series (a published edition is frozen and never
+changes). They give `mail.bad_letterhead` when the series or one of its parts cannot be read (also
+when the caller's view leaves the reference out: the module looks as its carrier, and never builds
+such a draft without its frame), when it is no letterhead or has no edition in force, when the
+frame cannot be used (no slot, values other than `content`, a remote reference: an image,
+stylesheet or CSS `url(…)` on the web), or when two of its files have the same name. The link to
+the series ends when the mail is reported sent or freezes; `letterheadEdition` stays. Whoever may
+publish a letterhead's editions decides what every mail framed by it shows.
+
+Letterheads of earlier versions (`mail:Letterhead` with its `mail:LetterheadFile`s) are kept for
+the stock: `prepareStock` makes a series of each (phase `letterheads`) and moves the drafts to it
+(phase `letterheadDrafts`); a mail that still points to one (sent, or placed for sending) is built
+in it as before. Nobody but the module writes them any more; `checkLetterhead` still checks every
+write.
 
 **Mailings:** `sendRendered` is deprecated for campaigns, where `compose` with `original` replaces
 it; for short mails of a module without a mailing it stays supported until an equivalent that
@@ -1266,8 +1310,10 @@ attachments, drafts among them; deletes and moves archive PDFs; deletes deposits
 letterheads; does not send); `sender` (`drafter`, and sends: the marker `mail:SendRight` at the
 room of a mailbox); `clerk` (deprecated, kept for existing assignments: the same as `sender`);
 `mailboxAdmin`;
-`mailboxUser` (reads mailboxes and letterheads, for modules that build messages with `compose`; a person holding it may make own mailboxes with `createOwnMailbox`, and gets `reader` and `importer` at their rooms);
-`letterheadEditor` (writes letterheads and their files; `drafter` and `mailboxUser` read them);
+`mailboxUser` (reads mailboxes and letterheads (the marked series of `tpl`), for modules that build messages with `compose`; a person holding it may make own mailboxes with `createOwnMailbox`, and gets `reader` and `importer` at their rooms);
+`letterheadEditor` (attaches and takes off the mark `mail:LetterheadSeries` at template series of
+`tpl`, in `tpl` and below; the series and editions are written with `tpl:author`; `drafter` and
+`mailboxUser` read letterheads);
 `deliveryReporter` (reads mails and reports their bounces and complaints with
 `recordDeliveryEvent`, by the marker `mail:DeliveryReport`; included by a reporting drone or module).
 No profile of a person names `mail-private`.
@@ -1342,11 +1388,12 @@ to a mail (needs a general form in the user interface).
 
 ```
 i3cm/
-  module.ts            module "mail", requires base and dms, mandatory; rooms, profiles, carrier,
+  module.ts            module "mail", requires base, dms and tpl, mandatory; rooms, profiles, carrier,
                        filters, operations, hooks
   index.ts             re-exports the types (import from "@i3cm/mail")
   types/mail.ts        Mailbox, Mail, MailAttachment (the last two are dms Documents), ArchivePdf,
-                       Deposit, Letterhead, LetterheadFile, Report
+                       Deposit, LetterheadSeries, Letterhead and LetterheadFile (kept for the
+                       stock), Report
   aspects/mail.ts      views: mailbox (by day), recipients, withAttachments, folders
   i18n/{de,en}.ftl     display texts
   ui/mail.html         templates for the UI frame

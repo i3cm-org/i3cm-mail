@@ -10,7 +10,7 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 | Item | Requirement |
 |---|---|
 | Kernel | 0.13.0-alpha.2 or later; that tag has no images, so use 0.13.0-alpha.3 or later (`minKernel`, and the kernel features `module-transactions` and `failures` in `kernelFeatures`). A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit). Check a kept package before upgrading the kernel with `i3cm-server module check`. |
-| Modules | `base`, and `dms` 0.7.0-alpha.9 or later (from mail 0.16.2: the filter `withoutChannel` reads `formerRooms` of a channel, and the documents of a channel move along when its mailbox changes room; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` fails on earlier versions with `object.not_found`). Upgrade `dms` right after the kernel and before `mail` |
+| Modules | `base`, `tpl` 0.5.0-alpha.2 or later (from mail 0.17: letterheads are template series of `tpl`; it needs kernel 0.13.0-alpha.3 and `tasks`), and `dms` 0.7.0-alpha.9 or later (from mail 0.16.2: the filter `withoutChannel` reads `formerRooms` of a channel, and the documents of a channel move along when its mailbox changes room; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` fails on earlier versions with `object.not_found`). Upgrade `dms` right after the kernel and before `mail` |
 | Module world | the component is built against `i3cm:module@0.13.0` (explicit transactions and `fail` for module code; `minKernel` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
 | Mandatory | yes: the module is active in every tenant |
 | Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are modules of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts` and display texts; they require `base`, `dms` and `mail`. They are **not yet packaged** (see [Way modules from source](#way-modules-from-source)). The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
@@ -168,6 +168,23 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 | Attempts of an order to send (counted by the kernel) | 5 |
 | Mails frozen per run of `freezeReady` (every 10 minutes) | 50 |
 | Deposit reports | 8; confirmation valid 7 days |
+
+## Upgrading to module 0.17: letterheads move to `tpl`
+
+Breaking. Letterheads are no longer kept by this module but as template series of the module
+`tpl` (a series marked `mail:LetterheadSeries`, see the README, Letterheads).
+
+1. Install `tpl` 0.5.0-alpha.2 or later before this version; the module requires it.
+2. After the upgrade, let the tenant administrator (someone who manages mailboxes) call
+   `mail:prepareStock` with `after: "letterheads:"` until it answers `next: null`. The phase
+   `letterheads` makes a series with a published edition 1 in the room `tpl` of every letterhead
+   (at most 10 per call, through `tpl:publish`); `letterheadDrafts` moves the drafts that point to
+   one to its series. A letterhead that cannot be published counts in `failed` and is named in
+   `firstFailure`; it stays a letterhead of the earlier version.
+3. Give the authors of letterheads `tpl:author` at the room of their series (with
+   `mail:letterheadEditor`, which now only attaches the mark). `mail:Letterhead` and
+   `mail:LetterheadFile` stay in the database for the stock; nobody but the module writes them, and
+   a later version drops them.
 
 ## Upgrading to module 0.16: mails freeze last
 

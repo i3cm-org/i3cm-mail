@@ -1,6 +1,6 @@
 # 0008 — Every outgoing message is built in one place, from Markdown, optionally in a letterhead
 
-- Status: accepted
+- Status: accepted, amended by [0013](0013-letterheads-are-template-series.md) (letterheads are template series of `tpl`)
 - Date: 2026-12-05
 
 ## Context
