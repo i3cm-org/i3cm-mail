@@ -2,7 +2,7 @@
 
 ## 0.16.2-alpha.1 (unreleased)
 
-Built against kernel 0.13.0-alpha.2 (not yet tagged) and WIT `i3cm:module@0.13.0`.
+Built against kernel 0.13.0-alpha.2 and WIT `i3cm:module@0.13.0`.
 
 - **Requires kernel 0.13.0-alpha.2** (`minKernel: "0.13.0-alpha.2"`, which that kernel orders as
   SemVer, so 0.13.0-alpha.1 does not meet it) with the kernel features `module-transactions` and

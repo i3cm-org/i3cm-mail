@@ -1,4 +1,4 @@
-// Copied from i3cm-org/i3cm-base, commit a2a4081c (kernel 0.13.0-alpha.2, not yet tagged),
+// Copied from i3cm-org/i3cm-base, tag v0.13.0-alpha.2 (commit 42488ff5),
 // wit/module.wit (unchanged below); the module is built against it.
 package i3cm:module@0.13.0;
 
