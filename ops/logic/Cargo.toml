@@ -13,6 +13,9 @@ base64 = "0.22"
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 sha2 = "0.10"
+# the MAC of the sealed cursors of the stock runs, and the random source of their key
+hmac = "0.12"
+getrandom = "0.3"
 # md -> mdplain, the kernel's text renditions, and building every message (`compose`); pinned until
 # the crate is released
 i3cm-text = { git = "https://github.com/i3cm-org/i3cm-base.git", rev = "1f2d77c4738bd562c55932a87b058c06fe97f3ff", default-features = false, features = ["compose"] }

@@ -313,8 +313,13 @@ Module 0.13 (kernel 0.12) replaces the profiles with conditions:
   again changes nothing.
 - A mailbox administrator who reads only some mailboxes may run `prepareStock`, `freezeStock` and
   `upgradeStock` as well: their answers name no mailbox, mail, room or document you cannot read. A
-  cursor that would name one comes sealed (`"next": "s1.…"`); pass it back unchanged. The counts
-  still cover the whole stock.
+  cursor that would name one comes sealed (`"next": "s1.…"`); pass it back unchanged, to the same
+  operation and parameter. A cursor naming a mailbox or mail you cannot read is refused
+  (`mail.bad_params`): a run begun with an earlier version that stops on that starts again without
+  `after` (running it again changes nothing). The counts still cover the whole stock. The key of
+  the sealed cursors (`mail:CursorKey`, in the room `mail`) is made when the module is set up;
+  leave it: deleting it makes running cursors useless, and a backup or clone of the tenant takes it
+  along.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \

@@ -414,13 +414,20 @@ marker.
   stock as the carrier, so their position may be an object the caller cannot read. Such a
   cursor (`next`, `inbox.next`) is handed out sealed: `s1.` and the cursor encrypted and
   authenticated with a key of the tenant only the module reads (`mail:CursorKey`, made in the
-  module room with the first sealed cursor). Give it back as it is; it tells nothing about the
-  object it names. A cursor naming no object (`"channel:"`) or one the caller reads is handed out
-  as it is. Every cursor earlier versions handed out is still taken. A sealed cursor of another
-  run, or one changed, is `mail.bad_params` (`param` `after` or `inboxAfter`). The answers name no
+  module room by the lifecycle hook `setup`; on a kernel that has not run it yet, by the first
+  sealed cursor, a dry run or count included). Give it back as it is, to the same run and
+  parameter; it does not show the object it names. A cursor naming no object (`"channel:"`) or
+  one the caller reads is handed out as it is. A cursor given back is taken when it is sealed for
+  this run and parameter, or plain and naming no object or one the caller reads; any other (sealed
+  for another run or parameter, changed, or plain and naming an object the caller cannot read, or
+  none at all) is `mail.bad_params` (`param` `after` or `inboxAfter`), so a made-up cursor cannot
+  be used to look between objects the caller cannot read. A run begun before this version whose
+  cursor names such an object starts again without `after`: the runs change nothing twice. The answers name no
   other object the caller cannot read either: `firstFailure` and the parameters of an error a run
   ends with leave such an object out, `alignLeft` names only documents the caller reads (the
-  others counted in `alignLeftOthers`, also for `linkMailboxRoom`), and the count of
+  others counted in `alignLeftOthers`, also for `linkMailboxRoom`), an error a run ends with loses
+  every parameter value naming such an object (also inside lists and objects, and the id of a
+  `<phase>:<id>`) and then carries a neutral description, and the count of
   `freezeStock` puts a set of rooms whose first mail the caller does not read under `others`. So
   a mailbox administrator who reads only some mailboxes can run them; the counts (`skipped`)
   still cover the whole stock.
@@ -456,6 +463,8 @@ reads, and an error a run ends with leaves out parameters naming objects it cann
 |---|---|---|
 | `mail.bad_params` | 400 | a parameter is missing, of the wrong form, or an address cannot be used (`params.address`) |
 | `mail.bad_base64` | 400 | `base64` is not base64 |
+| `mail.no_random` | 503 | `setup` or a stock run: the system's random source failed while the key of the sealed cursors was made; call again later |
+| `mail.no_cursor_key` | 503 | a stock run: the key of the sealed cursors was made but cannot be read; call again later |
 | `mail.unparsable` | 400 | a message the module built itself cannot be read back (not from `import`, which stores such a mail uncut) |
 | `mail.too_many_parts` | 400 | over the limit of parts, attachments or forwarded objects |
 | `mail.too_many_items` | 400 | `sendRendered`: more than 50 items or more than 2 097 152 bytes |

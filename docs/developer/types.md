@@ -350,9 +350,13 @@ by the module (`checkModuleOnly`); the cutting drone holds `write` on it only to
 ## `mail:CursorKey`
 
 The key of the tenant that `prepareStock`, `freezeStock` and `upgradeStock` seal their cursors with
-(see [ops](ops.md#cursors-of-the-stock-runs)). The module makes it with the first sealed cursor, in
-the module room `mail`; only the module reads and writes it (`checkModuleOnly`), and it is never
-frozen (`@noFreeze`).
+(see *Cursors of the stock runs* in [ops](ops.md#rooms)). The lifecycle hook `setup` makes it in
+the module room `mail` (on a kernel that has not run it yet, the first sealed cursor does); only
+the module writes it (`checkModuleOnly`), and it is never frozen (`@noFreeze`). It cannot be
+turned or deleted: a cursor sealed with it would no longer open (a run then starts again). The
+tenant administrator, who reads every room, reads it too and could open the cursors, which name
+only objects that administrator reads anyway. A backup, an export or a clone of the tenant takes
+it along, so a clone opens the cursors of the original.
 
 | Attribute | Type | Meaning |
 |---|---|---|

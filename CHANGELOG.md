@@ -93,12 +93,16 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   `upgradeStock` page through the stock as the carrier; a cursor (`next`, `inbox.next`) that names
   an object the caller cannot read is now handed out sealed (`s1.…`, encrypted and authenticated
   with a key of the tenant that only the module reads: new type `mail:CursorKey` in the module
-  room, made with the first sealed cursor, `checkModuleOnly`). Cursors of earlier versions are
-  still taken; a sealed cursor of another run or a changed one is `mail.bad_params`. `alignLeft`
+  room, made by the lifecycle hook `setup` from the system's random source, `checkModuleOnly`;
+  new dependencies `hmac` and `getrandom`). A cursor given back is taken when sealed for the same
+  run and parameter, or plain and naming no object or one the caller reads; any other is
+  `mail.bad_params`, so a made-up cursor cannot look between foreign objects. A run begun before
+  this version on such an object starts again (the runs are idempotent). `alignLeft`
   (also of `linkMailboxRoom`) names only documents the caller reads and counts the others in
   `alignLeftOthers`; the `byRoom` count of `freezeStock` puts room sets of mails the caller does
-  not read under `others`; `firstFailure` and the parameters of an error a run ends with leave out
-  objects the caller cannot read. A mailbox administrator who reads only some mailboxes may now
+  not read under `others`; `firstFailure` and the parameters of an error a run ends with (also in
+  lists, objects and `<phase>:<id>` values) leave out objects the caller cannot read, the
+  description then neutral. A mailbox administrator who reads only some mailboxes may now
   run them; the counts still cover the whole stock.
 - The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.
 

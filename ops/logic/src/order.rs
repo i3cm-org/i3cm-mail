@@ -1262,17 +1262,30 @@ fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> 
         OP,
         "inboxAfter",
         str_param(params, "inboxAfter").as_deref(),
+        crate::cursor::after_phase,
     )?;
     crate::inbox::cursor(inbox_after.as_deref())?;
-    let after = crate::cursor::open(host, OP, "after", str_param(params, "after").as_deref())?;
+    let after = crate::cursor::open(
+        host,
+        OP,
+        "after",
+        str_param(params, "after").as_deref(),
+        crate::cursor::whole,
+    )?;
     // one budget for the queue and the inbox: together they must end well within the call's time
     let budget = crate::work::Budget::start(host);
     let page = upgrade_page(host, STOCK_ALL, limit, after.as_deref(), &budget)?;
     let mut inbox = crate::inbox::upgrade_inbox(host, true, inbox_after.as_deref(), &budget)?;
     let inbox_next = inbox.get("next").and_then(Value::as_str).map(String::from);
-    inbox["next"] =
-        crate::cursor::hand_out(host, OP, inbox_next.as_deref(), crate::cursor::after_phase)?;
-    let next = crate::cursor::hand_out(host, OP, page.next.as_str(), crate::cursor::whole)?;
+    inbox["next"] = crate::cursor::hand_out(
+        host,
+        OP,
+        "inboxAfter",
+        inbox_next.as_deref(),
+        crate::cursor::after_phase,
+    )?;
+    let next =
+        crate::cursor::hand_out(host, OP, "after", page.next.as_str(), crate::cursor::whole)?;
     let mut out = json!({ "done": page.done, "passed": page.passed, "next": next, "inbox": inbox });
     crate::cursor::failures_for_caller(host, &mut out);
     if page.busy {

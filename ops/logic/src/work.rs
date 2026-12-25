@@ -642,8 +642,11 @@ fn give_room(
 /// 0, created: 0, skipped: [], more: false, pendingMailboxRooms, pendingChannels}`:
 /// `pendingMailboxRooms` is true when a mailbox without a `room` and without a connection is left
 /// for `prepareStock` (one outside the module room, which `prepareStock` leaves, counts too);
-/// `pendingChannels` when a mailbox with a room is no channel yet.
+/// `pendingChannels` when a mailbox with a room is no channel yet. The only write: the tenant's
+/// `mail:CursorKey` when there is none yet (`crate::cursor`).
 pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
+    // the key the stock runs seal their cursors with, once per tenant, so that no run writes it
+    crate::cursor::ensure_key(host)?;
     // a reference in a query of module code only through a named filter alone
     let pending = |filter: &str| -> Result<bool, String> {
         let (page, _) =
@@ -756,11 +759,18 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         OP,
         "after",
         params.get("after").and_then(Value::as_str),
+        crate::cursor::after_phase,
     )?;
     let mut out = prepare_page(host, params, after.as_deref().unwrap_or("folders:"))
         .map_err(|e| crate::cursor::error_for_caller(host, e))?;
     let next = out.get("next").and_then(Value::as_str).map(String::from);
-    out["next"] = crate::cursor::hand_out(host, OP, next.as_deref(), crate::cursor::after_phase)?;
+    out["next"] = crate::cursor::hand_out(
+        host,
+        OP,
+        "after",
+        next.as_deref(),
+        crate::cursor::after_phase,
+    )?;
     crate::cursor::align_left_for_caller(host, &mut out);
     crate::cursor::failures_for_caller(host, &mut out);
     Ok(out)

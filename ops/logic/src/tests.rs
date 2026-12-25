@@ -11577,7 +11577,7 @@ fn setup_does_no_work_over_the_stock() {
         out,
         json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms": true, "pendingChannels": true })
     );
-    assert!(h.system_orders.borrow().is_empty());
+    assert_only_the_cursor_key(&h);
     h.mailboxes = vec![];
     assert_eq!(setup(&h, &json!({})).unwrap()["pendingMailboxRooms"], false);
 }
@@ -13306,6 +13306,8 @@ fn freeze_stock_counts_from_the_page_alone() {
         "@readyToFreeze".into(),
         json!({ "items": page, "next": "s9" }),
     ));
+    // the cursor names a mail the caller reads
+    add_view(&h, "s0", stock_mail("s0", json!({}), json!({})));
     let out = freeze_stock(&h, &json!({ "count": true, "after": "s0" })).unwrap();
     // a localized drafts folder freezes like any other
     assert_eq!(out["frozen"], 4, "{out}");
@@ -14540,7 +14542,7 @@ fn setup_adopts_nothing_and_leaves_it_to_prepare_stock() {
         .push(Err(error("dms.bad_params", "x", json!({}))));
     let out = setup(&h, &json!({})).unwrap();
     assert!(adopt_calls(&h).is_empty());
-    assert!(h.system_orders.borrow().is_empty());
+    assert_only_the_cursor_key(&h);
     assert_eq!(out["pendingChannels"], true);
     assert_eq!(out["more"], false);
     assert!(out.get("state").is_none());
@@ -24452,15 +24454,49 @@ fn a_stock_run_names_no_object_the_caller_cannot_read() {
         ),
     );
     assert!(!e.contains("mbB1") && e.contains("after"), "{e}");
-    // a cursor of an earlier version is still taken as it is
-    prepare_stock(&h, &json!({ "after": "mailboxes:mbB1" })).unwrap();
+    // a plain cursor is taken only when it names no object or one the caller reads: one naming
+    // B's mailbox, or a made-up id to look between B's objects, is refused before anything is read
+    let queried = h.queries.borrow().len();
+    for (run, after) in [
+        ("prepare", json!({ "after": "mailboxes:mbB1" })),
+        (
+            "prepare",
+            json!({ "after": "mailboxes:7f000000-0000-4000-8000-000000000000" }),
+        ),
+        ("freeze", json!({ "after": "mailB1" })),
+        (
+            "freeze",
+            json!({ "count": true, "after": "80000000-0000-4000-8000-000000000000" }),
+        ),
+        ("upgrade", json!({ "after": "mailB2" })),
+        ("upgrade", json!({ "inboxAfter": "tnef:mailB2" })),
+    ] {
+        let r = match run {
+            "prepare" => prepare_stock(&h, &after),
+            "freeze" => freeze_stock(&h, &after),
+            _ => upgrade_stock(&h, &after),
+        };
+        assert_eq!(err_id(&r.unwrap_err()), "mail.bad_params", "{after}");
+    }
     assert!(
-        h.queries
-            .borrow()
+        h.queries.borrow()[queried..]
             .iter()
-            .filter(|(_, q)| q["where"] == "@reachedOverImap" && q["after"] == "mbB1")
-            .count()
-            >= 2
+            .all(|(t, q)| q.get("after").is_none() || t.contains("Mailbox")),
+        "nothing paged from a refused cursor"
+    );
+    // one the caller reads, and a phase alone, are taken
+    prepare_stock(&h, &json!({ "after": "mailboxes:mbA" })).unwrap();
+    prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    // a sealed cursor of the parameter after is no inboxAfter
+    let out = upgrade_stock(&h, &json!({ "after": "mailB1" }));
+    assert!(out.is_err());
+    let sealed_after = {
+        let out = freeze_stock(&h, &json!({})).unwrap();
+        out["next"].as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        err_id(&upgrade_stock(&h, &json!({ "inboxAfter": sealed_after })).unwrap_err()),
+        "mail.bad_params"
     );
 }
 
@@ -24493,4 +24529,46 @@ fn documents_and_rooms_are_named_only_to_a_caller_who_reads_them() {
     names_none_of(&out, &["rSecret", "s2"]);
     assert_eq!(out["byRoom"]["others"]["skipped"], 1, "{out}");
     assert_eq!(out["byRoom"]["rA"]["frozen"], 1, "{out}");
+}
+
+/// The only write of `setup`: the tenant's key of the sealed cursors, once; a second `setup` makes
+/// none.
+fn assert_only_the_cursor_key(h: &Fake) {
+    let ops = sys_ops(h);
+    assert_eq!(ops.len(), 1, "{ops:?}");
+    assert!(
+        ops[0]["types"].get(crate::cursor::CURSOR_KEY).is_some(),
+        "{ops:?}"
+    );
+    assert_eq!(ops[0]["room"], "room-mail");
+    setup(h, &json!({})).unwrap();
+    assert_eq!(sys_ops(h).len(), 1);
+}
+
+#[test]
+fn an_error_of_a_run_names_nothing_the_caller_cannot_read_anywhere_in_it() {
+    let mut h = Fake::new();
+    h.hidden = vec!["mbB".into()];
+    add_view(&h, "mbB", json!({ "id": "mbB" }));
+    add_view(&h, "mbA", json!({ "id": "mbA" }));
+    let e = crate::cursor::error_for_caller(
+        &h,
+        error(
+            "x.failed",
+            "mailbox mbB failed",
+            json!({ "objects": ["mbA", "mbB", "0b7e0000-0000-4000-8000-000000000000"], "at": { "id": "mbB", "cursor": "rooms:mbB" }, "param": "after", "mailbox": "mbA" }),
+        ),
+    );
+    assert!(!e.contains("mbB") && !e.contains("0b7e0000"), "{e}");
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["params"]["objects"], json!(["mbA"]));
+    assert_eq!(v["params"]["mailbox"], "mbA");
+    assert_eq!(v["params"]["param"], "after");
+    assert_eq!(
+        v["description"],
+        "the run stopped at an object you cannot read"
+    );
+    // nothing to leave out: the error as it was
+    let plain = error("x.failed", "as it was", json!({ "param": "after" }));
+    assert_eq!(crate::cursor::error_for_caller(&h, plain.clone()), plain);
 }

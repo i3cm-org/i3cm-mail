@@ -425,7 +425,13 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut out =
         freeze_page(host, params).map_err(|e| crate::cursor::error_for_caller(host, e))?;
     let next = out.get("next").and_then(Value::as_str).map(String::from);
-    out["next"] = crate::cursor::hand_out(host, FREEZE_OP, next.as_deref(), crate::cursor::whole)?;
+    out["next"] = crate::cursor::hand_out(
+        host,
+        FREEZE_OP,
+        "after",
+        next.as_deref(),
+        crate::cursor::whole,
+    )?;
     crate::cursor::failures_for_caller(host, &mut out);
     Ok(out)
 }
@@ -445,7 +451,9 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let after = match params.get("after") {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) => crate::cursor::open(host, FREEZE_OP, "after", Some(s))?,
+        Some(Value::String(s)) => {
+            crate::cursor::open(host, FREEZE_OP, "after", Some(s), crate::cursor::whole)?
+        }
         Some(_) => {
             return Err(bad(
                 "after",

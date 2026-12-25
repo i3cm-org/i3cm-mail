@@ -499,6 +499,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.cut_too_large"
         | "mail.part_mismatch"
         | "mail.send_log_missing" => 422,
+        // the key of the sealed cursors cannot be made or read now: call again later
+        "mail.no_random" | "mail.no_cursor_key" => 503,
         _ => 400,
     }
 }

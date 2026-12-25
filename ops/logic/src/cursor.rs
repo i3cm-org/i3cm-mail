@@ -1,18 +1,22 @@
 //! The cursors of the stock runs (`prepareStock`, `freezeStock`, `upgradeStock`) as the caller
 //! sees them. A run pages through the stock as the carrier, so its position may be an object the
 //! caller cannot read. Such a cursor is handed out sealed: `s1.` and the cursor encrypted with a
-//! key of the tenant only the module reads (`mail:CursorKey`, made with the first sealed cursor),
+//! key of the tenant only the module reads (`mail:CursorKey`, made by the lifecycle hook `setup`),
 //! so the caller can give it back but not tell what it names. A cursor that names no object, or
-//! one the caller reads, is handed out as it is. Every cursor the module ever handed out is taken
-//! back: a sealed one is opened (one sealed by another run, or changed, is `mail.bad_params`), any
-//! other is taken as it is, as from earlier versions.
+//! one the caller reads, is handed out as it is. A cursor given back is taken when it is sealed
+//! for this run and parameter, or when it is plain and names no object or one the caller reads;
+//! any other (sealed for another run or parameter, changed, or a plain one naming an object the
+//! caller cannot read or none at all) is `mail.bad_params`. So a made-up plain cursor cannot be
+//! used to look between the objects the caller cannot read; a run begun before this version with
+//! such a cursor starts again (the runs are idempotent).
 //!
 //! The seal is a deterministic authenticated encryption built from HMAC-SHA-256 alone (the
 //! synthetic-IV construction): the IV is the MAC of the plain cursor, the keystream the MAC of the
 //! IV and a block counter, and opening checks the IV against the cursor it decrypts to.
 
+use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 
 use crate::import::part;
 use crate::{Host, error};
@@ -28,21 +32,12 @@ const KEYS_READ: usize = 10;
 const MAX_CURSOR: usize = 2048;
 
 fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut k = [0u8; 64];
-    if key.len() > 64 {
-        k[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Sha256::new();
-    inner.update(k.map(|b| b ^ 0x36));
+    // HMAC takes a key of any length
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key length");
     for p in parts {
-        inner.update(p);
+        m.update(p);
     }
-    let mut outer = Sha256::new();
-    outer.update(k.map(|b| b ^ 0x5c));
-    outer.update(inner.finalize());
-    outer.finalize().into()
+    m.finalize().into_bytes().into()
 }
 
 fn keystream(key: &[u8], iv: &[u8], data: &mut [u8]) {
@@ -54,14 +49,14 @@ fn keystream(key: &[u8], iv: &[u8], data: &mut [u8]) {
     }
 }
 
-fn plain(op: &str, raw: &str) -> Vec<u8> {
-    format!("{op}\n{raw}").into_bytes()
+fn plain(op: &str, param: &str, raw: &str) -> Vec<u8> {
+    format!("{op}\n{param}\n{raw}").into_bytes()
 }
 
-/// `raw` sealed for the run `op` with `key`.
-fn seal_with(key: &[u8], op: &str, raw: &str) -> String {
+/// `raw` sealed for the parameter `param` of the run `op` with `key`.
+fn seal_with(key: &[u8], op: &str, param: &str, raw: &str) -> String {
     use base64::Engine;
-    let mut data = plain(op, raw);
+    let mut data = plain(op, param, raw);
     let iv = &hmac(key, &[b"iv", &data])[..16];
     keystream(key, iv, &mut data);
     let mut token = iv.to_vec();
@@ -72,8 +67,8 @@ fn seal_with(key: &[u8], op: &str, raw: &str) -> String {
     )
 }
 
-/// The cursor `token` sealed for the run `op` with `key`, or none.
-fn open_with(key: &[u8], op: &str, token: &str) -> Option<String> {
+/// The cursor `token` sealed for the parameter `param` of the run `op` with `key`, or none.
+fn open_with(key: &[u8], op: &str, param: &str, token: &str) -> Option<String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(token.strip_prefix(SEALED)?)
@@ -89,8 +84,9 @@ fn open_with(key: &[u8], op: &str, token: &str) -> Option<String> {
         return None;
     }
     let text = String::from_utf8(data).ok()?;
-    let (o, raw) = text.split_once('\n')?;
-    (o == op).then(|| raw.to_string())
+    let (o, rest) = text.split_once('\n')?;
+    let (p, raw) = rest.split_once('\n')?;
+    (o == op && p == param).then(|| raw.to_string())
 }
 
 fn hex(b: &[u8]) -> String {
@@ -134,43 +130,58 @@ fn keys(host: &dyn Host) -> Result<Vec<Vec<u8>>, String> {
     Ok(found.into_iter().map(|(_, k)| k).collect())
 }
 
-/// 32 bytes no caller can tell: the random keys of the standard library's hash maps (the
-/// system's random source), mixed with the time.
-fn fresh_key(host: &dyn Host) -> Vec<u8> {
-    use std::hash::{BuildHasher, Hasher};
-    let mut seed = Sha256::new();
-    for i in 0..4u64 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u64(i);
-        seed.update(h.finish().to_le_bytes());
-    }
-    seed.update(host.now().to_rfc3339().as_bytes());
-    seed.finalize().to_vec()
+/// 32 bytes from the system's random source (`wasi:random` in the kernel); none when it fails.
+fn fresh_key() -> Result<Vec<u8>, String> {
+    let mut k = vec![0u8; 32];
+    getrandom::fill(&mut k).map_err(|e| {
+        error(
+            "mail.no_random",
+            "the system's random source failed",
+            json!({ "reason": e.to_string(), "hint": "call again later" }),
+        )
+    })?;
+    Ok(k)
 }
 
-/// The key to seal with: the tenant's first, made (as the carrier, in the module room) when
-/// there is none.
-fn key(host: &dyn Host) -> Result<Vec<u8>, String> {
-    if let Some(k) = keys(host)?.into_iter().next() {
-        return Ok(k);
+/// Makes the tenant's key when there is none (as the carrier, in the module room), in the open
+/// order: the lifecycle hook `setup` does, so that no run, not even a dry one, writes it.
+pub(crate) fn ensure_key(host: &dyn Host) -> Result<(), String> {
+    if !keys(host)?.is_empty() {
+        return Ok(());
     }
-    let k = fresh_key(host);
+    let k = fresh_key()?;
     let room = crate::work::room_id(host, crate::work::MODULE_ROOM)?;
     host.order_as_system(&json!([
         { "op": "create", "ref": "cursorKey", "room": room, "types": { CURSOR_KEY: { "key": hex(&k) } } }
     ]))?;
-    // two calls at the very start may each make one: the first by id seals from then on, and a
-    // cursor sealed with the other still opens
-    Ok(keys(host)?.into_iter().next().unwrap_or(k))
+    Ok(())
 }
 
-/// The cursor `given` the caller handed back for the run `op` (its parameter `param`): a sealed
-/// one opened, any other as it is; none for none or an empty one.
+/// The key to seal with: the tenant's first by id. Without one (a kernel that has not run `setup`
+/// of this version yet) it is made here, once.
+fn key(host: &dyn Host) -> Result<Vec<u8>, String> {
+    if let Some(k) = keys(host)?.into_iter().next() {
+        return Ok(k);
+    }
+    ensure_key(host)?;
+    keys(host)?.into_iter().next().ok_or_else(|| {
+        error(
+            "mail.no_cursor_key",
+            "the key of the sealed cursors cannot be read",
+            json!({ "hint": "call again later" }),
+        )
+    })
+}
+
+/// The cursor `given` the caller handed back for the parameter `param` of the run `op`: a sealed
+/// one opened, a plain one taken when the object it names (`object`) is none or one the caller
+/// reads; none for none or an empty one.
 pub(crate) fn open(
     host: &dyn Host,
     op: &str,
     param: &str,
     given: Option<&str>,
+    object: impl Fn(&str) -> Option<&str>,
 ) -> Result<Option<String>, String> {
     let Some(g) = given.filter(|g| !g.is_empty()) else {
         return Ok(None);
@@ -186,20 +197,25 @@ pub(crate) fn open(
         return Err(bad());
     }
     if !g.starts_with(SEALED) {
-        return Ok(Some(g.to_string()));
+        return match object(g).filter(|o| !o.is_empty()) {
+            Some(o) if host.get(o).is_err() => Err(bad()),
+            _ => Ok(Some(g.to_string())),
+        };
     }
     keys(host)?
         .iter()
-        .find_map(|k| open_with(k, op, g))
+        .find_map(|k| open_with(k, op, param, g))
         .map(Some)
         .ok_or_else(bad)
 }
 
-/// The cursor `raw` of the run `op` for the caller: as it is when the object it names
-/// (`object(raw)`, none for a cursor naming none) is one the caller reads, else sealed.
+/// The cursor `raw` of the parameter `param` of the run `op` for the caller: as it is when the
+/// object it names (`object(raw)`, none for a cursor naming none) is one the caller reads, else
+/// sealed.
 pub(crate) fn hand_out(
     host: &dyn Host,
     op: &str,
+    param: &str,
     raw: Option<&str>,
     object: impl Fn(&str) -> Option<&str>,
 ) -> Result<Value, String> {
@@ -207,7 +223,7 @@ pub(crate) fn hand_out(
         return Ok(Value::Null);
     };
     match object(r).filter(|o| !o.is_empty()) {
-        Some(o) if host.get(o).is_err() => Ok(json!(seal_with(&key(host)?, op, r))),
+        Some(o) if host.get(o).is_err() => Ok(json!(seal_with(&key(host)?, op, param, r))),
         _ => Ok(json!(r)),
     }
 }
@@ -274,26 +290,57 @@ pub(crate) fn failures_for_caller(host: &dyn Host, out: &mut Value) {
     }
 }
 
-/// An error a stock run ends with, for the caller: a parameter naming an object the caller cannot
-/// read (one the carrier finds, or one not found at all) is left out.
+/// An error a stock run ends with, for the caller: every value of its parameters (also inside
+/// lists and objects, and the id part of a `<phase>:<id>`) that names an object the caller cannot
+/// read (one the carrier finds, or one that looks like an object id) is left out, and the
+/// description is then a neutral one.
 pub(crate) fn error_for_caller(host: &dyn Host, e: String) -> String {
     let Ok(mut v) = serde_json::from_str::<Value>(&e) else {
         return e;
     };
-    let Some(p) = v.get_mut("params").and_then(Value::as_object_mut) else {
+    let Some(p) = v.get_mut("params") else {
         return e;
     };
-    let before = p.len();
-    p.retain(|_, x| match x.as_str() {
-        Some(s) if !s.is_empty() && s.len() <= 64 && !s.contains(' ') => {
-            host.get(s).is_ok() || host.get_as_system(s).is_err() && !object_like(s)
-        }
-        _ => true,
-    });
-    if p.len() == before {
+    if !hide(host, p) {
         return e;
     }
+    v["description"] = json!("the run stopped at an object you cannot read");
     v.to_string()
+}
+
+/// Whether a string names an object the caller cannot read (or one that looks like an object id
+/// and is not found).
+fn hidden(host: &dyn Host, s: &str) -> bool {
+    let id = s.rsplit_once(':').map_or(s, |(_, id)| id);
+    if id.is_empty() || id.len() > 64 || id.contains(' ') {
+        return false;
+    }
+    host.get(id).is_err() && (host.get_as_system(id).is_ok() || object_like(id))
+}
+
+/// Leaves out of `v` what names an object the caller cannot read; whether anything was.
+fn hide(host: &dyn Host, v: &mut Value) -> bool {
+    match v {
+        Value::Object(o) => {
+            let before = o.len();
+            o.retain(|_, x| !x.as_str().is_some_and(|s| hidden(host, s)));
+            let mut any = o.len() != before;
+            for x in o.values_mut() {
+                any |= hide(host, x);
+            }
+            any
+        }
+        Value::Array(a) => {
+            let before = a.len();
+            a.retain(|x| !x.as_str().is_some_and(|s| hidden(host, s)));
+            let mut any = a.len() != before;
+            for x in a.iter_mut() {
+                any |= hide(host, x);
+            }
+            any
+        }
+        _ => false,
+    }
 }
 
 /// Whether a value looks like an object id (a UUID), which an error may name though no such
@@ -325,27 +372,28 @@ mod tests {
     #[test]
     fn a_sealed_cursor_opens_only_with_its_key_and_run() {
         let k = [7u8; 32];
-        let t = seal_with(&k, "prepareStock", "rooms:0b7e-secret");
+        let t = seal_with(&k, "prepareStock", "after", "rooms:0b7e-secret");
         assert!(t.starts_with(SEALED));
         assert!(!t.contains("secret"));
         assert_eq!(
-            open_with(&k, "prepareStock", &t).as_deref(),
+            open_with(&k, "prepareStock", "after", &t).as_deref(),
             Some("rooms:0b7e-secret")
         );
-        assert_eq!(open_with(&k, "freezeStock", &t), None);
-        assert_eq!(open_with(&[8u8; 32], "prepareStock", &t), None);
+        assert_eq!(open_with(&k, "freezeStock", "after", &t), None);
+        assert_eq!(open_with(&k, "prepareStock", "inboxAfter", &t), None);
+        assert_eq!(open_with(&[8u8; 32], "prepareStock", "after", &t), None);
         // one changed character fails
         let mut b = t.into_bytes();
         let last = b.len() - 1;
         b[last] = if b[last] == b'A' { b'B' } else { b'A' };
         assert_eq!(
-            open_with(&k, "prepareStock", &String::from_utf8(b).unwrap()),
+            open_with(&k, "prepareStock", "after", &String::from_utf8(b).unwrap()),
             None
         );
         // a long cursor over several blocks
         let long = "x".repeat(200);
         assert_eq!(
-            open_with(&k, "op", &seal_with(&k, "op", &long)).as_deref(),
+            open_with(&k, "op", "p", &seal_with(&k, "op", "p", &long)).as_deref(),
             Some(long.as_str())
         );
     }
