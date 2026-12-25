@@ -373,6 +373,11 @@ together with the module.
   cancelled). Any other mail keeps the sender's rights.
 - `mail.not_sender` of `compose` with `original` names the types the caller may not create in the
   mailbox's room (`params.missing`, e.g. `dms:Document`, `mail:MailAttachment`) and its room.
+- The time of receipt read from a message is the topmost `Received` field with a date (the newest
+  hop, at the receiving server); earlier versions took the last field (the oldest hop).
+- The cut of an uncut mail whose header gives neither `receivedAt` nor `sentAt` keeps the time of
+  the import (it took the time of the cut) and warns `mail.no_date`, as `import` does.
+- `import` names the archive PDF it brought (`archivePdf`) also for a mail stored uncut.
 
 ### Upgrading to 0.16.0
 

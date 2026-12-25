@@ -1375,6 +1375,24 @@ fn hash_ignores_received_lines_and_to_order() {
 }
 
 #[test]
+fn the_time_of_receipt_is_the_topmost_received_field() {
+    // the topmost field is the last hop, at the receiving server; older hops lie below it
+    let eml = "Received: from relay by mx; Thu, 26 Nov 2026 09:01:00 +0000\r\nReceived: from origin by relay; Thu, 26 Nov 2026 08:59:00 +0000\r\nFrom: a@example.org\r\nTo: b@example.org\r\nDate: Thu, 26 Nov 2026 08:58:00 +0000\r\nSubject: s\r\n\r\nbody\r\n";
+    let p = parse(eml.as_bytes(), None).unwrap();
+    assert_eq!(
+        p.mail.received_at,
+        Utc.with_ymd_and_hms(2026, 11, 26, 9, 1, 0).unwrap()
+    );
+    // a topmost field without a date gives way to the next one
+    let eml = eml.replacen("; Thu, 26 Nov 2026 09:01:00 +0000", "", 1);
+    let p = parse(eml.as_bytes(), None).unwrap();
+    assert_eq!(
+        p.mail.received_at,
+        Utc.with_ymd_and_hms(2026, 11, 26, 8, 59, 0).unwrap()
+    );
+}
+
+#[test]
 fn inline_parts_and_nested_mails_change_the_hash() {
     let without = alt("<p>Hi</p>", "");
     let with_logo = alt("<p>Hi</p>", LOGO);
@@ -14640,6 +14658,26 @@ fn the_cut_replaces_an_import_time_by_the_date_read() {
     let h = cut_host(json!({ "cutReceivedGiven": false }));
     crate::cut::cut_mail(&h, &report(json!({ "sentAt": "2026-12-08T09:00:00Z" }))).unwrap();
     assert_eq!(received(&h), Some(json!("2026-12-08T09:00:00Z")));
+    // neither: the time of the import stays, with the warning the module's own reading gives
+    let no_date = |out: &Value| {
+        out["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["error_id"] == "mail.no_date")
+    };
+    let h = cut_host(json!({ "cutReceivedGiven": false }));
+    let out = crate::cut::cut_mail(&h, &report(json!({}))).unwrap();
+    assert_eq!(received(&h), Some(json!("2026-12-09T10:00:00Z")));
+    assert!(no_date(&out), "{out}");
+    let h = cut_host(json!({ "cutReceivedGiven": false }));
+    let out =
+        crate::cut::cut_mail(&h, &report(json!({ "sentAt": "2026-12-08T09:00:00Z" }))).unwrap();
+    assert!(!no_date(&out), "{out}");
+    // a receivedAt the importer gave is no missing date
+    let h = cut_host(json!({ "cutReceivedGiven": true }));
+    let out = crate::cut::cut_mail(&h, &report(json!({}))).unwrap();
+    assert!(!no_date(&out), "{out}");
     // given, or a record without the field: the stored one stays
     for c in [json!({ "cutReceivedGiven": true }), json!({})] {
         let h = cut_host(c);
@@ -18777,6 +18815,28 @@ fn the_new_processing_types_and_markers_are_the_modules() {
         );
     }
     assert!(m.contains("{ name: \"freezeReady\", impersonates: [\"system\"] }"));
+}
+
+#[test]
+fn an_uncut_import_names_the_archive_pdf_it_brought() {
+    let h = Fake::with_uploads(&[("pdf9", b"%PDF-1.7 brought")]);
+    let sha = crate::hash::sha256_hex(b"%PDF-1.7 brought");
+    let out = import(
+        &h,
+        &json!({ "mailbox": "mb1", "upload": "huge", "archivePdf": { "ticket": "pdf9", "sha256": sha } }),
+    )
+    .unwrap();
+    assert_eq!(out["cut"], "pending", "{out}");
+    assert!(out["archivePdf"].is_string(), "{out}");
+    assert!(
+        sys_ops(&h).iter().any(|o| o["op"] == "freeze"
+            && o["id"].as_str().is_some_and(|i| i.starts_with("pdf:"))),
+        "the PDF is stored at once"
+    );
+    // without one, none is named
+    let h = Fake::with_uploads(&[]);
+    let out = import(&h, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap();
+    assert!(out.get("archivePdf").is_none(), "{out}");
 }
 
 #[test]

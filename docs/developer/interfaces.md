@@ -422,7 +422,9 @@ records whose failure hangs or that wait after a failed attempt; poll it as well
   `lastKey` names the last one: a drone that stopped goes on with group `groups + 1`.
   `receivedAt` is there only when the importer gave it, and the cut keeps it; without it the
   uncut mail holds the time of its import (`cutReceivedGiven: false`), and group 1 replaces it by
-  the reported `receivedAt`, else `sentAt`.
+  the reported `receivedAt` (the topmost `Received` field with a date), else `sentAt`; with
+  neither the time of the import stays and the answer of group 1 carries the warning
+  `mail.no_date`, as `import` does for a mail it reads itself.
 - `cutMail {id, sha256, idempotencyKey, group, more?, totals?, headers?, texts?, parts?, nested?,
   warnings?}`, one call per group, in order from 1:
   - `idempotencyKey` is `cut:<id>:<sha256>:<round>:<group>:<rev>`; the same key again answers

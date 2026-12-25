@@ -545,6 +545,8 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut budget = MAX_TICKET_TEXTS;
     let mut ops: Vec<Value> = vec![];
     let mut mail_update = Map::new();
+    // what this report warns of beyond what `finish` finds (it reads the stored mail)
+    let mut warnings: Vec<Value> = vec![];
     if group == 1 {
         let h = params.get("headers").ok_or_else(|| {
             bad(
@@ -554,9 +556,14 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             )
         })?;
         let reported_received = time(h, "receivedAt")?;
-        let at = received_at
-            .or(reported_received)
-            .or(time(h, "sentAt")?)
+        let read = received_at.or(reported_received).or(time(h, "sentAt")?);
+        // a message without Received and Date keeps the time of its import, with the warning the
+        // module's own reading gives
+        if read.is_none() {
+            warnings.push(no_date_warning());
+        }
+        let at = read
+            .or_else(|| stored_received(&view))
             .unwrap_or_else(|| host.now());
         outer_received = Some(at);
         mail_update = mail_attrs(header(h)?, at, received_at.is_some());
@@ -784,7 +791,7 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if !last {
         host.order_as_system(&json!([{ "op": "update", "id": id, "types": { CUT_RECORD: { "cutTotals": totals_json.to_string() } } }]))?;
         return Ok(json!({ "id": id, "group": group, "done": false,
-            "attachments": parts.len(), "nested": nested.len(), "frozen": false, "waiting": WAITS_CUT, "warnings": [] }));
+            "attachments": parts.len(), "nested": nested.len(), "frozen": false, "waiting": WAITS_CUT, "warnings": warnings }));
     }
     finish(
         host,
@@ -794,13 +801,21 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         &known_tnef,
         parts.len(),
         nested.len(),
+        warnings,
     )
+}
+
+/// `mail.no_date`: the message has neither Received nor Date, the time of its import counts (as
+/// `import` warns when it reads the message itself).
+fn no_date_warning() -> Value {
+    json!({ "error_id": "mail.no_date", "params": { "detail": "neither Received nor Date: the time of the import counts" } })
 }
 
 /// The end of a cut (`room`: where its objects are made, `home`: where duplicates are looked
 /// for): `md` of the top mail, the key, stage 2 of the duplicates, then as the import
 /// settles a mail (its TNEF orders, else its archive order; it freezes later, by the module's
-/// schedule).
+/// schedule). `warnings` are those of the report so far.
+#[allow(clippy::too_many_arguments)]
 fn finish(
     host: &dyn Host,
     id: &str,
@@ -809,6 +824,7 @@ fn finish(
     tnef: &[String],
     n_parts: usize,
     n_nested: usize,
+    mut warnings: Vec<Value>,
 ) -> Result<Value, String> {
     let view = host.get_as_system(id)?;
     let a = part(&view, MAIL).cloned().unwrap_or_default();
@@ -881,7 +897,6 @@ fn finish(
                 .to_string(),
         ));
     }
-    let mut warnings: Vec<Value> = vec![];
     let md = match &html {
         Some(h) => match crate::html::to_markdown(h, &files) {
             Ok(c) => {

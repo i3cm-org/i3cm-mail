@@ -826,13 +826,19 @@ fn parse_message(raw: &[u8], limits: Limits) -> Result<mail_parser::Message<'_>,
     Ok(message)
 }
 
-/// The time of receipt: as given, else from the topmost `Received` field, else from `Date`.
+/// The time of receipt: as given, else from the topmost `Received` field that carries a date,
+/// else from `Date`.
 fn received(
     root: MessageRef<'_>,
     received_at: Option<DateTime<Utc>>,
 ) -> Result<DateTime<Utc>, String> {
     received_at
-        .or_else(|| root.received().and_then(|r| r.date()).and_then(from_parser))
+        // the topmost field (document order: the newest hop, at the receiving server) with a
+        // date; `received()` would give the last, oldest one
+        .or_else(|| {
+            root.all_received()
+                .find_map(|r| r.date().and_then(from_parser))
+        })
         .or_else(|| root.date().and_then(from_parser))
         .ok_or_else(|| {
             error(

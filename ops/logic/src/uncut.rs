@@ -150,7 +150,8 @@ pub fn same_original(
 
 /// `import` of an uncut mail: stores it with `mail:Imported` (as `import` settles a mail), checks
 /// stage 1 of the duplicates on the stored original and answers `{mail, cut: "pending", duplicateOf, attachments: [], embedded: [], frozen: false,
-/// waiting: "cut", warnings}`.
+/// waiting: "cut", warnings, archivePdf?}` (`archivePdf` the id of the archive PDF the importer
+/// brought, as for a mail the module cuts).
 pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>, params: &Value) -> Result<Value, String> {
     let ops = Value::Array(uncut_ops(host, u)?);
     let created = if u.system {
@@ -201,7 +202,7 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>, params: &Value) -> Result<Va
         )?;
     }
     // where it came from; its archive order follows when it is cut
-    crate::import::settle(
+    let settled = crate::import::settle(
         host,
         params,
         &crate::import::Settle {
@@ -215,7 +216,7 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>, params: &Value) -> Result<Va
             uncut: true,
         },
     )?;
-    Ok(json!({
+    let mut out = json!({
         "mail": mail,
         "cut": "pending",
         "attachments": [],
@@ -224,7 +225,12 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>, params: &Value) -> Result<Va
         "frozen": false,
         "waiting": WAITS_CUT,
         "warnings": [],
-    }))
+    });
+    // an archive PDF the importer brought is stored at once, as for a mail cut by the module
+    if let Some(p) = settled.archive_pdf {
+        out["archivePdf"] = json!(p);
+    }
+    Ok(out)
 }
 
 /// Whether a mail view is uncut (waits for the cutting drone).

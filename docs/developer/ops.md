@@ -63,8 +63,8 @@ marker.
   (`waiting: null`). The schedule `freezeReady` freezes it once its work is done.
 - `archive` must be a boolean (`mail.bad_params`); `false` is kept at the mail. `archivePdf` brings
   the mail's archive PDF (an importer of a mail archive): it is created beside the mail in the same
-  order (`source` the mail, tool `import`) and frozen, the answer names it in `archivePdf`, and
-  the mail gets no archive order. `ticket` is the upload of the PDF, `sha256` its hash.
+  order (`source` the mail, tool `import`) and frozen, the answer names it in `archivePdf` (also
+  for a mail stored uncut), and the mail gets no archive order. `ticket` is the upload of the PDF, `sha256` its hash.
 - An importer hands in the original and the mailbox, nothing else. An original the module cannot
   read or cut itself (over 16 MiB, or more parts or deeper nesting than the limits below) is stored
   **uncut**: the upload becomes its content as it is, header data stay empty, and it carries the
@@ -79,8 +79,10 @@ marker.
   gets its `mail:RecheckOrder` in the same operation (the answer names the mail in `recheck`): the cutting
   drone checks it once against its original (`recheckJob`, `recheckMail`, see
   [interfaces.md](interfaces.md)).
-- A message without `Received`, `Date` and `receivedAt` is taken with the time of its import
-  (warning `mail.no_date`).
+- The time of receipt is `receivedAt`, else the topmost `Received` field that carries a date (the
+  newest hop), else `Date`. A message without any of them is taken with the time of its import
+  (warning `mail.no_date`); for a mail stored uncut the warning comes with the `cutMail` answer of
+  the group that reports the header, when the drone reads neither `receivedAt` nor `sentAt`.
 - Limits of the module's own reading: 100 objects and 20 nested mails per import, nesting depth 3,
   fewer than 400 MIME parts. Beyond them, or when the message cannot be read at all, the mail is
   stored uncut (as above), not refused; a `base64` original first gets an upload of its own.
