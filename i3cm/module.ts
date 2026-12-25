@@ -100,7 +100,8 @@ export const profiles: ProfileDef[] = [
    * Assign `drafter` or `sender` instead. */
   { name: "clerk", includes: ["mail:sender"], rights: [] },
   /** Manages mailboxes and names their readers; may call `createMailbox`, `linkMailboxRoom`,
-   * `retryCut`, `freezeStock` and `upgradeStock`. */
+   * `retryCut`, `freezeStock` and `upgradeStock`. It reads no mails: `freezeStock` freezes the
+   * mails of the mailboxes it may write all the same (the module freezes as its carrier). */
   { name: "mailboxAdmin",
     selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },

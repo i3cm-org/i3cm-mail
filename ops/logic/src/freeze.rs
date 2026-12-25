@@ -354,7 +354,8 @@ pub const STOCK_WHERE: &str = "@readyToFreeze";
 /// The parameters `freezeStock` knows.
 const STOCK_PARAMS: [&str; 4] = ["limit", "after", "dryRun", "count"];
 /// Mails `freezeStock` counts per call with `count: true`, and pages of mailboxes it reads for
-/// their rooms: a count reads nothing per mail, so a call takes one query page.
+/// their rooms: a count reads one mail per set of rooms (for its mailbox), so a call takes one query
+/// page.
 pub const COUNT_MAX: usize = 500;
 pub const COUNT_DEFAULT: usize = 200;
 
@@ -364,6 +365,28 @@ fn bad(param: &str, description: &str, hint: &str) -> String {
         description,
         json!({ "param": param, "hint": hint }),
     )
+}
+
+/// Whether the caller may freeze the mail `id` (its view `view`) in a stock run: it may write the
+/// mailbox the mail belongs to (asked once per mailbox, kept in `writable`), or, for a mail
+/// without one, the mail itself.
+fn manages_mail(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+    writable: &mut Map<String, Value>,
+) -> Result<bool, String> {
+    match refs(view, "mailbox").into_iter().next() {
+        Some(mb) => match writable.get(&mb) {
+            Some(v) => Ok(v.as_bool() == Some(true)),
+            None => {
+                let m = host.may(&mb, &format!("write@{MAILBOX}"))?;
+                writable.insert(mb, json!(m));
+                Ok(m)
+            }
+        },
+        None => host.may(id, &format!("write@{MAIL}")),
+    }
 }
 
 /// Whether the caller manages mailboxes: it may write one of the mailboxes it reads (looking at
@@ -406,9 +429,12 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// depositing drone's work room); a link to a letterhead or a campaign is ended; the mail is
 /// frozen. A mail whose archive PDF is wanted and not made gets its archive order instead
 /// (`archiveOrders`); it freezes once the PDF is stored. Every folder freezes (`open` is always 0,
-/// kept for callers of earlier versions). Left alone: mails the caller does not read,
-/// whose mailbox it may not write, or whose room cannot be told, and mails in a room where the
-/// module's carrier may not freeze (`skipped`, by reason in `skippedFor`). The caller must manage
+/// kept for callers of earlier versions). Left alone: mails whose mailbox the caller may not
+/// write (a mail without one: the mail itself), or whose room cannot be told, and mails in a room
+/// where the module's carrier may not freeze (`skipped`, by reason in `skippedFor`). Reading the
+/// mails is not needed: the module freezes as its carrier, the profile `mailboxAdmin` reads no
+/// mails, and the answer names a mail only to a caller who reads it (`firstFailure.mail` null
+/// otherwise, a cursor sealed). The caller must manage
 /// a mailbox (`rights.denied` otherwise); each mail is written as the carrier in a transaction of
 /// its own: a mail the kernel refuses (a part the carrier may not freeze, a lock another holds, a
 /// hook) is skipped as `cannotFreeze` while the others go on, and the first one is named in
@@ -578,28 +604,16 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
         if is_frozen(&sv) || !refs(&sv, "carrier").is_empty() || part(&sv, MAIL).is_none() {
             continue;
         }
-        if host.get(id).is_err() {
-            skipped += 1;
-            not_writable += 1;
-            continue;
-        }
         // an uncut mail freezes when the cutting drone's last report comes in
         if crate::uncut::is_uncut(&sv) {
             skipped += 1;
             uncut += 1;
             continue;
         }
-        let may = match refs(&sv, "mailbox").into_iter().next() {
-            Some(mb) => match writable.get(&mb) {
-                Some(v) => v.as_bool() == Some(true),
-                None => {
-                    let m = host.may(&mb, &format!("write@{MAILBOX}"))?;
-                    writable.insert(mb, json!(m));
-                    m
-                }
-            },
-            None => host.may(id, &format!("write@{MAIL}"))?,
-        };
+        // the caller manages the mail's mailbox: reading the mail is not needed (the profile
+        // `mailboxAdmin` reads no mails; the module freezes as its carrier, and the answer names a
+        // mail only to a caller who reads it)
+        let may = manages_mail(host, id, &sv, &mut writable)?;
         if !may || room_of_mail(host, &sv).is_none() {
             skipped += 1;
             not_writable += 1;
@@ -748,16 +762,19 @@ fn bump(e: &mut Value, k: &str) {
 
 /// `freezeStock {count: true, limit?, after?}`: counts what a run would do from the query page
 /// alone, without reading a mail's references: mails are grouped by the set of rooms they lie in
-/// (work rooms and `mail-private` aside), and for each set the caller's reading and writing and the
-/// carrier's freezing are asked once, at its first mail (writing at the mail, as the room of its
-/// mailbox gives it). Mails whose work still hangs (a TNEF order, an archive order) count as
-/// `frozen` (the count does not read their references); every folder freezes (`open` is always 0);
+/// (work rooms and `mail-private` aside), and for each set the caller's reading, whether it may
+/// write the mailbox of the mail (as in a run, the mail itself for one without a mailbox; the
+/// first mail of the set read once as the carrier for that) and the carrier's freezing are asked
+/// once, at its first mail. Mails whose
+/// work still hangs (a TNEF order, an archive order) count as `frozen` (the count does not follow
+/// their work); every folder freezes (`open` is always 0);
 /// deposits are not counted. Answers `{frozen, open, skipped, skippedFor, byRoom: {<rooms>: {frozen,
 /// open, skipped}}, next, dryRun: true, count: true}`; a set whose first mail the caller does not
 /// read is counted under `others` (`none` for mails in work rooms only), so no room is named that
 /// the caller would not see at a mail.
 fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<Value, String> {
     let mut q = json!({ "where": STOCK_WHERE, "limit": limit.min(COUNT_MAX) });
+    let mut writable: Map<String, Value> = Map::new();
     if let Some(a) = &after {
         q["after"] = json!(a);
     }
@@ -807,9 +824,15 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
             continue;
         }
         if !rights.contains_key(&set) {
-            // the rooms are named only to a caller who reads the mail (it shows them)
+            // the rooms are named only to a caller who reads the mail (it shows them); whether it
+            // freezes is decided by its mailbox, as in a run
             let reads = host.get(id).is_ok();
-            let may = reads && host.may(id, &format!("write@{MAIL}"))?;
+            // the mailbox from the first mail of the set, read as the carrier (the page brings no
+            // references)
+            let may = match item.get("references") {
+                Some(_) => manages_mail(host, id, item, &mut writable)?,
+                None => manages_mail(host, id, &host.get_as_system(id)?, &mut writable)?,
+            };
             let freezes = host.may_as_system(id, FREEZE_MAIL)?;
             rights.insert(set.clone(), json!([may, freezes, reads]));
         }

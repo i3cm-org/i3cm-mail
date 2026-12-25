@@ -106,6 +106,12 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   lists, objects, keys and `<phase>:<id>` values; an id in a text becomes `(hidden)`) leave out
   objects the caller cannot read, the description then neutral. A mailbox administrator who reads only some mailboxes may now
   run them; the counts still cover the whole stock.
+- **`freezeStock` for a mailbox administrator:** a mail is frozen when the caller may write its
+  mailbox (a mail without one: the mail itself); reading the mail is no longer needed. Before,
+  every mail the caller could not read counted in `notWritable`, and the profile `mailboxAdmin`
+  reads no mails, so its runs froze nothing. The count (`count: true`) asks the mailbox the same
+  way, reading the first mail of each set of rooms as the carrier. No right is added: the module
+  freezes as its carrier, as before, and the answer names a mail only to a caller who reads it.
 - The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.
 
 ## 0.17.0-alpha.1 (2026-12-25)

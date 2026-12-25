@@ -11899,7 +11899,8 @@ fn stock_host() -> Fake {
             json!({ "sendStatus": "sent" }),
             json!({ "deposit": ["d1", "d2"] }),
         ),
-        stock_mail("s5", json!({}), json!({})),
+        // hidden from the caller and in a mailbox it may not write
+        stock_mail("s5", json!({}), json!({ "mailbox": ["mbX"] })),
         stock_mail("s7", json!({}), json!({ "mailbox": ["mbX"] })),
         stock_mail("s8", json!({ "folder": "Junk" }), json!({})),
     ];
@@ -13304,6 +13305,9 @@ fn freeze_stock_counts_from_the_page_alone() {
     h.mailboxes = vec![json!({ "id": "mbA" })];
     h.grants
         .push(("s7".into(), "write@mail:Mail".into(), false));
+    // the mailbox decides, as in a run
+    h.grants
+        .push(("mbX".into(), "write@mail:Mailbox".into(), false));
     let mut s7 = stock_mail("s7", json!({}), json!({ "mailbox": ["mbX"] }));
     s7["rooms"] = json!(["rX"]);
     let mut s9 = stock_mail("s9", json!({}), json!({}));
@@ -24539,6 +24543,8 @@ fn documents_and_rooms_are_named_only_to_a_caller_who_reads_them() {
     s2["rooms"] = json!(["rSecret"]);
     add_view(&h, "s1", s1.clone());
     h.hidden = vec!["s2".into()];
+    h.grants
+        .push(("mbB".into(), "write@mail:Mailbox".into(), false));
     h.found.borrow_mut().push((
         "@readyToFreeze".into(),
         json!({ "items": [s1, s2], "next": "s2" }),
@@ -24707,4 +24713,67 @@ fn a_kernel_error_names_no_object_the_caller_cannot_read_in_any_form() {
     let e = json!({ "error_id": "x.y", "status": 400, "description": format!("cannot read {b}"), "params": {} }).to_string();
     let out = crate::cursor::error_for_caller(&h, e);
     assert!(!out.contains(b), "{out}");
+}
+
+#[test]
+fn a_mailbox_administrator_freezes_the_mails_of_its_mailbox_without_reading_them() {
+    // the profile mailboxAdmin reads no mails: the mailbox decides, the carrier freezes
+    let mut h = stock_host();
+    h.hidden = vec!["s1".into(), "s2".into()];
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(
+        out["skippedFor"]["notWritable"], 2,
+        "only the mails of mbX: {out}"
+    );
+    let frozen: Vec<String> = sys_ops(&h)
+        .iter()
+        .filter(|o| o["op"] == "freeze")
+        .filter_map(|o| o["id"].as_str().map(String::from))
+        .collect();
+    assert!(
+        frozen.contains(&"s1".to_string()) && frozen.contains(&"s2".to_string()),
+        "{frozen:?}"
+    );
+    // the count says the same (it asks once per set of rooms: mbX's mails lie in its room)
+    for id in ["s5", "s7"] {
+        set_at(&h, id, "/rooms", json!(["rX"]));
+    }
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    assert_eq!(out["skippedFor"]["notWritable"], 2, "{out}");
+    // a hidden mail of the run that the kernel refuses is counted, not named
+    let h = stock_host();
+    let mut h = h;
+    h.hidden = vec!["s1".into()];
+    h.tx_refusals.borrow_mut().push("lock.held".into());
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["skippedFor"]["cannotFreeze"], 1, "{out}");
+    assert_eq!(
+        out["firstFailure"],
+        json!({ "mail": null, "error": "lock.held" }),
+        "{out}"
+    );
+    names_none_of(&out, &["s1"]);
+}
+
+#[test]
+fn freeze_ready_names_no_mail_its_carrier_cannot_read() {
+    // the schedule runs as the carrier: a refused mail it cannot read is counted, not named
+    let mut h = stock_host();
+    h.system = true;
+    h.hidden = vec!["s1".into()];
+    h.tx_refusals.borrow_mut().push("lock.held".into());
+    let out = crate::inbox::freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["failed"], 1, "{out}");
+    assert_eq!(
+        out["firstFailure"],
+        json!({ "mail": null, "error": "lock.held" }),
+        "{out}"
+    );
+    names_none_of(&out, &["s1"]);
+    // a readable one is named
+    let mut h = stock_host();
+    h.system = true;
+    h.tx_refusals.borrow_mut().push("lock.held".into());
+    let out = crate::inbox::freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["firstFailure"]["mail"], "s1", "{out}");
 }

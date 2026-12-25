@@ -336,7 +336,10 @@ before that are ready, call `freezeStock` after `prepareStock` is through, or le
 do it: count first, then call it until `next` is `null`. `count: true` counts a whole stock fast
 (200 mails per call by default, at most 500; per set of rooms, which names the mailbox's room;
 without deposits); `dryRun: true` does each mail as a run would, without writing; mails with work
-left count in `waiting`.
+left count in `waiting`. It freezes the mails of every mailbox you may write, also as
+`mail:mailboxAdmin` assigned at a mailbox's room, which reads no mails: the module freezes as its
+carrier, and the answer names only mails you can read (`firstFailure.mail` is `null` otherwise).
+Mails of mailboxes you may not write count in `skippedFor.notWritable`.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
