@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 64] = [
+const OPERATIONS: [&str; 65] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -74,6 +74,7 @@ const OPERATIONS: [&str; 64] = [
     "checkSending",
     "upgradeSending",
     "convertStock",
+    "releaseReferences",
 ];
 
 struct Mail;
@@ -264,6 +265,11 @@ impl mail_logic::Host for Kernel<'_> {
                 .fail(id, &request.to_string())?,
         )
     }
+
+    // what would stand in the way of deleting objects in the open order (kernel 0.13.0-beta.1)
+    fn blockers_as_system(&self, ids: &[String]) -> Result<Value, String> {
+        parse(self.0.impersonate("mail:system")?.blockers(ids)?)
+    }
 }
 
 impl Guest for Mail {
@@ -368,6 +374,9 @@ impl Guest for Mail {
                 mail_logic::check_archive_pdf(&host, &params).map(|v| v.to_string())
             }
             "addSource" => mail_logic::add_source(&host, &params).map(|v| v.to_string()),
+            "releaseReferences" => {
+                mail_logic::release_references(&host, &params).map(|v| v.to_string())
+            }
             other => Err(mail_logic::error(
                 "mail.unknown_operation",
                 "no such operation",

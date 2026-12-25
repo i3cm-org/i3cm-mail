@@ -216,6 +216,14 @@ struct Fake {
     /// turn (then `{"counted": true}`)
     failures: RefCell<Vec<(String, Value)>>,
     fail_answers: RefCell<Vec<Result<Value, String>>>,
+    /// live references the fake kernel protects (kernel 0.13.0-beta.1): `(holder, type that
+    /// declares the field, field, target)`; frozen holders are left out by the tests, as the kernel
+    /// does not count them
+    pointers: RefCell<Vec<(String, String, String, String)>>,
+    /// parts and their wholes `(part, whole)`: deleted with the whole
+    parts_of: Vec<(String, String)>,
+    /// ids whose trial delete `blockers` refuses with this error id
+    blockers_refuse: Vec<(String, String)>,
 }
 
 /// The account of the module's carrier `system` in the fake kernel.
@@ -307,7 +315,75 @@ impl Fake {
             published: std::cell::Cell::new(false),
             failures: RefCell::new(vec![]),
             fail_answers: RefCell::new(vec![]),
+            pointers: RefCell::new(vec![]),
+            parts_of: vec![],
+            blockers_refuse: vec![],
         }
+    }
+
+    /// A live reference of `holder` (field `field` declared by `type_`) to `target`.
+    fn point(&self, holder: &str, type_: &str, field: &str, target: &str) {
+        self.pointers
+            .borrow_mut()
+            .push((holder.into(), type_.into(), field.into(), target.into()));
+    }
+
+    /// What the orders so far delete, with `more`, and the parts of all of it.
+    fn deleted_set(&self, more: &[String]) -> Vec<String> {
+        let mut set: Vec<String> = self
+            .ops()
+            .iter()
+            .filter(|o| o["op"] == "delete")
+            .filter_map(|o| o["id"].as_str().map(String::from))
+            .chain(more.iter().cloned())
+            .collect();
+        loop {
+            let add: Vec<String> = self
+                .parts_of
+                .iter()
+                .filter(|(p, w)| set.contains(w) && !set.contains(p))
+                .map(|(p, _)| p.clone())
+                .collect();
+            if add.is_empty() {
+                return set;
+            }
+            set.extend(add);
+        }
+    }
+
+    /// As the kernel: the live references from outside the deleted set (what the orders delete,
+    /// and `more`) that point into it, not unlinked by the orders, in the kernel's shape.
+    fn blockers_of(&self, more: &[String]) -> Vec<Value> {
+        let set = self.deleted_set(more);
+        let ops = self.ops();
+        let unlinked = |h: &str, f: &str, t: &str| {
+            ops.iter().any(|o| {
+                o["op"] == "unlink"
+                    && o["id"] == h
+                    && o["end"] == f
+                    && o.get("target").is_none_or(|x| x.is_null() || *x == t)
+            })
+        };
+        self.pointers
+            .borrow()
+            .iter()
+            .filter(|(h, _, f, t)| set.contains(t) && !set.contains(h) && !unlinked(h, f, t))
+            .map(|(h, ty, f, t)| json!({ "object": h, "type": ty, "field": f, "target": t }))
+            .collect()
+    }
+
+    /// The kernel's check at the end of the order: `object.referenced` while a live reference
+    /// from outside points at what the orders delete.
+    fn end_of_order(&self) -> Result<(), String> {
+        let b = self.blockers_of(&[]);
+        if b.is_empty() {
+            return Ok(());
+        }
+        Err(error(
+            "object.referenced",
+            "live references point at what the order deletes",
+            json!({ "blockers": b, "total": b.len(), "more_hidden": false }),
+        ))
     }
 
     /// What the kernel does with an order of the carrier (`order_as_system` without the abort).
@@ -668,6 +744,14 @@ fn no_reference_path(filter: &Value) {
 }
 
 impl Host for Fake {
+    fn blockers_as_system(&self, ids: &[String]) -> Result<Value, String> {
+        if let Some((_, e)) = self.blockers_refuse.iter().find(|(i, _)| ids.contains(i)) {
+            return Err(error(e, "the trial delete was refused", json!({})));
+        }
+        let b = self.blockers_of(ids);
+        Ok(json!({ "blockers": b, "total": b.len(), "more_hidden": false }))
+    }
+
     fn get(&self, id: &str) -> Result<Value, String> {
         if let Some(v) = self.created_content(id) {
             return Ok(v);
@@ -11727,7 +11811,7 @@ fn freeze_stock_freezes_waits_and_counts() {
     let out = freeze_stock(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 4, "waiting": 1, "archiveOrders": 0, "open": 0, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0, "waiting": 0 }, "deposits": { "deleted": 1, "failed": 1 }, "firstFailure": null, "next": "s8", "dryRun": false })
+        json!({ "frozen": 4, "waiting": 1, "archiveOrders": 0, "open": 0, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0, "waiting": 0 }, "deposits": { "deleted": 1, "failed": 1, "referenced": 0 }, "firstFailure": null, "next": "s8", "dryRun": false })
     );
     assert_eq!(h.system_orders.borrow().len(), 4, "one order per mail");
     let ops = sys_ops(&h);
@@ -11867,7 +11951,10 @@ fn freeze_stock_dry_run_counts_without_writing() {
     let out = freeze_stock(&h, &json!({ "dryRun": true })).unwrap();
     assert_eq!(out["dryRun"], true);
     assert_eq!(out["frozen"], 4);
-    assert_eq!(out["deposits"], json!({ "deleted": 1, "failed": 1 }));
+    assert_eq!(
+        out["deposits"],
+        json!({ "deleted": 1, "failed": 1, "referenced": 0 })
+    );
     assert!(h.system_orders.borrow().is_empty());
 }
 
@@ -15338,6 +15425,7 @@ const MODULE_SOURCES: &[(&str, &str)] = &[
     ("order", include_str!("order.rs")),
     ("original", include_str!("original.rs")),
     ("recheck", include_str!("recheck.rs")),
+    ("release", include_str!("release.rs")),
     ("rendered", include_str!("rendered.rs")),
     ("reply", include_str!("reply.rs")),
     ("scope", include_str!("scope.rs")),
@@ -17391,7 +17479,7 @@ fn upgrade_stock_turns_the_queue_of_earlier_versions_into_orders() {
     let out = upgrade_stock(&h, &json!({ "limit": 5 })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
+        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null } })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 4, "one transaction per mail");
@@ -17778,7 +17866,7 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
     let m = include_str!("../../../i3cm/module.ts");
     let t = include_str!("../../../i3cm/types/mail.ts");
     assert!(m.contains(
-        "minKernel: \"0.13.0-alpha.3\", kernelFeatures: [\"module-transactions\", \"failures\"]"
+        "minKernel: \"0.13.0-beta.1\", kernelFeatures: [\"module-transactions\", \"failures\"]"
     ));
     assert!(t.contains("@ns(\"mail\") @requires(Mail) @noFreeze @retries(5) @failureContext(\"send\")\nexport class SendOrder"));
     assert!(t.contains("export class SendLog"));
@@ -18046,7 +18134,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
     let out = convert_stock(&h, &json!({ "scheduled": true })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 2, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
+        json!({ "done": 2, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null } })
     );
     let ops = sys_ops(&h);
     assert!(attach_of(&ops, "w1", crate::order::SEND_ORDER).is_some());
@@ -18066,7 +18154,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
         .push(("inWindow = false".into(), json!([])));
     assert_eq!(
         convert_stock(&e, &json!({})).unwrap(),
-        json!({ "done": 0, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null } })
+        json!({ "done": 0, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null } })
     );
     assert!(e.system_orders.borrow().is_empty());
 }
@@ -18905,7 +18993,7 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
     assert_eq!(
         out,
-        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "more": false, "next": null })
+        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 3, "each item in an order of its own");
@@ -22659,4 +22747,258 @@ fn prepare_stock_publishes_a_series_whose_publication_was_lost() {
     let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
     assert_eq!(out["failed"], 2, "{out}");
     assert!(h.calls.borrow().is_empty());
+}
+
+// References and deleting (kernel 0.13.0-beta.1): a delete keeps the links, and a live reference
+// from outside refuses the order at its end (`object.referenced`; the fake's `end_of_order`).
+
+fn deleted_hook(type_: &str, id: &str) -> Value {
+    json!({ "phase": "after", "on": "delete", "type": type_, "id": id, "op": { "op": "delete", "id": id } })
+}
+
+#[test]
+fn deleting_a_mail_releases_the_modules_own_references_and_keeps_those_of_others() {
+    let mut h = Fake::new();
+    // a person's order deletes the draft m1 with its attachment a1
+    h.parts_of.push(("a1".into(), "m1".into()));
+    h.orders
+        .borrow_mut()
+        .push(json!([{ "op": "delete", "id": "m1" }]));
+    h.point("src1", SOURCE, "mail", "m1");
+    h.point("m2", MAIL, "replaces", "m1");
+    h.point("p9", ATTACHMENT, "fromTnef", "a1");
+    h.point("task1", "tasks:Task", "concerns", "m1");
+    h.point("m3", MAIL, "mailbox", "mb1");
+    // without the hook the kernel names the module's own references as well
+    let before = h.end_of_order().unwrap_err();
+    assert!(before.contains(SOURCE), "{before}");
+    let out = release_references(&h, &deleted_hook(MAIL, "m1")).unwrap();
+    assert_eq!(out["released"], 3, "{out}");
+    let ops = sys_ops(&h);
+    assert!(
+        ops.contains(&json!({ "op": "delete", "id": "src1" })),
+        "{ops:?}"
+    );
+    assert!(ops.contains(&json!({ "op": "unlink", "id": "m2", "end": "replaces", "reference": "mail:Mail.replaces", "target": "m1" })), "{ops:?}");
+    assert!(ops.contains(&json!({ "op": "unlink", "id": "p9", "end": "fromTnef", "reference": "mail:MailAttachment.fromTnef", "target": "a1" })), "{ops:?}");
+    // the task of another module still refuses the order: its module or the deleter releases it
+    let e = h.end_of_order().unwrap_err();
+    assert_eq!(err_id(&e), "object.referenced");
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        v["params"]["blockers"],
+        json!([{ "object": "task1", "type": "tasks:Task", "field": "concerns", "target": "m1" }])
+    );
+    // asked again, nothing of the module is left: it writes nothing more
+    let n = h.system_orders.borrow().len();
+    assert_eq!(
+        release_references(&h, &deleted_hook(MAIL, "m1")).unwrap()["released"],
+        0
+    );
+    assert_eq!(h.system_orders.borrow().len(), n);
+}
+
+#[test]
+fn detaching_a_type_or_another_event_releases_nothing() {
+    let h = Fake::new();
+    h.point("src1", SOURCE, "mail", "m1");
+    for p in [
+        json!({ "phase": "after", "on": "delete", "type": LETTERHEAD_SERIES, "id": "m1", "op": { "op": "detach", "id": "m1", "type": LETTERHEAD_SERIES } }),
+        json!({ "phase": "before", "on": "delete", "type": MAIL, "id": "m1", "op": { "op": "delete", "id": "m1" } }),
+        json!({ "phase": "after", "on": "update", "type": MAIL, "id": "m1", "op": { "op": "update", "id": "m1" } }),
+    ] {
+        assert_eq!(release_references(&h, &p).unwrap()["released"], 0, "{p}");
+    }
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn a_mailbox_with_live_mails_and_a_letterhead_series_in_use_stay_protected() {
+    let h = Fake::new();
+    h.orders.borrow_mut().push(
+        json!([{ "op": "delete", "id": "mb1" }, { "op": "delete", "id": "ser1" }, { "op": "delete", "id": "lh1" }]),
+    );
+    h.point("m1", MAIL, "mailbox", "mb1");
+    h.point("m2", MAIL, "letterheadSeries", "ser1");
+    // a letterhead of earlier versions lets go of the mails framed in it
+    h.point("m3", MAIL, "letterhead", "lh1");
+    assert_eq!(
+        release_references(&h, &deleted_hook(LETTERHEAD, "lh1")).unwrap()["released"],
+        1
+    );
+    for (t, id) in [(MAILBOX, "mb1"), (LETTERHEAD_SERIES, "ser1")] {
+        assert_eq!(
+            release_references(&h, &deleted_hook(t, id)).unwrap()["released"],
+            0
+        );
+    }
+    let e = h.end_of_order().unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["params"]["total"], 2, "{v}");
+}
+
+#[test]
+fn the_hook_is_declared_for_the_types_whose_deletes_it_releases() {
+    let m = include_str!("../../../i3cm/module.ts");
+    for t in [MAIL, ATTACHMENT, CAMPAIGN, LETTERHEAD] {
+        let hook = format!(
+            "{{ type: \"{t}\", on: \"delete\", phase: \"after\", op: \"releaseReferences\" }}"
+        );
+        assert!(m.contains(&hook), "{hook}");
+    }
+    assert!(
+        m.contains("{ name: \"releaseReferences\", impersonates: [\"system\"], hookOnly: true }")
+    );
+    // the carrier deletes what it releases
+    for t in [SOURCE, RECHECK, ARCHIVE] {
+        assert!(
+            keeper_holds("delete", t, "mail") && keeper_holds("delete", t, "mail-private"),
+            "{t}"
+        );
+    }
+    for (t, f, _) in crate::release::RELEASED
+        .iter()
+        .chain(crate::release::RELEASED_PARTS.iter())
+    {
+        assert!(
+            t.starts_with("mail:"),
+            "{t}.{f}: only the module's own references"
+        );
+    }
+}
+
+#[test]
+fn delete_campaign_lets_the_mails_still_pointing_to_it_go_of_it() {
+    let params = json!({ "mailbox": "mb1", "campaign": "c1" });
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found(&h, false, true);
+    // no open mail; a cancelled one and a withdrawn one still point to the campaign
+    let open = "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false and (sendStatus.empty() or sendStatus != 'cancelled') and not(outcome = 'withdrawn')";
+    let holding = "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false";
+    h.found.borrow_mut().push((open.into(), json!([])));
+    h.found.borrow_mut().push((
+        holding.into(),
+        json!([{ "id": "x1" }, { "id": "x2" }, { "id": "x3" }]),
+    ));
+    for (id, refs) in [
+        ("x1", json!({ "campaignRef": ["camp1"] })),
+        ("x2", json!({ "campaignRef": ["camp1"] })),
+        ("x3", json!({})),
+    ] {
+        add_view(
+            &h,
+            id,
+            json!({ "id": id, "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "cancelled", "campaign": "c1", "inWindow": false } } ], "references": refs }),
+        );
+        if refs.get("campaignRef").is_some() {
+            h.point(id, MAIL, "campaignRef", "camp1");
+        }
+    }
+    let out = delete_campaign(&h, &params).unwrap();
+    assert_eq!(out["deleted"], true, "{out}");
+    assert_eq!(out["unlinked"], 2, "{out}");
+    let last = h.system_orders.borrow().last().unwrap().clone();
+    assert_eq!(last["ops"][0], json!({ "op": "delete", "id": "camp1" }));
+    assert_eq!(
+        last["ops"][2],
+        json!({ "op": "unlink", "id": "x1", "end": "campaignRef", "reference": LINK_CAMPAIGN, "target": "camp1" })
+    );
+    h.end_of_order().unwrap();
+    // more mails than one call looks at: it unlinks them and deletes nothing yet
+    let p = rendering_host();
+    mailing_of(&p, "approved", "acct-person");
+    campaign_found(&p, false, true);
+    p.found.borrow_mut().push((open.into(), json!([])));
+    p.found.borrow_mut().push((
+        holding.into(),
+        json!({ "items": [ { "id": "x1" } ], "next": "x1" }),
+    ));
+    add_view(
+        &p,
+        "x1",
+        json!({ "id": "x1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "cancelled", "campaign": "c1", "inWindow": false } } ], "references": { "campaignRef": ["camp1"] } }),
+    );
+    let out = delete_campaign(&p, &params).unwrap();
+    assert_eq!(out["deleted"], false, "{out}");
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(out["unlinked"], 1, "{out}");
+    assert!(!sys_ops(&p).contains(&json!({ "op": "delete", "id": "camp1" })));
+}
+
+#[test]
+fn freeze_stock_keeps_a_deposit_another_module_points_at() {
+    let h = stock_host();
+    h.point("task1", "tasks:Task", "concerns", "d1");
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 4, "{out}");
+    assert_eq!(
+        out["deposits"],
+        json!({ "deleted": 0, "failed": 1, "referenced": 1 })
+    );
+    assert!(!sys_ops(&h).contains(&json!({ "op": "delete", "id": "d1" })));
+    h.end_of_order().unwrap();
+}
+
+#[test]
+fn the_upgrade_leaves_an_archive_task_another_module_points_at() {
+    let mut h = Fake::new();
+    h.system = true;
+    for (m, k) in [("fm1", "k1"), ("fm2", "k2")] {
+        add_view(
+            &h,
+            m,
+            json!({ "id": m, "room": "r1", "frozen": true, "parts": [ { "type": MAIL, "attributes": {} } ], "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" } }),
+        );
+        add_view(
+            &h,
+            k,
+            json!({ "id": k, "room": "r1", "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ], "references": { "source": [m] } }),
+        );
+    }
+    h.found.borrow_mut().push((
+        "status.exists()".into(),
+        json!([{ "id": "k1" }, { "id": "k2" }]),
+    ));
+    h.point("task1", "tasks:Task", "concerns", "k1");
+    let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
+    assert_eq!(out["archiveTasks"], 1, "{out}");
+    assert_eq!(out["referenced"], 1, "{out}");
+    let ops = sys_ops(&h);
+    assert!(
+        !ops.contains(&json!({ "op": "delete", "id": "k1" })),
+        "{ops:?}"
+    );
+    assert!(
+        ops.contains(&json!({ "op": "delete", "id": "k2" })),
+        "{ops:?}"
+    );
+    h.end_of_order().unwrap();
+}
+
+#[test]
+fn blocked_tells_which_objects_are_in_the_way() {
+    let mut h = Fake::new();
+    let ids: Vec<String> = ["d1", "d2", "d3"].map(String::from).to_vec();
+    assert!(crate::release::blocked(&h, &ids).unwrap().is_empty());
+    assert!(crate::release::blocked(&h, &[]).unwrap().is_empty());
+    h.point("t1", "tasks:Task", "concerns", "d2");
+    h.point("t2", "tasks:Task", "concerns", "d2");
+    // references among the objects asked about do not count
+    h.point("d1", "x:Y", "other", "d3");
+    let want = json!({ "id": "d2", "by": [ { "type": "tasks:Task", "field": "concerns" } ] });
+    assert_eq!(
+        crate::release::blocked(&h, &ids).unwrap(),
+        vec![want.clone()]
+    );
+    // a refused trial delete: each is asked alone, the refused one with its reason
+    h.blockers_refuse
+        .push(("d3".into(), "object.frozen".into()));
+    assert_eq!(
+        crate::release::blocked(&h, &ids).unwrap(),
+        vec![
+            want,
+            json!({ "id": "d3", "by": [], "reason": "object.frozen" })
+        ]
+    );
 }

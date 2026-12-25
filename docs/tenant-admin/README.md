@@ -37,7 +37,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail:drafter` | people and agents who work with mail but do not send | `importer`, and writes, moves and deletes mails and attachments (drafts among them); deletes and moves archive PDFs; deletes deposits (cancels them); uses letterheads read with `tpl:user` (see Letterheads) (and archive tasks of earlier versions); may put drafts into the drafts folder, but not `send`. Received and sent mails it cannot change beyond folder and flags until they freeze, nor delete; it moves only plain drafts: a mail placed for sending, sent, failed or received carries parts (`mail:SendOrder`, `mail:SendLog`, `mail:Imported`) it has no place or remove right on, and the kernel checks those rights on every type of the object (it runs no hook on place and remove); frozen mails, attachments and archive PDFs it can no longer change or delete |
 | `mail:sender` | people and agents who send mail | `drafter`, and sends from the mailboxes below the room it is assigned at (`send`, `cancelSend`, `sendRendered` without a mailing): it may create the marker `mail:SendRight` there |
 | `mail:clerk` | existing assignments only (deprecated) | the same as `sender`; kept so that existing assignments keep working. Assign `drafter` or `sender` instead |
-| `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part) and names their readers (and `bounceWait`, how long sent mails wait for bounces); reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
+| `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part; a mailbox with live mails is not deleted) and names their readers (and `bounceWait`, how long sent mails wait for bounces); reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
 | `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes (`compose`; letterheads with `tpl:user`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
 | `mail:letterheadEditor` | whoever designs letterheads | attaches the mark `mail:LetterheadSeries` to template series of `tpl` of kind `other` or `letterhead` (in `tpl` and below; give it together with `tpl:user` or `tpl:author` at the series' room, else it cannot see the series); nobody takes it off, a letterhead ends with `tpl:retire`; writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
 | `mail:deliveryReporter` | a drone or module that reports bounces and complaints (included in its own profile) | reads mails and reports their bounces and complaints (`recordDeliveryEvent`, marker `mail:DeliveryReport`) |
@@ -150,8 +150,10 @@ publish the draft (`tpl:publish`). A draft links one through `letterheadSeries` 
 series with a published edition that the writer reads); a sent mail keeps the edition it was built
 in (`letterheadEdition`). Retire a series (`tpl:retire`) to stop new drafts from using it: drafts
 already linked to it are still built in it. The mark is not taken off (nobody holds that right);
-deleting a marked series needs `delete@tpl:Template` on it, and on kernel 0.13.0-alpha.4 is not
-possible at all (deleting needs `delete` on every type, none is given on the mark): retire it.
+deleting a marked series needs `delete@tpl:Template` on it (the kernel lets a right on one type of
+an object delete the whole object; the module asks for this one, so a right on the mark alone
+never deletes a series). A series a draft, or a mail not frozen yet, is built in cannot be deleted
+(`object.referenced`, see Deleting and references): retire it instead.
 
 Points to watch:
 
@@ -163,6 +165,37 @@ Points to watch:
 
 Letterheads of earlier versions (`mail:Letterhead`, `mail:LetterheadFile`) are brought over by
 `prepareStock` (phases `letterheads` and `letterheadDrafts`); see the operator guide.
+
+## Deleting and references
+
+From kernel 0.13.0-beta.1 a delete keeps the object's links, and a live reference protects its
+target: an order that deletes something a live object still points at is refused at its end
+(409 `object.referenced`, naming up to 100 such references in `params.blockers`). Frozen and
+deleted objects do not count. What this means for mail:
+
+- **The module releases its own references.** When a mail, an attachment, a campaign or a
+  letterhead of an earlier version is deleted, the module's own objects that point at it let go
+  of it in the same order (hook `releaseReferences`): the sources of a mail, its re-check, an
+  archive task of earlier versions and an archive PDF or delivery event not frozen yet are
+  deleted with it; a mail that replaces it, the cancelled or withdrawn mails of a campaign, the
+  mails framed in a deleted letterhead of earlier versions and the parts unpacked from a deleted
+  TNEF attachment let go of it. `deleteCampaign` unlinks the mails still pointing at the
+  campaign itself (50 per call; `more: true`: call again).
+- **References of other modules are released first.** A task that concerns a mail
+  (`tasks:Task.concerns`), a binder or another document that points at a mail or attachment keeps
+  it from being deleted; release those references (unlink them or end the referencing object in
+  its module), then delete. `GET /v1/objects/{id}/blockers` lists what stands in the way.
+- **What stays protected:** a mailbox while live mails point to it (finish, send or delete them,
+  or retire the mailbox instead); the room of a mailbox while the mailbox points to it; an account
+  or group while it is named in `readers` of a mailbox; a letterhead series while a draft or a
+  mail not frozen yet is built in it (`letterheadSeries`, `letterheadEdition`).
+- **Runs over many objects** do not fail on one of them: `freezeStock` keeps a deposit preview
+  another module points at (it freezes with its mail, `deposits.referenced`), and the upgrade of
+  the stock leaves such an archive task for a later run (`referenced`).
+- **Who may delete:** the kernel lets a right to delete one type of an object delete the whole
+  object, and `dms` asks for a right on a type of the document's own module (for mails and
+  attachments the types of this module, or `dms:Document`). The module's hooks still keep
+  received, sent and held mails from being deleted by anyone but the module.
 
 ## Failures
 
@@ -257,7 +290,7 @@ left count in `waiting`.
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -X POST $SERVER/v1/modules/mail/ops/freezeStock -d '{"limit": 100, "dryRun": true}'
-# {"frozen": 87, "waiting": 2, "open": 11, "skipped": 0, "skippedFor": {"notWritable": 0, "cannotFreeze": 0}, "deposits": {"deleted": 1, "failed": 0}, "next": "<id>", "dryRun": true}
+# {"frozen": 87, "waiting": 2, "open": 11, "skipped": 0, "skippedFor": {"notWritable": 0, "cannotFreeze": 0}, "deposits": {"deleted": 1, "failed": 0, "referenced": 0}, "next": "<id>", "dryRun": true}
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -X POST $SERVER/v1/modules/mail/ops/freezeStock -d '{"count": true}'
 # {"frozen": 190, "open": 10, "skipped": 0, "skippedFor": {...}, "byRoom": {"<room>": {"frozen": 190, "open": 10, "skipped": 0}}, "next": "<id>", "dryRun": true, "count": true}
@@ -265,12 +298,12 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 
 It deletes deposit previews of those mails and marks queued deposits `failed`. When a call runs
 into the kernel's time limit, call it again with the same `after` and a smaller `limit`. A mailbox
-with frozen mails can no longer be deleted.
+with live mails cannot be deleted (frozen ones do not count from kernel 0.13.0-beta.1).
 
 `freezeStock` cannot be undone: a frozen mail is never unfrozen. Note before running it: mails in
-`Junk` freeze too and can then no longer be deleted (spam handling is planned); objects that mails
-point to through `concerns` or `duplicateOf` can no longer be deleted while a frozen mail points to
-them, and `concerns` of a frozen mail can no longer be changed (tasks, projects and binders that
+`Junk` freeze too and can then no longer be deleted (spam handling is planned); from kernel
+0.13.0-beta.1 a frozen mail's references (`concerns`, `duplicateOf`) no longer keep their targets
+from being deleted (the frozen mail shows them as they were), and `concerns` of a frozen mail can no longer be changed (tasks, projects and binders that
 should relate to a mail later must hold the reference on their side; binders of `dms` 0.5 hold
 their documents at the binder and take frozen mails); a sent mail still linked to its
 letterhead loses that link, so the letterhead stays deletable; `skipped` counts mails of mailboxes you may not write (another administrator who may write

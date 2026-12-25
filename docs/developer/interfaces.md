@@ -682,6 +682,23 @@ and flags; everything else is the module's (`mail.module_only`). A module that w
 the freeze attaches a processing type of its own: the mail waits for it. `freezeStock` does the
 same in pages for a mailbox administrator.
 
+## Deleting and references
+
+From kernel 0.13.0-beta.1 a delete keeps the object's links, and a live reference protects its
+target: an order that deletes what a live object outside it points at is refused at its end
+(409 `object.referenced`). A module that points at mails, attachments or campaigns of this module
+releases its references before it deletes them, or in a `delete` hook of its own (unlink with the
+live object as `id`); this module releases only its own (hook `releaseReferences`, see hooks.md).
+So a task or binder of another module that points at a draft keeps the draft from being deleted
+until the reference is released. References held by frozen mails do not count: a frozen mail no
+longer keeps the objects in its `concerns` or `duplicateOf` from being deleted. A mail of this
+module points at its mailbox, its campaign until it freezes, and its letterhead series while it
+is a draft or not frozen yet: a mailbox with live mails and a letterhead in use are not deleted.
+
+Deleting a document needs, from `dms` 0.7.0-alpha.15, a right to delete `dms:Document` or a type
+of the document's own module (`mail:Mail`, `mail:MailAttachment`): a right on a type another
+module attached to a mail does not delete the mail.
+
 ## Planned
 
 Not built yet: a tab "Linked with" at the mail that lists objects of other modules pointing to it

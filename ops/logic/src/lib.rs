@@ -56,6 +56,7 @@ pub mod mailbox;
 pub mod order;
 pub mod original;
 pub mod recheck;
+pub mod release;
 pub mod rendered;
 pub mod reply;
 pub mod scope;
@@ -92,6 +93,7 @@ pub use order::{
     record_attempt, resolve_unclear, send_job, upgrade_sending, upgrade_stock, withdraw_sending,
 };
 pub use recheck::{recheck_job, recheck_mail};
+pub use release::release_references;
 pub use rendered::{cancel_campaign, send_rendered};
 pub use reply::{reply, reply_subject};
 pub use send::{cancel_send, compose, draft, send, sent};
@@ -364,6 +366,16 @@ pub trait Host {
     /// open order wrote is refused (`failure.written_in_order`): report before writing it.
     fn fail_as_system(&self, _id: &str, _request: &Value) -> Result<Value, String> {
         Err(tx::not_offered())
+    }
+    /// What would stand in the way of deleting `ids` in the open order, as the carrier `system`
+    /// reads it (kernel 0.13.0-beta.1, `blockers`): `{blockers: [{object, type, field, target,
+    /// transaction?}], total, more_hidden, …}`, the live references from outside that point at
+    /// what would be deleted. Read-only: the order goes on unchanged, also when the answer is an
+    /// error. An id the open order deleted already is not deleted again; an empty list answers
+    /// what the order's own deletes leave in the way. A host that cannot ask knows of nothing in
+    /// the way (the kernel still refuses the order at its end, `object.referenced`).
+    fn blockers_as_system(&self, _ids: &[String]) -> Result<Value, String> {
+        Ok(json!({ "blockers": [], "total": 0, "more_hidden": false }))
     }
 }
 

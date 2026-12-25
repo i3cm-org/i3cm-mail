@@ -601,9 +601,11 @@ pub(crate) fn cursor(after: Option<&str>) -> Result<(usize, Option<String>), Str
 ///
 /// The counters of earlier versions do not go along: the kernel counts anew. An item whose
 /// operations cannot be made (its attachments or work cannot be read) counts in `failed` as well.
-/// `after` is the `next` of the previous answer (`<phase>:<id>`): the call goes on there, so items
+/// An archive task a live reference of another module points at (asked of the kernel first,
+/// `blockers`) is left as it is and counted in `referenced`: deleting it would refuse its
+/// transaction. `after` is the `next` of the previous answer (`<phase>:<id>`): the call goes on there, so items
 /// that keep failing at the head of a phase do not stall the rest. Answers `{archiveTasks, tnef,
-/// imported, cutFailures, failed, firstFailure, failedCuts, more, next}` (`next` null once
+/// imported, cutFailures, failed, firstFailure, failedCuts, referenced, more, next}` (`next` null once
 /// everything was walked).
 pub fn upgrade_inbox(
     host: &dyn Host,
@@ -639,6 +641,8 @@ pub fn upgrade_inbox(
         Ok::<Step, String>(Step::Go)
     };
     let mut no_room = 0;
+    // archive tasks left because a live reference points at them
+    let mut referenced = 0;
     let mut stopped: Option<(usize, Option<String>)> = None;
     if phase0 == 0 {
         let w = walk(
@@ -651,6 +655,12 @@ pub fn upgrade_inbox(
                 let Ok(tv) = host.get_as_system(t) else {
                     return Ok(Step::Go);
                 };
+                // a task a live reference of another module points at is not deleted (its
+                // transaction would be refused at the end): it stays for a later run
+                if !crate::release::blocked(host, &[t.to_string()])?.is_empty() {
+                    referenced += 1;
+                    return Ok(Step::Go);
+                }
                 let mut ops = vec![];
                 if let Some(mail) = refs(&tv, "source").into_iter().next()
                     && let Ok(mv) = host.get_as_system(&mail)
@@ -838,6 +848,7 @@ pub fn upgrade_inbox(
         "failed": failed,
         "firstFailure": first,
         "failedCuts": failed_cuts,
+        "referenced": referenced,
         "more": more,
         "next": next,
     }))

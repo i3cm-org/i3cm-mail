@@ -4,16 +4,17 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * The mail module. Mails and attachments are documents of `dms`, so it requires that module;
  * letterheads are template series of `tpl` (0.5.0-alpha.2 or later), so it requires that one too. It is
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
- * when it rises). Requires kernel 0.13.0-alpha.3 (`minKernel`, as `tpl` does; a pre-release that
- * kernel reads as SemVer) with the features `module-transactions` and `failures`
- * (`kernelFeatures`): the component is built against WIT `i3cm:module@0.13.0`, whose explicit
- * transactions let a run over many mails write each one alone, and whose `fail` reports work to
- * the kernel's failure list. Sending is an order on the mail (`mail:SendOrder`, a processing type
+ * when it rises). Requires kernel 0.13.0-beta.1 (`minKernel`; a pre-release that kernel reads as
+ * SemVer) with the features `module-transactions` and `failures` (`kernelFeatures`): the
+ * component is built against WIT `i3cm:module@0.13.0` as of 0.13.0-beta.1, whose explicit
+ * transactions let a run over many mails write each one alone, whose `fail` reports work to
+ * the kernel's failure list, and whose `blockers` tells what would stand in the way of a delete
+ * (a component that imports it does not link on earlier kernels). Sending is an order on the mail (`mail:SendOrder`, a processing type
  * with the kernel's failures), its send window a named filter with `first`, and its checks a
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.17.0-alpha.1", minKernel: "0.13.0-alpha.3", kernelFeatures: ["module-transactions", "failures"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.18.0-alpha.1", minKernel: "0.13.0-beta.1", kernelFeatures: ["module-transactions", "failures"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -66,8 +67,9 @@ export const profiles: ProfileDef[] = [
     selfService: "drafters read every mail below the module room anyway; relinking a mail or attachment opens nothing to themselves", rights: [
     { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
     // a draft whose sending failed or was withdrawn carries its send log: deleting the draft deletes
-    // the log with it (the kernel asks for delete on every type of the object; `checkMail` keeps
-    // sent and held mails, `checkModuleOnly` lets only a whole delete through)
+    // the log with it (kernels before 0.13.0-beta.1 ask for delete on every type of the object,
+    // later ones for one; the right is on the module's types only, so it deletes nothing but mails;
+    // `checkMail` keeps sent and held mails, `checkModuleOnly` lets only a whole delete through)
     { sign: "+", art: ["delete"], types: ["mail:SendLog"], room: "mail" },
     // only a plain draft moves: the kernel checks place and remove on each explicit type of the
     // object and runs no hook on them, so a mail placed for sending (`mail:SendOrder`), sent or
@@ -237,8 +239,9 @@ export const profiles: ProfileDef[] = [
     // sources of mails
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:ArchiveTask"], room: "mail-private" },
-    { sign: "+", art: ["read", "create"], types: ["mail:Source"], room: "mail" },
-    { sign: "+", art: ["read", "create"], types: ["mail:Source"], room: "mail-private" },
+    // sources are deleted with their mail (releaseReferences)
+    { sign: "+", art: ["read", "create", "delete"], types: ["mail:Source"], room: "mail" },
+    { sign: "+", art: ["read", "create", "delete"], types: ["mail:Source"], room: "mail-private" },
     // create: the mails of `sendRendered`, after the caller was found to create mails in the room
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail" },
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mail"], room: "mail-private" },
@@ -246,6 +249,9 @@ export const profiles: ProfileDef[] = [
     // their PDF later
     { sign: "+", art: ["read", "create", "write"], types: ["mail:ArchivePdf"], room: "mail" },
     { sign: "+", art: ["read", "create", "write"], types: ["mail:ArchivePdf"], room: "mail-private" },
+    // an archive PDF not frozen yet goes with the mail it was made from (releaseReferences)
+    { sign: "+", art: ["delete"], types: ["mail:ArchivePdf"], room: "mail" },
+    { sign: "+", art: ["delete"], types: ["mail:ArchivePdf"], room: "mail-private" },
     // a sent mail no longer points to its letterhead (`sent`); a letterhead referenced by a draft
     // the caller cannot read is found as the carrier
     { sign: "+", art: ["read", "write"], types: ["mail:Letterhead"], room: "mail" },
@@ -307,9 +313,10 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:CutRecord"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:CutRecord"], room: "mail-private" },
     // the re-checks of mails stored from a stripped copy (import, prepareStock, the drone's
-    // reports); one of a connection's mail lies in the mailbox's room as well, wherever that lies
-    { sign: "+", art: ["read", "create", "write"], types: ["mail:Recheck"], room: "mail" },
-    { sign: "+", art: ["read", "create", "write"], types: ["mail:Recheck"], room: "mail-private" },
+    // reports; deleted with their mail, releaseReferences); one of a connection's mail lies in the
+    // mailbox's room as well, wherever that lies
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Recheck"], room: "mail" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Recheck"], room: "mail-private" },
     { sign: "+", art: ["place"], types: ["mail:Recheck"], room: "root" },
     // the campaigns of mailings, in the rooms of their mailboxes (sendRendered, pauseCampaign,
     // resumeCampaign, cancelCampaign, deleteCampaign)
@@ -806,6 +813,18 @@ export const filters: Record<string, FilterDef> = {
  *   published counts in `failed` (`firstFailure`: `{letterhead, error, reason?}`) and stays; and
  *   last `letterheadDrafts`: the drafts that point to a letterhead brought over point to its series
  *   instead (`letterheadSeries`); other mails keep their letterhead.
+ * - `releaseReferences` (hook, phase `after` of `delete` on mails, attachments, campaigns and
+ *   letterheads of earlier versions): a delete keeps the object's links, and a live reference
+ *   from outside refuses the order at its end (`object.referenced`, kernel 0.13.0-beta.1). The hook
+ *   asks the kernel what still points at the deleted object (`blockers`) and, as the carrier,
+ *   releases the module's own references in the same order: the sources of a deleted mail, its
+ *   re-check, an archive task of earlier versions, and an archive PDF or delivery event not frozen
+ *   yet are deleted with it; a mail that replaces it, the mails of a deleted campaign, the mails
+ *   framed in a deleted letterhead of earlier versions and the TNEF parts of a deleted TNEF
+ *   attachment let go of it. Detaching a type releases nothing. Other references stay and
+ *   protect their target: a mailbox with live mails, a letterhead series a draft or a mail not
+ *   frozen yet is built in (`letterheadSeries`, `letterheadEdition`), and references of other
+ *   modules (a task that concerns a mail); whoever deletes releases those first.
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */
@@ -917,6 +936,8 @@ export const operations: OperationDef[] = [
   { name: "checkArchivePdf", impersonates: ["system"], hookOnly: true },
   // records a further source of a stored mail, also of a frozen one
   { name: "addSource", impersonates: ["system"] },
+  // the module's own references to a deleted object let go of it (kernel 0.13.0-beta.1)
+  { name: "releaseReferences", impersonates: ["system"], hookOnly: true },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -1088,6 +1109,12 @@ export const hooks: HookDef[] = [
   { type: "mail:ArchivePdf", on: "create", phase: "commit", op: "checkArchivePdf" },
   { type: "mail:ArchivePdf", on: "link", end: "source", phase: "commit", op: "checkArchivePdf" },
   { type: "mail:ArchivePdf", on: "link", end: "mail", phase: "commit", op: "checkArchivePdf" },
+  // a delete keeps the links: the module's own objects that point at what was deleted let go of
+  // it in the same order, else the kernel refuses the order at its end (object.referenced)
+  { type: "mail:Mail", on: "delete", phase: "after", op: "releaseReferences" },
+  { type: "mail:MailAttachment", on: "delete", phase: "after", op: "releaseReferences" },
+  { type: "mail:Campaign", on: "delete", phase: "after", op: "releaseReferences" },
+  { type: "mail:Letterhead", on: "delete", phase: "after", op: "releaseReferences" },
 ];
 
 /** Every 10 minutes, as the carrier: what earlier versions left (their send queue outside its

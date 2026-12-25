@@ -400,7 +400,9 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// `readyToFreeze`, as the module's schedule `freezeReady` does), in pages of top mails ordered by
 /// id (`limit`, default 50, at most 100; a larger one counts as 100; `after` the `next` of the
 /// previous answer): a mailbox administrator's tool for the transition. Per mail, in this order:
-/// deposits in `preview` or `confirmed` are deleted, `queued` ones become `failed` (and leave the
+/// deposits in `preview` or `confirmed` are deleted (unless a live reference of another module
+/// points at one, asked of the kernel first: it stays and freezes with the mail, counted in
+/// `deposits.referenced`), `queued` ones become `failed` (and leave the
 /// depositing drone's work room); a link to a letterhead or a campaign is ended; the mail is
 /// frozen. A mail whose archive PDF is wanted and not made gets its archive order instead
 /// (`archiveOrders`); it freezes once the PDF is stored. Every folder freezes (`open` is always 0,
@@ -415,7 +417,7 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// when it is the first. With `dryRun: true` nothing is written and the counts say what a run
 /// would do, the carrier's rights asked instead (`mail.would_be_refused`). Unknown parameters are
 /// `mail.bad_params`. Answers `{frozen, waiting, archiveOrders, open, skipped, deposits: {deleted,
-/// failed}, firstFailure, next, dryRun}` (`waiting`: mails whose send or archive order or inbox
+/// failed, referenced}, firstFailure, next, dryRun}` (`waiting`: mails whose send or archive order or inbox
 /// work hangs); call again with `after` = `next` until `next` is null. Running it again freezes
 /// nothing twice.
 pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -514,6 +516,8 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // room where the module's carrier may not freeze
     let (mut not_writable, mut cannot, mut uncut) = (0, 0, 0);
     let (mut deleted, mut failed) = (0, 0);
+    // deposits not deleted because a live reference points at them (they freeze with their mail)
+    let mut kept = 0;
     let mut first: Option<Value> = None;
     // each mail is written as the carrier in a transaction of its own (`tx::alone`): a mail whose
     // order the kernel refuses (a part the carrier may not freeze, an object it may not change, a
@@ -619,14 +623,40 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         };
         let mut ops: Vec<Value> = vec![];
         let (mut del, mut fail) = (0, 0);
-        for d in refs(&sv, "deposit") {
-            let Ok(dv) = host.get_as_system(&d) else {
-                continue;
-            };
+        let deposits: Vec<(String, Value)> = refs(&sv, "deposit")
+            .into_iter()
+            .filter_map(|d| host.get_as_system(&d).ok().map(|v| (d, v)))
+            .collect();
+        // a deposit a live reference of another module points at is not deleted (the kernel would
+        // refuse the mail's transaction at its end): it stays and freezes with the mail
+        let unused: Vec<String> = deposits
+            .iter()
+            .filter(|(_, dv)| {
+                matches!(
+                    part(dv, crate::DEPOSIT)
+                        .and_then(|a| a.get("depositStatus"))
+                        .and_then(Value::as_str),
+                    Some("preview" | "confirmed")
+                )
+            })
+            .map(|(d, _)| d.clone())
+            .collect();
+        let held: Vec<String> = if dry {
+            vec![]
+        } else {
+            crate::release::blocked(host, &unused)?
+                .iter()
+                .filter_map(|b| b.get("id").and_then(Value::as_str).map(String::from))
+                .collect()
+        };
+        for (d, dv) in deposits {
             let st = part(&dv, crate::DEPOSIT)
                 .and_then(|a| a.get("depositStatus"))
                 .and_then(Value::as_str);
             match st {
+                Some("preview" | "confirmed") if held.contains(&d) => {
+                    kept += 1;
+                }
                 Some("preview" | "confirmed") => {
                     ops.push(json!({ "op": "delete", "id": d }));
                     del += 1;
@@ -672,7 +702,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "open": 0,
         "skipped": skipped,
         "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot, "waiting": uncut },
-        "deposits": { "deleted": deleted, "failed": failed },
+        "deposits": { "deleted": deleted, "failed": failed, "referenced": kept },
         "firstFailure": first,
         "next": next,
         "dryRun": dry,

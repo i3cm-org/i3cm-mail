@@ -298,6 +298,7 @@ Ordinary writes through the API are checked by hooks of the module
 | `checkDeposit` | deposits are written only by the module's operations |
 | `checkLetterheadSeries` | a draft points only to a marked series with an edition in force that the writer reads; `letterheadEdition` only from the module; the mark is taken off only by the module, a marked series deleted only with `delete@tpl:Template` |
 | `checkLetterhead` | a letterhead of an earlier version can frame a mail; no SVG files; `convertedTo` only from the module |
+| `releaseReferences` | a delete keeps the links and a live reference protects its target (kernel 0.13.0-beta.1): the module's own objects that point at a deleted mail, attachment, campaign or letterhead of an earlier version let go of it in the same order (deleted with it, or unlinked); a mailbox with live mails, a letterhead series in use and references of other modules stay protected |
 
 Other hooks keep the rooms in order: `placeWork` (filter hooks) puts the objects of the sending and
 depositing drones into their work rooms and takes them out again, `followMailbox` keeps a mail in the room of its mailbox, and

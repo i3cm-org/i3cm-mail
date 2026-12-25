@@ -130,6 +130,19 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
   freeze like every folder).
 - Operations that take `upload` also take `ticket`, the name kernels from 0.12 use.
 
+**Upgrading to 0.18: references protect their target.** Kernel 0.13.0-beta.1 or later is
+required: the component imports `blockers`, which earlier kernels lack. A delete keeps the
+object's links there, and an order that deletes what a live object still points at is refused at
+its end (`object.referenced`). The module releases its own references to what is deleted (hook
+`releaseReferences`: sources, re-checks, archive tasks and unfrozen archive PDFs or delivery events
+of a deleted mail go with it; replacing mails, mails of a deleted campaign, mails framed in a
+deleted letterhead of earlier versions and parts of a deleted TNEF attachment let go of it).
+References of other modules, a task that concerns a draft for one, must be released before the
+draft is deleted. `deleteCampaign` unlinks the cancelled and withdrawn mails of the campaign
+(`unlinked`); `freezeStock` keeps a deposit preview another module points at
+(`deposits.referenced`) and the stock upgrade such an archive task (`referenced`). A mailbox with
+live mails and a letterhead series in use are not deleted.
+
 **Upgrading to 0.17: letterheads move to `tpl`.** This version breaks the way letterheads are kept.
 - Install `tpl` 0.5.0-alpha.2 or later (and `tasks`, which it requires) before this version; the
   kernel activates the modules mail requires, so `tpl` and `tasks` become active in every tenant

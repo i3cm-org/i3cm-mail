@@ -40,6 +40,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:DeliveryEvent` | link, unlink at `mail` | before | `checkModuleOnly` |
 | `mail:CampaignWrite`, `mail:DeliveryReport` | create | before | `checkModuleOnly` |
 | `mail:TnefOrder`, `mail:ArchiveOrder`, `mail:RecheckOrder`, `mail:CutRecord` | delete (also detach) | after | `onOrderDetached` |
+| `mail:Mail`, `mail:MailAttachment`, `mail:Campaign`, `mail:Letterhead` | delete | after | `releaseReferences` |
 
 Filter hooks run when an object enters or leaves a named filter; lifecycle hooks when the module
 is activated in a tenant or its version rises:
@@ -50,7 +51,7 @@ is activated in a tenant or its version rises:
 | module | activate, upgrade | `setup` |
 | module | upgrade | `upgradeSending` |
 
-`placeWork`, `followMailbox`, `onOrderDetached` and `setup` run only as hooks and write as the
+`placeWork`, `followMailbox`, `onOrderDetached`, `releaseReferences` and `setup` run only as hooks and write as the
 carrier. The schedules `convertStock` and `freezeReady` are described at the end.
 
 The module's own writes as its carrier `system` pass the hooks that guard module-only data.
@@ -348,3 +349,30 @@ over to another draft. Deleting a deposit (profile `drafter`) cancels it.
 ## Planned
 
 Not built yet: `checkMailboxRoom` shrinks once the kernel protects the `room` end itself.
+
+## `releaseReferences`
+
+From kernel 0.13.0-beta.1 a delete keeps the object's links, and a live reference from outside
+what an order deletes refuses the order at its end (`object.referenced`); frozen and deleted
+objects hold no reference that counts. The hook runs in phase `after` of a delete (not of a
+detach, which runs the same hooks) and asks the kernel, as the carrier, what still points at the
+deleted object (`blockers`). The module's own references among them are released in the same
+order, as the carrier, until none is left (at most 20 rounds of 100):
+
+| Reference | Release |
+|---|---|
+| `mail:Source.mail`, `mail:Recheck.mail`, `mail:ArchiveTask.source`, `mail:ArchivePdf.source`, `mail:DeliveryEvent.mail` | the referencing object is deleted (it only describes the deleted mail) |
+| `mail:Recheck.replacement`, `mail:Mail.replaces`, `mail:Mail.campaignRef`, `mail:Mail.letterhead`, `mail:MailAttachment.fromTnef` | the live object unlinks (`target` the deleted one) |
+
+Everything else stays and protects its target: `mail:Mail.mailbox` (a mailbox with live mails),
+`mail:Mailbox.room` and `mail:Mailbox.readers`, `mail:Mail.letterheadSeries` and
+`mail:Mail.letterheadEdition` (a letterhead in use is retired, not deleted), and references of
+other modules (`tasks:Task.concerns`, `dms:Document.duplicateOf`, binders). A reference pending in
+another open transaction is that transaction's. The kernel's refusal names what is left.
+
+The module's own deletes in runs over many objects ask first (`blockers`) and leave out what is in
+the way: `freezeStock` keeps such a deposit preview (`deposits.referenced`), the upgrade of the
+stock such an archive task (`referenced`). `deleteCampaign` unlinks the mails still pointing at the
+campaign before it deletes it. A restarted cut (`failCut`), a new deposit preview and `send`
+delete parts of a mail that nothing of the module points at; a reference of another module to
+one of them refuses that call with the kernel's `object.referenced`.

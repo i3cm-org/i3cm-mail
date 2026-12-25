@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.18.0-alpha.1 (unreleased)
+
+Built against kernel commit cf228d21 of `i3cm-base` (before 0.13.0-beta.1; WIT
+`i3cm:module@0.13.0` with `blockers` added). **Breaking: `minKernel` is 0.13.0-beta.1**: the
+component imports `blockers`, which earlier kernels do not offer, so it does not link there. CI
+checks against `dms` 0.7.0-alpha.15.
+
+- **References protect their target.** From kernel 0.13.0-beta.1 a delete keeps the object's
+  links, and an order that deletes what a live object outside it points at is refused at its end
+  (409 `object.referenced`); frozen and deleted objects hold no reference that counts.
+- **New hook `releaseReferences`** (phase `after` of `delete` on `mail:Mail`,
+  `mail:MailAttachment`, `mail:Campaign`, `mail:Letterhead`): asks the kernel what still points at
+  the deleted object (`blockers`, as the carrier) and releases the module's own references in the
+  same order. Sources, re-checks, archive tasks and archive PDFs or delivery events not frozen yet
+  of a deleted mail are deleted with it; a mail that replaces it (`replaces`), mails of a deleted
+  campaign (`campaignRef`), mails framed in a deleted letterhead of earlier versions
+  (`letterhead`) and parts of a deleted TNEF attachment (`fromTnef`) unlink. Detaching a type
+  releases nothing. The carrier `system` may now delete `mail:Source`, `mail:Recheck` and
+  `mail:ArchivePdf` for this.
+- **Still protected:** a mailbox with live mails (`mailbox`), the room of a mailbox, accounts and
+  groups named in `readers`, a letterhead series in use (`letterheadSeries`,
+  `letterheadEdition`), and every reference of another module (`tasks:Task.concerns`, binders,
+  `duplicateOf`): whoever deletes releases those first.
+- `deleteCampaign` unlinks the mails not frozen yet that still point to the campaign (cancelled,
+  withdrawn) in the delete's order and answers `unlinked`; with more than 50 it unlinks 50 and
+  answers `{deleted: false, unlinked, more: true}`.
+- Runs over many objects ask the kernel first (`blockers`) and leave out what another module points
+  at: `freezeStock` keeps such a deposit preview, which freezes with its mail
+  (`deposits.referenced`); the stock upgrade (`upgradeStock`, `convertStock`) leaves such an
+  archive task for a later run (`inbox.referenced`).
+- Rights: the kernel lets a right to delete one type of an object delete the whole object. Deleting
+  a letterhead series still needs `delete@tpl:Template` (`checkLetterheadSeries`), and `dms`
+  0.7.0-alpha.15 asks for `dms:Document` or a type of the document's own module, so a right on a
+  type another module attached to a mail does not delete it. No profile of the module holds a
+  delete right on a type it does not mean to delete whole objects with.
+- The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.
+
 ## 0.17.0-alpha.1 (2026-12-25)
 
 Built against kernel 0.13.0-alpha.4 (WIT `i3cm:module@0.13.0`, unchanged); `minKernel` is
