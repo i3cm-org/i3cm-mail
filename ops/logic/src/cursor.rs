@@ -104,8 +104,9 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
         .flatten()
 }
 
-/// The tenant's keys, oldest id first.
-fn keys(host: &dyn Host) -> Result<Vec<Vec<u8>>, String> {
+/// The tenant's keys, oldest id first. There is one; only two calls that find none at the very
+/// same moment make one each, so the first `KEYS_READ` cover every key there can be.
+pub(crate) fn keys(host: &dyn Host) -> Result<Vec<Vec<u8>>, String> {
     let page = host.query_as_system(CURSOR_KEY, &json!({ "limit": KEYS_READ }))?;
     let mut found: Vec<(String, Vec<u8>)> = vec![];
     for item in crate::import::items(&page).0 {
@@ -130,40 +131,54 @@ fn keys(host: &dyn Host) -> Result<Vec<Vec<u8>>, String> {
     Ok(found.into_iter().map(|(_, k)| k).collect())
 }
 
-/// 32 bytes from the system's random source (`wasi:random` in the kernel); none when it fails.
-fn fresh_key() -> Result<Vec<u8>, String> {
-    let mut k = vec![0u8; 32];
-    getrandom::fill(&mut k).map_err(|e| {
-        error(
-            "mail.no_random",
-            "the system's random source failed",
-            json!({ "reason": e.to_string(), "hint": "call again later" }),
-        )
-    })?;
-    Ok(k)
+/// 32 bytes from the system's random source (`wasi:random` in the kernel).
+fn system_random(k: &mut [u8]) -> Result<(), String> {
+    getrandom::fill(k).map_err(|e| e.to_string())
 }
 
-/// Makes the tenant's key when there is none (as the carrier, in the module room), in the open
-/// order: the lifecycle hook `setup` does, so that no run, not even a dry one, writes it.
-pub(crate) fn ensure_key(host: &dyn Host) -> Result<(), String> {
+/// Makes the tenant's key when there is none, as the carrier, in the module room, in a
+/// transaction of its own (`tx::alone`), so that a refusal aborts only that. The lifecycle hook
+/// `setup` does, so that no run, not even a dry one, writes it; `random` fills the key.
+pub(crate) fn ensure_key_with(
+    host: &dyn Host,
+    random: impl Fn(&mut [u8]) -> Result<(), String>,
+) -> Result<(), String> {
     if !keys(host)?.is_empty() {
         return Ok(());
     }
-    let k = fresh_key()?;
+    let mut k = vec![0u8; 32];
+    random(&mut k).map_err(|reason| {
+        error(
+            "mail.no_random",
+            "the system's random source failed",
+            json!({ "reason": reason, "hint": "call again later" }),
+        )
+    })?;
     let room = crate::work::room_id(host, crate::work::MODULE_ROOM)?;
-    host.order_as_system(&json!([
-        { "op": "create", "ref": "cursorKey", "room": room, "types": { CURSOR_KEY: { "key": hex(&k) } } }
-    ]))?;
+    let budget = crate::work::Budget::start(host);
+    crate::tx::alone(
+        host,
+        &json!([{ "op": "create", "ref": "cursorKey", "room": room, "types": { CURSOR_KEY: { "key": hex(&k) } } }]),
+        &budget,
+    )?;
     Ok(())
 }
 
+/// `ensure_key_with` the system's random source.
+pub(crate) fn ensure_key(host: &dyn Host) -> Result<(), String> {
+    ensure_key_with(host, system_random)
+}
+
 /// The key to seal with: the tenant's first by id. Without one (a kernel that has not run `setup`
-/// of this version yet) it is made here, once.
-fn key(host: &dyn Host) -> Result<Vec<u8>, String> {
+/// of this version yet, or a `setup` that could not make it) it is made here, once.
+pub(crate) fn key_with(
+    host: &dyn Host,
+    random: impl Fn(&mut [u8]) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
     if let Some(k) = keys(host)?.into_iter().next() {
         return Ok(k);
     }
-    ensure_key(host)?;
+    ensure_key_with(host, random)?;
     keys(host)?.into_iter().next().ok_or_else(|| {
         error(
             "mail.no_cursor_key",
@@ -171,6 +186,10 @@ fn key(host: &dyn Host) -> Result<Vec<u8>, String> {
             json!({ "hint": "call again later" }),
         )
     })
+}
+
+fn key(host: &dyn Host) -> Result<Vec<u8>, String> {
+    key_with(host, system_random)
 }
 
 /// The cursor `given` the caller handed back for the parameter `param` of the run `op`: a sealed
@@ -290,18 +309,16 @@ pub(crate) fn failures_for_caller(host: &dyn Host, out: &mut Value) {
     }
 }
 
-/// An error a stock run ends with, for the caller: every value of its parameters (also inside
-/// lists and objects, and the id part of a `<phase>:<id>`) that names an object the caller cannot
-/// read (one the carrier finds, or one that looks like an object id) is left out, and the
-/// description is then a neutral one.
+/// An error a stock run ends with, for the caller: every value of its parameters that names an
+/// object the caller cannot read (one the carrier finds, or one that looks like an object id) is
+/// left out, also inside lists and objects, as a key of an object, and as the id of a
+/// `<phase>:<id>`; an object id in a longer text (the description, the hint, any parameter) is
+/// replaced by `(hidden)`. When anything was, the description is a neutral one.
 pub(crate) fn error_for_caller(host: &dyn Host, e: String) -> String {
     let Ok(mut v) = serde_json::from_str::<Value>(&e) else {
         return e;
     };
-    let Some(p) = v.get_mut("params") else {
-        return e;
-    };
-    if !hide(host, p) {
+    if !v.is_object() || !hide(host, &mut v) {
         return e;
     }
     v["description"] = json!("the run stopped at an object you cannot read");
@@ -318,12 +335,37 @@ fn hidden(host: &dyn Host, s: &str) -> bool {
     host.get(id).is_err() && (host.get_as_system(id).is_ok() || object_like(id))
 }
 
+/// `s` with each object id in it the caller cannot read replaced by `(hidden)`, if any was.
+fn scrub_text(host: &dyn Host, s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = String::new();
+    let (mut i, mut from, mut any) = (0, 0, false);
+    while i + 36 <= b.len() {
+        let candidate = s.get(i..i + 36).filter(|c| object_like(c));
+        let edge = |j: usize| j >= b.len() || !b[j].is_ascii_hexdigit() && b[j] != b'-';
+        match candidate {
+            Some(c) if (i == 0 || edge(i - 1)) && edge(i + 36) && host.get(c).is_err() => {
+                out.push_str(&s[from..i]);
+                out.push_str("(hidden)");
+                i += 36;
+                from = i;
+                any = true;
+            }
+            _ => i += 1,
+        }
+    }
+    any.then(|| {
+        out.push_str(&s[from..]);
+        out
+    })
+}
+
 /// Leaves out of `v` what names an object the caller cannot read; whether anything was.
 fn hide(host: &dyn Host, v: &mut Value) -> bool {
     match v {
         Value::Object(o) => {
             let before = o.len();
-            o.retain(|_, x| !x.as_str().is_some_and(|s| hidden(host, s)));
+            o.retain(|k, x| !hidden(host, k) && !x.as_str().is_some_and(|s| hidden(host, s)));
             let mut any = o.len() != before;
             for x in o.values_mut() {
                 any |= hide(host, x);
@@ -339,6 +381,13 @@ fn hide(host: &dyn Host, v: &mut Value) -> bool {
             }
             any
         }
+        Value::String(s) => match scrub_text(host, s) {
+            Some(t) => {
+                *s = t;
+                true
+            }
+            None => false,
+        },
         _ => false,
     }
 }

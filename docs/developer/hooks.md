@@ -183,7 +183,10 @@ On activation and upgrade, as the carrier. It does no work over the stock and ca
 module: the kernel runs it as one order with a fixed time limit (10 s) and holds the module back
 in the tenant until it succeeds (every operation answers `module.upgrade_pending`), and a call of
 another module that fails aborts the whole order even when module code catches the error. So an
-upgrade cannot lock a tenant over the stock. What earlier versions left is unfinished work found
+upgrade cannot lock a tenant over the stock. Its only write is the tenant's `mail:CursorKey` when
+there is none yet, in a transaction of its own and never failing the hook: when it cannot be made
+(the random source failed, the transaction was refused) the answer adds `cursorKey: {error}`, the
+error is logged, and the first stock run that seals a cursor makes it. What earlier versions left is unfinished work found
 by named filters: mailboxes with a room that are no channel of `dms` yet (filter
 `channelToAdopt`) are adopted by the phase `channel` of `prepareStock`, which passes over and
 reports any that `dms:adoptChannel` would refuse (`mail.channel_not_adoptable`), and a mailbox

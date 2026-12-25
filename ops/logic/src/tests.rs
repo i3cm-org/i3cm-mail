@@ -228,6 +228,8 @@ struct Fake {
     tx_refusals: RefCell<Vec<String>>,
     /// a change to a stored view made when a transaction is refused: `(id, pointer, value)`
     tx_refusal_then: RefCell<Option<(String, String, Value)>>,
+    /// the keys of the sealed cursors are not found (as a kernel whose read of them fails)
+    cursor_keys_unreadable: bool,
     /// references the hook `releaseReferences` released right after a delete of the carrier
     hook_released: RefCell<Vec<(String, String, String)>>,
 }
@@ -326,6 +328,7 @@ impl Fake {
             blockers_refuse: vec![],
             tx_refusals: RefCell::new(vec![]),
             tx_refusal_then: RefCell::new(None),
+            cursor_keys_unreadable: false,
             hook_released: RefCell::new(vec![]),
         }
     }
@@ -958,8 +961,23 @@ impl Host for Fake {
         }
         if type_ == crate::cursor::CURSOR_KEY {
             // the keys of the sealed cursors the module made, as the kernel stores them
-            let items: Vec<Value> = self
-                .ops()
+            if self.cursor_keys_unreadable {
+                return Ok(json!({ "items": [], "next": null }));
+            }
+            let all: Vec<Value> = self
+                .orders
+                .borrow()
+                .iter()
+                .chain(self.system_orders.borrow().iter())
+                .flat_map(|o| {
+                    o.get("ops")
+                        .unwrap_or(o)
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect();
+            let items: Vec<Value> = all
                 .iter()
                 .filter(|o| o["op"] == "create" && o["types"].get(type_).is_some())
                 .map(|o| {
@@ -24571,4 +24589,122 @@ fn an_error_of_a_run_names_nothing_the_caller_cannot_read_anywhere_in_it() {
     // nothing to leave out: the error as it was
     let plain = error("x.failed", "as it was", json!({ "param": "after" }));
     assert_eq!(crate::cursor::error_for_caller(&h, plain.clone()), plain);
+}
+
+#[test]
+fn setup_never_fails_on_the_key_of_the_sealed_cursors() {
+    // the transaction that would make the key is refused: setup answers all the same
+    let h = rooms_host();
+    h.tx_refusals.borrow_mut().push("rights.denied".into());
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(
+        out["cursorKey"],
+        json!({ "error": "rights.denied" }),
+        "{out}"
+    );
+    assert_eq!(out["more"], false);
+    assert!(crate::cursor::keys(&h).unwrap().is_empty());
+    // the random source fails: the same
+    let h = rooms_host();
+    let out = crate::work::setup_with(&h, &json!({}), |h| {
+        crate::cursor::ensure_key_with(h, |_| Err("no entropy".into()))
+    })
+    .unwrap();
+    assert_eq!(
+        out["cursorKey"],
+        json!({ "error": "mail.no_random" }),
+        "{out}"
+    );
+    // a run that has to seal then makes it, or names why it cannot
+    let e = crate::cursor::key_with(&h, |_| Err("no entropy".into())).unwrap_err();
+    assert_eq!(err_id(&e), "mail.no_random");
+    assert_eq!(crate::status("mail.no_random"), 503);
+    let mut u = rooms_host();
+    u.cursor_keys_unreadable = true;
+    let e = crate::cursor::key_with(&u, |k| {
+        k.fill(1);
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(err_id(&e), "mail.no_cursor_key");
+    assert_eq!(crate::status("mail.no_cursor_key"), 503);
+    // a setup that made the key answers as before
+    let h = rooms_host();
+    let out = setup(&h, &json!({})).unwrap();
+    assert!(out.get("cursorKey").is_none(), "{out}");
+    assert_eq!(crate::cursor::keys(&h).unwrap().len(), 1);
+}
+
+#[test]
+fn a_cursor_sealed_with_either_of_two_keys_opens() {
+    // two calls at the very start each made a key: the first by id seals from then on, and a
+    // cursor sealed with the other still opens
+    let mut h = rooms_host();
+    h.hidden = vec!["mailX".into()];
+    crate::cursor::ensure_key_with(&h, |k| {
+        k.fill(1);
+        Ok(())
+    })
+    .unwrap();
+    let whole = crate::cursor::whole;
+    let first = crate::cursor::hand_out(&h, "freezeStock", "after", Some("mailX"), whole).unwrap();
+    h.system_orders.borrow_mut().push(json!([
+        { "op": "create", "ref": "a", "room": "room-mail", "types": { crate::cursor::CURSOR_KEY: { "key": "02".repeat(32) } } }
+    ]));
+    assert_eq!(crate::cursor::keys(&h).unwrap().len(), 2);
+    let second = crate::cursor::hand_out(&h, "freezeStock", "after", Some("mailX"), whole).unwrap();
+    assert_ne!(
+        first, second,
+        "the new seal is made with the key first by id"
+    );
+    for c in [&first, &second] {
+        assert_eq!(
+            crate::cursor::open(&h, "freezeStock", "after", c.as_str(), whole)
+                .unwrap()
+                .as_deref(),
+            Some("mailX")
+        );
+    }
+}
+
+#[test]
+fn a_kernel_error_names_no_object_the_caller_cannot_read_in_any_form() {
+    let mut h = Fake::new();
+    let (a, b, c) = (
+        "0a000000-0000-4000-8000-00000000000a",
+        "0b000000-0000-4000-8000-00000000000b",
+        "0c000000-0000-4000-8000-00000000000c",
+    );
+    add_view(&h, a, json!({ "id": a }));
+    for x in [b, c] {
+        add_view(&h, x, json!({ "id": x }));
+    }
+    h.hidden = vec![b.into(), c.into()];
+    // as the kernel answers a delete that a live reference holds back
+    let e = json!({
+        "error_id": "object.referenced", "status": 409,
+        "description": format!("object {b} is referenced by {c} (and by {a})"),
+        "hint": format!("release the reference of {c} first"),
+        "params": { "id": b, "blockers": [ { "id": c, "type": "tasks:Task", "end": "concerns" }, { "id": a, "type": "mail:Mail" } ],
+            "byObject": { b: ["concerns"], a: ["mail"] }, "cursor": format!("rooms:{b}") }
+    })
+    .to_string();
+    let out = crate::cursor::error_for_caller(&h, e);
+    assert!(!out.contains(b) && !out.contains(c), "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["description"],
+        "the run stopped at an object you cannot read"
+    );
+    assert_eq!(v["hint"], "release the reference of (hidden) first");
+    assert_eq!(
+        v["params"]["blockers"][1]["id"], a,
+        "a readable object stays: {out}"
+    );
+    assert_eq!(v["params"]["byObject"][a], json!(["mail"]));
+    assert_eq!(v["error_id"], "object.referenced");
+    // only the description names one: it is replaced as well
+    let e = json!({ "error_id": "x.y", "status": 400, "description": format!("cannot read {b}"), "params": {} }).to_string();
+    let out = crate::cursor::error_for_caller(&h, e);
+    assert!(!out.contains(b), "{out}");
 }

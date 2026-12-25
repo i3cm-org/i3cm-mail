@@ -161,8 +161,9 @@ export class Campaign {
 /**
  * The key of the tenant the stock runs (`prepareStock`, `freezeStock`, `upgradeStock`) seal their
  * cursors with, so that a cursor naming an object the caller cannot read tells nothing about it.
- * Made by the module with the first sealed cursor, in the module room `mail`; read and written only
- * by the module (`checkModuleOnly`), never frozen.
+ * Made by the lifecycle hook `setup` (best effort, in a transaction of its own; when that fails,
+ * by the first sealed cursor), in the module room `mail`; read and written only by the module
+ * (`checkModuleOnly`), never frozen.
  */
 @ns("mail") @noFreeze
 export class CursorKey {

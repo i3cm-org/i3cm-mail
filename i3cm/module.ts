@@ -324,7 +324,7 @@ export const profiles: ProfileDef[] = [
     // resumeCampaign, cancelCampaign, deleteCampaign)
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail-private" },
-    // the key the stock runs seal their cursors with, made with the first sealed cursor
+    // the key the stock runs seal their cursors with, made by setup (or the first sealed cursor)
     { sign: "+", art: ["read", "create"], types: ["mail:CursorKey"], room: "mail" },
     // a restarted cut (failCut) deletes the attachments and nested mails the drone's
     // earlier groups stored; they are never frozen yet, and the module deletes nothing else

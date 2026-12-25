@@ -643,20 +643,38 @@ fn give_room(
 /// `pendingMailboxRooms` is true when a mailbox without a `room` and without a connection is left
 /// for `prepareStock` (one outside the module room, which `prepareStock` leaves, counts too);
 /// `pendingChannels` when a mailbox with a room is no channel yet. The only write: the tenant's
-/// `mail:CursorKey` when there is none yet (`crate::cursor`).
-pub fn setup(host: &dyn Host, _params: &Value) -> Result<Value, String> {
-    // the key the stock runs seal their cursors with, once per tenant, so that no run writes it
-    crate::cursor::ensure_key(host)?;
+/// `mail:CursorKey` when there is none yet (`crate::cursor`), in a transaction of its own and
+/// never failing the hook: when it cannot be made, the answer adds `cursorKey: {error}` and the
+/// first stock run that seals a cursor makes it.
+pub fn setup(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    setup_with(host, params, |h| crate::cursor::ensure_key(h))
+}
+
+/// `setup`, the key made by `ensure_key`.
+pub(crate) fn setup_with(
+    host: &dyn Host,
+    _params: &Value,
+    ensure_key: impl Fn(&dyn Host) -> Result<(), String>,
+) -> Result<Value, String> {
+    // the key the stock runs seal their cursors with, once per tenant, so that no run writes it;
+    // best effort: a hook that fails holds the module back in the tenant
+    let key_error = ensure_key(host).err().map(|e| {
+        let id = crate::mailbox::error_id(&e).unwrap_or_default();
+        eprintln!("mail: setup did not make the key of the sealed cursors ({id})");
+        id
+    });
     // a reference in a query of module code only through a named filter alone
     let pending = |filter: &str| -> Result<bool, String> {
         let (page, _) =
             items(&host.query_as_system(MAILBOX, &json!({ "where": filter, "limit": 1 }))?);
         Ok(!page.is_empty())
     };
-    Ok(
-        json!({ "linked": 0, "created": 0, "skipped": [], "more": false,
-        "pendingMailboxRooms": pending("@roomToGive")?, "pendingChannels": pending("@channelToAdopt")? }),
-    )
+    let mut out = json!({ "linked": 0, "created": 0, "skipped": [], "more": false,
+        "pendingMailboxRooms": pending("@roomToGive")?, "pendingChannels": pending("@channelToAdopt")? });
+    if let Some(id) = key_error {
+        out["cursorKey"] = json!({ "error": id });
+    }
+    Ok(out)
 }
 
 /// Most mails the phase `rooms` of `prepareStock` moves per call.
