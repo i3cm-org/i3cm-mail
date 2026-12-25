@@ -121,9 +121,13 @@ export class LetterheadFile {
  * The edition's technique (`engine`, `output`) is what `tpl` requires of every edition; no drone
  * renders a letterhead. Authors write the series and its editions with the rights of `tpl`
  * (`tpl:author`) and attach this mark with `mail:letterheadEditor`; `tpl:publish` makes an edition
- * the one in force. The mark has no attributes: an author attaches it as it is, and takes it off
- * to end a series' use as a letterhead (new drafts only; `tpl:retire` does the same). The series
- * is of `kind` `other` (or `letterhead`, should `tpl` bring that kind).
+ * the one in force. The mark has no attributes: an author attaches it as it is. Nobody but the
+ * module takes it off (`checkLetterheadSeries`); a letterhead ends with `tpl:retire`, which stops
+ * new drafts from pointing to it. The mark is asked for only when a draft is linked: a draft
+ * linked before is built in the series as long as the sender reads it and it has an edition in
+ * force (or the edition the mail was built in). Deleting a series that carries the mark needs
+ * `delete@tpl:Template` on it. The series is of `kind` `other` (or `letterhead`, should `tpl`
+ * bring that kind).
  */
 @ns("mail") @requires(Template)
 export class LetterheadSeries {

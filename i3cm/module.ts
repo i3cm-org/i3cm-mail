@@ -78,11 +78,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["delete", "place", "remove"], types: ["mail:ArchivePdf"], room: "mail" },
     // a deposit is made, confirmed and queued only through the operations; deleting one cancels it
     { sign: "+", art: ["delete"], types: ["mail:Deposit"], room: "mail" },
-    // letterheads frame the drafts a drafter deposits and a sender sends: the mark of a series of
-    // `tpl` (it holds nothing; the series, its editions and assets are read with `tpl:user`
-    // assigned at their room, by default the room `letterheads` below `tpl`), and the letterheads
-    // of earlier versions, kept for the stock
-    { sign: "+", art: ["read"], types: ["mail:LetterheadSeries"], room: "tpl" },
+    // letterheads frame the drafts a drafter deposits and a sender sends: series of `tpl`, read
+    // with `tpl:user` assigned at their room (by default the room `letterheads` below `tpl`; the
+    // module looks at the mark itself), and the letterheads of earlier versions, kept for the stock
     { sign: "+", art: ["read"], types: ["mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
     // archive tasks of earlier versions, until upgradeStock or convertStock turned them into
     // open archive PDFs
@@ -119,7 +117,6 @@ export const profiles: ProfileDef[] = [
    */
   { name: "mailboxUser", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Letterhead", "mail:LetterheadFile"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["mail:LetterheadSeries"], room: "tpl" },
     { sign: "+", art: ["create"], types: ["mail:OwnMailbox"], room: "mail" } ] },
   /**
    * For whoever reports bounces and complaints of sent mails (a drone reading delivery status
@@ -132,14 +129,16 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail" },
     { sign: "+", art: ["create"], types: ["mail:DeliveryReport"], room: "mail-private" } ] },
   /**
-   * Marks template series of `tpl` as letterheads (`mail:LetterheadSeries`) and takes the mark off,
-   * in `tpl` and the rooms below it. The series, its editions and assets are written with the
-   * rights of `tpl` (`tpl:author`), and only `tpl:publish` makes an edition the one in force.
+   * Marks template series of `tpl` as letterheads (`mail:LetterheadSeries`), in `tpl` and the
+   * rooms below it. Nobody takes the mark off (no `delete`: a right to delete one type would
+   * delete the whole series); a letterhead ends with `tpl:retire`. The series, its editions and
+   * assets are written with the rights of `tpl` (`tpl:author`), and only `tpl:publish` makes an
+   * edition the one in force.
    * Letterheads of earlier versions (`mail:Letterhead`) are no longer written by anyone but the
    * module.
    */
   { name: "letterheadEditor", rights: [
-    { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:LetterheadSeries"], room: "tpl" } ] },
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:LetterheadSeries"], room: "tpl" } ] },
   /**
    * For the archiving worker: reads mailboxes, mails, attachments and archive PDFs, and locks the
    * orders to archive (`mail:ArchiveOrder`, filter `readyToArchive`) and, for mails frozen before
@@ -256,7 +255,8 @@ export const profiles: ProfileDef[] = [
     // earlier version in the room `letterheads` below `tpl` (made with the right on `base:Room`
     // at the root) and has `tpl:publish` publish it (which asks for write on the series); it
     // marks the series. `tpl` freezes the edition itself
-    { sign: "+", art: ["read", "create", "write"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset", "mail:LetterheadSeries"], room: "tpl" },
+    { sign: "+", art: ["read", "create", "write"], types: ["tpl:Template", "tpl:Edition", "tpl:Asset"], room: "tpl" },
+    { sign: "+", art: ["read", "create"], types: ["mail:LetterheadSeries"], room: "tpl" },
     { sign: "+", art: ["read"], types: ["tpl:Retired"], room: "tpl" },
     // the parts of a TNEF attachment (addTnefParts), its unpacking state, and the RTF body as text of
     // the attachment or the mail (texts and content belong to the document part)
@@ -482,9 +482,9 @@ export const filters: Record<string, FilterDef> = {
   /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   reachedOverImap: { type: "mail:Mailbox", where: "access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail'" },
-  /** For the phase `letterheads` of `prepareStock`: the letterheads of earlier versions not
-   * brought over yet. */
-  stockLetterhead: { type: "mail:Letterhead", where: "not(convertedTo.exists())" },
+  /** For the phase `letterheads` of `prepareStock`: the letterheads of earlier versions (one
+   * brought over, `convertedTo`, is looked at again until its series is published). */
+  stockLetterhead: { type: "mail:Letterhead", where: "name.exists()" },
   /** For the phase `letterheadDrafts` of `prepareStock`: mails that still point to a letterhead of
    * an earlier version. */
   onOldLetterhead: { type: "mail:Mail", where: "not(letterhead.empty())" },
@@ -940,6 +940,7 @@ export const hooks: HookDef[] = [
   // mail was built in is the module's record
   { type: "mail:Mail", on: "link", end: "letterheadSeries", phase: "before", op: "checkLetterheadSeries" },
   { type: "mail:Mail", on: "link", end: "letterheadEdition", phase: "before", op: "checkLetterheadSeries" },
+  { type: "mail:LetterheadSeries", on: "delete", phase: "before", op: "checkLetterheadSeries" },
   // a queued mail keeps its mailbox; a mail follows its mailbox into the mailbox's room
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "before", op: "checkMail" },

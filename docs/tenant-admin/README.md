@@ -34,12 +34,12 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 |---|---|---|
 | `mail:reader` | people and agents who read mail; the readers of a mailbox (at its room) | reads mailboxes, mails, attachments (with their loose `dms` documents and images), deposits, archive PDFs, the origins of mails (`mail:Source`, `mail:Imported`), the orders to send, unpack, archive, cut and re-check with their send logs and failures, and delivery events |
 | `mail:importer` | importers that also read | `reader`, and creates mails and attachments; changes nothing |
-| `mail:drafter` | people and agents who work with mail but do not send | `importer`, and writes, moves and deletes mails and attachments (drafts among them); deletes and moves archive PDFs; deletes deposits (cancels them); reads the mark of letterheads (the series with `tpl:user`, see Letterheads) (and archive tasks of earlier versions); may put drafts into the drafts folder, but not `send`. Received and sent mails it cannot change beyond folder and flags until they freeze, nor delete; it moves only plain drafts: a mail placed for sending, sent, failed or received carries parts (`mail:SendOrder`, `mail:SendLog`, `mail:Imported`) it has no place or remove right on, and the kernel checks those rights on every type of the object (it runs no hook on place and remove); frozen mails, attachments and archive PDFs it can no longer change or delete |
+| `mail:drafter` | people and agents who work with mail but do not send | `importer`, and writes, moves and deletes mails and attachments (drafts among them); deletes and moves archive PDFs; deletes deposits (cancels them); uses letterheads read with `tpl:user` (see Letterheads) (and archive tasks of earlier versions); may put drafts into the drafts folder, but not `send`. Received and sent mails it cannot change beyond folder and flags until they freeze, nor delete; it moves only plain drafts: a mail placed for sending, sent, failed or received carries parts (`mail:SendOrder`, `mail:SendLog`, `mail:Imported`) it has no place or remove right on, and the kernel checks those rights on every type of the object (it runs no hook on place and remove); frozen mails, attachments and archive PDFs it can no longer change or delete |
 | `mail:sender` | people and agents who send mail | `drafter`, and sends from the mailboxes below the room it is assigned at (`send`, `cancelSend`, `sendRendered` without a mailing): it may create the marker `mail:SendRight` there |
 | `mail:clerk` | existing assignments only (deprecated) | the same as `sender`; kept so that existing assignments keep working. Assign `drafter` or `sender` instead |
 | `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part) and names their readers (and `bounceWait`, how long sent mails wait for bounces); reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
-| `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes and the mark of letterheads (`compose`; the series with `tpl:user`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
-| `mail:letterheadEditor` | whoever designs letterheads | attaches and takes off the mark `mail:LetterheadSeries` at template series of `tpl` (in `tpl` and below); writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
+| `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes (`compose`; letterheads with `tpl:user`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
+| `mail:letterheadEditor` | whoever designs letterheads | attaches the mark `mail:LetterheadSeries` to template series of `tpl` (in `tpl` and below); nobody takes it off, a letterhead ends with `tpl:retire`; writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
 | `mail:deliveryReporter` | a drone or module that reports bounces and complaints (included in its own profile) | reads mails and reports their bounces and complaints (`recordDeliveryEvent`, marker `mail:DeliveryReport`) |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
 | `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes and campaigns; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
@@ -149,13 +149,14 @@ series and its draft with `tpl` (`tpl:author`), attach the mark (`mail:letterhea
 publish the draft (`tpl:publish`). A draft links one through `letterheadSeries` (only a marked
 series with a published edition that the writer reads); a sent mail keeps the edition it was built
 in (`letterheadEdition`). Retire a series (`tpl:retire`) to stop new drafts from using it: drafts
-already linked to it are still built in it.
+already linked to it are still built in it. The mark is not taken off (nobody holds that right);
+deleting a marked series needs `delete@tpl:Template` on it.
 
 Points to watch:
 
 - Whoever drafts or sends with a letterhead needs `tpl:user` at the room of the series (by default
-  `letterheads` below `tpl`); `mail:drafter`, `mail:sender` and `mail:mailboxUser` read only the
-  mark. Without it `send` fails with `mail.bad_letterhead` naming the missing right.
+  `letterheads` below `tpl`); `mail:drafter`, `mail:sender` and `mail:mailboxUser` hold no right
+  in `tpl`. Without it `send` fails with `mail.bad_letterhead` naming the missing right.
 - A failed mail sent again is built in the edition it was first built in, not in a newer one. To
   send it in the newer edition, make a new draft.
 

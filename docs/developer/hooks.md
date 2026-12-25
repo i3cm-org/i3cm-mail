@@ -15,6 +15,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Mail` | content, text | before | `checkMail` |
 | `mail:Mail` | link at `letterhead`, `letterheadSeries` | commit | `checkMail` |
 | `mail:Mail` | link at `letterheadSeries`, `letterheadEdition` | before | `checkLetterheadSeries` |
+| `mail:LetterheadSeries` | delete (and detach) | before | `checkLetterheadSeries` |
 | `mail:Mail` | link, unlink at `mailbox`, `carrier`, `concerns`, `duplicateOf`; delete | before | `checkMail` |
 | `mail:Mail` | link, unlink at `mailbox` | after | `followMailbox` |
 | `mail:Letterhead` | create, update | before | `checkLetterhead` |
@@ -184,7 +185,7 @@ the free places in the window, as the carrier. See
 ## `checkLetterheadSeries`
 
 Before a mail is linked to a letterhead series (`letterheadSeries`), asks first whether the writer
-may read the series (the carrier itself, moving drafts in `prepareStock`, is not asked): if not,
+may read the series (`read@tpl:Template`) (the carrier itself, moving drafts in `prepareStock`, is not asked): if not,
 `mail.bad_letterhead` "cannot be read", the same for every series, so nothing is learned about one
 the writer cannot see. Then it reads the series as the carrier: it must be a `tpl:Template` of
 `kind` `other` or `letterhead` carrying `mail:LetterheadSeries`, have an edition in force
@@ -192,8 +193,14 @@ the writer cannot see. Then it reads the series as the carrier: it must be a `tp
 of the edition can be used is checked when a mail is built. `letterheadEdition` of a mail is
 linked only by the module (`mail.module_only`); unlinking it is free, so a mail can be deleted.
 The hooks of `tpl` do not look at part types of other modules at a series: this is mail's own
-check. A series retired or unmarked later is not this hook's: linked drafts are still built in a
-retired series.
+check. A series retired or unmarked later is not this hook's: building a linked draft asks only
+that the sender reads the series and that it has an edition in force (or the one the mail was
+built in); the mark is not asked for again.
+
+On `delete` of the mark: taking it off a series (`detach`) is the module's alone
+(`mail.module_only`; a letterhead ends with `tpl:retire`), and deleting an object that carries it
+needs `delete@tpl:Template` on it (`rights.denied`), so that a right on the mark alone never
+deletes a series. No profile of mail holds `delete` on the mark.
 
 ## `checkLetterhead`
 

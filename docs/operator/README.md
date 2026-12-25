@@ -180,19 +180,23 @@ Breaking. Letterheads are no longer kept by this module but as template series o
 2. After the upgrade, let the tenant administrator (someone who manages mailboxes) call
    `mail:prepareStock` with `after: "letterheads:"` until it answers `next: null`. The phase
    `letterheads` makes a series with a published edition 1 in the room `letterheads` below `tpl`
-   (made when missing) of every letterhead (at most 10 per call, through `tpl:publish`), and
+   (made when missing) of every letterhead (at most 5 per call, each in a transaction of its own,
+   through `tpl:publish`), and
    records it at the letterhead, so a second run never makes a second series; `letterheadDrafts`
    moves the drafts that point to one to its series. A letterhead that cannot be published counts
    in `failed` and is named in `firstFailure`; it stays a letterhead of the earlier version. Should
    `tpl:publish` refuse one all the same, the call stops with `mail.letterhead_not_published`
-   naming it: mend it, or go on past it with `after: "letterheads:<its id>"`.
+   naming it; its series stays with the draft edition, and the next calls count it in `failed`
+   and go on with the others. Let an author mend that edition and publish it with `tpl:publish`.
+   Passing over a letterhead with `after: "letterheads:<its id>"` is for emergencies only.
 3. Give the authors of letterheads `tpl:author` at the room of their series (with
-   `mail:letterheadEditor`, which now only attaches the mark). `mail:Letterhead` and
+   `mail:letterheadEditor`, which now only attaches the mark; nobody takes it off, a letterhead
+   ends with `tpl:retire`). `mail:Letterhead` and
    `mail:LetterheadFile` stay in the database for the stock; nobody but the module writes them, and
    a later version drops them.
 4. Assign `tpl:user` at the room `letterheads` below `tpl` to whoever drafts or sends with a
-   letterhead, and to modules holding `mail:mailboxUser`: mail's profiles read only the mark, not
-   the series (so they open no other templates). Without it `send` fails with
+   letterhead, and to modules holding `mail:mailboxUser`: mail's profiles hold no right in `tpl`
+   (so they open no other templates). Without it `send` fails with
    `mail.bad_letterhead` naming the missing right.
 
 ## Upgrading to module 0.16: mails freeze last

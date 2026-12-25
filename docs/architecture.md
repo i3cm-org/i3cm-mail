@@ -296,7 +296,7 @@ Ordinary writes through the API are checked by hooks of the module
 | `onOrderDetached` | when an administrator discards a failure of the inbox or archive work, the mail is marked `incomplete` (or gets `archive: false`) and freezes as it is |
 | `checkArchivePdf` | an archive PDF points to exactly one mail (`source`, or `mail` for earlier versions) |
 | `checkDeposit` | deposits are written only by the module's operations |
-| `checkLetterheadSeries` | a draft points only to a marked series with an edition in force that the writer reads; `letterheadEdition` only from the module |
+| `checkLetterheadSeries` | a draft points only to a marked series with an edition in force that the writer reads; `letterheadEdition` only from the module; the mark is taken off only by the module, a marked series deleted only with `delete@tpl:Template` |
 | `checkLetterhead` | a letterhead of an earlier version can frame a mail; no SVG files; `convertedTo` only from the module |
 
 Other hooks keep the rooms in order: `placeWork` (filter hooks) puts the objects of the sending and

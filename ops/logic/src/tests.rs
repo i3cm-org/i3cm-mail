@@ -21577,6 +21577,9 @@ fn series_host(md: &str) -> Fake {
     let mut d = draft_view("draft");
     d["references"] = json!({ "mailbox": ["mb1"], "letterheadSeries": ["ts1"] });
     add_view(&h, "d1", d);
+    // the sender reads the series (tpl:user at its room)
+    h.grants
+        .push(("ts1".into(), crate::letterhead::READ_SERIES.into(), true));
     add_view(
         &h,
         "ts1",
@@ -21616,6 +21619,12 @@ fn series_host(md: &str) -> Fake {
         ));
     }
     h
+}
+
+/// Puts view `v` in place of the view of `id`.
+fn put_view(h: &Fake, id: &str, v: Value) {
+    h.views.borrow_mut().retain(|(i, _)| i != id);
+    add_view(h, id, v);
 }
 
 fn set_refs(h: &Fake, id: &str, end: &str, ids: Value) {
@@ -21690,7 +21699,7 @@ fn a_mail_built_again_keeps_the_edition_it_was_built_in() {
 
 #[test]
 fn a_series_that_is_no_letterhead_or_has_no_edition_stops_the_build() {
-    // the mark taken off
+    // not a template series at all
     let h = series_host("Hi");
     h.views
         .borrow_mut()
@@ -21700,7 +21709,7 @@ fn a_series_that_is_no_letterhead_or_has_no_edition_stops_the_build() {
         .1["parts"]
         .as_array_mut()
         .unwrap()
-        .retain(|p| p["type"] != LETTERHEAD_SERIES);
+        .retain(|p| p["type"] != TPL_TEMPLATE);
     let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.bad_letterhead", "{e}");
     assert!(sys_ops(&h).is_empty(), "nothing written");
@@ -21722,9 +21731,14 @@ fn a_series_that_is_no_letterhead_or_has_no_edition_stops_the_build() {
     // the caller cannot read the series: never built without the frame
     let mut h = series_host("Hi");
     h.hidden.push("ts1".into());
+    h.grants.retain(|(i, _, _)| i != "ts1");
     let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.bad_letterhead", "{e}");
-    assert!(e.contains("tpl:user"), "the right it lacks named: {e}");
+    assert!(
+        e.contains("tpl:user") && e.contains("read@tpl:Template") && !e.contains("ts1"),
+        "the right it lacks named, no id of the series: {e}"
+    );
+    assert!(sys_ops(&h).is_empty(), "nothing written");
 }
 
 #[test]
@@ -21778,6 +21792,7 @@ fn the_link_to_the_series_ends_when_the_mail_is_sent() {
 #[test]
 fn a_draft_points_only_to_a_readable_marked_series_in_force() {
     let mut h = series_host("Hi");
+    h.grants.retain(|(i, _, _)| i != "ts1");
     let link = |other: &str| json!({ "phase": "before", "on": "link", "type": MAIL, "end": "letterheadSeries", "id": "d1", "other": other });
     // the writer may not read it: "cannot be read", naming neither the series nor what it is
     let unread = check_letterhead_series(&h, &link("ts1")).unwrap_err();
@@ -21788,7 +21803,8 @@ fn a_draft_points_only_to_a_readable_marked_series_in_force() {
     );
     let e = check_letterhead_series(&h, &link("nowhere")).unwrap_err();
     assert_eq!(e, unread, "a series that is gone reads the same");
-    h.grants.push(("ts1".into(), "read".into(), true));
+    h.grants
+        .push(("ts1".into(), crate::letterhead::READ_SERIES.into(), true));
     assert_eq!(
         check_letterhead_series(&h, &link("ts1")).unwrap(),
         json!({})
@@ -21815,11 +21831,23 @@ fn a_draft_points_only_to_a_readable_marked_series_in_force() {
             e, unread,
             "{s}: nothing said about a series the writer cannot read"
         );
-        h.grants.push((s.into(), "read".into(), true));
+        h.grants
+            .push((s.into(), crate::letterhead::READ_SERIES.into(), true));
         let e = check_letterhead_series(&h, &link(s)).unwrap_err();
         assert_eq!(err_id(&e), "mail.bad_letterhead", "{s}: {e}");
         assert!(!e.contains("cannot be read"), "{s}: {e}");
     }
+    // a plain read right is not the right on the series
+    h.grants.push(("ts7".into(), "read".into(), true));
+    add_view(
+        &h,
+        "ts7",
+        json!({ "id": "ts7", "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "L", "kind": "other" } }, { "type": LETTERHEAD_SERIES, "attributes": {} } ], "references": { "current": ["x"] } }),
+    );
+    assert_eq!(
+        check_letterhead_series(&h, &link("ts7")).unwrap_err(),
+        unread
+    );
     // a series of kind `letterhead` (should tpl bring it) is a letterhead as `other` is; a marked
     // series of another kind is not
     for (s, kind, ok) in [("ts5", "letterhead", true), ("ts6", "invoice", false)] {
@@ -21828,7 +21856,8 @@ fn a_draft_points_only_to_a_readable_marked_series_in_force() {
             s,
             json!({ "id": s, "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "L", "kind": kind } }, { "type": LETTERHEAD_SERIES, "attributes": {} } ], "references": { "current": ["x"] } }),
         );
-        h.grants.push((s.into(), "read".into(), true));
+        h.grants
+            .push((s.into(), crate::letterhead::READ_SERIES.into(), true));
         assert_eq!(check_letterhead_series(&h, &link(s)).is_ok(), ok, "{kind}");
     }
     // unlinking is free; other ends are not this hook's
@@ -21899,11 +21928,13 @@ fn letterhead_stock_host() -> Fake {
             { "id": "room-lh", "references": { "parent": ["room-tpl"] } },
         ]),
     ));
-    add_view(
-        &h,
-        "ts1",
-        json!({ "id": "ts1", "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "Club", "kind": "other" } }, { "type": LETTERHEAD_SERIES, "attributes": {} } ], "references": { "current": ["te1"] } }),
-    );
+    for (sid, name) in [("ts1", "Club"), ("ts0", "Done")] {
+        add_view(
+            &h,
+            sid,
+            json!({ "id": sid, "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": name, "kind": "other" } }, { "type": LETTERHEAD_SERIES, "attributes": {} } ], "references": { "current": ["te1"] } }),
+        );
+    }
     h.found.borrow_mut().push((
         "@stockLetterhead".into(),
         json!([ { "id": "lh1" }, { "id": "lh2" }, { "id": "lh3" } ]),
@@ -21956,6 +21987,16 @@ fn prepare_stock_makes_a_published_series_of_every_letterhead() {
         json!([ { "op": "update", "id": "lh1", "types": { LETTERHEAD: { "convertedTo": "id-lhs:lh1" } } } ])
     );
     let ops = orders[0].as_array().unwrap().clone();
+    assert_eq!(
+        ops[0],
+        json!({ "op": "hold", "id": "lh1" }),
+        "the letterhead held first"
+    );
+    assert_eq!(
+        h.tx_log.borrow().clone(),
+        vec!["begin:tx1".to_string(), "end:tx1".to_string()],
+        "in a transaction of its own"
+    );
     let s = create(&ops, "lhs:lh1");
     assert_eq!(s["room"], "room-lh", "in the room letterheads below tpl");
     assert_eq!(
@@ -22178,17 +22219,152 @@ fn prepare_stock_checks_a_letterhead_as_tpl_checks_an_edition() {
     }
     set_refs(&h, "lh1", "files", json!(ids));
     failed_lh1(&h, "too many assets");
-    // a refusal of tpl:publish names the letterhead and the way past it
+}
+
+#[test]
+fn prepare_stock_brings_each_letterhead_over_in_a_transaction_of_its_own() {
+    // the transaction of the first letterhead is refused: counted, the next one goes on
+    let h = letterhead_stock_host();
+    add_view(
+        &h,
+        "lh4",
+        json!({ "id": "lh4", "parts": [ { "type": LETTERHEAD, "attributes": { "name": "Second", "html": "<p>{{ content }}</p>" } } ], "references": {} }),
+    );
+    h.found
+        .borrow_mut()
+        .retain(|(k, _)| k != "@stockLetterhead");
+    h.found.borrow_mut().push((
+        "@stockLetterhead".into(),
+        json!([ { "id": "lh1" }, { "id": "lh4" } ]),
+    ));
+    h.refuse_end_ids.borrow_mut().push("lh1".into());
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+    assert_eq!(
+        (&out["done"], &out["failed"]),
+        (&json!(1), &json!(1)),
+        "{out}"
+    );
+    assert_eq!(
+        out["firstFailure"],
+        json!({ "letterhead": "lh1", "error": "integrity.violated", "params": { "id": "lh1" } })
+    );
+    assert_eq!(
+        h.calls.borrow().clone(),
+        vec![(
+            "tpl:publish".to_string(),
+            json!({ "template": "id-lhs:lh4", "draft": "id-lhe:lh4" })
+        )],
+        "only the letterhead whose transaction ended is published"
+    );
+    // a refusal of tpl:publish aborts the call (a call cannot be caught), but the series stays
+    // with its record: a later run counts the letterhead in failed and goes on with the others
     let h = letterhead_stock_host();
     h.answers
         .borrow_mut()
         .push(Err(error("tpl.bad_edition", "refused", json!({}))));
     let e = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.letterhead_not_published", "{e}");
+    assert!(e.contains("lh1") && e.contains("tpl.bad_edition"), "{e}");
+    let committed = h.system_orders.borrow().clone();
+    assert_eq!(
+        committed[1],
+        json!([ { "op": "update", "id": "lh1", "types": { LETTERHEAD: { "convertedTo": "id-lhs:lh1" } } } ])
+    );
+    let h = letterhead_stock_host();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "lh1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["convertedTo"] = json!("ts9");
+    add_view(
+        &h,
+        "ts9",
+        json!({ "id": "ts9", "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "Club", "kind": "other" } }, { "type": LETTERHEAD_SERIES, "attributes": {} } ], "references": {} }),
+    );
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+    assert_eq!(
+        (&out["done"], &out["passed"], &out["failed"]),
+        (&json!(0), &json!(1), &json!(2)),
+        "{out}"
+    );
+    assert_eq!(out["firstFailure"]["letterhead"], "lh1");
     assert!(
-        e.contains("lh1") && e.contains("letterheads:lh1") && e.contains("tpl.bad_edition"),
+        h.calls.borrow().is_empty(),
+        "never published again by the run"
+    );
+    // the letterhead is named only when the caller reads it
+    let mut h = letterhead_stock_host();
+    h.hidden.push("lh1".into());
+    h.refuse_end_ids.borrow_mut().push("lh1".into());
+    let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+    assert_eq!(
+        out["firstFailure"],
+        json!({ "letterhead": null, "error": "integrity.violated" })
+    );
+    // a kernel without transactions refuses before writing
+    let mut h = letterhead_stock_host();
+    h.no_tx = true;
+    let e = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.no_transactions", "{e}");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn a_draft_linked_to_a_series_is_sent_also_after_the_mark_is_gone() {
+    // the mark taken off the series: the linked draft is built in it, a new link is refused
+    let h = series_host("Hi");
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "ts1")
+        .unwrap()
+        .1["parts"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["type"] != LETTERHEAD_SERIES);
+    send(&h, &json!({ "id": "d1" })).unwrap();
+    let link = json!({ "phase": "before", "on": "link", "type": MAIL, "end": "letterheadSeries", "id": "d2", "other": "ts1" });
+    let e = check_letterhead_series(&h, &link).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_letterhead", "{e}");
+    // a sender who sees the series but not the mark (tpl:user only) sends in it
+    let mut h = series_host("Hi");
+    h.hidden_parts.push(LETTERHEAD_SERIES);
+    send(&h, &json!({ "id": "d1" })).unwrap();
+    let parsed = crate::parse::parse(stored(&h, "d1").as_bytes(), None).unwrap();
+    assert!(parsed.mail.txt.unwrap().contains("Club"));
+}
+
+#[test]
+fn an_edition_the_sender_cannot_read_is_no_reason_to_take_another() {
+    let mut h = series_host("Hi");
+    set_refs(&h, "d1", "letterheadEdition", json!(["te1"]));
+    h.hidden.push("te1".into());
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_letterhead", "{e}");
+    assert!(
+        e.contains("read@tpl:Template") && e.contains("built in"),
         "{e}"
     );
+    assert!(sys_ops(&h).is_empty(), "nothing relinked");
+}
+
+#[test]
+fn the_mark_of_a_letterhead_is_not_taken_off_and_deletes_no_series_alone() {
+    let mut h = series_host("Hi");
+    let detach = json!({ "phase": "before", "on": "delete", "type": LETTERHEAD_SERIES, "id": "ts1",
+        "op": { "op": "detach", "id": "ts1", "type": LETTERHEAD_SERIES } });
+    let e = check_letterhead_series(&h, &detach).unwrap_err();
+    assert_eq!(err_id(&e), "mail.module_only", "{e}");
+    let delete = json!({ "phase": "before", "on": "delete", "type": LETTERHEAD_SERIES, "id": "ts1",
+        "op": { "op": "delete", "id": "ts1" } });
+    let e = check_letterhead_series(&h, &delete).unwrap_err();
+    assert_eq!(err_id(&e), "rights.denied", "{e}");
+    h.grants
+        .push(("ts1".into(), "delete@tpl:Template".into(), true));
+    assert!(check_letterhead_series(&h, &delete).is_ok());
+    h.system = true;
+    assert!(check_letterhead_series(&h, &detach).is_ok());
 }
 
 #[test]
@@ -22207,7 +22383,7 @@ fn prepare_stock_leaves_drafts_whose_series_can_frame_no_new_draft() {
             .1["parts"][0]["attributes"]["convertedTo"] = json!(series);
     }
     // ts0 retired, ts7 gone
-    add_view(
+    put_view(
         &h,
         "ts0",
         json!({ "id": "ts0", "parts": [ { "type": TPL_TEMPLATE, "attributes": { "name": "Done", "kind": "other" } }, { "type": LETTERHEAD_SERIES, "attributes": {} }, { "type": TPL_RETIRED, "attributes": {} } ], "references": { "current": ["x"] } }),

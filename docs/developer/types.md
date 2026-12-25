@@ -262,7 +262,8 @@ A queued deposit lies in the work room of its way (`mail-work/imap-proposal`) as
 ## `mail:LetterheadSeries`, `mail:Letterhead` and `mail:LetterheadFile`
 
 `mail:LetterheadSeries` (`@requires(tpl:Template)`) marks a template series of `tpl` as a
-letterhead; it has no attributes. `mail:Letterhead` and `mail:LetterheadFile` are kept for
+letterhead; it has no attributes. Nobody but the module takes it off; deleting a series that
+carries it needs `delete@tpl:Template` (`checkLetterheadSeries`). `mail:Letterhead` and `mail:LetterheadFile` are kept for
 the stock of earlier versions.
 
 | Type | Attributes |

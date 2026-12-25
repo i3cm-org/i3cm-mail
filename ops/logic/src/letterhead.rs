@@ -48,7 +48,7 @@ pub const MAX_ASSETS: usize = 100;
 /// What a reader of a letterhead needs, for the hints.
 const READ_HINT: &str = "the sender needs read on the letterhead series, its editions and assets: assign tpl:user at the room of the series (by default the room letterheads below tpl)";
 /// Most letterheads of earlier versions one call of `prepareStock` brings over.
-pub const CONVERT_MAX: usize = 10;
+pub const CONVERT_MAX: usize = 5;
 
 fn bad(id: Option<&Value>, description: &str) -> String {
     error(
@@ -385,12 +385,20 @@ fn bad_series(id: &str, description: &str) -> String {
 
 /// A letterhead the caller cannot read, naming the right that is missing.
 pub(crate) fn unreadable(id: Option<&str>) -> String {
+    unreadable_what(id, "the letterhead of the draft cannot be read")
+}
+
+/// `unreadable` with its own description (an edition the mail was built in).
+fn unreadable_what(id: Option<&str>, description: &str) -> String {
     error(
         "mail.bad_letterhead",
-        "the letterhead of the draft cannot be read",
+        description,
         json!({ "letterhead": id, "missing": "read@tpl:Template", "hint": READ_HINT }),
     )
 }
+
+/// The right a writer or sender needs on a letterhead series.
+pub const READ_SERIES: &str = "read@tpl:Template";
 
 /// Why a series cannot frame new drafts, as the carrier reads it: not a `tpl:Template` of a
 /// letterhead kind, no mark, no edition in force, or retired.
@@ -416,22 +424,30 @@ fn utf8(id: &str, bytes: Vec<u8>, what: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| bad_series(id, &format!("{what} is not UTF-8 text")))
 }
 
-/// The series of a letterhead a draft points to, built into a frame, read in the caller's
-/// identity: the edition `keep` when it is an edition of that series (the one the mail was built
-/// in before), else the edition in force. Its content is the HTML frame, the asset `letterhead.txt`
-/// the text frame, the other assets (`role` other than `attachment`) the files the frame names.
-/// `mail.bad_letterhead` when the series or one of its parts cannot be read, it is no letterhead,
-/// it has no edition in force, or the frame is not usable.
+/// The series of a letterhead a draft points to, built into a frame. The caller must read the
+/// series (`read@tpl:Template`, asked first; else `mail.bad_letterhead` naming that right, without
+/// the id). Whether it is a series and which edition is in force is read as the carrier, since a
+/// sender with `tpl:user` at the series' room need not see the mark (it is not asked here: a draft
+/// linked to a series is built in it also after the mark was taken off). The edition, its content
+/// and its assets are read in the caller's identity: the edition `keep` when it is an edition of
+/// that series (the one the mail was built in before; one the caller cannot read is an error, not
+/// a reason to take another), else the edition in force. Its content is the HTML frame, the asset
+/// `letterhead.txt` the text frame, the other assets (`role` other than `attachment`) the files
+/// the frame names. `mail.bad_letterhead` when it is no series, has no edition in force, or the
+/// frame is not usable.
 pub(crate) fn series_frame(
     host: &dyn Host,
     series: &str,
     keep: Option<&str>,
 ) -> Result<Frame, String> {
-    let sv = host.get(series).map_err(|_| unreadable(Some(series)))?;
-    let Some(t) = part(&sv, TPL_TEMPLATE).filter(|_| carries(&sv, LETTERHEAD_SERIES)) else {
+    if !host.is_system()? && !host.may(series, READ_SERIES)? {
+        return Err(unreadable(None));
+    }
+    let sv = host.get_as_system(series).map_err(|_| unreadable(None))?;
+    let Some(t) = part(&sv, TPL_TEMPLATE) else {
         return Err(bad_series(
             series,
-            "the template series of the draft is not a letterhead",
+            "the letterhead of the draft is not a template series",
         ));
     };
     let name = t
@@ -439,12 +455,18 @@ pub(crate) fn series_frame(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let kept = keep.and_then(|e| {
-        host.get(e)
-            .ok()
-            .filter(|ev| refs(ev, "template").iter().any(|s| s == series))
-            .map(|ev| (e.to_string(), ev))
-    });
+    let kept = match keep {
+        Some(e) => {
+            let ev = host.get(e).map_err(|_| {
+                unreadable_what(None, "the edition the mail was built in cannot be read")
+            })?;
+            refs(&ev, "template")
+                .iter()
+                .any(|s| s == series)
+                .then(|| (e.to_string(), ev))
+        }
+        None => None,
+    };
     let (edition, ev) = match kept {
         Some(k) => k,
         None => {
@@ -454,7 +476,7 @@ pub(crate) fn series_frame(
                     "the letterhead has no published edition",
                 ));
             };
-            let ev = host.get(&e).map_err(|_| unreadable(Some(series)))?;
+            let ev = host.get(&e).map_err(|_| unreadable(None))?;
             (e, ev)
         }
     };
@@ -484,7 +506,7 @@ pub(crate) fn series_frame(
     let mut txt: Option<String> = None;
     let mut size = 0;
     for a in assets_ids {
-        let av = host.get(&a).map_err(|_| unreadable(Some(series)))?;
+        let av = host.get(&a).map_err(|_| unreadable(None))?;
         let Some(aa) = part(&av, TPL_ASSET) else {
             continue;
         };
@@ -545,18 +567,25 @@ fn module_only(id: &Value, what: &str, hint: &str) -> String {
 
 /// `checkLetterheadSeries`: hook in phase `before`.
 ///
-/// * Linking a mail to a series (`letterheadSeries`): the writer must read the series (the
-///   module's carrier, bringing drafts over, is not asked), else `mail.bad_letterhead` "cannot be
-///   read", whatever the series is; then, as the carrier reads it, the series must be a
-///   `tpl:Template` of kind `other` (or `letterhead`) carrying `mail:LetterheadSeries`, with an
-///   edition in force (`current`), not retired (`series_refusal`), else `mail.bad_letterhead`. That
-///   only a draft gets one, `checkMail` checks at the end of the order.
+/// * Linking a mail to a series (`letterheadSeries`): the writer must read the series
+///   (`read@tpl:Template`; the module's carrier, bringing drafts over, is not asked), else
+///   `mail.bad_letterhead` "cannot be read", whatever the series is; then, as the carrier reads it,
+///   the series must be a `tpl:Template` of kind `other` (or `letterhead`) carrying
+///   `mail:LetterheadSeries`, with an edition in force (`current`), not retired
+///   (`series_refusal`), else `mail.bad_letterhead`. That only a draft gets one, `checkMail`
+///   checks at the end of the order.
 /// * Linking `letterheadEdition` of a mail is the module's alone (`mail.module_only`); unlinking
 ///   it is free (a mail deleted ends its links).
+/// * Deleting at the mark (`delete` hooks of `mail:LetterheadSeries`): taking the mark off a
+///   series (`detach`) is the module's alone (`mail.module_only`; a letterhead ends with
+///   `tpl:retire`), and deleting a series that carries it needs `delete@tpl:Template` on it, so a
+///   right on the mark alone never deletes a series.
 pub fn check_letterhead_series(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").cloned().unwrap_or(Value::Null);
-    if params.get("on").and_then(Value::as_str) != Some("link") {
-        return Ok(json!({}));
+    match params.get("on").and_then(Value::as_str) {
+        Some("delete") => return check_mark_delete(host, params, &id),
+        Some("link") => {}
+        _ => return Ok(json!({})),
     }
     match params.get("end").and_then(Value::as_str).unwrap_or("") {
         "letterheadEdition" if !host.is_system()? => Err(module_only(
@@ -569,7 +598,7 @@ pub fn check_letterhead_series(host: &dyn Host, params: &Value) -> Result<Value,
                 return Ok(json!({}));
             };
             // the writer's right first: nothing about a series it cannot read
-            if !host.is_system()? && !host.may(series, "read")? {
+            if !host.is_system()? && !host.may(series, READ_SERIES)? {
                 return Err(unreadable(None));
             }
             let sv = host.get_as_system(series).map_err(|_| unreadable(None))?;
@@ -582,9 +611,36 @@ pub fn check_letterhead_series(host: &dyn Host, params: &Value) -> Result<Value,
     }
 }
 
+/// The `delete` hooks of the mark: see `check_letterhead_series`.
+fn check_mark_delete(host: &dyn Host, params: &Value, id: &Value) -> Result<Value, String> {
+    if host.is_system()? {
+        return Ok(json!({}));
+    }
+    let detach = params.pointer("/op/op").and_then(Value::as_str) == Some("detach");
+    if detach {
+        return Err(module_only(
+            id,
+            "the mark of a letterhead is taken off only by the module",
+            "retire the series with tpl:retire to end its use as a letterhead",
+        ));
+    }
+    let may = match id.as_str() {
+        Some(i) => host.may(i, "delete@tpl:Template")?,
+        None => false,
+    };
+    if !may {
+        return Err(error(
+            "rights.denied",
+            "deleting a letterhead series needs the right to delete the template series",
+            json!({ "id": id, "art": "delete@tpl:Template", "hint": "an author of the series (tpl:author) deletes it" }),
+        ));
+    }
+    Ok(json!({}))
+}
+
 /// The room `letterheads` below the room `tpl` (which lies directly below the root room, beside
 /// the module rooms), as the carrier sees it; made in an order of the carrier when it is missing.
-fn letterhead_room(host: &dyn Host) -> Result<String, String> {
+fn letterhead_room(host: &dyn Host, budget: &crate::work::Budget) -> Result<String, String> {
     let missing = || {
         error(
             "mail.no_room",
@@ -611,11 +667,17 @@ fn letterhead_room(host: &dyn Host) -> Result<String, String> {
     if let Some(r) = below(LETTERHEAD_ROOM, Some(&tpl))? {
         return Ok(r);
     }
+    // in a transaction of its own: the series are made in transactions, which may not name an
+    // object the open order wrote
     let r = crate::local_name("lhroom", &tpl);
-    let made = host.order_as_system(&json!([
-        { "op": "create", "ref": r, "room": tpl, "types": { ROOM: { "name": LETTERHEAD_ROOM } } },
-        { "op": "link", "reference": LINK_PARENT, "from": r, "to": tpl },
-    ]))?;
+    let made = crate::tx::alone(
+        host,
+        &json!([
+            { "op": "create", "ref": r, "room": tpl, "types": { ROOM: { "name": LETTERHEAD_ROOM } } },
+            { "op": "link", "reference": LINK_PARENT, "from": r, "to": tpl },
+        ]),
+        budget,
+    )?;
     made.get(&r)
         .and_then(Value::as_str)
         .map(String::from)
@@ -722,26 +784,41 @@ fn bytes_op(
     Ok(op)
 }
 
-/// Makes a series of `tpl` of one letterhead of an earlier version, as the carrier: the series
-/// (`kind` `other`, the letterhead's name and description, marked `mail:LetterheadSeries`) in
-/// `room`, a draft edition with the HTML frame as its content, the text frame as the asset
-/// `letterhead.txt` and every file as an asset by its name; then `tpl:publish` makes it edition 1,
-/// in force, and the letterhead records the series in `convertedTo`. Answers the series, or why
-/// the letterhead cannot be brought over (nothing written then). A refusal of `tpl:publish`
-/// aborts the call; its error names the letterhead.
+/// Why a letterhead of an earlier version was not brought over: refused before anything was
+/// written (`Refused`, with the reason), or its transaction failed (`Failed`, the error).
+enum NotOver {
+    Refused(String),
+    Failed(String),
+}
+
+/// Makes a series of `tpl` of one letterhead of an earlier version, as the carrier, in a
+/// transaction of its own: it holds the letterhead and expects the version read (a parallel run
+/// that brought it over first makes this one fail), makes the series (`kind` `other`, the
+/// letterhead's name and description, marked `mail:LetterheadSeries`) in `room`, a draft edition
+/// with the HTML frame as its content, the text frame as the asset `letterhead.txt` and every file
+/// as an asset by its name, and records the series at the letterhead (`convertedTo`). Then
+/// `tpl:publish` makes the edition 1, in force (a call cannot run in a transaction of module
+/// code). Answers the series, or why the letterhead was not brought over (nothing written then).
+/// A refusal of `tpl:publish` aborts the whole call (the kernel's rule for calls); the series
+/// stays with its draft edition and later runs count it in `failed` until it is published.
 fn convert_one(
     host: &dyn Host,
     id: &str,
     view: &Value,
     room: &str,
-) -> Result<Result<String, String>, String> {
+    budget: &crate::work::Budget,
+) -> Result<Result<String, NotOver>, String> {
     let (name, html, txt, files) = match convertible(host, view) {
         Ok(x) => x,
-        Err(reason) => return Ok(Err(reason)),
+        Err(reason) => return Ok(Err(NotOver::Refused(reason))),
     };
+    if !host.transactions() {
+        return Err(crate::tx::not_offered());
+    }
     let s = crate::local_name("lhs", id);
     let e = crate::local_name("lhe", id);
     let mut ops = vec![
+        json!({ "op": "hold", "id": id }),
         json!({ "op": "create", "ref": s, "room": room,
             "types": { TPL_TEMPLATE: { "name": name, "kind": "other" }, LETTERHEAD_SERIES: {} } }),
         json!({ "op": "create", "ref": e, "room": room,
@@ -780,20 +857,63 @@ fn convert_one(
         }
         ops.push(op);
     }
-    let made = host.order_as_system(&Value::Array(ops))?;
-    let created = |r: &str| {
-        made.get(r)
-            .and_then(Value::as_str)
-            .map(String::from)
-            .ok_or_else(|| {
-                error(
-                    "mail.bad_params",
-                    "the kernel named no id for an object the order created",
-                    json!({ "ref": r, "hint": "run prepareStock again" }),
-                )
-            })
+    let mut first = json!({ "ops": ops });
+    if let Some(v) = view.get("_version").and_then(Value::as_i64) {
+        first["expectVersions"] = json!({ id: v });
+    }
+    let tx = host.begin_transaction_as_system(&json!({ "ttl": crate::tx::TTL_SECS }))?;
+    let Some(tx) = tx.get("id").and_then(Value::as_str).map(String::from) else {
+        return Err(error(
+            "mail.order_result",
+            "the kernel did not name the transaction it opened",
+            json!({ "hint": "report this to the operator of the instance" }),
+        ));
     };
-    let (series, edition) = (created(&s)?, created(&e)?);
+    let written = (|| {
+        let made = host.order_in_transaction_as_system(&tx, &first)?;
+        let created = |r: &str| {
+            made.get(r)
+                .and_then(Value::as_str)
+                .map(String::from)
+                .ok_or_else(|| {
+                    error(
+                        "mail.order_result",
+                        "the kernel named no id for an object the order created",
+                        json!({ "ref": r, "hint": "run prepareStock again" }),
+                    )
+                })
+        };
+        let (series, edition) = (created(&s)?, created(&e)?);
+        // the letterhead's lasting record that it is brought over (only the module writes it)
+        host.order_in_transaction_as_system(
+            &tx,
+            &json!({ "ops": [ { "op": "update", "id": id, "types": { LETTERHEAD: { "convertedTo": series } } } ] }),
+        )?;
+        let mut retries = 0;
+        loop {
+            match host.end_transaction_as_system(&tx, &json!({})) {
+                Err(e)
+                    if retries < 1
+                        && crate::mailbox::error_id(&e).as_deref() == Some("order.retry")
+                        && !budget.spent(host) =>
+                {
+                    retries += 1;
+                }
+                Err(e) => return Err(e),
+                Ok(_) => return Ok((series, edition)),
+            }
+        }
+    })();
+    let (series, edition) = match written {
+        Ok(x) => x,
+        Err(err) => {
+            let _ = host.rollback_transaction_as_system(&tx);
+            if crate::tx::busy(&err) {
+                return Err(err);
+            }
+            return Ok(Err(NotOver::Failed(err)));
+        }
+    };
     host.call_as_system(
         "tpl:publish",
         &json!({ "template": series, "draft": edition }),
@@ -802,24 +922,23 @@ fn convert_one(
         let c: Value = serde_json::from_str(&cause).unwrap_or(json!({ "description": cause }));
         error(
             "mail.letterhead_not_published",
-            "tpl:publish refused the first edition of a letterhead; nothing of this call is kept",
-            json!({ "letterhead": id, "error": c.get("error_id"), "cause": c.get("description"),
-                "hint": format!("mend the letterhead, or pass it over with after: \"letterheads:{id}\"") }),
+            "tpl:publish refused the first edition of a letterhead; its series stays with the draft edition",
+            json!({ "letterhead": id, "series": series, "error": c.get("error_id"),
+                "hint": "mend the draft edition of the series and publish it with tpl:publish; prepareStock counts the letterhead in failed until then and goes on with the others" }),
         )
     })?;
-    // the letterhead's lasting record that it is brought over (only the module writes it)
-    host.order_as_system(&json!([
-        { "op": "update", "id": id, "types": { LETTERHEAD: { "convertedTo": series } } }
-    ]))?;
     Ok(Ok(series))
 }
 
 /// Phase `letterheads` of `prepareStock`: one page (at most `CONVERT_MAX`) of the letterheads of
-/// earlier versions not brought over yet (`@stockLetterhead`: no `convertedTo`), each made a series
-/// of `tpl` with a published first edition in the room `letterheads` below `tpl`
-/// (`convert_one`). Only for a caller who manages mailboxes (else every letterhead counts in
-/// `skipped`). One that cannot be brought over counts in `failed`, the first in `firstFailure`,
-/// and stays for a later call. `next` goes on in the phase, then to `letterheadDrafts`.
+/// earlier versions (`@stockLetterhead`). One without `convertedTo` becomes a series of `tpl` with
+/// a published first edition in the room `letterheads` below `tpl` (`convert_one`); one brought
+/// over counts in `passed`, or in `failed` while its series has no edition in force (its first
+/// edition was refused by `tpl:publish`: an author mends and publishes it). Only for a caller who
+/// manages mailboxes (else every letterhead counts in `skipped`). One that cannot be brought over
+/// (refused before writing, or its transaction failed) counts in `failed`, the first in
+/// `firstFailure` (naming the letterhead only when the caller reads it), and the run goes on.
+/// `next` goes on in the phase, then to `letterheadDrafts`.
 pub(crate) fn convert_page(
     host: &dyn Host,
     after: &str,
@@ -838,6 +957,14 @@ pub(crate) fn convert_page(
     let mut last: Option<String> = None;
     let mut stopped = false;
     let mut room: Option<String> = None;
+    let readable = |id: &str| host.get(id).is_ok();
+    let refused = |id: &str, reason: &str| {
+        if readable(id) {
+            json!({ "letterhead": id, "error": "mail.bad_letterhead", "reason": reason })
+        } else {
+            json!({ "letterhead": null, "error": "mail.bad_letterhead" })
+        }
+    };
     for item in &page {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
@@ -851,22 +978,36 @@ pub(crate) fn convert_page(
             stopped = true;
             break;
         }
-        last = Some(id.to_string());
         let view = match host.get_as_system(id) {
             Ok(v) => v,
             Err(e) => {
+                last = Some(id.to_string());
                 failed += 1;
-                first_failure.get_or_insert_with(
-                    || json!({ "letterhead": id, "error": crate::mailbox::error_id(&e) }),
-                );
+                first_failure.get_or_insert_with(|| {
+                    crate::mailbox::failure_entry(host, "letterhead", id, &e)
+                });
                 continue;
             }
         };
-        if part(&view, LETTERHEAD)
+        if let Some(series) = part(&view, LETTERHEAD)
             .and_then(|a| a.get("convertedTo"))
-            .is_some_and(|c| !c.is_null())
+            .and_then(Value::as_str)
         {
-            passed += 1;
+            last = Some(id.to_string());
+            let published = host
+                .get_as_system(series)
+                .is_ok_and(|sv| !refs(&sv, "current").is_empty());
+            if published {
+                passed += 1;
+            } else {
+                failed += 1;
+                first_failure.get_or_insert_with(|| {
+                    refused(
+                        id,
+                        "its series has no published edition: publish its draft edition with tpl:publish",
+                    )
+                });
+            }
             continue;
         }
         if !host.offers("tpl:publish") {
@@ -879,20 +1020,31 @@ pub(crate) fn convert_page(
         let r = match &room {
             Some(r) => r.clone(),
             None => {
-                let r = letterhead_room(host)?;
+                let r = letterhead_room(host, &budget)?;
                 room = Some(r.clone());
                 r
             }
         };
-        match convert_one(host, id, &view, &r)? {
-            Ok(_) => done += 1,
-            Err(reason) => {
+        match convert_one(host, id, &view, &r, &budget) {
+            Ok(Ok(_)) => done += 1,
+            Ok(Err(NotOver::Refused(reason))) => {
                 failed += 1;
-                first_failure.get_or_insert_with(
-                    || json!({ "letterhead": id, "error": "mail.bad_letterhead", "reason": reason }),
-                );
+                first_failure.get_or_insert_with(|| refused(id, &reason));
             }
+            Ok(Err(NotOver::Failed(e))) => {
+                failed += 1;
+                first_failure.get_or_insert_with(|| {
+                    crate::mailbox::failure_entry(host, "letterhead", id, &e)
+                });
+            }
+            // no room for a transaction now: the page ends before this letterhead
+            Err(e) if crate::tx::busy(&e) => {
+                stopped = true;
+                break;
+            }
+            Err(e) => return Err(e),
         }
+        last = Some(id.to_string());
     }
     let next = match (stopped, last, next) {
         (true, Some(id), _) | (false, _, Some(id)) => Some(format!("letterheads:{id}")),
@@ -983,8 +1135,11 @@ pub(crate) fn move_drafts(
             .clone();
         if let Some(reason) = refusal.as_str() {
             failed += 1;
-            first_failure
-                .get_or_insert_with(|| json!({ "mail": id, "letterhead": lh, "reason": reason }));
+            first_failure.get_or_insert_with(|| {
+                // only what the caller reads is named
+                let name = |o: &str| host.get(o).ok().map(|_| o.to_string());
+                json!({ "mail": name(id), "letterhead": name(&lh), "reason": reason })
+            });
             continue;
         }
         ops.push(

@@ -143,20 +143,28 @@ drone, and a mailbox names how many mails per minute it sends (`sendRate`).
   `tpl` would refuse (no slot, an SVG file, a file without a name, two files of one name once
   trimmed, a file named `template` or `letterhead.txt`, more than 100 assets with the text frame)
   is checked before anything is written, counts in `failed` with `firstFailure` and stays; make
-  its series by hand. Should `tpl:publish` still refuse one, the call stops with
-  `mail.letterhead_not_published` naming it; go on past it with `after: "letterheads:<its id>"`.
+  its series by hand. Each letterhead is written in a transaction of its own (one that fails
+  counts in `failed`, the run goes on), at most 5 per call. Should `tpl:publish` still refuse one,
+  the call stops with `mail.letterhead_not_published` naming it (a refused call cannot be caught
+  by module code); its series stays with the draft edition and later calls count it in `failed`
+  and go on with the others until an author mends and publishes that edition. Passing over a
+  letterhead with `after: "letterheads:<its id>"` is left for emergencies.
 - Senders now need to read the letterhead series: assign `tpl:user` at the room `letterheads`
   below `tpl` (or wherever the letterhead series lie) to whoever drafts or sends with a letterhead
   and to modules holding `mailboxUser`. mail's profiles grant no read on `tpl`'s own types, so
   they do not open invoice, dunning or other templates; without that right `send` fails with
-  `mail.bad_letterhead` naming the right that is missing.
+  `mail.bad_letterhead` naming the right that is missing. The module itself looks at the mark.
+- Dropping `mail:Letterhead` and `mail:LetterheadFile` in a later version needs a right to
+  delete them for the module's carrier, given by that version.
 - `mail:Letterhead` and `mail:LetterheadFile` are kept for the stock and written by nobody but the
   module; a mail still pointing to one (sent, or placed for sending) is built in it as before. A
   later version drops them.
 - `letterheadEditor` no longer writes `mail:Letterhead`: it attaches the mark
-  `mail:LetterheadSeries` in `tpl`. Authors need `tpl:author` at the room of the series to write
-  and publish it. `drafter`, `sender` and `mailboxUser` read only the mark; the series, editions
-  and assets are read with `tpl:user` (above).
+  `mail:LetterheadSeries` in `tpl`, and cannot take it off (no `delete`: a right to delete one type
+  of an object would delete the whole series); a letterhead ends with `tpl:retire`. Authors need
+  `tpl:author` at the room of the series to write and publish it. `drafter`, `sender` and
+  `mailboxUser` hold no right in `tpl`; the series, editions and assets are read with `tpl:user`
+  (above).
 - New at the mail: `letterheadSeries` (the series a draft is framed by) and `letterheadEdition`
   (the edition it was built in, written by `send`); `letterhead` is kept for the stock.
 
@@ -457,8 +465,8 @@ back, the module itself never connects to a server.
   `mail.not_queued` (nothing left to report) only when the earlier report ended the sending;
   after an earlier `retry` it is taken and counted like any report.
 - A module that only sends from a mailbox (for example with `compose`) needs to read it: the
-  profile `mailboxUser` gives exactly that (and reads the mark of letterheads; the series of `tpl`
-  themselves it reads with `tpl:user` at their room, by default `letterheads` below `tpl`).
+  profile `mailboxUser` gives exactly that (letterheads, series of `tpl`, are read with
+  `tpl:user` at their room, by default `letterheads` below `tpl`).
 - `sendRate` of the mailbox (mails per minute, default 30) comes with every `sendJob`; the drone
   keeps it. A value outside 1 to 600 or not a whole number is refused when the mailbox is written
   (`mail.bad_send_rate`).
@@ -533,21 +541,27 @@ with `mail.compose_failed`. At most 100 files. The edition's technique (`engine`
 letterhead, the module builds the message itself.
 
 Authors keep a letterhead with the rights and operations of `tpl` (`tpl:author`: `draft`,
-`publish`, `retire`, …) and attach or take off the mark with `mail:letterheadEditor`. The mark has
-no required attribute, so an author attaches it as it is; the hooks of `tpl` do not look at it.
+`publish`, `retire`, …) and attach the mark with `mail:letterheadEditor`. The mark has no
+attributes, so an author attaches it as it is; the hooks of `tpl` do not look at it. Nobody but
+the module takes it off (a letterhead ends with `tpl:retire`), and deleting a series that carries
+it needs `delete@tpl:Template` on it.
 A draft points to its letterhead through `letterheadSeries`. The hook `checkLetterheadSeries` lets
 it point only to a series that carries the mark, has an edition in force (`current`), is not
-retired, and that the writer may read (`mail.bad_letterhead`; a series the writer cannot read
-gets only "cannot be read", whatever it is); only a draft can get one
+retired, and that the writer may read (`read@tpl:Template`, asked first; a series the writer
+cannot read gets only "cannot be read", whatever it is); only a draft can get one
 (`mail.not_a_draft`, at the end of the order). `send` and `depositPreview` build the message in the
-edition in force, read in the caller's identity; `send` records that edition in
+edition in force: the caller must read the series (`read@tpl:Template`); whether it is a series
+and which edition is in force the module reads as its carrier (the mark is not asked for again,
+and a sender need not see it), the edition, its content and assets in the caller's identity;
+`send` records that edition in
 `letterheadEdition` (written only by the module), and a mail built again after a failure is built
 in the same edition while it points to that series (a published edition is frozen and never
-changes). So a failed mail sent again keeps the edition it was first built in; to send in a newer
-edition, make a new draft. Retiring a series (`tpl:retire`) or taking off its mark stops new
-drafts from pointing to it; drafts already linked are still built in it, a mark taken off
-excepted. They give `mail.bad_letterhead` when the series or one of its parts cannot be read
-(naming the right that is missing, `tpl:user`; also when the caller's view leaves the reference
+changes; one the caller cannot read is an error, not a reason to take another). So a failed mail
+sent again keeps the edition it was first built in; to send in a newer edition, make a new
+draft. Retiring a series (`tpl:retire`) stops new drafts from pointing to it; drafts already
+linked are still built in it. They give `mail.bad_letterhead` when the series or one of its parts
+cannot be read (naming the right that is missing, `tpl:user`, but not the series; also when the
+caller's view leaves the reference
 out: the module looks as its carrier, and never builds such a draft without its frame), when it is no letterhead or has no edition in force, when the
 frame cannot be used (no slot, values other than `content`, a remote reference: an image,
 stylesheet or CSS `url(…)` on the web), or when two of its files have the same name. The link to
@@ -1331,10 +1345,10 @@ attachments, drafts among them; deletes and moves archive PDFs; deletes deposits
 letterheads; does not send); `sender` (`drafter`, and sends: the marker `mail:SendRight` at the
 room of a mailbox); `clerk` (deprecated, kept for existing assignments: the same as `sender`);
 `mailboxAdmin`;
-`mailboxUser` (reads mailboxes and the mark of letterheads (the series of `tpl` with `tpl:user`), for modules that build messages with `compose`; a person holding it may make own mailboxes with `createOwnMailbox`, and gets `reader` and `importer` at their rooms);
-`letterheadEditor` (attaches and takes off the mark `mail:LetterheadSeries` at template series of
+`mailboxUser` (reads mailboxes (letterheads, series of `tpl`, with `tpl:user`), for modules that build messages with `compose`; a person holding it may make own mailboxes with `createOwnMailbox`, and gets `reader` and `importer` at their rooms);
+`letterheadEditor` (attaches the mark `mail:LetterheadSeries` to template series of
 `tpl`, in `tpl` and below; the series and editions are written with `tpl:author`; `drafter` and
-`mailboxUser` read the mark, and `tpl:user` at the series' room the series);
+`mailboxUser` hold no right in `tpl`: `tpl:user` at the series' room reads the series);
 `deliveryReporter` (reads mails and reports their bounces and complaints with
 `recordDeliveryEvent`, by the marker `mail:DeliveryReport`; included by a reporting drone or module).
 No profile of a person names `mail-private`.

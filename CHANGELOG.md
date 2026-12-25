@@ -25,16 +25,20 @@ so `tpl` and `tasks` become active in every tenant where mail is.
   link to the series ends when the mail is reported sent or freezes; `letterheadEdition` stays.
   Retiring a series stops only new links; linked drafts are still built in it.
 - **Upgrade:** `prepareStock` has two new last phases. `letterheads` (for a caller who manages a
-  mailbox, at most 10 per call) makes of every `mail:Letterhead` a series in the room
+  mailbox, at most 5 per call, each in a transaction of its own that holds the letterhead and
+  expects the version read) makes of every `mail:Letterhead` a series in the room
   `letterheads` below `tpl` (made when missing), marked, with a draft edition (the frame as its
   content, the text frame and the files as assets, the description as the series' text) that
   `tpl:publish` publishes as edition 1; the letterhead records the series in the new attribute
   `convertedTo` (written only by the module), so it is never brought over twice. A letterhead
   whose edition `tpl` would refuse (the checks of `tpl`: names set, unique once trimmed, not
   `template`, at most 100 assets with the text frame; and the frame rules) is checked before
-  anything is written and counts in `failed` (`firstFailure: {letterhead, error, reason}`); should
-  `tpl:publish` still refuse, the call stops with `mail.letterhead_not_published` naming the
-  letterhead and the `after` to go on past it. `letterheadDrafts` moves the drafts of
+  anything is written and counts in `failed` (`firstFailure: {letterhead, error, reason}`, the
+  letterhead named only when the caller reads it), as does one whose transaction fails; the run
+  goes on. Should `tpl:publish` still refuse, the call stops with `mail.letterhead_not_published`
+  (a refused call cannot be caught); the series stays with its draft edition, and later calls
+  count the letterhead in `failed` and go on until an author publishes that edition. Passing over
+  a letterhead with `after` is left for emergencies. `letterheadDrafts` moves the drafts of
   brought-over letterheads to their series; a draft whose series can no longer be linked (retired,
   mark or edition in force gone) keeps its letterhead and counts in `failed`
   (`firstFailure: {mail, letterhead, reason}`). A kernel that does not let
@@ -46,12 +50,21 @@ so `tpl` and `tasks` become active in every tenant where mail is.
   drops them (the kernel keeps what a version no longer declares, but the API can no longer read
   it, so the types stay until the stock is brought over).
 - **Profiles:** `letterheadEditor` no longer writes `mail:Letterhead` and its files; it attaches
-  and takes off the mark `mail:LetterheadSeries` in `tpl` and below. Authors write and publish the
-  series with `tpl:author`. `drafter` (and so `sender`) and `mailboxUser` read the mark only:
+  the mark `mail:LetterheadSeries` in `tpl` and below, and cannot take it off (no `delete`: a right
+  to delete one type deletes the whole object); a letterhead ends with `tpl:retire`. A new `delete`
+  hook lets only the module take the mark off and asks `delete@tpl:Template` for deleting a marked
+  series. Authors write and publish the series with `tpl:author`. `drafter` (and so `sender`) and
+  `mailboxUser` hold no right in `tpl`; the module looks at the mark as its carrier, and
   senders need `tpl:user` at the room of the series (by default `letterheads` below `tpl`), so
   mail's profiles open no other templates; `send` names the missing right. The carrier reads,
-  creates and writes series, editions, assets and the mark there (for the upgrade and
-  `tpl:publish`, which asks for write on the series).
+  creates and writes series, editions and assets there, and reads and attaches the mark (for the
+  upgrade and `tpl:publish`, which asks for write on the series).
+- `send` and `depositPreview` no longer ask for the mark of a series a draft is already linked
+  to: the caller must read the series (`read@tpl:Template`), whose kind and edition in force the
+  module reads as its carrier; an edition the mail was built in that the caller cannot read is an
+  error, not a reason to take the edition in force. The hook asks `read@tpl:Template` too.
+- Dropping `mail:Letterhead` and `mail:LetterheadFile` in a later version will need a right of the
+  carrier to delete them, given by that version.
 - CI: kernel tag v0.13.0-alpha.4 and the package of `tpl` 0.5.0-alpha.2 among the module
   dependencies.
 
