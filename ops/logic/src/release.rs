@@ -226,7 +226,12 @@ pub fn blocked(host: &dyn Host, ids: &[String]) -> Result<Vec<Value>, String> {
 /// The ids of `blocked` a live reference points at, and the first one the kernel could not
 /// answer for with its error.
 pub fn split(blocked: &[Value]) -> (Vec<String>, Option<(String, String)>) {
-    let id = |b: &Value| b.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let id = |b: &Value| {
+        b.get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
     let referenced = blocked
         .iter()
         .filter(|b| b.get("reason").is_none())
@@ -234,7 +239,10 @@ pub fn split(blocked: &[Value]) -> (Vec<String>, Option<(String, String)>) {
         .collect();
     let failed = blocked.iter().find(|b| b.get("reason").is_some()).map(|b| {
         let e = b.get("error").and_then(Value::as_str).map(String::from);
-        (id(b), e.unwrap_or_else(|| b["reason"].as_str().unwrap_or_default().to_string()))
+        (
+            id(b),
+            e.unwrap_or_else(|| b["reason"].as_str().unwrap_or_default().to_string()),
+        )
     });
     (referenced, failed)
 }

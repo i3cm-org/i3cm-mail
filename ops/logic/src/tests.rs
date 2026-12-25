@@ -411,7 +411,10 @@ impl Fake {
                     let Some(t) = op["target"].as_str() else {
                         continue;
                     };
-                    let (h, f) = (op["id"].as_str().unwrap_or(""), op["end"].as_str().unwrap_or(""));
+                    let (h, f) = (
+                        op["id"].as_str().unwrap_or(""),
+                        op["end"].as_str().unwrap_or(""),
+                    );
                     let there = self
                         .pointers
                         .borrow()
@@ -23212,19 +23215,40 @@ fn delete_campaign_pages_on_through_the_mails_until_none_points_to_it() {
     holding_pages(&mut h, 120, 0);
     let out = delete_campaign(&h, &params).unwrap();
     assert_eq!(
-        (out["deleted"].clone(), out["unlinked"].clone(), out["more"].clone(), out["next"].clone()),
+        (
+            out["deleted"].clone(),
+            out["unlinked"].clone(),
+            out["more"].clone(),
+            out["next"].clone()
+        ),
         (json!(false), json!(50), json!(true), json!("x049")),
         "{out}"
     );
-    let probe = delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true, "after": "x049" })).unwrap();
+    let probe = delete_campaign(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true, "after": "x049" }),
+    )
+    .unwrap();
     assert_eq!(probe["unlinkMore"], true, "{probe}");
     assert_eq!(probe["deletable"], false, "{probe}");
-    let out = delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "after": "x049" })).unwrap();
+    let out = delete_campaign(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "after": "x049" }),
+    )
+    .unwrap();
     assert_eq!(out["next"], "x099", "{out}");
-    let probe = delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true, "after": "x099" })).unwrap();
+    let probe = delete_campaign(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true, "after": "x099" }),
+    )
+    .unwrap();
     assert_eq!(probe["deletable"], true, "{probe}");
     assert_eq!(probe["unlinkable"], 20, "{probe}");
-    let out = delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "after": "x099" })).unwrap();
+    let out = delete_campaign(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "after": "x099" }),
+    )
+    .unwrap();
     assert_eq!(out["deleted"], true, "{out}");
     assert_eq!(out["unlinked"], 20, "{out}");
     h.end_of_order().unwrap();
@@ -23250,7 +23274,13 @@ fn delete_campaign_pages_on_through_the_mails_until_none_points_to_it() {
     assert!(h.system_orders.borrow().is_empty());
     // a bad cursor is refused
     assert_eq!(
-        err_id(&delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1", "after": 7 })).unwrap_err()),
+        err_id(
+            &delete_campaign(
+                &h,
+                &json!({ "mailbox": "mb1", "campaign": "c1", "after": 7 })
+            )
+            .unwrap_err()
+        ),
         "mail.bad_params"
     );
 }
@@ -23264,14 +23294,20 @@ fn freeze_stock_passes_over_a_mail_whose_deposit_the_kernel_cannot_answer_for() 
     assert_eq!(out["frozen"], 3, "{out}");
     assert_eq!(out["skippedFor"]["cannotFreeze"], 1, "{out}");
     assert_eq!(out["deposits"]["referenced"], 0, "{out}");
-    assert!(out["firstFailure"].to_string().contains("lock.held"), "{out}");
+    assert!(
+        out["firstFailure"].to_string().contains("lock.held"),
+        "{out}"
+    );
     assert!(!sys_ops(&h).contains(&json!({ "op": "delete", "id": "d1" })));
     // a dry run asks as well, and answers as the run
     let mut h = stock_host();
     h.blockers_refuse.push(("d1".into(), "lock.held".into()));
     let dry = freeze_stock(&h, &json!({ "dryRun": true })).unwrap();
     assert_eq!(
-        (dry["frozen"].clone(), dry["skippedFor"]["cannotFreeze"].clone()),
+        (
+            dry["frozen"].clone(),
+            dry["skippedFor"]["cannotFreeze"].clone()
+        ),
         (json!(3), json!(1)),
         "{dry}"
     );
