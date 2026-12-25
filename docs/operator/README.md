@@ -185,8 +185,8 @@ references).
 Breaking. Letterheads are no longer kept by this module but as template series of the module
 `tpl` (a series marked `mail:LetterheadSeries`, see the README, Letterheads).
 
-1. Install `tpl` 0.5.0-alpha.2 or later (and `tasks`) before this version, on kernel
-   0.13.0-alpha.3 or later (from mail 0.18: `tpl` 0.5.0-alpha.3 on kernel 0.13.0-beta.1); the module requires it, and the kernel activates `tpl` and `tasks` in
+1. Install `tpl` 0.5.0-alpha.3 or later (and `tasks`) on kernel 0.13.0-beta.1 or later before
+   this version (mail 0.17 itself needed `tpl` 0.5.0-alpha.2 on kernel 0.13.0-alpha.3); the module requires it, and the kernel activates `tpl` and `tasks` in
    every tenant where mail is.
 2. After the upgrade, let the tenant administrator (someone who manages mailboxes) call
    `mail:prepareStock` with `after: "letterheads:"` until it answers `next: null` (the first call

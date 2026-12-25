@@ -105,10 +105,14 @@ Guards the queue, the send window and the mails that are not frozen yet.
   the module's carrier too, with `mail.not_clonable` (409, `params.reason`) when the source (or,
   for a nested mail, its top mail) is frozen (`frozen`), received (`received`), queued, sent,
   failed or cancelled or has a send log (`sent`), held for a drone (`held`), of a campaign
-  (`campaignRef` or `campaign`: `campaign`), a finished original (`prerendered` or content:
-  `original`), or built in an edition (`letterheadEdition`: `built`). A draft without these is
-  cloned as a draft. The hook cannot reset values, so it refuses rather than clean up; with the
-  kernel's clone markers (`@noClone` on `campaignRef`, `letterheadEdition`, `mail:SendLog` and
+  (`campaignRef` or `campaign`: `campaign`), has a deposit preview (`deposit`), a finished original (`prerendered` or content:
+  `original`), or built in an edition (`letterheadEdition`: `built`). A source the carrier cannot
+  read is left to the kernel when it is unknown (`object.not_found`) and refused otherwise
+  (`unreadable`). A draft without these is cloned as a draft. A value the clone operation gives
+  for an attribute only the module writes (the attributes `sendRendered` writes, and a
+  `sendStatus` other than `draft`) that differs from the source's is `mail.module_only`, as at any
+  create; the carrier is free. The hook cannot reset values, so it refuses rather than clean up; with the
+  kernel's clone markers (`@noClone` on `campaignRef`, `letterheadEdition`, `replaces`, `mail:SendLog` and
   `mail:Imported`) a clone will leave them out. The order parts (`mail:SendOrder`,
   `mail:ArchiveOrder`, `mail:RecheckOrder`, `mail:CutRecord`, `mail:TnefOrder`) are `@noFreeze`
   and never cloned; sources, re-checks, deposits, archive PDFs, archive tasks and delivery events
@@ -222,7 +226,7 @@ On `delete` of the mark: taking it off a series (`detach`) is the module's alone
 needs `delete@tpl:Template` on it (`rights.denied`), so that a right on the mark alone never
 deletes a series. No profile of mail holds `delete` on the mark; on kernel 0.13.0-alpha.4 (deleting an object
 needed `delete` on each of its types) a marked series was therefore not deleted at all. From
-kernel 0.13.0-beta.1 a right to delete one type deletes the whole object, so this hook is what
+kernel 0.13.0-beta.1 (which this version requires) a right to delete one type deletes the whole object, so this hook is what
 keeps a right on the mark from deleting a series; a series of kind `letterhead` carries no mark,
 and a letterhead series a draft or a mail not frozen yet is built in is protected by that
 reference (`letterheadSeries`, `letterheadEdition`) until it is released.
@@ -378,8 +382,9 @@ objects hold no reference that counts. The hook runs in phase `after` of a delet
 detach, which runs the same hooks) and asks the kernel, as the carrier, what still points at the
 deleted object (`blockers`). The module's own references among them are released in the same
 order, as the carrier, until none is left (at most 20 rounds of 100). An object the carrier still
-reads alive was not deleted, and nothing is released for it; when the kernel cannot answer, the
-hook releases nothing and the end of the order decides:
+reads alive was not deleted, and nothing is released for it; a read that fails otherwise than
+with `object.not_found`, and an error of `blockers`, fail the hook with that error, so the order
+fails with its cause:
 
 | Reference | Release |
 |---|---|
@@ -397,7 +402,7 @@ the way: `freezeStock` keeps such a deposit preview (`deposits.referenced`), the
 stock such an archive task (`referenced`); an object the kernel cannot answer for (`lock.held`,
 `blockers.unavailable`, …) is no reference: its mail or task is passed over as a failure. A dry
 run of `freezeStock` asks as well. `deleteCampaign` unlinks the mails still pointing at the
-campaign in calls of their own or in the delete's order before the delete (the hook then finds
+campaign in calls of their own (where a call stopped is kept at the campaign) or in the delete's order before the delete (the hook then finds
 none left; an unlink after the delete would find no reference and fail the order). A restarted cut (`failCut`), a new deposit preview and `send`
 delete parts of a mail that nothing of the module points at; a reference of another module to
 one of them refuses that call with the kernel's `object.referenced`.

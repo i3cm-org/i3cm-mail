@@ -153,6 +153,9 @@ export class Campaign {
   @unique @indexed slot!: string;
   paused?: boolean;
   cancelled?: boolean;
+  /** Where `deleteCampaign` goes on in the mails that still point to the campaign: the last mail
+   * a call looked at. Written only by the module. */
+  unlinkAfter?: string;
 }
 
 /**
@@ -311,6 +314,9 @@ export class Mail extends Document {
   @indexed waitsFor?: Enum<"tnef">;
   /** At a mail stored again from the original of a mail whose re-check found a difference: that
    * mail (which stays as it is, frozen). Written only by the module (`checkMail`). */
+  // with the kernel tag 0.13.0-beta.1 (clone markers): `@noClone`; a clone of a mail that replaces
+  // another would replace it too (a re-check stores such mails, received ones, so `checkMail`
+  // refuses their clone until then)
   replaces?: Ref<Mail, "replacedBy", "0..1">;
 }
 

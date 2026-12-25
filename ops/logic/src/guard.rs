@@ -247,10 +247,20 @@ pub(crate) fn cloned_from(params: &Value) -> Option<&str> {
 /// the carrier; `None` for an ordinary draft. A clone is a new draft: it takes over the values of
 /// its source, and a mail that is more than a draft would come out as a received, sent, queued or
 /// campaign mail it never was, or point to the campaign, the edition or the original of another.
-/// A source the carrier cannot read is left to the kernel.
+/// A source the kernel does not know (`object.not_found`) is left to the kernel; any other failure
+/// to read it (or its top mail) refuses the clone (`unreadable`).
 pub(crate) fn clone_refusal(host: &dyn Host, src: &str) -> Option<&'static str> {
-    let own = host.get_as_system(src).ok()?;
-    let top = crate::freeze::top_mail(host, src).map(|(_, v)| v).ok();
+    let unknown = |e: &str| crate::mailbox::error_id(e).as_deref() == Some("object.not_found");
+    let own = match host.get_as_system(src) {
+        Ok(v) => v,
+        Err(e) if unknown(&e) => return None,
+        Err(_) => return Some("unreadable"),
+    };
+    let top = match crate::freeze::top_mail(host, src) {
+        Ok((_, v)) => Some(v),
+        Err(e) if unknown(&e) => None,
+        Err(_) => return Some("unreadable"),
+    };
     let reason = |v: &Value| -> Option<&'static str> {
         let a = part(v, MAIL);
         let status = a
@@ -272,6 +282,8 @@ pub(crate) fn clone_refusal(host: &dyn Host, src: &str) -> Option<&'static str> 
             || crate::freeze::mail_attr(v, "campaign").is_some()
         {
             Some("campaign")
+        } else if !crate::freeze::refs(v, "deposit").is_empty() {
+            Some("deposit")
         } else if a.is_some_and(|a| a.get("prerendered").and_then(Value::as_bool) == Some(true))
             || v.get("content").is_some_and(|c| !c.is_null())
         {
@@ -304,6 +316,43 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     {
         if let Some(why) = clone_refusal(host, src) {
             return Err(not_clonable(src, why));
+        }
+        // what only the module writes comes over from the source as it is: a value the clone
+        // operation gives instead (in `op.types`) is refused, as at any create
+        if !host.is_system()?
+            && let Some(m) = params
+                .get("op")
+                .and_then(|o| o.get("types"))
+                .and_then(|t| t.get(MAIL))
+                .and_then(Value::as_object)
+        {
+            let stored = host
+                .get_as_system(src)
+                .ok()
+                .and_then(|v| part(&v, MAIL).cloned())
+                .unwrap_or_default();
+            let status = |v: Option<&Value>| match v.and_then(Value::as_str) {
+                None | Some("draft") => None,
+                Some(s) => Some(s.to_string()),
+            };
+            let changed = MODULE_ONLY
+                .iter()
+                .copied()
+                .find(|k| {
+                    m.get(*k)
+                        .is_some_and(|v| v != stored.get(*k).unwrap_or(&Value::Null))
+                })
+                .or_else(|| {
+                    (status(m.get("sendStatus")) != status(stored.get("sendStatus")))
+                        .then_some("sendStatus")
+                });
+            if let Some(k) = changed {
+                return Err(error(
+                    "mail.module_only",
+                    "this attribute of a mail is written only by the module",
+                    json!({ "id": params.get("id"), "attribute": k, "hint": "leave this attribute out of the clone; it comes over from the source" }),
+                ));
+            }
         }
         return Ok(json!({}));
     }

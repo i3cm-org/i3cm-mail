@@ -23205,50 +23205,62 @@ fn holding_pages(h: &mut Fake, n: usize, from: usize) {
     }
 }
 
+/// The campaign `camp1` of `campaign_found`, with where `deleteCampaign` goes on.
+fn campaign_found_after(h: &Fake, after: Option<&str>) {
+    h.found.borrow_mut().retain(|(k, _)| k != "slot = 'c1|mb1'");
+    h.found.borrow_mut().push((
+        "slot = 'c1|mb1'".into(),
+        json!([ { "id": "camp1", "_version": 7, "attributes": { "mailing": "c1", "queueMailbox": "mb1", "slot": "c1|mb1", "paused": false, "cancelled": true, "unlinkAfter": after } } ]),
+    ));
+}
+
+/// The cursor the last order of the carrier kept at the campaign.
+fn kept_cursor(h: &Fake) -> Value {
+    let last = h.system_orders.borrow().last().unwrap().clone();
+    let ops = last["ops"].as_array().unwrap().clone();
+    let up = ops
+        .iter()
+        .find(|o| o["op"] == "update" && o["id"] == "camp1")
+        .expect("the cursor is kept at the campaign");
+    assert_eq!(last["expectVersions"]["camp1"], 7, "{last}");
+    up["types"][CAMPAIGN]["unlinkAfter"].clone()
+}
+
 #[test]
 fn delete_campaign_pages_on_through_the_mails_until_none_points_to_it() {
     let params = json!({ "mailbox": "mb1", "campaign": "c1" });
+    let probe = json!({ "mailbox": "mb1", "campaign": "c1", "probe": true });
     // 120 mails still pointing: 50, 50, then the last 20 with the delete
     let mut h = rendering_host();
     mailing_of(&h, "approved", "acct-person");
-    campaign_found(&h, false, true);
+    campaign_found_after(&h, None);
     holding_pages(&mut h, 120, 0);
     let out = delete_campaign(&h, &params).unwrap();
     assert_eq!(
         (
             out["deleted"].clone(),
             out["unlinked"].clone(),
-            out["more"].clone(),
-            out["next"].clone()
+            out["more"].clone()
         ),
-        (json!(false), json!(50), json!(true), json!("x049")),
+        (json!(false), json!(50), json!(true)),
         "{out}"
     );
-    let probe = delete_campaign(
-        &h,
-        &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true, "after": "x049" }),
-    )
-    .unwrap();
-    assert_eq!(probe["unlinkMore"], true, "{probe}");
-    assert_eq!(probe["deletable"], false, "{probe}");
-    let out = delete_campaign(
-        &h,
-        &json!({ "mailbox": "mb1", "campaign": "c1", "after": "x049" }),
-    )
-    .unwrap();
-    assert_eq!(out["next"], "x099", "{out}");
-    let probe = delete_campaign(
-        &h,
-        &json!({ "mailbox": "mb1", "campaign": "c1", "probe": true, "after": "x099" }),
-    )
-    .unwrap();
-    assert_eq!(probe["deletable"], true, "{probe}");
-    assert_eq!(probe["unlinkable"], 20, "{probe}");
-    let out = delete_campaign(
-        &h,
-        &json!({ "mailbox": "mb1", "campaign": "c1", "after": "x099" }),
-    )
-    .unwrap();
+    // the cursor is no mail id the caller gets: it stays at the campaign
+    assert!(out.get("next").is_none(), "{out}");
+    assert_eq!(kept_cursor(&h), "x049");
+    campaign_found_after(&h, Some("x049"));
+    let p = delete_campaign(&h, &probe).unwrap();
+    assert_eq!(p["unlinkMore"], true, "{p}");
+    assert_eq!(p["deletable"], false, "{p}");
+    assert!(p.get("unlinkNext").is_none(), "{p}");
+    delete_campaign(&h, &params).unwrap();
+    assert_eq!(kept_cursor(&h), "x099");
+    campaign_found_after(&h, Some("x099"));
+    // the probe counts from where the last call stopped
+    let p = delete_campaign(&h, &probe).unwrap();
+    assert_eq!(p["deletable"], true, "{p}");
+    assert_eq!(p["unlinkable"], 20, "{p}");
+    let out = delete_campaign(&h, &params).unwrap();
     assert_eq!(out["deleted"], true, "{out}");
     assert_eq!(out["unlinked"], 20, "{out}");
     h.end_of_order().unwrap();
@@ -23256,33 +23268,23 @@ fn delete_campaign_pages_on_through_the_mails_until_none_points_to_it() {
     // one call
     let mut h = rendering_host();
     mailing_of(&h, "approved", "acct-person");
-    campaign_found(&h, false, true);
+    campaign_found_after(&h, None);
     holding_pages(&mut h, 120, 70);
     let out = delete_campaign(&h, &params).unwrap();
     assert_eq!(out["deleted"], true, "{out}");
     assert_eq!(out["unlinked"], 50, "{out}");
     h.end_of_order().unwrap();
-    // a page without a mail to unlink writes no order
+    // ten pages without a mail to unlink: only the cursor moves on
     let mut h = rendering_host();
     mailing_of(&h, "approved", "acct-person");
-    campaign_found(&h, false, true);
+    campaign_found_after(&h, None);
     holding_pages(&mut h, 600, 600);
     let out = delete_campaign(&h, &params).unwrap();
     assert_eq!(out["more"], true, "{out}");
     assert_eq!(out["unlinked"], 0, "{out}");
-    assert_eq!(out["next"], "x499", "ten pages a call: {out}");
-    assert!(h.system_orders.borrow().is_empty());
-    // a bad cursor is refused
-    assert_eq!(
-        err_id(
-            &delete_campaign(
-                &h,
-                &json!({ "mailbox": "mb1", "campaign": "c1", "after": 7 })
-            )
-            .unwrap_err()
-        ),
-        "mail.bad_params"
-    );
+    assert_eq!(kept_cursor(&h), "x499", "ten pages a call");
+    let last = h.system_orders.borrow().last().unwrap().clone();
+    assert_eq!(last["ops"].as_array().unwrap().len(), 1, "{last}");
 }
 
 #[test]
@@ -23524,4 +23526,109 @@ fn an_attachment_is_cloned_only_with_an_ordinary_draft() {
     assert!(
         m.contains("{ type: \"mail:Mail\", on: \"create\", phase: \"before\", op: \"checkMail\" }")
     );
+}
+
+#[test]
+fn a_clone_takes_what_only_the_module_writes_over_as_it_is() {
+    let h = Fake::new();
+    add_view(
+        &h,
+        "d1",
+        json!({ "id": "d1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "prerendered": false, "inWindow": false, "subject": "hi" } } ] }),
+    );
+    // taken over unchanged, also the stored `false`s: a clone
+    assert!(check_mail(&h, &clone_hook("d1", MAIL, json!({ "sendStatus": "draft", "prerendered": false, "inWindow": false, "subject": "other" }))).is_ok());
+    assert!(check_mail(&h, &clone_hook("d1", MAIL, json!({ "subject": "hi" }))).is_ok());
+    // values the clone operation gives instead are the module's
+    for (k, v) in [
+        ("sendStatus", json!("queued")),
+        ("campaign", json!("mailing1")),
+        ("prerendered", json!(true)),
+        ("queueMailbox", json!("mb1")),
+        ("inWindow", json!(true)),
+    ] {
+        let mut t = json!({ "subject": "hi" });
+        t[k] = v;
+        let e = check_mail(&h, &clone_hook("d1", MAIL, t)).unwrap_err();
+        let ev: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(ev["error_id"], "mail.module_only", "{k}: {e}");
+        assert_eq!(ev["params"]["attribute"], k, "{e}");
+    }
+    // the carrier writes them as at any create
+    let mut s = Fake::new();
+    s.system = true;
+    add_view(
+        &s,
+        "d1",
+        json!({ "id": "d1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft" } } ] }),
+    );
+    assert!(check_mail(&s, &clone_hook("d1", MAIL, json!({ "inWindow": true }))).is_ok());
+}
+
+#[test]
+fn a_clone_of_a_draft_with_a_deposit_or_of_an_unreadable_source_is_refused() {
+    let h = Fake::new();
+    add_view(
+        &h,
+        "d1",
+        json!({ "id": "d1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft" } } ], "references": { "deposit": ["dep1"] } }),
+    );
+    let e = check_mail(&h, &clone_hook("d1", MAIL, json!({}))).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        (v["error_id"].clone(), v["params"]["reason"].clone()),
+        (json!("mail.not_clonable"), json!("deposit")),
+        "{e}"
+    );
+    // a source the kernel does not know is the kernel's to refuse
+    let mut h = Fake::new();
+    h.system_hidden.push("gone".into());
+    assert!(check_mail(&h, &clone_hook("gone", MAIL, json!({}))).is_ok());
+    // a read that fails otherwise refuses the clone
+    struct Failing(Fake);
+    impl Host for Failing {
+        fn get_as_system(&self, _: &str) -> Result<Value, String> {
+            Err(error("kernel.internal", "database unavailable", json!({})))
+        }
+        fn get(&self, id: &str) -> Result<Value, String> {
+            self.0.get(id)
+        }
+        fn query(&self, t: &str, f: &Value) -> Result<Value, String> {
+            self.0.query(t, f)
+        }
+        fn query_as_system(&self, t: &str, f: &Value) -> Result<Value, String> {
+            self.0.query_as_system(t, f)
+        }
+        fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+            self.0.may(id, art)
+        }
+        fn order(&self, o: &Value) -> Result<Value, String> {
+            self.0.order(o)
+        }
+        fn order_as_system(&self, o: &Value) -> Result<Value, String> {
+            self.0.order_as_system(o)
+        }
+    }
+    let f = Failing(Fake::new());
+    let e = check_mail(&f, &clone_hook("d1", MAIL, json!({}))).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["params"]["reason"], "unreadable", "{e}");
+    // releaseReferences: a read that fails otherwise fails the hook with that error
+    let e = release_references(&f, &deleted_hook(MAIL, "m1")).unwrap_err();
+    assert_eq!(err_id(&e), "kernel.internal");
+}
+
+#[test]
+fn release_references_fails_with_the_kernels_error_when_blockers_cannot_answer() {
+    let mut h = Fake::new();
+    h.orders
+        .borrow_mut()
+        .push(json!([{ "op": "delete", "id": "m1" }]));
+    h.system_hidden.push("m1".into());
+    h.point("m2", MAIL, "replaces", "m1");
+    h.blockers_refuse
+        .push(("m1".into(), "blockers.unavailable".into()));
+    let e = release_references(&h, &deleted_hook(MAIL, "m1")).unwrap_err();
+    assert_eq!(err_id(&e), "blockers.unavailable");
+    assert!(h.system_orders.borrow().is_empty());
 }

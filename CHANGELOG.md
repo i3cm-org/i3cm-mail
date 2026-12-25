@@ -2,7 +2,7 @@
 
 ## 0.18.0-alpha.1 (unreleased)
 
-Built against kernel commit cf228d21 of `i3cm-base` (before 0.13.0-beta.1; WIT
+Built against kernel commit cf228d21 of `i3cm-base`, a placeholder until the kernel tag 0.13.0-beta.1 (WIT
 `i3cm:module@0.13.0` with `blockers` added). **Breaking: `minKernel` is 0.13.0-beta.1**: the
 component imports `blockers`, which earlier kernels do not offer, so it does not link there. It
 requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks against.
@@ -26,10 +26,11 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
 - `deleteCampaign` unlinks the mails not frozen yet that still point to the campaign (cancelled,
   withdrawn) before it deletes it, in the delete's order ahead of the delete, and answers
   `unlinked`. A call looks through at most 10 pages of 50 mails; with 50 to unlink or more mails
-  left it only unlinks and answers `{deleted: false, unlinked, more: true, next}`: call again with
-  `after` = `next`. Mails deleted already (also earlier in the same order) need none. The probe
-  answers `unlinkable`, `unlinkMore` and `unlinkNext`, and `deletable` is false while more are
-  left.
+  left it only unlinks and answers `{deleted: false, unlinked, more: true}`: call again. Where a
+  call stopped is kept at the campaign (new attribute `mail:Campaign.unlinkAfter`, written only by
+  the module), so no mail id goes to the caller. Mails deleted already (also earlier in the same
+  order) need none. The probe answers `unlinkable` and `unlinkMore`, counted from where the last
+  call stopped, and `deletable` is false while more are left.
 - Runs over many objects ask the kernel first (`blockers`) and leave out what another module points
   at: `freezeStock` keeps such a deposit preview, which freezes with its mail
   (`deposits.referenced`); the stock upgrade (`upgradeStock`, `convertStock`) leaves such an
@@ -37,7 +38,9 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   (`lock.held`, `blockers.unavailable`, …) is no reference: its mail is passed over in
   `cannotFreeze`, its archive task counts in `inbox.failed`, both named in `firstFailure`. A dry
   run of `freezeStock` asks as well and answers as the run would.
-- `releaseReferences` releases nothing for an object the carrier still reads alive.
+- `releaseReferences` releases nothing for an object the carrier still reads alive; a read that
+  fails otherwise than with `object.not_found`, and an error of `blockers`, fail the hook with
+  that error, so the order fails with its cause.
 - Rights: the kernel lets a right to delete one type of an object delete the whole object. Deleting
   a letterhead series still needs `delete@tpl:Template` (`checkLetterheadSeries`), and `dms`
   0.7.0-alpha.15 asks for `dms:Document` or a type of the document's own module, so a right on a
@@ -58,7 +61,10 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   new error `mail.not_clonable` (409, `params.reason`) unless the source is an ordinary draft:
   frozen, received, sent, queued, failed, cancelled or held mails, mails of a campaign, finished
   originals (`prerendered`, content) and mails built in an edition are not cloned, for any
-  caller. The clone markers of the kernel (`@noClone` on `campaignRef`, `letterheadEdition`,
+  caller; also a draft with a deposit (`deposit`), and one the carrier cannot read for another
+  reason than an unknown id (`unreadable`). A value the clone operation gives for an attribute only
+  the module writes (`sendStatus`, `campaign`, `prerendered`, `queueMailbox`, …) other than the
+  source's is `mail.module_only`, as at any create. The clone markers of the kernel (`@noClone` on `campaignRef`, `letterheadEdition`, `replaces`,
   `mail:SendLog`, `mail:Imported`) come with the kernel tag 0.13.0-beta.1: the kernel commit this
   version is built against does not know them yet, so they are prepared as comments.
 - The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.

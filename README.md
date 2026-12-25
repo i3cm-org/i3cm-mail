@@ -147,7 +147,8 @@ live mails and a letterhead series in use are not deleted.
 **Upgrading to 0.17: letterheads move to `tpl`.** This version breaks the way letterheads are kept.
 - Install `tpl` 0.5.0-alpha.2 or later (0.5.0-alpha.3 from mail 0.18) (and `tasks`, which it requires) before this version; the
   kernel activates the modules mail requires, so `tpl` and `tasks` become active in every tenant
-  where mail is. The kernel must be 0.13.0-alpha.3 or later (0.13.0-beta.1 from mail 0.18).
+  where mail is. The kernel must be 0.13.0-beta.1 or later for this version (mail 0.17 itself
+  needed 0.13.0-alpha.3).
 - Run `prepareStock` (as someone who manages mailboxes) through its phases `letterheads` and
   `letterheadDrafts`, or start with `after: "letterheads:"`: every `mail:Letterhead` becomes a
   series in the room `letterheads` below `tpl` (made when missing) with a published edition 1 (the

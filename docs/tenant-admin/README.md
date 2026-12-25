@@ -182,7 +182,7 @@ deleted objects do not count. What this means for mail:
   deleted with it; a mail that replaces it, the cancelled or withdrawn mails of a campaign, the
   mails framed in a deleted letterhead of earlier versions and the parts unpacked from a deleted
   TNEF attachment let go of it. `deleteCampaign` unlinks the mails still pointing at the
-  campaign itself before it deletes it (50 per call; `more: true`: call again with `after`).
+  campaign itself before it deletes it (50 per call; `more: true`: call again).
 - **References of other modules are released first.** A task that concerns a mail
   (`tasks:Task.concerns`), a binder or another document that points at a mail or attachment keeps
   it from being deleted; release those references (unlink them or end the referencing object in
@@ -199,8 +199,9 @@ deleted objects do not count. What this means for mail:
   tell what points at an object (a lock another holds, for example), that mail or task is passed
   over as a failure (`cannotFreeze`, `failed`, named in `firstFailure`) and taken up by a later
   run; a dry run of `freezeStock` asks the same and answers as the run would.
-- **`deleteCampaign` with many mails:** while it answers `more: true` call it again with `after`
-  set to the `next` of the answer; it deletes the campaign only once no mail points at it.
+- **`deleteCampaign` with many mails:** while it answers `more: true` call it again; where a call
+  stopped is kept at the campaign, and the probe counts from there. It deletes the campaign only
+  once no mail points at it.
 - **Who may delete:** the kernel lets a right to delete one type of an object delete the whole
   object, and `dms` asks for a right on a type of the document's own module (for mails and
   attachments the types of this module, or `dms:Document`). The module's hooks still keep
@@ -211,7 +212,9 @@ deleted objects do not count. What this means for mail:
 From kernel 0.13.0-beta.1 an object can be cloned. Only an ordinary draft of mail is cloned (with
 its attachments, as a new draft); a received, sent, queued, failed or held mail, a mail of a
 campaign, a finished original and a frozen mail are refused with `mail.not_clonable`, naming the
-reason. To send something again, write a new draft or a reply.
+reason (also a draft with a deposit preview: `deposit`). A clone that gives its own value for
+an attribute only the module writes (`sendStatus`, `campaign`, …) is refused with
+`mail.module_only`. To send something again, write a new draft or a reply.
 
 ## Failures
 

@@ -127,7 +127,8 @@ pub fn release_ops(blockers: &[Value]) -> Vec<Value> {
 /// (`blockers`, as the carrier) and releases the module's own references among them
 /// ([`RELEASED`]) in the same order, as the carrier, until none of them is left (at most
 /// [`RELEASE_ROUNDS`] rounds). An object the carrier still reads alive was not deleted: nothing
-/// is released. Detaching a type (`detach` runs the `delete` hooks of that type)
+/// is released; any other failure to read it, or of `blockers`, fails the hook with that error.
+/// Detaching a type (`detach` runs the `delete` hooks of that type)
 /// and every other event release nothing. Answers `{released}`, the operations written.
 pub fn release_references(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let whole = params.get("on").and_then(Value::as_str) == Some("delete")
@@ -140,24 +141,21 @@ pub fn release_references(host: &dyn Host, params: &Value) -> Result<Value, Stri
     else {
         return Ok(json!({ "released": 0 }));
     };
-    // only an object the order deleted: the carrier no longer reads it (or reads it deleted)
-    if host
-        .get_as_system(id)
-        .is_ok_and(|v| v.get("deleted").and_then(Value::as_bool) != Some(true))
-    {
-        return Ok(json!({ "released": 0 }));
+    // only an object the order deleted: the carrier no longer finds it (`object.not_found`) or
+    // reads it deleted; one still alive was not deleted, and a read that fails otherwise fails
+    // the hook (and the order) with that error
+    match host.get_as_system(id) {
+        Ok(v) if v.get("deleted").and_then(Value::as_bool) == Some(true) => {}
+        Ok(_) => return Ok(json!({ "released": 0 })),
+        Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("object.not_found") => {}
+        Err(e) => return Err(e),
     }
     let ids = [id.to_string()];
     let mut released = 0;
     for _ in 0..RELEASE_ROUNDS {
-        let answer = match host.blockers_as_system(&ids) {
-            Ok(a) => a,
-            // the kernel cannot tell (now): the end of the order decides
-            Err(e) => {
-                eprintln!("mail: releaseReferences could not ask about {id} ({e})");
-                break;
-            }
-        };
+        // the kernel cannot tell: the hook fails with its error, so the order fails with the
+        // cause rather than later with `object.referenced`
+        let answer = host.blockers_as_system(&ids)?;
         let ops = release_ops(&entries(&answer));
         if ops.is_empty() {
             break;
