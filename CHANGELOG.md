@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.16.1-alpha.1 (unreleased)
+## 0.16.1-alpha.1 (2026-12-25)
 
 - `deleteCampaign {probe: true}` no longer fails when the caller may not use the mailbox, queue
   mails in it or steer the mailing's campaign: the kernel aborts the whole request of a module
