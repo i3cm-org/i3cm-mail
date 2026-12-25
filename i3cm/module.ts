@@ -8,7 +8,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * failures), its send window a named filter with `first`, and its checks a transaction hook. The
  * component is built against WIT `i3cm:module@0.12.0`, which that kernel still offers unchanged.
  */
-export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.16.0", minKernel: "0.13.0" };
+export const module = { name: "mail", requires: ["base", "dms"], mandatory: true, version: "0.16.0-alpha.1", minKernel: "0.13.0" };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**

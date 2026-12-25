@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.16.0 (unreleased)
+## 0.16.0-alpha.1 (2026-12-25)
 
 Pre-release notes: sending becomes an order on the mail. Built against kernel 0.13.0-alpha.1
 (`minKernel` 0.13.0); the drone contract below is new and the sending drone must be updated
