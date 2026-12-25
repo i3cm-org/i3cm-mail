@@ -23632,3 +23632,62 @@ fn release_references_fails_with_the_kernels_error_when_blockers_cannot_answer()
     assert_eq!(err_id(&e), "blockers.unavailable");
     assert!(h.system_orders.borrow().is_empty());
 }
+
+/// `cut_host` with the attachments `parts` stored so far.
+fn cut_host_with_parts(parts: &[&str]) -> Fake {
+    let mut h = cut_host(json!({ "cutGroups": 1, "cutKey": "k" }));
+    for (i, v) in h.views.borrow_mut().iter_mut() {
+        if i == "u1" {
+            v["references"]["attachments"] = json!(parts);
+        }
+    }
+    for p in parts {
+        h.parts_of.push((p.to_string(), "u1".into()));
+    }
+    h
+}
+
+#[test]
+fn fail_cut_restart_names_a_reference_of_another_module_instead_of_failing_at_the_end() {
+    let restart = json!({ "id": "u1", "status": "restart" });
+    // nothing points at the parts: they are deleted with the new round
+    let h = cut_host_with_parts(&["a1", "a2"]);
+    crate::cut::fail_cut(&h, &restart).unwrap();
+    let ops = sys_ops(&h);
+    assert!(
+        ops.contains(&json!({ "op": "delete", "id": "a1" })),
+        "{ops:?}"
+    );
+    assert!(
+        ops.contains(&json!({ "op": "delete", "id": "a2" })),
+        "{ops:?}"
+    );
+    // the module's own reference between them is released by the delete's hook: no refusal
+    let h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("p9", ATTACHMENT, "fromTnef", "a1");
+    crate::cut::fail_cut(&h, &restart).unwrap();
+    // a task of another module points at a part: refused before anything is written, naming the
+    // kind of reference only
+    let h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("task1", "tasks:Task", "concerns", "a2");
+    let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "mail.cut_blocked", "{e}");
+    assert_eq!(v["status"], 409);
+    assert_eq!(
+        v["params"]["blocked"],
+        json!([{ "type": "tasks:Task", "field": "concerns" }])
+    );
+    assert_eq!(v["params"]["count"], 1);
+    assert!(!e.contains("task1"), "no ids: {e}");
+    assert!(
+        h.system_orders.borrow().is_empty(),
+        "the cut record stays as it is"
+    );
+    // the kernel cannot tell: its error, and nothing written
+    let mut h = cut_host_with_parts(&["a1"]);
+    h.blockers_refuse.push(("a1".into(), "lock.held".into()));
+    let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
+    assert_eq!(err_id(&e), "lock.held", "{e}");
+    assert!(h.system_orders.borrow().is_empty());
+}

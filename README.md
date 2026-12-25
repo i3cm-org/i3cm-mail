@@ -1318,7 +1318,7 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 `mail.not_sent` (`recordDeliveryEvent` for a mail that was not sent), `mail.room_unknown`
 (`recordDeliveryEvent` for a frozen mail whose room cannot be told), `mail.no_progress`
 (`addTnefParts` with `partial` and no new part or body: report the attempt to the kernel), `mail.imported` (an order to send at a received mail),
-`mail.report_to_kernel` (`failCut` with `failed` or `retry`: report the attempt to the kernel), `mail.too_many_restarts` (`failCut` with `restart` after three restarts),
+`mail.report_to_kernel` (`failCut` with `failed` or `retry`: report the attempt to the kernel), `mail.too_many_restarts` (`failCut` with `restart` after three restarts), `mail.cut_blocked` (`failCut` with `restart` while another module points at a part it would delete),
 `rights.denied` (the caller of `createConnectionMailbox` may not read the connection or create a mailbox in its room; the caller of `createOwnMailbox` lacks `mailboxUser`),
 `mail.deposit_queued` (`send` of a draft queued for the drafts folder), `mail.no_smtp` (`send` from a mailbox without `smtpServer`),
 `mail.no_deposit_way` (`deposit` of a deposit no way module takes), `mail.bad_parent` (`createMailbox` with a `parent` outside `mail`),

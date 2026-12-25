@@ -38,6 +38,12 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   (`lock.held`, `blockers.unavailable`, …) is no reference: its mail is passed over in
   `cannotFreeze`, its archive task counts in `inbox.failed`, both named in `firstFailure`. A dry
   run of `freezeStock` asks as well and answers as the run would.
+- `failCut` with `restart` asks the kernel first (`blockers`) about the parts it deletes: while a
+  live reference of another module points at one, it is refused with the new error
+  `mail.cut_blocked` (409, `params.blocked` the kinds of reference `[{type, field}]`,
+  `params.count`; no ids) and writes nothing, instead of the whole order failing at its end with
+  `object.referenced` the drone could not read. The module's own references are released by the
+  delete's hook as before; an error of `blockers` is answered as it is.
 - `releaseReferences` releases nothing for an object the carrier still reads alive; a read that
   fails otherwise than with `object.not_found`, and an error of `blockers`, fail the hook with
   that error, so the order fails with its cause.

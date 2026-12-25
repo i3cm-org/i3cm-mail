@@ -1101,8 +1101,55 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     a.insert("cutGroups".into(), Value::Null);
     a.insert("cutKey".into(), Value::Null);
     a.insert("cutTotals".into(), Value::Null);
+    let reset = reset_ops(host, &id, &view);
+    // the parts stored so far are deleted: a live reference of another module to one of them would
+    // refuse the whole order at its end, with nothing the drone may read; asked first, it is
+    // refused here, naming only the kinds of reference (the module's own are released by the
+    // delete's hook)
+    let parts: Vec<String> = reset
+        .iter()
+        .filter_map(|o| o["id"].as_str().map(String::from))
+        .collect();
+    let held = crate::release::blocked(host, &parts)?;
+    // the kernel could not tell: its error, as it is
+    if let Some((_, e)) = crate::release::split(&held).1 {
+        return Err(e);
+    }
+    let mut kinds: Vec<Value> = vec![];
+    let mut count = 0;
+    for b in &held {
+        let foreign: Vec<&Value> = b["by"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|k| {
+                crate::release::release_of(
+                    k["type"].as_str().unwrap_or_default(),
+                    k["field"].as_str().unwrap_or_default(),
+                )
+                .is_none()
+            })
+            .collect();
+        if foreign.is_empty() {
+            continue;
+        }
+        count += 1;
+        for k in foreign {
+            if !kinds.contains(k) {
+                kinds.push(k.clone());
+            }
+        }
+    }
+    if count > 0 {
+        return Err(error(
+            "mail.cut_blocked",
+            "a part stored so far is referenced by another module and cannot be deleted for the restart",
+            json!({ "id": id, "blocked": kinds, "count": count,
+                "hint": "release the reference (end or unlink it in its module), then report the restart again" }),
+        ));
+    }
     let mut all = vec![json!({ "op": "update", "id": id, "types": { CUT_RECORD: a } })];
-    all.extend(reset_ops(host, &id, &view));
+    all.extend(reset);
     crate::archive::order_checked(host, &view, &id, all)?;
     Ok(json!({ "id": id, "status": "restart", "waiting": true }))
 }

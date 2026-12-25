@@ -403,6 +403,8 @@ stock such an archive task (`referenced`); an object the kernel cannot answer fo
 `blockers.unavailable`, …) is no reference: its mail or task is passed over as a failure. A dry
 run of `freezeStock` asks as well. `deleteCampaign` unlinks the mails still pointing at the
 campaign in calls of their own (where a call stopped is kept at the campaign) or in the delete's order before the delete (the hook then finds
-none left; an unlink after the delete would find no reference and fail the order). A restarted cut (`failCut`), a new deposit preview and `send`
-delete parts of a mail that nothing of the module points at; a reference of another module to
-one of them refuses that call with the kernel's `object.referenced`.
+none left; an unlink after the delete would find no reference and fail the order). A restarted cut (`failCut`) asks first too and is refused with
+`mail.cut_blocked` (the kinds of reference only) while another module points at a part it would
+delete. A new deposit preview and `send` delete parts of a mail that nothing of the module points
+at; a reference of another module to one of them refuses that call with the kernel's
+`object.referenced`.

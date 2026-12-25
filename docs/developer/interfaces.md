@@ -449,7 +449,12 @@ records whose failure hangs or that wait after a failed attempt; poll it as well
     mail stays open (`frozen: false`) and freezes later.
 - `failCut {id, status: "restart", errorId?, description?, error?}` starts a new round (the
   drone's reading changed, the groups so far are void) and deletes the parts stored so far; after
-  three restarts without a finished cut it is `mail.too_many_restarts` (409). `failed` and `retry`
+  three restarts without a finished cut it is `mail.too_many_restarts` (409). When a live reference
+  of another module points at one of those parts (a task that concerns it), the restart is refused
+  before anything is written with `mail.cut_blocked` (409, `params.blocked` the kinds of reference
+  `[{type, field}]`, `params.count` the parts held; no ids); the cut record stays as it is: let the
+  reference be released, then report the restart again. When the kernel cannot tell what points at
+  a part, its error is answered as it is. `failed` and `retry`
   are `mail.report_to_kernel` (409): report a failed attempt to the kernel (`fail` on
   `mail:CutRecord`) instead.
 - `retryCut {id}`, for whoever may write the mailbox (profile `mailboxAdmin`; the mail, when it has

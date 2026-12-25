@@ -467,6 +467,7 @@ meant for its administrator.
 | `mail.cut_stale_round` | 409 | a report of an earlier round of the cut |
 | `mail.recheck_failed` | 409 | a job or report for a re-check that failed under an earlier version |
 | `mail.report_to_kernel` | 409 | `failCut` with `failed` or `retry`: report the failed attempt to the kernel (`fail` on `mail:CutRecord`); `recordAttempt` with `not_sent` after 20 repeats in a row: report the attempt as `retry` and to the kernel (`fail` on `mail:SendOrder`) |
+| `mail.cut_blocked` | 409 | `failCut` with `restart` while a live reference of another module points at a part stored so far, which the restart would delete: `params.blocked` (`[{type, field}]`, the kinds of reference, no ids), `params.count` (the parts held); nothing is written, the cut record stays as it is. Release the reference, then restart again |
 | `mail.too_many_restarts` | 409 | `failCut` with `restart` after three restarts without a finished cut: report the failed attempt to the kernel |
 | `mail.not_sent` | 409 | `recordDeliveryEvent` for a mail that was not sent |
 | `mail.room_unknown` | 409 | `recordDeliveryEvent` for a frozen mail whose room cannot be told (the event has no place) |
