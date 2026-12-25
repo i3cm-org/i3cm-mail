@@ -371,8 +371,9 @@ job operation, and one report operation for success. Failed attempts go to the k
 /v1/objects/{id}/fail` on the order's type), which lets the order wait between attempts and, after
 the third, attaches its failure (`<Type>Failure`) for the administrators' failure list. Each worker
 has one profile, assigned without a room: it reads in `mail` and `mail-private` and holds `write`
-on its order types there, only for the write lock it takes them by; the module records its reports
-as the carrier. There is no work room.
+on its order types there, only for the write lock it takes them by, and `read` on their failure
+types, so that the `needs…` filters (`failedAt.empty()`) leave out work whose failure hangs for it
+as well; the module records its reports as the carrier. There is no work room.
 
 | | Archive PDF | TNEF |
 |---|---|---|
@@ -381,7 +382,7 @@ as the carrier. There is no work room.
 | Filters | `@mail:needsArchivePdf`, `@mail:readyToArchive`; `@mail:needsArchiveStock` | `@mail:needsTnef`, `@mail:readyToTnef` |
 | Job | `archiveJob {id}` (the mail, the open archive PDF, or a frozen mail without any) → `{worker: "archive-pdf", task: {}, archiveOrder? \| archivePdf?, inputs: [{name: "eml", object, sha256}]}` | `tnefJob {id}` → `{worker: "tnef", task: {}, inputs: [{name: "tnef", object, sha256}]}` |
 | Success | `storeArchivePdf {id, status: "done", upload, sha256, tool?, toolVersion?, pdfA?, pages?, warnings?}` | `addTnefParts {id, status: "done", sha256, outcome, parts, body?, note?}` |
-| Failure | kernel `fail` on `mail:ArchiveOrder` or `mail:ArchivePdf` | kernel `fail` on `mail:TnefOrder` |
+| Failure | kernel `fail` on `mail:ArchiveOrder` or `mail:ArchivePdf`; reads `mail:ArchiveOrderFailure`, `mail:ArchivePdfFailure` | kernel `fail` on `mail:TnefOrder`; reads `mail:TnefOrderFailure` |
 
 - Pass the `sha256` of the job back: a changed original is refused (`mail.content_changed`);
   report the attempt as failed to the kernel so the next job takes the new one.
@@ -473,7 +474,8 @@ mail it is a `mail:Recheck` beside the mail (the frozen mail takes no part), whi
 stored, and `recheckJob` on such a mail without one. Both are processing types (`@retries(3)`,
 failure context `inbox`): failed attempts go to the kernel. The drone (profile `mail:cutter`,
 which holds `read` and `write` on `mail:RecheckOrder` and `mail:Recheck` in `mail` and
-`mail-private`, `write` only to lock) follows `@mail:needsRecheck` and `@mail:needsRecheckStock`
+`mail-private`, `write` only to lock, and `read` on `mail:RecheckOrderFailure` and
+`mail:RecheckFailure`, so that both `needs…` filters leave out work whose failure hangs) follows `@mail:needsRecheck` and `@mail:needsRecheckStock`
 and takes the work by lock from `@mail:readyToRecheck` (open mails) or `@mail:needsRecheckStock`
 (re-checks of frozen mails); poll as well.
 

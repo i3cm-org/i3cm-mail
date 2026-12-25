@@ -1112,7 +1112,11 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         json!({ "phase": phase, "done": done, "skipped": skipped, "passed": passed, "next": next });
     if phase == "channel" || phase == "mailboxRooms" {
         out["failed"] = json!(failed);
-        if let Some(f) = first_failure {
+        if let Some(mut f) = first_failure {
+            // the carrier reads every mailbox: only one the caller can read is named
+            if f["mailbox"].as_str().is_some_and(|m| host.get(m).is_err()) {
+                f["mailbox"] = Value::Null;
+            }
             out["firstFailure"] = f;
         }
     }

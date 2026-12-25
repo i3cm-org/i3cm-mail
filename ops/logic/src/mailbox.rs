@@ -734,8 +734,8 @@ const FAILURE_PARAMS: [&str; 8] = [
 /// `error` the error id and `params` the parameters of the error that name nothing the caller may
 /// not see (left out when none is left). Only an item the caller can read is named: for any other
 /// the answer is `{<key>: null, error}`, without `params`. Of the parameters only those in
-/// `FAILURE_PARAMS` are kept, and `id` when it names an object the caller can read; the account
-/// that holds a lock (`holder`) never shows.
+/// `FAILURE_PARAMS` are kept, and `id` when it names an object the caller can read, and only with
+/// a scalar value (string, number, bool); the account that holds a lock (`holder`) never shows.
 pub(crate) fn failure_entry(host: &dyn Host, key: &str, id: &str, e: &str) -> Value {
     let readable = |o: &str| host.get(o).is_ok();
     if !readable(id) {
@@ -751,8 +751,11 @@ pub(crate) fn failure_entry(host: &dyn Host, key: &str, id: &str, e: &str) -> Va
         let kept: Map<String, Value> = p
             .iter()
             .filter(|(k, v)| {
-                FAILURE_PARAMS.contains(&k.as_str())
-                    || (k.as_str() == "id" && v.as_str().is_some_and(|o| o == id || readable(o)))
+                // only scalar values: an object or a list could carry what the caller may not see
+                (v.is_string() || v.is_number() || v.is_boolean())
+                    && (FAILURE_PARAMS.contains(&k.as_str())
+                        || (k.as_str() == "id"
+                            && v.as_str().is_some_and(|o| o == id || readable(o))))
             })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();

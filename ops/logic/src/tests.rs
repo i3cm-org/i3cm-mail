@@ -132,6 +132,8 @@ struct Fake {
     docs: Vec<Doc>,
     /// ids that `get` refuses (not readable)
     hidden: Vec<String>,
+    /// ids whose `get` fails with another error `(id, error id)` (the kernel busy, say)
+    get_fails: Vec<(String, String)>,
     /// objects the carrier cannot read (gone, or outside the room tree)
     system_hidden: Vec<String>,
     /// part types the caller's `get` leaves out (no read on them)
@@ -250,6 +252,7 @@ impl Fake {
         Fake {
             docs: vec![],
             hidden: vec![],
+            get_fails: vec![],
             system_hidden: vec![],
             hidden_parts: vec![],
             mailboxes: vec![],
@@ -665,6 +668,9 @@ impl Host for Fake {
         }
         if self.hidden.iter().any(|h| h == id) {
             return Err(error("rights.denied", "not readable", json!({})));
+        }
+        if let Some((_, e)) = self.get_fails.iter().find(|(i, _)| i == id) {
+            return Err(error(e, "cannot read now", json!({})));
         }
         if let Some((_, v)) = self.views.borrow().iter().find(|(i, _)| i == id) {
             let mut v = v.clone();
@@ -11250,7 +11256,8 @@ fn prepare_stock_moves_a_mailbox_out_of_its_room_never_out_of_its_work_room() {
     let out = prepare_stock(&h, &json!({ "after": "mailboxRooms:" })).unwrap();
     assert_eq!(out["done"], 2, "{out}");
     assert_eq!(out["failed"], 1, "{out}");
-    assert_eq!(out["firstFailure"]["mailbox"], "mbX");
+    // the caller cannot read it either: it is not named
+    assert_eq!(out["firstFailure"]["mailbox"], Value::Null, "{out}");
     assert_eq!(out["next"], "channel:");
     let ops = sys_ops(&h);
     for id in ["mbV", "mbW"] {
@@ -21443,14 +21450,105 @@ fn first_failure_keeps_only_harmless_parameters() {
 }
 
 #[test]
-fn the_cutting_drone_reads_the_failures_its_filter_asks() {
-    // `needsCut` asks `failedAt` of the failure type: without read on it the drone would see mails
-    // whose failure hangs
-    let cutter = catalog_rights("cutter");
-    for room in ["mail", "mail-private"] {
-        assert!(
-            holds(&cutter, "read", "mail:CutRecordFailure", room),
-            "{room}"
+fn the_drones_read_the_failures_their_filters_ask() {
+    // a filter asking `failedAt` of a processing type reads its failure type (`<Type>Failure`):
+    // without read on it a drone that locks the type would see work whose failure hangs
+    let src = include_str!("../../../i3cm/module.ts");
+    let start = src.find("export const filters").unwrap();
+    let end = src[start..].find("\n};").unwrap() + start;
+    let asked: Vec<String> = src[start..end]
+        .lines()
+        .filter(|l| l.contains("failedAt"))
+        .map(|l| {
+            let s = l.find("type: \"").unwrap() + 7;
+            let e = l[s..].find('"').unwrap() + s;
+            l[s..e].to_string()
+        })
+        .collect();
+    for t in [
+        "mail:SendOrder",
+        "mail:ArchiveOrder",
+        "mail:ArchivePdf",
+        "mail:TnefOrder",
+        "mail:CutRecord",
+        "mail:RecheckOrder",
+        "mail:Recheck",
+    ] {
+        assert!(asked.iter().any(|a| a == t), "{t}");
+    }
+    let mut checked = 0;
+    for drone in ["archiver", "tnefReader", "cutter"] {
+        let rights = catalog_rights(drone);
+        for room in ["mail", "mail-private"] {
+            for t in &asked {
+                if holds(&rights, "write", t, room) {
+                    checked += 1;
+                    let failure = format!("{t}Failure");
+                    assert!(
+                        holds(&rights, "read", &failure, room),
+                        "{drone} {failure} {room}"
+                    );
+                }
+            }
+        }
+    }
+    // archive order and PDF, TNEF order, cut record, re-check order and re-check, in both rooms
+    assert_eq!(checked, 12);
+}
+
+#[test]
+fn the_upgrade_names_no_item_the_caller_cannot_read() {
+    // upgradeStock writes as the carrier, but `inbox.firstFailure` names an item only when the
+    // caller reads it: not when it is hidden, and not when reading it fails otherwise
+    for (hidden, fails) in [(true, false), (false, true)] {
+        let mut f = Fake::new();
+        f.system = true;
+        if hidden {
+            f.hidden.push("om".into());
+        }
+        if fails {
+            f.get_fails.push(("om".into(), "server.busy".into()));
+        }
+        add_view(
+            &f,
+            "om",
+            json!({ "id": "om", "room": "r1", "parts": [ { "type": MAIL, "attributes": {} } ], "content": { "sha256": "cd".repeat(32), "mediaType": "message/rfc822" } }),
+        );
+        f.found
+            .borrow_mut()
+            .push(("@importedStock".into(), json!([{ "id": "om" }])));
+        f.fail_system_order = Some(error(
+            "lock.held",
+            "locked",
+            json!({ "id": "om", "holder": "acc1", "mode": "write" }),
+        ));
+        let out =
+            crate::inbox::upgrade_inbox(&f, true, None, &crate::work::Budget::start(&f)).unwrap();
+        assert_eq!(out["failed"], 1, "{out}");
+        assert_eq!(
+            out["firstFailure"],
+            json!({ "id": null, "error": "lock.held" }),
+            "hidden {hidden}, fails {fails}"
         );
     }
+}
+
+#[test]
+fn first_failure_keeps_only_scalar_parameters() {
+    // an allowed parameter with an object or list value could carry what the caller may not see
+    let h = Fake::new();
+    add_view(
+        &h,
+        "mA",
+        json!({ "id": "mA", "parts": [], "references": {} }),
+    );
+    let e = error(
+        "tx.too_many",
+        "too many",
+        json!({ "limit": 8, "field": { "holder": "acc1" }, "mode": ["write"], "expected": true, "current": null }),
+    );
+    assert_eq!(
+        crate::mailbox::failure_entry(&h, "mail", "mA", &e),
+        json!({ "mail": "mA", "error": "tx.too_many", "params": { "limit": 8, "expected": true } })
+    );
 }

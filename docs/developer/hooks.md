@@ -261,7 +261,7 @@ order, an uncut mail, a re-check order) is passed over; a mail whose archive PDF
 not made gets its `mail:ArchiveOrder` instead of the freeze. Answers `{frozen, archiveOrders,
 failed, firstFailure, more}`; each mail is written in a transaction of its own, and a mail the
 kernel refuses counts in `failed` (the first one in `firstFailure` `{mail, error, params?}`, with
-the kernel's error id and the parameters that name no account or other object, see `ops.md`, *Errors*); it is tried again next time. The module also writes a line to its standard
+the kernel's error id and the parameters that name nothing the caller may not see, see `ops.md`, *Errors*); it is tried again next time. The module also writes a line to its standard
 error, which the kernel need not collect: rely on the result fields.
 
 ## `onOrderDetached`

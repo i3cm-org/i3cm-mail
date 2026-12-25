@@ -1295,14 +1295,14 @@ pub fn upgrade_sending(host: &dyn Host, _params: &Value) -> Result<Value, String
 /// `mail.module_only`): turns one page of 50 of the queue of earlier versions that no drone can
 /// hold (`STOCK_UNHELD`: failed mails, queued or cancelled ones outside the old send window) into
 /// orders and send logs, as `upgradeStock` does. Once none is left it only reads. The mails in the
-/// old send window stay for `upgradeStock`, which a mailbox administrator runs after stopping the
+/// old send window stay for `upgradeStock`, which the tenant administrator runs after stopping the
 /// sending drone of the earlier version. Answers `{done, passed}`.
 pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     if !host.is_system()? {
         return Err(error(
             "mail.module_only",
             "the stock is converted by the module's schedule",
-            json!({ "hint": "a mailbox administrator runs upgradeStock" }),
+            json!({ "hint": "the tenant administrator runs upgradeStock" }),
         ));
     }
     let budget = crate::work::Budget::start(host);

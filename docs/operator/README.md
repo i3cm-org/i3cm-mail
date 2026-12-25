@@ -91,9 +91,9 @@ in the program's work room).
 | Fetching drone | `mail:fetcher` (`mail`; reads mailboxes only, stores mails with `mail:import`) | none (calls `mail:import`); its way module `mail-imap` brings no profile yet |
 | Sending drone | `mail-smtp:dispatcher` (`mail-smtp`, not yet packaged) | `mail:needsSend`, `mail:readyToSend` |
 | Depositing drone | `mail-imap-proposal:depositor` (`mail-imap-proposal`, not in this repository) | `mail:needsDeposit`, `mail:readyToDeposit`, and the filters of its way module |
-| Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`; reads and writes `mail:ArchiveOrder` and `mail:ArchivePdf`) | `mail:needsArchivePdf`, `mail:readyToArchive` (on `mail:ArchiveOrder`), `mail:needsArchiveStock` (open archive PDFs of mails frozen before) |
-| TNEF worker (`tnef`) | `mail:tnefReader` (`mail`; reads and writes `mail:TnefOrder`) | `mail:needsTnef`, `mail:readyToTnef` (on `mail:TnefOrder`) |
-| Cutting drone (`mail-cut`, `mail-recheck`) | `mail:cutter` (`mail`; reads and writes `mail:CutRecord`, `mail:RecheckOrder` and `mail:Recheck`, reads `mail:CutRecordFailure`) | `mail:needsCut`, `mail:readyToCut`, `mail:needsRecheck`, `mail:readyToRecheck`, `mail:needsRecheckStock` |
+| Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`; reads and writes `mail:ArchiveOrder` and `mail:ArchivePdf`, reads `mail:ArchiveOrderFailure` and `mail:ArchivePdfFailure`) | `mail:needsArchivePdf`, `mail:readyToArchive` (on `mail:ArchiveOrder`), `mail:needsArchiveStock` (open archive PDFs of mails frozen before) |
+| TNEF worker (`tnef`) | `mail:tnefReader` (`mail`; reads and writes `mail:TnefOrder`, reads `mail:TnefOrderFailure`) | `mail:needsTnef`, `mail:readyToTnef` (on `mail:TnefOrder`) |
+| Cutting drone (`mail-cut`, `mail-recheck`) | `mail:cutter` (`mail`; reads and writes `mail:CutRecord`, `mail:RecheckOrder` and `mail:Recheck`, reads `mail:CutRecordFailure`, `mail:RecheckOrderFailure` and `mail:RecheckFailure`) | `mail:needsCut`, `mail:readyToCut`, `mail:needsRecheck`, `mail:readyToRecheck`, `mail:needsRecheckStock` |
 
 The sending drone (job mode, executor `smtp`) also needs these free settings, the text
 `base:settings` of its account: `{"retryIds": ["mail.campaign_paused"], "closedIds": ["mail.campaign_cancelled"]}`. With them it reports a mail of a paused campaign as
@@ -196,7 +196,9 @@ inbox and archive work are orders the kernel counts, like sending.
   the whole tenant, written as the module's carrier: a caller who manages any one mailbox may run
   it, but it works on the mails of all mailboxes, and its counts cover all of them; run it as the
   tenant administrator. `inbox.firstFailure` names only an item the caller can read, and never
-  the account that holds a lock.
+  the account that holds a lock. Where it is collected, the operator's log (the kernel's standard
+  error) names each item passed over with its id and the kernel's full error, the account holding
+  a lock included.
 - After the upgrade the kernel's sync report may list `requiresUnmet` for `mail:Mailbox`:
   mailboxes of earlier versions carry no `dms:Channel` until `prepareStock` has run its phase
   `channel`. Run `prepareStock` until it answers `next: null`. Mailboxes of mailbox connections

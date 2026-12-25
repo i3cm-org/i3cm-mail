@@ -133,25 +133,33 @@ export const profiles: ProfileDef[] = [
    * orders to archive (`mail:ArchiveOrder`, filter `readyToArchive`) and, for mails frozen before
    * their PDF was made, the open archive PDFs (`needsArchiveStock`) by `write`; `checkModuleOnly`
    * keeps it from changing them directly. It reports with `archiveJob` and `storeArchivePdf`, and
-   * failed attempts to the kernel (`fail`). Assign it without a room.
+   * failed attempts to the kernel (`fail`). It reads the failures of both
+   * (`mail:ArchiveOrderFailure`, `mail:ArchivePdfFailure`), so that `needsArchivePdf` and
+   * `needsArchiveStock` leave out work whose failure hangs for it as well. Assign it without a room.
    */
   { name: "archiver",
     selfService: "the archiving worker ends the order it reported on; that it then may no longer lock it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "mail:ArchivePdf", "dms:Document", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:ArchiveOrderFailure", "mail:ArchivePdfFailure"], room: "mail" },
     { sign: "+", art: ["read", "write"], types: ["mail:ArchiveOrder", "mail:ArchivePdf"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:ArchiveOrderFailure", "mail:ArchivePdfFailure"], room: "mail-private" },
     { sign: "+", art: ["read", "write"], types: ["mail:ArchiveOrder", "mail:ArchivePdf"], room: "mail-private" } ] },
   /**
    * For the TNEF unpacking worker (`winmail.dat`): reads mailboxes, mails and attachments, and
    * locks the orders to unpack (`mail:TnefOrder`, filter `readyToTnef`) by `write`
    * (`checkModuleOnly` keeps it from changing them). It reports with `tnefJob` and `addTnefParts`,
-   * and failed attempts to the kernel (`fail`). Assign it without a room.
+   * and failed attempts to the kernel (`fail`). It reads their failures (`mail:TnefOrderFailure`),
+   * so that `needsTnef` leaves out orders whose failure hangs for it as well. Assign it without a
+   * room.
    */
   { name: "tnefReader",
     selfService: "the unpacking worker ends the order it unpacked; that it then may no longer lock it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:TnefOrderFailure"], room: "mail" },
     { sign: "+", art: ["read", "write"], types: ["mail:TnefOrder"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:TnefOrderFailure"], room: "mail-private" },
     { sign: "+", art: ["read", "write"], types: ["mail:TnefOrder"], room: "mail-private" } ] },
   /**
    * For the cutting drone (mails the module could not read or cut itself): reads mailboxes, mails
@@ -159,17 +167,18 @@ export const profiles: ProfileDef[] = [
    * open mails to re-check (`mail:RecheckOrder`, `readyToRecheck`) and the re-checks of frozen
    * mails (`mail:Recheck`, `needsRecheckStock`); `checkModuleOnly` keeps it from changing them. It
    * reports with `cutJob`, `cutMail`, `failCut` (restart only), `recheckJob` and `recheckMail`,
-   * and failed attempts to the kernel (`fail`). It reads the failures of the cuts
-   * (`mail:CutRecordFailure`), so that `needsCut` leaves out mails whose failure hangs for it as
-   * well. Assign it without a room.
+   * and failed attempts to the kernel (`fail`). It reads the failures of the cuts and re-checks
+   * (`mail:CutRecordFailure`, `mail:RecheckOrderFailure`, `mail:RecheckFailure`), so that
+   * `needsCut`, `needsRecheck` and `needsRecheckStock` leave out work whose failure hangs for it
+   * as well. Assign it without a room.
    */
   { name: "cutter",
     selfService: "the cutting drone ends the work on a mail it cut; that it then may no longer lock it is intended", rights: [
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "dms:Image"], room: "mail-private" },
-    { sign: "+", art: ["read"], types: ["mail:CutRecordFailure"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["mail:CutRecordFailure", "mail:RecheckOrderFailure", "mail:RecheckFailure"], room: "mail" },
     { sign: "+", art: ["read", "write"], types: ["mail:CutRecord", "mail:RecheckOrder", "mail:Recheck"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["mail:CutRecordFailure"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["mail:CutRecordFailure", "mail:RecheckOrderFailure", "mail:RecheckFailure"], room: "mail-private" },
     { sign: "+", art: ["read", "write"], types: ["mail:CutRecord", "mail:RecheckOrder", "mail:Recheck"], room: "mail-private" } ] },
   /**
    * Only for the carrier `system`: creates the room of a new mailbox, moves the mailbox into it and
@@ -753,7 +762,8 @@ export const filters: Record<string, FilterDef> = {
  *   `mail.channel_not_adoptable` with `reason` `not_writable`, `not_in_room`, `room_unreadable`,
  *   `root_room` or `room_of_another_channel`, `mail.mailbox_outside_module` with `reason`
  *   `outside_module_room` for a mailbox outside `mail` in `mailboxRooms`, or, without `reason`,
- *   the error id of a mailbox that could not be read or planned).
+ *   the error id of a mailbox that could not be read or planned; `mailbox` is `null` for one the
+ *   caller cannot read).
  *
  * Errors carry an HTTP `status` (400, 404, 409 or 422; `mail.kernel_too_old` is 400).
  */

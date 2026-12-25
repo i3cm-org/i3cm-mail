@@ -23,12 +23,13 @@ has no images, so run it on 0.13.0-alpha.3 or later.
   (`tx.too_many`, `server.busy`) a call ends before that item (`more`, `next`), or, in
   `freezeStock`, answers that error when it is the first; the queue part of `upgradeStock` and
   `convertStock` then answers `busy: true` with `next` where it began. `firstFailure` keeps the
-  parameters of the kernel's error (`params`) that name nothing the caller may not see. Items run in transactions of the carrier that
-  commit on their own, also inside a caller's transaction (`?transaction=`); an item the open
-  order already wrote counts as refused (`tx.written_in_order`). An end that runs into a lock
-  (`order.retry`) is tried again once, and only while the call's time budget lasts (the kernel
-  waits up to 5 s for a lock); otherwise the item is rolled back and passed over. `freezeStock {dryRun: true}` still asks the rights instead of
-  writing (`mail.would_be_refused`), and asks them more exactly: an unlink by end names the end
+  parameters of the kernel's error (`params`) that name nothing the caller may not see. Items run
+  in transactions of the carrier that commit on their own, also inside a caller's transaction
+  (`?transaction=`); an item the open order already wrote counts as refused
+  (`tx.written_in_order`). An end that runs into a lock (`order.retry`) is tried again once, and
+  only while the call's time budget lasts (the kernel waits up to 5 s for a lock); otherwise the
+  item is rolled back and passed over. `freezeStock {dryRun: true}` still asks the rights instead
+  of writing (`mail.would_be_refused`), and asks them more exactly: an unlink by end names the end
   of its object (the holder's or the other), with `target` only that object is asked, and an
   object whose end cannot be read counts as refused.
 - **Given-up cuts go to the kernel's failure list.** `upgradeStock` reports every uncut mail an
@@ -48,8 +49,9 @@ has no images, so run it on 0.13.0-alpha.3 or later.
   phase `channel` of `prepareStock` go on with a channel whose `formerRooms` are not empty (the
   filter `withoutChannel` now finds them); creating mailboxes and `setup` do not go on with a
   move: they make sure of the room and the ingest lists, which begins a move (with one page)
-  when the channel's room differs. `linkMailboxRoom` answers `more: true` while calls are left; the phase
-  `channel` ends before a mailbox whose move is left half done, so that its `next` begins with it.
+  when the channel's room differs. `linkMailboxRoom` answers `more: true` while calls are left;
+  the phase `channel` ends before a mailbox whose move is left half done, so that its `next`
+  begins with it.
   `skipped` sums the names of all calls (at most 100), as `skippedCount` counts them. The phase
   `channel` counts a mailbox whose move is left half done in `moving`, not in `done`, and answers
   `alignLeft` too. What a call leaves of a move, `alignLeft` included, is finished by
@@ -59,9 +61,18 @@ has no images, so run it on 0.13.0-alpha.3 or later.
   `freezeReady` an item the caller cannot read is given as `{id: null, error}` (`{mail: null,
   error}`), without `params`; for a readable one `params` keeps only `art`, `current`,
   `expected`, `expires`, `field`, `limit`, `mode`, `op_index`, and `id` when the caller reads
-  that object. The account holding a lock (`holder`) no longer shows.
-- Profile `mail:cutter` reads `mail:CutRecordFailure`, so that `needsCut` leaves out mails whose
-  failure hangs for the cutting drone as well.
+  that object, each only with a string, number or boolean value. The account holding a lock
+  (`holder`) no longer shows. `firstFailure.mailbox` of `prepareStock` is `null` for a mailbox
+  the caller cannot read. The operator's log (the kernel's standard error) still names each item
+  passed over with its id and the kernel's full error.
+- **The drones read the failures their filters ask.** `mail:cutter` reads
+  `mail:CutRecordFailure`, `mail:RecheckOrderFailure` and `mail:RecheckFailure`, `mail:archiver`
+  `mail:ArchiveOrderFailure` and `mail:ArchivePdfFailure`, `mail:tnefReader`
+  `mail:TnefOrderFailure`, so that `needsCut`, `needsRecheck`, `needsRecheckStock`,
+  `needsArchivePdf`, `needsArchiveStock` and `needsTnef` leave out work whose failure hangs for
+  the drone as well.
+- `convertStock` refused for a caller other than the carrier: the hint names the tenant
+  administrator as the one who runs `upgradeStock`.
 - Docs: `upgradeStock` is a one-time migration of the whole tenant, written as the carrier; its
   counts cover all mailboxes. Run it as the tenant administrator.
 - Local names of orders: since kernel 0.13.0-alpha.2 they belong to one frame of module code, so
