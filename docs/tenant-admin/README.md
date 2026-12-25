@@ -311,6 +311,10 @@ Module 0.13 (kernel 0.12) replaces the profiles with conditions:
   `{phase, done, skipped, next}`; call it again with `after` set to `next`. It touches only objects
   of mailboxes you may write (the tenant administrator may write all) and never readers. Running it
   again changes nothing.
+- A mailbox administrator who reads only some mailboxes may run `prepareStock`, `freezeStock` and
+  `upgradeStock` as well: their answers name no mailbox, mail, room or document you cannot read. A
+  cursor that would name one comes sealed (`"next": "s1.…"`); pass it back unchanged. The counts
+  still cover the whole stock.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \

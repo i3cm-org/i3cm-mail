@@ -1227,8 +1227,13 @@ pub const UPGRADE_MAX: usize = 100;
 /// drone of an earlier version holds (`lock.held`), or one changed meanwhile, is passed over
 /// (`passed`) and stays for a later call; stop that drone first so that none is left. Returns
 /// `{done, passed, next, inbox}` (`next`: call again with `after`; `inbox.next`: with
-/// `inboxAfter`).
+/// `inboxAfter`). A cursor that names an object the caller cannot read is handed out sealed
+/// (`crate::cursor`); a failure names only what the caller reads.
 pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    upgrade_stock_page(host, params).map_err(|e| crate::cursor::error_for_caller(host, e))
+}
+
+fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if !crate::freeze::manages_mailboxes(host)? {
         return Err(error(
             "mail.not_mailbox_admin",
@@ -1250,21 +1255,26 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 )
             })?,
     };
-    // the inbox cursor is checked before anything is written
-    let inbox_after = str_param(params, "inboxAfter");
+    // the cursors are checked before anything is written
+    const OP: &str = "upgradeStock";
+    let inbox_after = crate::cursor::open(
+        host,
+        OP,
+        "inboxAfter",
+        str_param(params, "inboxAfter").as_deref(),
+    )?;
     crate::inbox::cursor(inbox_after.as_deref())?;
+    let after = crate::cursor::open(host, OP, "after", str_param(params, "after").as_deref())?;
     // one budget for the queue and the inbox: together they must end well within the call's time
     let budget = crate::work::Budget::start(host);
-    let page = upgrade_page(
-        host,
-        STOCK_ALL,
-        limit,
-        str_param(params, "after").as_deref(),
-        &budget,
-    )?;
-    let inbox = crate::inbox::upgrade_inbox(host, true, inbox_after.as_deref(), &budget)?;
-    let mut out =
-        json!({ "done": page.done, "passed": page.passed, "next": page.next, "inbox": inbox });
+    let page = upgrade_page(host, STOCK_ALL, limit, after.as_deref(), &budget)?;
+    let mut inbox = crate::inbox::upgrade_inbox(host, true, inbox_after.as_deref(), &budget)?;
+    let inbox_next = inbox.get("next").and_then(Value::as_str).map(String::from);
+    inbox["next"] =
+        crate::cursor::hand_out(host, OP, inbox_next.as_deref(), crate::cursor::after_phase)?;
+    let next = crate::cursor::hand_out(host, OP, page.next.as_str(), crate::cursor::whole)?;
+    let mut out = json!({ "done": page.done, "passed": page.passed, "next": next, "inbox": inbox });
+    crate::cursor::failures_for_caller(host, &mut out);
     if page.busy {
         out["busy"] = json!(true);
     }

@@ -347,6 +347,17 @@ by the module (`checkModuleOnly`); the cutting drone holds `write` on it only to
 | `tries?`, `retryAfter?`, `error?` | | try counting of earlier versions; no longer written |
 | `lastKey?` | `string` | the idempotency key of the last report |
 
+## `mail:CursorKey`
+
+The key of the tenant that `prepareStock`, `freezeStock` and `upgradeStock` seal their cursors with
+(see [ops](ops.md#cursors-of-the-stock-runs)). The module makes it with the first sealed cursor, in
+the module room `mail`; only the module reads and writes it (`checkModuleOnly`), and it is never
+frozen (`@noFreeze`).
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `key` | `string` | 32 random bytes, hex |
+
 ## `mail:Campaign`
 
 The state of the mails of one mailing sent from one mailbox. It lies in the room of the mailbox and

@@ -31,6 +31,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:SendOrder` | delete (also detach) | after | `onSendOrderDetached` |
 | `mail:Mail` | attach, detach | transaction | `checkSending` |
 | `mail:Campaign` | create, update, delete; link at `mails` | before | `checkModuleOnly` |
+| `mail:CursorKey` | create, update, delete | before | `checkModuleOnly` |
 | `mail:Mail` | link, unlink at `campaignRef` | before | `checkMail` |
 | `mail:Recheck` | link, unlink at `mail`, `replacement` | before | `checkModuleOnly` |
 | `mail:Mail` | link, unlink at `replaces`, `replacedBy` | before | `checkMail` |

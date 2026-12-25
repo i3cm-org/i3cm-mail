@@ -772,6 +772,7 @@ pub fn check_module_only(host: &dyn Host, params: &Value) -> Result<Value, Strin
         Some("mail:SendRight") => {
             "a marker is never stored: holding create on it at the room of a mailbox is the right to send from it"
         }
+        Some("mail:CursorKey") => "the key of the stock runs' cursors is made by the module alone",
         Some("mail:Campaign") => {
             "a campaign changes through sendRendered, pauseCampaign, resumeCampaign, cancelCampaign and deleteCampaign"
         }

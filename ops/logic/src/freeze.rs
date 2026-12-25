@@ -419,8 +419,21 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// `mail.bad_params`. Answers `{frozen, waiting, archiveOrders, open, skipped, deposits: {deleted,
 /// failed, referenced}, firstFailure, next, dryRun}` (`waiting`: mails whose send or archive order or inbox
 /// work hangs); call again with `after` = `next` until `next` is null. Running it again freezes
-/// nothing twice.
+/// nothing twice. A cursor that names a mail the caller cannot read is handed out sealed
+/// (`crate::cursor`); a failure names only what the caller reads.
 pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let mut out =
+        freeze_page(host, params).map_err(|e| crate::cursor::error_for_caller(host, e))?;
+    let next = out.get("next").and_then(Value::as_str).map(String::from);
+    out["next"] = crate::cursor::hand_out(host, FREEZE_OP, next.as_deref(), crate::cursor::whole)?;
+    crate::cursor::failures_for_caller(host, &mut out);
+    Ok(out)
+}
+
+/// The run `freezeStock` as its cursors name it.
+const FREEZE_OP: &str = "freezeStock";
+
+fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(o) = params.as_object()
         && let Some(k) = o.keys().find(|k| !STOCK_PARAMS.contains(&k.as_str()))
     {
@@ -432,8 +445,7 @@ pub fn freeze_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let after = match params.get("after") {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-        Some(Value::String(_)) => None,
+        Some(Value::String(s)) => crate::cursor::open(host, FREEZE_OP, "after", Some(s))?,
         Some(_) => {
             return Err(bad(
                 "after",
@@ -733,7 +745,9 @@ fn bump(e: &mut Value, k: &str) {
 /// mailbox gives it). Mails whose work still hangs (a TNEF order, an archive order) count as
 /// `frozen` (the count does not read their references); every folder freezes (`open` is always 0);
 /// deposits are not counted. Answers `{frozen, open, skipped, skippedFor, byRoom: {<rooms>: {frozen,
-/// open, skipped}}, next, dryRun: true, count: true}`.
+/// open, skipped}}, next, dryRun: true, count: true}`; a set whose first mail the caller does not
+/// read is counted under `others` (`none` for mails in work rooms only), so no room is named that
+/// the caller would not see at a mail.
 fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<Value, String> {
     let mut q = json!({ "where": STOCK_WHERE, "limit": limit.min(COUNT_MAX) });
     if let Some(a) = &after {
@@ -774,25 +788,30 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
             break;
         }
         last = Some(id.to_string());
-        let entry = by_room
-            .entry(if set.is_empty() {
-                "none".into()
-            } else {
-                set.clone()
-            })
-            .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
         // a mail lying in work rooms only has no room of its own: skipped, as a run does
         if rooms.is_empty() {
+            let entry = by_room
+                .entry("none".to_string())
+                .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
             skipped += 1;
             not_writable += 1;
             bump(entry, "skipped");
             continue;
         }
         if !rights.contains_key(&set) {
-            let may = host.may(id, &format!("write@{MAIL}"))? && host.get(id).is_ok();
+            // the rooms are named only to a caller who reads the mail (it shows them)
+            let reads = host.get(id).is_ok();
+            let may = reads && host.may(id, &format!("write@{MAIL}"))?;
             let freezes = host.may_as_system(id, FREEZE_MAIL)?;
-            rights.insert(set.clone(), json!([may, freezes]));
+            rights.insert(set.clone(), json!([may, freezes, reads]));
         }
+        let entry = by_room
+            .entry(if rights[&set][2].as_bool() == Some(true) {
+                set.clone()
+            } else {
+                "others".into()
+            })
+            .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
         let (may, freezes) = (
             rights[&set][0].as_bool() == Some(true),
             rights[&set][1].as_bool() == Some(true),

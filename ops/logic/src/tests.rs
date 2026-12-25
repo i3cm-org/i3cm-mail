@@ -956,6 +956,19 @@ impl Host for Fake {
             // without a prepared answer the carrier finds every stored mail with the key
             return Ok(self.docs_page(filter, &self.system_hidden));
         }
+        if type_ == crate::cursor::CURSOR_KEY {
+            // the keys of the sealed cursors the module made, as the kernel stores them
+            let items: Vec<Value> = self
+                .ops()
+                .iter()
+                .filter(|o| o["op"] == "create" && o["types"].get(type_).is_some())
+                .map(|o| {
+                    json!({ "id": format!("id-{}", o["ref"].as_str().unwrap_or_default()),
+                    "parts": [ { "type": type_, "attributes": o["types"][type_] } ] })
+                })
+                .collect();
+            return Ok(json!({ "items": items, "next": null }));
+        }
         if type_ != MAILBOX {
             return Ok(json!({ "items": [], "next": null }));
         }
@@ -15528,6 +15541,7 @@ const MODULE_SOURCES: &[(&str, &str)] = &[
     ("recheck", include_str!("recheck.rs")),
     ("release", include_str!("release.rs")),
     ("dsn", include_str!("dsn.rs")),
+    ("cursor", include_str!("cursor.rs")),
     ("rendered", include_str!("rendered.rs")),
     ("reply", include_str!("reply.rs")),
     ("scope", include_str!("scope.rs")),
@@ -21452,6 +21466,7 @@ fn upgrade_stock_checks_the_inbox_cursor_before_writing_and_ends_early_when_busy
     // no room for a transaction at the first mail: the page ends there, `next` where it began
     let mut b = upgrading();
     b.fail_system_order = Some(error("server.busy", "busy", json!({})));
+    add_view(&b, "f0", json!({ "id": "f0" }));
     let out = upgrade_stock(&b, &json!({ "after": "f0" })).unwrap();
     assert_eq!(out["busy"], true, "{out}");
     assert_eq!(out["done"], 0, "{out}");
@@ -21495,6 +21510,8 @@ fn a_move_of_the_channel_stops_with_the_budget_and_names_what_is_left() {
     h.answers.borrow_mut().extend([Ok(
         json!({ "id": "mb1", "moved": 100, "skipped": ["a.eml"], "skippedCount": 1, "align": ["d1"], "more": true, "next": next }),
     )]);
+    // the caller reads the document
+    add_view(&h, "d1", json!({ "id": "d1" }));
     let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
     assert_eq!(out["more"], true, "{out}");
     assert_eq!(out["alignLeft"], json!(["d1"]), "{out}");
@@ -21602,6 +21619,8 @@ fn a_move_left_half_done_at_the_first_mailbox_keeps_the_cursor_it_began_with() {
     let h = moving_mailbox_host(
         json!({ "id": "mbA", "moved": 100, "skippedCount": 0, "more": true, "next": next }),
     );
+    // the caller reads the mailbox the cursor names: it is handed out as it is
+    add_view(&h, "mb0", json!({ "id": "mb0" }));
     let out = prepare_stock(&h, &json!({ "after": "channel:mb0" })).unwrap();
     assert_eq!(out["next"], "channel:mb0", "{out}");
     assert_eq!(out["moving"], 1, "{out}");
@@ -21614,6 +21633,7 @@ fn prepare_stock_names_the_documents_a_move_left_unaligned() {
         moving_mailbox_host(json!({ "id": "mbA", "moved": 3, "skippedCount": 0, "align": ["d1"] }));
     // the budget is gone after the call of `dms:adoptChannel`
     h.tick_ms = 10_000;
+    add_view(&h, "d1", json!({ "id": "d1" }));
     let out = prepare_stock(&h, &json!({ "after": "channel:" })).unwrap();
     assert_eq!(out["alignLeft"], json!(["d1"]), "{out}");
     // the move itself is through but its alignment is not: the mailbox counts as moving, and the
@@ -24270,4 +24290,207 @@ fn a_report_is_left_unread_after_a_long_import_or_a_long_search() {
         "{out}"
     );
     assert_eq!(out["dsn"]["skipped"], 1);
+}
+
+/// Every string in an answer, for looking for ids in it.
+fn strings_of(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| strings_of(x, out)),
+        Value::Object(o) => o.iter().for_each(|(k, x)| {
+            out.push(k.clone());
+            strings_of(x, out)
+        }),
+        _ => {}
+    }
+}
+
+fn names_none_of(out: &Value, ids: &[&str]) {
+    let mut all = vec![];
+    strings_of(out, &mut all);
+    for s in all {
+        for id in ids {
+            assert!(!s.contains(id), "{id} named in {out}");
+        }
+    }
+}
+
+#[test]
+fn a_stock_run_names_no_object_the_caller_cannot_read() {
+    // the caller reads mailbox A and its mail; B's mailbox and mails it does not
+    let hidden = ["mbB1", "mbB2", "mailB1", "mailB2"];
+    let mut h = Fake::with_uploads(&[]);
+    // the caller manages a mailbox (the rights decide per object; reading decides what is named)
+    h.may = true;
+    h.hidden = hidden.iter().map(|s| s.to_string()).collect();
+    add_view(
+        &h,
+        "mbA",
+        json!({ "id": "mbA", "parts": [ { "type": MAILBOX, "attributes": { "name": "A" } } ] }),
+    );
+    h.mailboxes = vec![json!({ "id": "mbA" })];
+    {
+        let mut f = h.found.borrow_mut();
+        // prepareStock, phase `mailboxes`: A and B on the first page, B alone on the second
+        f.push((
+            "@reachedOverImap after=mbB1".into(),
+            json!({ "items": [ { "id": "mbB2" } ], "next": "mbB2" }),
+        ));
+        f.push((
+            "@reachedOverImap after=mbB2".into(),
+            json!({ "items": [], "next": null }),
+        ));
+        f.push((
+            "@reachedOverImap".into(),
+            json!({ "items": [ { "id": "mbA" }, { "id": "mbB1" } ], "next": "mbB1" }),
+        ));
+        // freezeStock: B's mails on pages of their own
+        f.push((
+            "@readyToFreeze after=mailB1".into(),
+            json!({ "items": [ { "id": "mailB2" } ], "next": "mailB2" }),
+        ));
+        f.push((
+            "@readyToFreeze after=mailB2".into(),
+            json!({ "items": [], "next": null }),
+        ));
+        f.push((
+            "@readyToFreeze".into(),
+            json!({ "items": [ { "id": "mailB1" } ], "next": "mailB1" }),
+        ));
+        // upgradeStock: the queue of earlier versions
+        f.push((
+            "sendStatus in ('queued', 'failed', 'cancelled') after=mailB1".into(),
+            json!({ "items": [ { "id": "mailB2" } ], "next": "mailB2" }),
+        ));
+        f.push((
+            "sendStatus in ('queued', 'failed', 'cancelled') after=mailB2".into(),
+            json!({ "items": [], "next": null }),
+        ));
+        f.push((
+            "sendStatus in ('queued', 'failed', 'cancelled')".into(),
+            json!({ "items": [ { "id": "mailB1" } ], "next": "mailB1" }),
+        ));
+    }
+    for id in ["mbB1", "mbB2"] {
+        add_view(
+            &h,
+            id,
+            json!({ "id": id, "rooms": ["rB"], "parts": [ { "type": MAILBOX, "attributes": { "name": "B" } } ], "references": { "room": ["rB"] } }),
+        );
+    }
+    for (id, mb) in [("mailB1", "mbB1"), ("mailB2", "mbB2")] {
+        add_view(
+            &h,
+            id,
+            stock_mail(
+                id,
+                json!({ "sendStatus": "failed" }),
+                json!({ "mailbox": [mb] }),
+            ),
+        );
+    }
+    // each run to its end, every answer looked through
+    let run = |op: &dyn Fn(&Value) -> Result<Value, String>, cursor: &str| {
+        let mut params = json!({});
+        let mut calls = 0;
+        loop {
+            let out = op(&params).unwrap();
+            names_none_of(&out, &hidden);
+            calls += 1;
+            assert!(calls < 30, "the run does not end: {out}");
+            match out.get(cursor).and_then(Value::as_str) {
+                Some(n) => params = json!({ "after": n }),
+                None => return calls,
+            }
+        }
+    };
+    let prepared = run(&|p| prepare_stock(&h, p), "next");
+    assert!(prepared > 11, "every phase and both pages of B: {prepared}");
+    // the sealed cursors went back to the module and on to the kernel as they were
+    let qs = h.queries.borrow().clone();
+    assert!(
+        qs.iter()
+            .any(|(_, q)| q["where"] == "@reachedOverImap" && q["after"] == "mbB2"),
+        "{qs:?}"
+    );
+    assert_eq!(run(&|p| freeze_stock(&h, p), "next"), 3);
+    assert!(
+        h.queries
+            .borrow()
+            .iter()
+            .any(|(_, q)| q["where"] == "@readyToFreeze" && q["after"] == "mailB2")
+    );
+    assert_eq!(run(&|p| upgrade_stock(&h, p), "next"), 3);
+    // one key for the tenant, made as the carrier in the module room
+    let keys: Vec<Value> = sys_ops(&h)
+        .into_iter()
+        .filter(|o| o["op"] == "create" && o["types"].get(crate::cursor::CURSOR_KEY).is_some())
+        .collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert_eq!(keys[0]["room"], "room-mail");
+    // a sealed cursor of one run is no cursor of another, and a changed one is refused
+    let out = prepare_stock(&h, &json!({ "after": "mailboxes:" })).unwrap();
+    let sealed = out["next"].as_str().unwrap().to_string();
+    assert!(sealed.starts_with("s1."), "{out}");
+    assert_eq!(
+        err_id(&freeze_stock(&h, &json!({ "after": sealed })).unwrap_err()),
+        "mail.bad_params"
+    );
+    let mut changed = sealed.clone();
+    changed.push('A');
+    assert_eq!(
+        err_id(&prepare_stock(&h, &json!({ "after": changed })).unwrap_err()),
+        "mail.bad_params"
+    );
+    // an error of a run names no object the caller cannot read
+    let e = crate::cursor::error_for_caller(
+        &h,
+        error(
+            "object.not_found",
+            "no such object",
+            json!({ "id": "mbB1", "param": "after" }),
+        ),
+    );
+    assert!(!e.contains("mbB1") && e.contains("after"), "{e}");
+    // a cursor of an earlier version is still taken as it is
+    prepare_stock(&h, &json!({ "after": "mailboxes:mbB1" })).unwrap();
+    assert!(
+        h.queries
+            .borrow()
+            .iter()
+            .filter(|(_, q)| q["where"] == "@reachedOverImap" && q["after"] == "mbB1")
+            .count()
+            >= 2
+    );
+}
+
+#[test]
+fn documents_and_rooms_are_named_only_to_a_caller_who_reads_them() {
+    // alignLeft: the documents the caller reads, the others counted
+    let mut h = moving_mailbox_host(
+        json!({ "id": "mbA", "moved": 3, "skippedCount": 0, "align": ["d1", "d2"] }),
+    );
+    h.tick_ms = 10_000;
+    add_view(&h, "d1", json!({ "id": "d1" }));
+    h.hidden = vec!["d2".into()];
+    let out = prepare_stock(&h, &json!({ "after": "channel:" })).unwrap();
+    assert_eq!(out["alignLeft"], json!(["d1"]), "{out}");
+    assert_eq!(out["alignLeftOthers"], 1, "{out}");
+    // a count of freezeStock names the rooms of mails the caller reads only
+    let mut h = rooms_host();
+    h.mailboxes = vec![json!({ "id": "mbA" })];
+    let mut s1 = stock_mail("s1", json!({}), json!({}));
+    s1["rooms"] = json!(["rA"]);
+    let mut s2 = stock_mail("s2", json!({}), json!({ "mailbox": ["mbB"] }));
+    s2["rooms"] = json!(["rSecret"]);
+    add_view(&h, "s1", s1.clone());
+    h.hidden = vec!["s2".into()];
+    h.found.borrow_mut().push((
+        "@readyToFreeze".into(),
+        json!({ "items": [s1, s2], "next": "s2" }),
+    ));
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    names_none_of(&out, &["rSecret", "s2"]);
+    assert_eq!(out["byRoom"]["others"]["skipped"], 1, "{out}");
+    assert_eq!(out["byRoom"]["rA"]["frozen"], 1, "{out}");
 }

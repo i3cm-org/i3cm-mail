@@ -89,6 +89,17 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   evaluated. `recordDeliveryEvent` builds its order with the same code. A forged report from outside can record bounces, as with any DSN; it
   needs the `Message-ID`, an envelope recipient and the same mailbox. The report stays an ordinary
   imported mail.
+- **Stock runs name nothing the caller cannot read.** `prepareStock`, `freezeStock` and
+  `upgradeStock` page through the stock as the carrier; a cursor (`next`, `inbox.next`) that names
+  an object the caller cannot read is now handed out sealed (`s1.…`, encrypted and authenticated
+  with a key of the tenant that only the module reads: new type `mail:CursorKey` in the module
+  room, made with the first sealed cursor, `checkModuleOnly`). Cursors of earlier versions are
+  still taken; a sealed cursor of another run or a changed one is `mail.bad_params`. `alignLeft`
+  (also of `linkMailboxRoom`) names only documents the caller reads and counts the others in
+  `alignLeftOthers`; the `byRoom` count of `freezeStock` puts room sets of mails the caller does
+  not read under `others`; `firstFailure` and the parameters of an error a run ends with leave out
+  objects the caller cannot read. A mailbox administrator who reads only some mailboxes may now
+  run them; the counts still cover the whole stock.
 - The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.
 
 ## 0.17.0-alpha.1 (2026-12-25)

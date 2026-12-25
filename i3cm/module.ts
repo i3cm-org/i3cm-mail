@@ -324,6 +324,8 @@ export const profiles: ProfileDef[] = [
     // resumeCampaign, cancelCampaign, deleteCampaign)
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail-private" },
+    // the key the stock runs seal their cursors with, made with the first sealed cursor
+    { sign: "+", art: ["read", "create"], types: ["mail:CursorKey"], room: "mail" },
     // a restarted cut (failCut) deletes the attachments and nested mails the drone's
     // earlier groups stored; they are never frozen yet, and the module deletes nothing else
     { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
@@ -690,7 +692,9 @@ export const filters: Record<string, FilterDef> = {
  * - `freezeReady` (schedule, every 10 minutes, carrier only) freezes a page of 50 mails of
  *   `readyToFreeze`, each in an order of its own (letterhead and campaign links end first);
  * - `freezeStock {limit?, after?, dryRun?}` does the same in pages for a caller who may write the
- *   mailboxes (`waiting` counts mails whose work still hangs);
+ *   mailboxes (`waiting` counts mails whose work still hangs); like `prepareStock` and
+ *   `upgradeStock` it hands out a cursor naming a mail the caller cannot read sealed (`s1.…`, with
+ *   the tenant's `mail:CursorKey`), and its answers name no object the caller cannot read;
  * - `recordDeliveryEvent {mail, kind, recipient?, at?, source?, report?}` records a bounce or
  *   complaint of a sent mail: in its send log while it is open (a bounce of every envelope
  *   recipient closes the log), as `mail:DeliveryEvent` once it is frozen; for importers of its
@@ -1060,6 +1064,9 @@ export const hooks: HookDef[] = [
   { type: "mail:OwnMailbox", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:SendRight", on: "create", phase: "before", op: "checkModuleOnly" },
   // campaigns: written only by the module
+  { type: "mail:CursorKey", on: "create", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:CursorKey", on: "update", phase: "before", op: "checkModuleOnly" },
+  { type: "mail:CursorKey", on: "delete", phase: "before", op: "checkModuleOnly" },
   { type: "mail:Campaign", on: "create", phase: "before", op: "checkModuleOnly" },
   { type: "mail:Campaign", on: "update", phase: "before", op: "checkModuleOnly" },
   { type: "mail:Campaign", on: "delete", phase: "before", op: "checkModuleOnly" },

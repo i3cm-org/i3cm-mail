@@ -953,6 +953,7 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         out["more"] = json!(true);
         if let Some(l) = a.get("alignLeft") {
             out["alignLeft"] = l.clone();
+            crate::cursor::align_left_for_caller(host, &mut out);
         }
     }
     Ok(out)

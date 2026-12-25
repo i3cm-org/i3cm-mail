@@ -159,6 +159,17 @@ export class Campaign {
 }
 
 /**
+ * The key of the tenant the stock runs (`prepareStock`, `freezeStock`, `upgradeStock`) seal their
+ * cursors with, so that a cursor naming an object the caller cannot read tells nothing about it.
+ * Made by the module with the first sealed cursor, in the module room `mail`; read and written only
+ * by the module (`checkModuleOnly`), never frozen.
+ */
+@ns("mail") @noFreeze
+export class CursorKey {
+  key!: string;
+}
+
+/**
  * An e-mail, a document of `dms`. The content is the original message (`message/rfc822`, an `.eml`
  * file). Header data are kept raw (encoded words decoded, values on one line): `title` is the
  * subject (or "(no subject)"), `sender` the display name of the sender (or the address), `from` the

@@ -746,8 +746,27 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
 /// at most 200) of one phase per call and answers `{next, phase, done, skipped}`; call it again
 /// with `after` = `next` until `next` is null. Only objects of mailboxes the caller may write are
 /// touched (others count in `skipped`); the tenant administrator may write all. Readers are never
-/// touched. Running it again changes nothing.
+/// touched. Running it again changes nothing. A cursor that names an object the caller cannot read
+/// is handed out sealed (`crate::cursor`), documents left unaligned only when the caller reads
+/// them (`alignLeft`, the others counted in `alignLeftOthers`).
 pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    const OP: &str = "prepareStock";
+    let after = crate::cursor::open(
+        host,
+        OP,
+        "after",
+        params.get("after").and_then(Value::as_str),
+    )?;
+    let mut out = prepare_page(host, params, after.as_deref().unwrap_or("folders:"))
+        .map_err(|e| crate::cursor::error_for_caller(host, e))?;
+    let next = out.get("next").and_then(Value::as_str).map(String::from);
+    out["next"] = crate::cursor::hand_out(host, OP, next.as_deref(), crate::cursor::after_phase)?;
+    crate::cursor::align_left_for_caller(host, &mut out);
+    crate::cursor::failures_for_caller(host, &mut out);
+    Ok(out)
+}
+
+fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, String> {
     let limit = match params.get("limit") {
         None | Some(Value::Null) => STOCK_DEFAULT,
         Some(v) => v
@@ -761,10 +780,6 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 )
             })? as usize,
     };
-    let cursor = params
-        .get("after")
-        .and_then(Value::as_str)
-        .unwrap_or("folders:");
     let (phase, after) = cursor.split_once(':').unwrap_or((cursor, ""));
     let Some(n) = PHASES.iter().position(|(p, _, _)| *p == phase) else {
         return Err(error(
