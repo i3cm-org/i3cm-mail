@@ -9,7 +9,7 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 
 | Item | Requirement |
 |---|---|
-| Kernel | 0.13.0-alpha.2 or later (`minKernel`, and the kernel features `module-transactions` and `failures` in `kernelFeatures`). A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit). Check a kept package before upgrading the kernel with `i3cm-server module check`. |
+| Kernel | 0.13.0-alpha.2 or later; that tag has no images, so use 0.13.0-alpha.3 or later (`minKernel`, and the kernel features `module-transactions` and `failures` in `kernelFeatures`). A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit). Check a kept package before upgrading the kernel with `i3cm-server module check`. |
 | Modules | `base`, and `dms` 0.7.0-alpha.6 or later (from mail 0.16.2: the filter `withoutChannel` reads `formerRooms` of a channel, and the documents of a channel move along when its mailbox changes room) |
 | Module world | the component is built against `i3cm:module@0.13.0` (explicit transactions and `fail` for module code; `minKernel` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
 | Mandatory | yes: the module is active in every tenant |

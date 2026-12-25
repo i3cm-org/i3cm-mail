@@ -24,7 +24,7 @@ jobs:
       module-deps: |                     # required module dms 0.7 (dms:Channel with formerRooms, adoptChannel, mayIngest) and tasks, which dms requires; their published packages
         https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.11/tasks-0.7.0-alpha.11.tar.gz 1dbbc0d0c70160b684bdf82280664aa1dcfd272a7f1182db43db2c8b2c94126a
         https://github.com/i3cm-org/i3cm-dms/releases/download/v0.7.0-alpha.8/dms-0.7.0-alpha.8.tar.gz 2d85e5378a37021d992fce2060f4eae57bfd558f34c433701db8f2029398ae19
-      kernel-ref: v0.13.0-alpha.2  # kernel 0.13.0-alpha.2: its typecat reads a pre-release minKernel and kernelFeatures
+      kernel-ref: v0.13.0-alpha.3  # kernel 0.13.0-alpha.3 (alpha.2 has no images): its typecat reads a pre-release minKernel and kernelFeatures
       test-command: cargo test --locked -p mail-read -p mail-logic
       clippy-args: -p mail-read -p mail-logic --all-targets -- -D warnings
 
