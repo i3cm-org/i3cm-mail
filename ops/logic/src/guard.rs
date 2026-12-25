@@ -235,8 +235,76 @@ pub(crate) fn attachment_update_free(params: &Value) -> bool {
         })
 }
 
+/// The source of a clone (`clonedFrom` of a `create` hook), when the hook runs for one.
+pub(crate) fn cloned_from(params: &Value) -> Option<&str> {
+    (params.get("on").and_then(Value::as_str) == Some("create"))
+        .then(|| params.get("clonedFrom").and_then(Value::as_str))
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+/// Why a mail cannot be cloned, looked at in the source and (a nested mail) its top mail, read as
+/// the carrier; `None` for an ordinary draft. A clone is a new draft: it takes over the values of
+/// its source, and a mail that is more than a draft would come out as a received, sent, queued or
+/// campaign mail it never was, or point to the campaign, the edition or the original of another.
+/// A source the carrier cannot read is left to the kernel.
+pub(crate) fn clone_refusal(host: &dyn Host, src: &str) -> Option<&'static str> {
+    let own = host.get_as_system(src).ok()?;
+    let top = crate::freeze::top_mail(host, src).map(|(_, v)| v).ok();
+    let reason = |v: &Value| -> Option<&'static str> {
+        let a = part(v, MAIL);
+        let status = a
+            .and_then(|a| a.get("sendStatus"))
+            .and_then(Value::as_str)
+            .filter(|s| *s != "draft");
+        if crate::freeze::is_frozen(v) {
+            Some("frozen")
+        } else if crate::inbox::is_imported(v) {
+            Some("received")
+        } else if part(v, crate::order::SEND_LOG).is_some()
+            || status.is_some()
+            || crate::order::is_sent(v)
+        {
+            Some("sent")
+        } else if held(v) {
+            Some("held")
+        } else if !crate::freeze::refs(v, "campaignRef").is_empty()
+            || crate::freeze::mail_attr(v, "campaign").is_some()
+        {
+            Some("campaign")
+        } else if a.is_some_and(|a| a.get("prerendered").and_then(Value::as_bool) == Some(true))
+            || v.get("content").is_some_and(|c| !c.is_null())
+        {
+            Some("original")
+        } else if !crate::freeze::refs(v, "letterheadEdition").is_empty() {
+            Some("built")
+        } else {
+            None
+        }
+    };
+    reason(&own).or_else(|| top.as_ref().and_then(reason))
+}
+
+/// `mail.not_clonable` for the clone of `src`, `why` as `clone_refusal` tells it.
+pub(crate) fn not_clonable(src: &str, why: &str) -> String {
+    error(
+        "mail.not_clonable",
+        "this mail cannot be cloned",
+        json!({ "id": src, "reason": why, "hint": "only a draft without a campaign, an original or a send state is cloned; write a new draft or reply instead" }),
+    )
+}
+
 pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if kernel_resolves(host, params) {
+        return Ok(json!({}));
+    }
+    // a clone (`create` with `clonedFrom`): only an ordinary draft, for every caller
+    if params.get("phase").and_then(Value::as_str) == Some("before")
+        && let Some(src) = cloned_from(params)
+    {
+        if let Some(why) = clone_refusal(host, src) {
+            return Err(not_clonable(src, why));
+        }
         return Ok(json!({}));
     }
     let id = params.get("id").cloned().unwrap_or(Value::Null);

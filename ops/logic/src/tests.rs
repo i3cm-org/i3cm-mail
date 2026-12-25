@@ -23359,3 +23359,169 @@ fn release_references_lets_an_object_still_alive_be() {
     );
     assert!(h.system_orders.borrow().is_empty());
 }
+
+/// The `create` hook of a clone of `src` (`clonedFrom`), with the values it takes over.
+fn clone_hook(src: &str, t: &str, values: Value) -> Value {
+    json!({ "on": "create", "phase": "before", "id": "clone1", "clonedFrom": src,
+        "op": { "op": "create", "room": "r1", "types": { t: values } } })
+}
+
+#[test]
+fn a_clone_is_made_only_of_an_ordinary_draft() {
+    let h = Fake::new();
+    let mail = |id: &str, attrs: Value, extra: Value| {
+        let mut v =
+            json!({ "id": id, "room": "r1", "parts": [ { "type": MAIL, "attributes": attrs } ] });
+        if let Some(o) = extra.as_object() {
+            for (k, x) in o {
+                if k == "parts" {
+                    for p in x.as_array().unwrap() {
+                        v["parts"].as_array_mut().unwrap().push(p.clone());
+                    }
+                } else {
+                    v[k] = x.clone();
+                }
+            }
+        }
+        add_view(&h, id, v);
+    };
+    mail(
+        "d1",
+        json!({ "sendStatus": "draft", "subject": "hi" }),
+        json!({}),
+    );
+    mail("d2", json!({ "subject": "no state" }), json!({}));
+    mail(
+        "f1",
+        json!({ "sendStatus": "draft" }),
+        json!({ "frozen": true }),
+    );
+    mail(
+        "i1",
+        json!({}),
+        json!({ "parts": [ { "type": crate::inbox::IMPORTED, "attributes": {} } ] }),
+    );
+    mail("s1", json!({ "sendStatus": "sent" }), json!({}));
+    mail("s2", json!({ "sendStatus": "failed" }), json!({}));
+    mail(
+        "s3",
+        json!({ "sendStatus": "draft" }),
+        json!({ "parts": [ { "type": "mail:SendLog", "attributes": {} } ] }),
+    );
+    mail("q1", json!({ "sendStatus": "queued" }), json!({}));
+    mail(
+        "c1",
+        json!({ "sendStatus": "draft" }),
+        json!({ "references": { "campaignRef": ["camp1"] } }),
+    );
+    mail(
+        "c2",
+        json!({ "sendStatus": "draft", "campaign": "mailing1" }),
+        json!({}),
+    );
+    mail(
+        "o1",
+        json!({ "sendStatus": "draft", "prerendered": true }),
+        json!({}),
+    );
+    mail(
+        "o2",
+        json!({ "sendStatus": "draft" }),
+        json!({ "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    mail(
+        "e1",
+        json!({ "sendStatus": "draft" }),
+        json!({ "references": { "letterheadEdition": ["ed1"] } }),
+    );
+    // a nested mail of a sent one follows its top mail
+    mail(
+        "n1",
+        json!({}),
+        json!({ "references": { "carrier": ["s1"] } }),
+    );
+    for ok in ["d1", "d2"] {
+        assert!(
+            check_mail(&h, &clone_hook(ok, MAIL, json!({ "subject": "hi" }))).is_ok(),
+            "{ok}"
+        );
+    }
+    for (src, why) in [
+        ("f1", "frozen"),
+        ("i1", "received"),
+        ("s1", "sent"),
+        ("s2", "sent"),
+        ("s3", "sent"),
+        ("q1", "sent"),
+        ("c1", "campaign"),
+        ("c2", "campaign"),
+        ("o1", "original"),
+        ("o2", "original"),
+        ("e1", "built"),
+        ("n1", "sent"),
+    ] {
+        let e = check_mail(&h, &clone_hook(src, MAIL, json!({}))).unwrap_err();
+        let v: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(v["error_id"], "mail.not_clonable", "{src}: {e}");
+        assert_eq!(v["status"], 409);
+        assert_eq!(v["params"]["reason"], why, "{src}: {e}");
+        assert_eq!(v["params"]["id"], src);
+    }
+    // also for the module's carrier: the module never clones
+    let mut s = Fake::new();
+    s.system = true;
+    add_view(
+        &s,
+        "s1",
+        json!({ "id": "s1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "sent" } } ] }),
+    );
+    assert_eq!(
+        err_id(&check_mail(&s, &clone_hook("s1", MAIL, json!({}))).unwrap_err()),
+        "mail.not_clonable"
+    );
+    // a create without `clonedFrom` is no clone
+    assert!(
+        check_mail(
+            &h,
+            &json!({ "on": "create", "phase": "before", "id": "new", "op": { "op": "create", "types": { MAIL: { "subject": "x" } } } })
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn an_attachment_is_cloned_only_with_an_ordinary_draft() {
+    let h = Fake::new();
+    for (m, st) in [("d1", "draft"), ("s1", "sent")] {
+        add_view(
+            &h,
+            m,
+            json!({ "id": m, "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": st } } ] }),
+        );
+    }
+    for (a, m) in [("a1", "d1"), ("a2", "s1")] {
+        add_view(
+            &h,
+            a,
+            json!({ "id": a, "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "references": { "mail": [m] } }),
+        );
+    }
+    assert!(check_attachment(&h, &clone_hook("a1", ATTACHMENT, json!({}))).is_ok());
+    let e = check_attachment(&h, &clone_hook("a2", ATTACHMENT, json!({}))).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_clonable", "{e}");
+    // any other create of an attachment passes the hook
+    assert!(
+        check_attachment(
+            &h,
+            &json!({ "on": "create", "phase": "before", "id": "new", "op": { "op": "create", "types": { ATTACHMENT: {} } } })
+        )
+        .is_ok()
+    );
+    let m = include_str!("../../../i3cm/module.ts");
+    assert!(m.contains(
+        "{ type: \"mail:MailAttachment\", on: \"create\", phase: \"before\", op: \"checkAttachment\" }"
+    ));
+    assert!(
+        m.contains("{ type: \"mail:Mail\", on: \"create\", phase: \"before\", op: \"checkMail\" }")
+    );
+}

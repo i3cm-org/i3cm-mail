@@ -713,6 +713,26 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
     if crate::guard::kernel_resolves(host, params) {
         return Ok(json!({}));
     }
+    // a clone of an attachment (alone, or along with its mail): only one of an ordinary draft; a
+    // clone of it alone would hang at the source's mail. Any other create runs no check here
+    if params.get("on").and_then(Value::as_str) == Some("create") {
+        let Some(src) = crate::guard::cloned_from(params) else {
+            return Ok(json!({}));
+        };
+        if params.get("phase").and_then(Value::as_str) != Some("before") {
+            return Ok(json!({}));
+        }
+        let mail = host
+            .get_as_system(src)
+            .ok()
+            .and_then(|v| crate::freeze::refs(&v, "mail").into_iter().next());
+        if let Some(m) = mail
+            && let Some(why) = crate::guard::clone_refusal(host, &m)
+        {
+            return Err(crate::guard::not_clonable(src, why));
+        }
+        return Ok(json!({}));
+    }
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
             "id",

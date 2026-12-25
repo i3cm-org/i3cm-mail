@@ -100,6 +100,19 @@ Guards the queue, the send window and the mails that are not frozen yet.
 - **Letterheads only at drafts.** At the end of an order that links a letterhead (a series at
   `letterheadSeries`, or one of an earlier version at `letterhead`) to a mail, the mail must be a
   draft (`mail.not_a_draft`).
+- **Clones only of ordinary drafts.** A clone (`{"op": "clone"}`, kernel 0.13.0-beta.1) runs the
+  `create` hooks with `clonedFrom`, the source. The clone of a mail is refused for every caller,
+  the module's carrier too, with `mail.not_clonable` (409, `params.reason`) when the source (or,
+  for a nested mail, its top mail) is frozen (`frozen`), received (`received`), queued, sent,
+  failed or cancelled or has a send log (`sent`), held for a drone (`held`), of a campaign
+  (`campaignRef` or `campaign`: `campaign`), a finished original (`prerendered` or content:
+  `original`), or built in an edition (`letterheadEdition`: `built`). A draft without these is
+  cloned as a draft. The hook cannot reset values, so it refuses rather than clean up; with the
+  kernel's clone markers (`@noClone` on `campaignRef`, `letterheadEdition`, `mail:SendLog` and
+  `mail:Imported`) a clone will leave them out. The order parts (`mail:SendOrder`,
+  `mail:ArchiveOrder`, `mail:RecheckOrder`, `mail:CutRecord`, `mail:TnefOrder`) are `@noFreeze`
+  and never cloned; sources, re-checks, deposits, archive PDFs, archive tasks and delivery events
+  are objects of their own that hold the reference to the mail, so a clone does not take them.
 
 ## `checkForwarded`
 
@@ -242,6 +255,9 @@ content) is refused as well. Missing files are checked when a mail is built.
   link's other end is the mail). Derived texts and attachable types of other modules stay
   writable. The mailing module's carrier (`create@mail:CampaignWrite` at the mail) still writes
   the attachments of an unsent campaign mail.
+- A clone of an attachment (`create` with `clonedFrom`) is refused with `mail.not_clonable` when
+  the mail of its source could not be cloned (see `checkMail`); a clone of it alone would hang at
+  that mail. Any other create of an attachment passes this hook.
 
 ## `checkModuleOnly`
 

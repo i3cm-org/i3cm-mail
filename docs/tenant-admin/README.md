@@ -206,6 +206,13 @@ deleted objects do not count. What this means for mail:
   attachments the types of this module, or `dms:Document`). The module's hooks still keep
   received, sent and held mails from being deleted by anyone but the module.
 
+## Cloning mails
+
+From kernel 0.13.0-beta.1 an object can be cloned. Only an ordinary draft of mail is cloned (with
+its attachments, as a new draft); a received, sent, queued, failed or held mail, a mail of a
+campaign, a finished original and a frozen mail are refused with `mail.not_clonable`, naming the
+reason. To send something again, write a new draft or a reply.
+
 ## Failures
 
 The work on a mail is an order the kernel counts: sending (`mail:SendOrder`, 5 attempts), and

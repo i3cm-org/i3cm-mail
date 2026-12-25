@@ -458,6 +458,7 @@ meant for its administrator.
 | `mail.duplicate` | 409 | the same mail (or campaign key) is already in the room; `params.existing` (only the id) |
 | `mail.mailbox_exists` | 409 | a mailbox with this server and account exists; `params.existing` |
 | `mail.not_a_draft` | 409 | the mail is neither a draft nor failed; a letterhead linked to a non-draft |
+| `mail.not_clonable` | 409 | a clone (`clonedFrom`) of a mail that is no ordinary draft, or of an attachment of one: `params.id` (the source), `params.reason` (`frozen`, `received`, `sent`, `held`, `campaign`, `original`, `built`) |
 | `mail.not_queued` | 409 | a report, job or `cancelSend` for a mail that is not queued |
 | `mail.not_waiting` | 409 | a report for an object that no longer waits or does not lie in the work room |
 | `mail.not_cut` | 409 | `reply` or `forward` on a mail still waiting for the cutting drone |

@@ -954,7 +954,8 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mail", on: "create", phase: "before", op: "checkForwarded" },
   { type: "mail:Mail", on: "update", phase: "before", op: "checkForwarded" },
-  // attributes only sendRendered writes; a letterhead only for drafts
+  // attributes only sendRendered writes; a letterhead only for drafts; a clone (clonedFrom) only
+  // of an ordinary draft (mail.not_clonable)
   { type: "mail:Mail", on: "create", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "update", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "content", phase: "before", op: "checkMail" },
@@ -1008,6 +1009,8 @@ export const hooks: HookDef[] = [
   { type: "mail:LetterheadFile", on: "create", phase: "before", op: "checkLetterhead" },
   { type: "mail:LetterheadFile", on: "update", phase: "before", op: "checkLetterhead" },
   { type: "mail:LetterheadFile", on: "content", phase: "before", op: "checkLetterhead" },
+  // a clone of an attachment (clonedFrom) only of one of an ordinary draft; other creates pass
+  { type: "mail:MailAttachment", on: "create", phase: "before", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },
   // the attachments of a protected mail are written and deleted only by the module, and it gets
   // no new ones

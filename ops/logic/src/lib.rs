@@ -453,7 +453,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_sent"
         | "mail.imported"
         | "mail.no_progress"
-        | "mail.room_unknown" => 409,
+        | "mail.room_unknown"
+        | "mail.not_clonable" => 409,
         "mail.not_a_mailbox"
         | "mail.not_a_mail"
         | "mail.not_dispatcher"

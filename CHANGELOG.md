@@ -53,6 +53,14 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
 - **Rights change:** with kind `letterhead` anyone holding `tpl:author` at a room makes
   letterheads there; no right of this module is needed. `letterheadEditor` (attaching the mark)
   is kept only for series of kind `other` marked before (the converted stock of 0.17).
+- **Cloning** (kernel 0.13.0-beta.1): the `create` hooks of `mail:Mail` (`checkMail`) and, new,
+  of `mail:MailAttachment` (`checkAttachment`) see a clone by `clonedFrom` and refuse it with the
+  new error `mail.not_clonable` (409, `params.reason`) unless the source is an ordinary draft:
+  frozen, received, sent, queued, failed, cancelled or held mails, mails of a campaign, finished
+  originals (`prerendered`, content) and mails built in an edition are not cloned, for any
+  caller. The clone markers of the kernel (`@noClone` on `campaignRef`, `letterheadEdition`,
+  `mail:SendLog`, `mail:Imported`) come with the kernel tag 0.13.0-beta.1: the kernel commit this
+  version is built against does not know them yet, so they are prepared as comments.
 - The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.
 
 ## 0.17.0-alpha.1 (2026-12-25)
