@@ -21103,7 +21103,7 @@ fn the_phase_cuts_opens_a_reported_record_against_the_version_fail_left() {
         &h,
         "u9",
         json!({ "id": "u9", "_version": 3, "room": "r1", "parts": [ { "type": MAIL, "attributes": {} },
-            { "type": CUT_RECORD, "attributes": { "cutStatus": "failed", "cutError": "ä".repeat(3000), "cutRound": 4 } } ] }),
+            { "type": CUT_RECORD, "attributes": { "cutStatus": "failed", "cutError": format!("  \n{}", "ä".repeat(3000)), "cutRound": 4 } } ] }),
     );
     h.found
         .borrow_mut()
@@ -21118,7 +21118,7 @@ fn the_phase_cuts_opens_a_reported_record_against_the_version_fail_left() {
     let op = &orders[0]["ops"][0];
     assert_eq!(op["types"][CUT_RECORD]["cutStatus"], Value::Null);
     assert_eq!(op["types"][CUT_RECORD]["cutRound"], 5);
-    // the kernel takes at most 1000 characters (not bytes) as the message
+    // the kernel takes at most 1000 characters (not bytes) as the message, leading blanks trimmed
     let message = h.failures.borrow()[0].1["message"]
         .as_str()
         .unwrap()
@@ -21325,5 +21325,57 @@ fn prepare_stock_goes_on_with_a_move_in_the_phase_channel() {
     let out = prepare_stock(&h, &json!({ "after": "channel:" })).unwrap();
     // the next call begins with this mailbox again
     assert_eq!(out["next"], "channel:", "{out}");
+    // a half-moved mailbox is not done
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["moving"], 1, "{out}");
     assert_eq!(adopt_calls(&h).len(), 1);
+}
+
+fn moving_mailbox_host(answer: Value) -> Fake {
+    let mut h = Fake::with_uploads(&[]);
+    h.offers = true;
+    h.may = true;
+    add_view(
+        &h,
+        "mbA",
+        json!({ "id": "mbA", "rooms": ["rA"], "parts": [ { "type": MAILBOX, "attributes": { "name": "A", "server": "s", "account": "a" } },
+            { "type": crate::channel::CHANNEL, "attributes": { "name": "A", "kind": "mailbox", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["rA"], "formerRooms": ["r-old"] } } ],
+            "references": { "room": ["rA"], "channelRoom": ["rA"] } }),
+    );
+    add_room(&h, "rA");
+    h.found.borrow_mut().push((
+        "@withoutChannel".into(),
+        json!({ "items": [ { "id": "mbA" } ], "next": null }),
+    ));
+    // the clock moves on 3 s with every reading
+    h.tick_ms = 3000;
+    h.answers.borrow_mut().push(Ok(answer));
+    h
+}
+
+#[test]
+fn a_move_left_half_done_at_the_first_mailbox_keeps_the_cursor_it_began_with() {
+    let next = json!({ "id": "mbA", "at": 100 });
+    let h = moving_mailbox_host(
+        json!({ "id": "mbA", "moved": 100, "skippedCount": 0, "more": true, "next": next }),
+    );
+    let out = prepare_stock(&h, &json!({ "after": "channel:mb0" })).unwrap();
+    assert_eq!(out["next"], "channel:mb0", "{out}");
+    assert_eq!(out["moving"], 1, "{out}");
+    assert_eq!(out["done"], 0, "{out}");
+}
+
+#[test]
+fn prepare_stock_names_the_documents_a_move_left_unaligned() {
+    let mut h =
+        moving_mailbox_host(json!({ "id": "mbA", "moved": 3, "skippedCount": 0, "align": ["d1"] }));
+    // the budget is gone after the call of `dms:adoptChannel`
+    h.tick_ms = 10_000;
+    let out = prepare_stock(&h, &json!({ "after": "channel:" })).unwrap();
+    assert_eq!(out["alignLeft"], json!(["d1"]), "{out}");
+    // the move itself is through but its alignment is not: the mailbox counts as moving, and the
+    // phase does not come back to it (a call again would not align them)
+    assert_eq!(out["moving"], 1, "{out}");
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["next"], "mailboxes:", "{out}");
 }

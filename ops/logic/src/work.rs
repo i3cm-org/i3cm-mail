@@ -808,6 +808,9 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // refuse, and the first of them
     let mut failed = 0;
     let mut first_failure: Option<Value> = None;
+    // phase `channel`: mailboxes whose move is left half done, and the documents it left unaligned
+    let mut moving = 0;
+    let mut align_left: Vec<String> = vec![];
     let mut ops: Vec<Value> = vec![];
     // top mails given `waitsFor` in this call
     for item in &page {
@@ -1008,11 +1011,30 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                         .get("align")
                         .and_then(Value::as_array)
                         .is_some_and(|a| !a.is_empty());
-                if answer.get("more").and_then(Value::as_bool) == Some(true) && progress {
-                    done += 1;
-                    last = before;
-                    stopped = true;
-                    break;
+                // the documents the move could not align within the budget: `dms:upgradeStock`
+                // or `dms:alignRooms` with these ids finishes them, a call again does not
+                for d in answer
+                    .get("alignLeft")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    if !align_left.iter().any(|a| a == d) {
+                        align_left.push(d.to_string());
+                    }
+                }
+                // a mailbox whose move is left half done is not `done`: it counts in `moving`.
+                // Only a move `dms` has pages left of (`next`) brings the next call back to it;
+                // documents left unaligned alone do not (see `alignLeft`)
+                if answer.get("more").and_then(Value::as_bool) == Some(true) {
+                    moving += 1;
+                    if progress && answer.get("next").is_some() {
+                        last = before;
+                        stopped = true;
+                        break;
+                    }
+                    continue;
                 }
             }
             "mailboxes" => place(WORK_DEPOSIT)?,
@@ -1082,7 +1104,8 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let next = match (stopped, last, next) {
         (true, Some(id), _) | (false, _, Some(id)) => Some(format!("{phase}:{id}")),
-        (true, None, _) => Some(format!("{phase}:")),
+        // stopped at the first object of the page: the next call begins where this one did
+        (true, None, _) => Some(format!("{phase}:{after}")),
         _ => PHASES.get(n + 1).map(|(p, _, _)| format!("{p}:")),
     };
     let mut out =
@@ -1091,6 +1114,12 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
         out["failed"] = json!(failed);
         if let Some(f) = first_failure {
             out["firstFailure"] = f;
+        }
+    }
+    if phase == "channel" {
+        out["moving"] = json!(moving);
+        if !align_left.is_empty() {
+            out["alignLeft"] = json!(align_left);
         }
     }
     Ok(out)

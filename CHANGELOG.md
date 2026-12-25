@@ -45,10 +45,15 @@ Built against kernel 0.13.0-alpha.2 (not yet tagged) and WIT `i3cm:module@0.13.0
   the rooms of the documents it names in `align` (`dms:alignRooms`), both within a time budget of
   about 4 s per call (`alignLeft` names documents left unaligned). Only `linkMailboxRoom` and the
   phase `channel` of `prepareStock` go on with a channel whose `formerRooms` are not empty (the
-  filter `withoutChannel` now finds them); creating mailboxes and `setup` only make sure of the
-  room and the ingest lists. `linkMailboxRoom` answers `more: true` while calls are left; the phase
+  filter `withoutChannel` now finds them); creating mailboxes and `setup` do not go on with a
+  move: they make sure of the room and the ingest lists, which begins a move (with one page)
+  when the channel's room differs. `linkMailboxRoom` answers `more: true` while calls are left; the phase
   `channel` ends before a mailbox whose move is left half done, so that its `next` begins with it.
-  `skipped` sums the names of all calls (at most 100), as `skippedCount` counts them.
+  `skipped` sums the names of all calls (at most 100), as `skippedCount` counts them. The phase
+  `channel` counts a mailbox whose move is left half done in `moving`, not in `done`, and answers
+  `alignLeft` too. What a call leaves of a move, `alignLeft` included, is finished by
+  `dms:upgradeStock` (steps `movedDocuments`, `movedChannels`) or by `dms:alignRooms` with those
+  ids; an answer with `more` and only `alignLeft` does not go on when called again.
 - Local names of orders: since kernel 0.13.0-alpha.2 they belong to one frame of module code, so
   the suffix that keeps the orders of one operation apart is a plain counter.
 - Kernel errors after 0.13.0-alpha.2: an object the caller cannot read is `object.not_found`

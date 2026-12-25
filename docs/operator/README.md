@@ -185,7 +185,8 @@ inbox and archive work are orders the kernel counts, like sending.
   frozen mails (or archive orders of open ones) and are deleted; mails waiting for TNEF get a
   `mail:TnefOrder` at each TNEF attachment and leave `mail-work/tnef`. A mailbox administrator
   runs `mail:upgradeStock` once after the upgrade, passing `after: next` and
-  `inboxAfter: inbox.next` of each answer, until both are `null`: only it gives open received
+  `inboxAfter: inbox.next` of each answer, until both are `null`, and while `busy` is true, calls
+  again later: only it gives open received
   mails `mail:Imported`, and it reports uncut mails an earlier version gave up to the kernel's
   failure list (`inbox.cutFailures`; retry them there; `inbox.failedCuts` counts those whose
   report was refused, which `retryCut` opens again). Each item is written in a transaction of

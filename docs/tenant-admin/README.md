@@ -179,7 +179,8 @@ and mails whose sending failed never freeze; received mails freeze in every fold
 
 ## After an upgrade to module 0.16
 
-- Call `upgradeStock` until `inbox.more` is false and `next` is `null` (the schedule
+- Call `upgradeStock` until `inbox.more` is false and `next` is `null`, and while `busy` is
+  true, call again later (the schedule
   `convertStock` does part of it every 10 minutes): archive tasks become archive work of their
   mails and are deleted, mails waiting for TNEF get orders, open received mails get
   `mail:Imported` (only `upgradeStock` does that). Since 0.16.2 uncut mails an earlier version

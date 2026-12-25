@@ -772,6 +772,7 @@ pub fn upgrade_inbox(
                     .unwrap_or(
                         "cutting this mail was given up by an earlier version of the mail module",
                     )
+                    .trim()
                     .chars()
                     .take(MAX_FAILURE_MESSAGE)
                     .collect();
