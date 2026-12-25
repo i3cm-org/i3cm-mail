@@ -596,7 +596,7 @@ export const filters: Record<string, FilterDef> = {
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
  *   (the stored message as base64, the envelope recipients as `send` fixed them, the mails per
  *   minute of the mailbox (default 30), `copy` when the mailbox has `appendSent`);
- *   it reads only; a mail of a paused campaign is `mail.campaign_paused` (the drone releases its
+ *   it reads only, the mail, its order and the room of its mailbox as carrier `system`; a mail of a paused campaign is `mail.campaign_paused` (the drone releases its
  *   lock and reports it `retry`: it leaves the window; `params.retryAfter` names when it may be
  *   offered again), of a cancelled one `mail.campaign_cancelled` (the drone drops it without a
  *   report; `cancelCampaign` takes it out);

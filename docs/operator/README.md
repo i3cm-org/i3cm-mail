@@ -159,7 +159,7 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 | Limit | Value |
 |---|---|
 | One read of an original, upload or content | 16 MiB (a larger mail is stored uncut from its upload and cut by the cutting drone) |
-| Objects per import | 100, of them at most 20 nested mails; nesting depth 3; fewer than 400 MIME parts (beyond: stored uncut for the cutting drone) |
+| Objects per import | 100, of them at most 20 nested mails; fewer than 400 MIME parts (beyond: stored uncut for the cutting drone); nesting depth 3 (a deeper nested mail stays an `.eml` attachment, warning `mail.depth_exceeded`; the mail is still cut) |
 | Recipients per message | 100 |
 | Attachments per draft, `compose` or send | 50 |
 | `sendRendered` | 50 items and 2 097 152 bytes per call |

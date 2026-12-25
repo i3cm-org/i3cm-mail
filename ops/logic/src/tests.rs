@@ -108,6 +108,25 @@ fn the_carrier_may_freeze_every_type_a_finished_mail_carries() {
     }
 }
 
+#[test]
+fn the_carrier_may_freeze_a_mail_that_still_carries_its_cut_record() {
+    // the kernel asks `freeze` on every type of the mail; the last cut report asks while the
+    // record is still attached
+    for room in ["mail", "mail-private"] {
+        for t in ["mail:Mail", "mail:CutRecord", "dms:Document"] {
+            assert!(keeper_holds("freeze", t, room), "freeze {t} in {room}");
+        }
+    }
+}
+
+#[test]
+fn the_sending_drone_reads_the_mailbox_room_as_the_carrier() {
+    // `sendJob` reads the room of the mail's mailbox as the carrier; without the impersonation it
+    // runs in the drone's identity, which may not read rooms
+    let src = include_str!("../../../i3cm/module.ts");
+    assert!(src.contains("{ name: \"sendJob\", impersonates: [\"system\"] }"));
+}
+
 /// A host that records orders and answers reads from fixed data.
 struct Fake {
     docs: Vec<Doc>,

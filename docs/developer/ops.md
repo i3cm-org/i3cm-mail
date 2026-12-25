@@ -83,9 +83,11 @@ marker.
   newest hop), else `Date`. A message without any of them is taken with the time of its import
   (warning `mail.no_date`); for a mail stored uncut the warning comes with the `cutMail` answer of
   the group that reports the header, when the drone reads neither `receivedAt` nor `sentAt`.
-- Limits of the module's own reading: 100 objects and 20 nested mails per import, nesting depth 3,
-  fewer than 400 MIME parts. Beyond them, or when the message cannot be read at all, the mail is
-  stored uncut (as above), not refused; a `base64` original first gets an upload of its own.
+- Limits of the module's own reading: 100 objects and 20 nested mails per import, fewer than 400
+  MIME parts. Beyond them, or when the message cannot be read at all, the mail is stored uncut (as
+  above), not refused; a `base64` original first gets an upload of its own. Nesting depth 3 is no
+  such limit: a mail nested deeper is kept as an attachment (`message/rfc822`) of the mail that
+  contains it, with the warning `mail.depth_exceeded`, and the mail is cut as usual.
 - Duplicates: the same key in the same room is `mail.duplicate` (`params.existing` names only the
   id of the stored mail). Into a mailbox the mail in the target room is looked for as the carrier,
   so a caller that reads no mails finds it too. An original in another room (`duplicateOf`) is
