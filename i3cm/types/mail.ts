@@ -1,7 +1,7 @@
-import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct } from "@i3cm/lib";
+import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Channel, Document } from "@i3cm/dms";
-import { Template, Edition } from "@i3cm/tpl";
+import { Template } from "@i3cm/tpl";
 
 /**
  * A mailbox (one IMAP account). It lives in a room of its own and points to it through `room`; the
@@ -256,10 +256,12 @@ export class Mail extends Document {
    * of `tpl` marked `mail:LetterheadSeries` with an edition in force that the writer reads (hook
    * `checkLetterheadSeries`). Removed once the mail is sent. */
   letterheadSeries?: Ref<Template, "letterheadMails", "0..n">;
-  /** The edition of the letterhead series the message was built in, linked by `send` (only the
-   * module writes it). A mail built again (it failed) is built in the same edition while it points
-   * to that series. It stays after sending: a published edition is frozen and never changes. */
-  letterheadEdition?: Ref<Edition, "letterheadMails", "0..n">;
+  /** The edition (`tpl:Edition`) of the letterhead series the message was built in, linked by
+   * `send` (only the module writes it). A mail built again (it failed) is built in the same edition
+   * while it points to that series. It stays after sending: a published edition is frozen and never
+   * changes. (`tpl` does not export its edition type to other modules, so the reference names any
+   * object; only the module links it, to an edition it read.) */
+  letterheadEdition?: Ref<AnyObject, "framedMails", "0..n">;
   /** The name of the letterhead the message was built in, written by `send`. */
   letterheadName?: string;
   /** The id of the mailing a mail queued by `sendRendered` belongs to (an id, not a reference: the

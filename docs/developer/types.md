@@ -106,7 +106,7 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `forwarded?` | `string[]` | at a draft from `forward`: ids of objects sent along as files |
 | `letterhead?` | `Ref<Letterhead, "mails">` | kept for the stock: a letterhead of an earlier version, only at a draft; removed once the mail is sent |
 | `letterheadSeries?` | `Ref<tpl:Template, "letterheadMails", "0..n">` | the letterhead series, only at a draft (`checkLetterheadSeries`); removed once the mail is sent |
-| `letterheadEdition?` | `Ref<tpl:Edition, "letterheadMails", "0..n">` | the edition the message was built in; written only by the module (`send`) |
+| `letterheadEdition?` | `Ref<AnyObject, "framedMails", "0..n">` | the edition (`tpl:Edition`) the message was built in; written only by the module (`send`); `tpl` exports no edition type, so the reference names any object |
 | `letterheadName?` | `string` | name of the letterhead the message was built in |
 | `campaign?` | `string`, indexed | id of the mailing (an id, not a reference); module only |
 | `campaignRef?` | `Ref<Campaign, "mails">` | the campaign of the mailing from the mail's mailbox; linked by `sendRendered`, ended when the mail freezes; only the module links and unlinks it (`checkMail`). Missing at mails queued before 0.16 |
