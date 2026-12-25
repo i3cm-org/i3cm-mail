@@ -16666,6 +16666,101 @@ fn the_mailing_modules_carrier_places_the_order_of_a_campaign_mail() {
     assert!(h.system_orders.borrow().is_empty());
 }
 
+/// For a mailbox of a mailbox connection the carrier's marker counts in `mail-private` as well, as
+/// the campaign check takes it: a carrier holding `create@mail:CampaignWrite` there only places the
+/// order of a prepared mail of its campaign.
+#[test]
+fn the_mailing_modules_carrier_places_a_campaign_mail_of_a_connection_mailbox() {
+    let hook = json!({ "phase": "after", "on": "create", "type": crate::order::SEND_ORDER, "id": "p1", "op": { "op": "attach", "id": "p1", "types": { crate::order::SEND_ORDER: {} } } });
+    let carrier = |private_marker: bool| {
+        let mut h = Fake::new();
+        h.me = "acct-massmail".into();
+        h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1", "smtpServer": "smtp.example.org" } } ] });
+        h.grants.push(("p1".into(), "write@mail:Mail".into(), true));
+        h.grants
+            .push(("r1".into(), "create@mail:Mail".into(), false));
+        h.grants
+            .push(("r1".into(), crate::guard::CAMPAIGN_WRITE.into(), false));
+        if private_marker {
+            h.room_grants
+                .push((ROOM_PRIVATE.into(), crate::guard::CAMPAIGN_WRITE.into()));
+        }
+        add_view(
+            &h,
+            "p1",
+            json!({ "id": "p1", "room": "r1", "parts": [
+                { "type": MAIL, "attributes": { "sendStatus": "draft", "prerendered": true, "campaign": "c1", "campaignKey": "row-1", "messageId": "n-1@example.org", "contentHash": "mailv2:abc", "archive": false, "sentCopy": false } },
+                { "type": crate::order::SEND_ORDER, "attributes": {} } ],
+            "content": { "filename": "mail.eml", "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
+        );
+        add_view(
+            &h,
+            "c1",
+            json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "dispatcher": "acct-massmail" } } ], "references": { "mailbox": ["mb1"] } }),
+        );
+        h
+    };
+    let h = carrier(true);
+    place_send_order(&h, &hook).unwrap();
+    let ops = sys_ops(&h);
+    let o = &op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"]
+        [crate::order::SEND_ORDER];
+    assert_eq!(o["lane"], "mb1");
+    assert_eq!(o["bulk"], true);
+    // without the marker anywhere the rights of a sender are asked, and it has none
+    let h = carrier(false);
+    assert_eq!(
+        err_id(&place_send_order(&h, &hook).unwrap_err()),
+        "mail.not_a_mail"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+/// A carrier that is not the mailing's dispatcher learns that first, before the state of the
+/// mailbox (here one without an SMTP server).
+#[test]
+fn a_carrier_of_another_dispatcher_hears_of_the_campaign_before_the_mailbox() {
+    let hook = json!({ "phase": "after", "on": "create", "type": crate::order::SEND_ORDER, "id": "p1", "op": { "op": "attach", "id": "p1", "types": { crate::order::SEND_ORDER: {} } } });
+    let mut h = Fake::new();
+    h.me = "acct-massmail".into();
+    // a mailbox without an SMTP server
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "parts": [ { "type": MAILBOX, "attributes": { "name": "Accounting inbox", "server": "imap.example.org", "account": "acc" } } ] });
+    h.grants.push(("p1".into(), "write@mail:Mail".into(), true));
+    h.grants
+        .push(("r1".into(), "create@mail:Mail".into(), false));
+    h.grants
+        .push(("r1".into(), crate::guard::CAMPAIGN_WRITE.into(), true));
+    add_view(
+        &h,
+        "p1",
+        json!({ "id": "p1", "room": "r1", "parts": [
+            { "type": MAIL, "attributes": { "sendStatus": "draft", "prerendered": true, "campaign": "c1", "campaignKey": "row-1", "messageId": "n-1@example.org", "contentHash": "mailv2:abc", "archive": false, "sentCopy": false } },
+            { "type": crate::order::SEND_ORDER, "attributes": {} } ],
+        "content": { "filename": "mail.eml", "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
+    );
+    add_view(
+        &h,
+        "c1",
+        json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "dispatcher": "acct-other" } } ], "references": { "mailbox": ["mb1"] } }),
+    );
+    assert_eq!(
+        err_id(&place_send_order(&h, &hook).unwrap_err()),
+        "mail.campaign_not_released"
+    );
+    // its own campaign: now the mailbox speaks
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "c1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["dispatcher"] = json!("acct-massmail");
+    assert_eq!(
+        err_id(&place_send_order(&h, &hook).unwrap_err()),
+        "mail.no_smtp"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
 #[test]
 fn an_order_detached_by_others_leaves_its_outcome() {
     let hook = json!({ "phase": "after", "on": "delete", "type": crate::order::SEND_ORDER, "id": "d1", "op": { "op": "detach", "id": "d1", "type": crate::order::SEND_ORDER } });
@@ -18603,6 +18698,47 @@ fn refused_by_carrier_asks_the_right_each_operation_needs() {
     );
     assert_eq!(arts(json!({ "op": "content", "id": "x" })), vec!["write"]);
     assert_eq!(arts(json!({ "op": "freeze", "id": "x" })), vec!["freeze"]);
+    // a `@partOf` reference writes its target too
+    assert_eq!(
+        arts(json!({ "op": "link", "reference": crate::LINK_ATTACHMENT, "from": "y", "to": "x" })),
+        vec!["write@mail:Mail"]
+    );
+    assert_eq!(
+        arts(
+            json!({ "op": "link", "reference": "mail:LetterheadFile.letterhead", "from": "y", "to": "x" })
+        ),
+        vec!["write@mail:Letterhead"]
+    );
+    // but not when the same order creates the target
+    let h = Fake::new();
+    h.refuse_ids.borrow_mut().push("x".into());
+    assert!(
+        crate::freeze::refused_by_carrier(
+            &h,
+            &[
+                json!({ "op": "create", "ref": "x", "room": "r", "types": {} }),
+                json!({ "op": "link", "reference": crate::LINK_CARRIER, "from": "y", "to": "x" })
+            ]
+        )
+        .unwrap()
+        .is_none()
+    );
+    // an unlink by the holder's end asks the target it points to
+    let h = Fake::new();
+    add_view(
+        &h,
+        "y",
+        json!({ "id": "y", "parts": [ { "type": crate::DEPOSIT, "attributes": {} } ], "references": { "mail": ["x"] } }),
+    );
+    h.refuse_ids.borrow_mut().push("x".into());
+    assert_eq!(
+        crate::freeze::refused_by_carrier(
+            &h,
+            &[json!({ "op": "unlink", "id": "y", "end": "mail", "reference": crate::LINK_DEPOSIT })]
+        )
+        .unwrap(),
+        Some(("x".into(), "write@mail:Mail".into()))
+    );
     // what the same order creates is not asked
     let h = Fake::new();
     h.refuse_ids.borrow_mut().push("x".into());

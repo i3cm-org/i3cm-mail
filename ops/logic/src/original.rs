@@ -200,18 +200,16 @@ fn stored_with_id(host: &dyn Host, room: &str, message_id: &str) -> Result<Optio
 }
 
 /// `mail.not_sender` of `compose` with `original`: the caller may not create a mail in the room
-/// of the mailbox. A mail is a document with the mail's part, its files attachments: the types the
-/// caller may not create there, each asked alone, are named in `missing` (`mail:Mail` when each
-/// is allowed alone), so that the right to ask for is plain.
+/// of the mailbox (asked only after `create@mail:Mail` there was refused). A mail is a document
+/// with the mail's part, its files attachments: the types the caller may not create there, each
+/// asked alone, are named in `missing` (always `mail:Mail`, and the others it lacks too), so that
+/// the right to ask for is plain.
 fn not_storing(host: &dyn Host, mb: &str, room: &str) -> Result<String, String> {
-    let mut missing = vec![];
-    for t in [MAIL, crate::DOCUMENT, crate::ATTACHMENT] {
+    let mut missing = vec![MAIL];
+    for t in [crate::DOCUMENT, crate::ATTACHMENT] {
         if !host.may(room, &format!("create@{t}"))? {
             missing.push(t);
         }
-    }
-    if missing.is_empty() {
-        missing.push(MAIL);
     }
     let hint = format!(
         "ask for the right to create {} in the room of the mailbox (profile importer or drafter grants it)",
@@ -220,7 +218,7 @@ fn not_storing(host: &dyn Host, mb: &str, room: &str) -> Result<String, String> 
     Ok(error(
         "mail.not_sender",
         "you may not store mails in this mailbox",
-        json!({ "mailbox": mb, "room": room, "missing": missing, "hint": hint }),
+        json!({ "mailbox": mb, "missing": missing, "hint": hint }),
     ))
 }
 

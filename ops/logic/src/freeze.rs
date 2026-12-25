@@ -152,18 +152,35 @@ pub fn freeze_op(mail: &str) -> Value {
     json!({ "op": "freeze", "id": mail })
 }
 
+/// The references of the module whose holder end is `@partOf` (none is `@mutual`), with the type
+/// of their target: linking or unlinking them writes the target too, so the kernel also asks
+/// `write@<target type>` on it.
+pub(crate) const PART_OF_REFERENCES: [(&str, &str); 5] = [
+    (crate::LINK_ATTACHMENT, MAIL),
+    (crate::LINK_CARRIER, MAIL),
+    (crate::LINK_ARCHIVE, MAIL),
+    (crate::LINK_DEPOSIT, MAIL),
+    ("mail:LetterheadFile.letterhead", crate::LETTERHEAD),
+];
+
 /// The first object of `ops` (the order of one item) that the carrier may not write as the order
 /// would, with the right that failed (`(id, art)`), asked before writing (`may_as_system`): a
 /// refused order aborts the whole request, also when the module goes on after it (kernel 0.13), so
-/// a run over many items asks first and passes over an item that would be refused. Asked per op:
+/// a run over many items asks first and passes over an item that would be refused. The check
+/// approximates what the kernel asks; it covers the operations the module writes. Asked per op:
 /// `delete` for a delete; `write@<type>` for each type an update gives; `create@<type>` for an
 /// attach (on the object) and for a create (at its room, per type); `delete@<type>` for a detach;
-/// `remove` for a remove or a move; `freeze` for a freeze (the kernel asks it for the whole with
-/// its parts); for a link `write@<holder type>` on the end that holds the reference (`from`; the
-/// other end, a lookup, needs only read, which the module has where it found the object); for an
-/// unlink by end `write@<holder type>` on `id`; any other op on an existing object asks `write`
-/// (all its types), to be safe. Objects the same order creates are not asked. A lock another holds
-/// cannot be asked for and still aborts the request (`lock.held`); the caller calls again later.
+/// `remove` on the object for a remove or a move (the kernel also asks at the rooms involved,
+/// which the interface cannot ask for ahead, so a move or remove may still be refused); `freeze`
+/// for a freeze (the kernel asks it for the whole with its parts); for a link `write@<holder type>`
+/// on the end that holds the reference (`from`), and for a reference in `PART_OF_REFERENCES` also
+/// `write@<target type>` on the other end (`to`; for other references that end is a lookup and
+/// needs only read, which the module has where it found the object); for an unlink by end
+/// `write@<holder type>` on `id`, and for a reference in `PART_OF_REFERENCES` whose end is the
+/// holder's also `write@<target type>` on each object it points to (read as the carrier); any
+/// other op on an existing object asks `write` (all its types), which approximates the right of
+/// that op. Objects the same order creates are not asked. A lock another holds cannot be asked
+/// for and still aborts the request (`lock.held`); the caller calls again later.
 pub(crate) fn refused_by_carrier(
     host: &dyn Host,
     ops: &[Value],
@@ -189,6 +206,14 @@ pub(crate) fn refused_by_carrier(
             .map(|(t, _)| format!("write@{t}"))
             .unwrap_or_else(|| "write".into())
     };
+    // the target type of a `@partOf` reference
+    let part_of = |op: &Value| -> Option<&'static str> {
+        let r = op["reference"].as_str()?;
+        PART_OF_REFERENCES
+            .iter()
+            .find(|(n, _)| *n == r)
+            .map(|(_, t)| *t)
+    };
     let one = |op: &Value, art: &str| -> Vec<String> {
         op["type"]
             .as_str()
@@ -204,20 +229,51 @@ pub(crate) fn refused_by_carrier(
             Some("attach") => (at("id"), one(op, "create")),
             Some("detach") => (at("id"), one(op, "delete")),
             Some("create") => (at("room"), types_of(op, "create")),
+            // approximated: the rooms a move or remove touches are not asked
             Some("remove" | "move") => (at("id"), vec!["remove".into()]),
             Some("freeze") => (at("id"), vec!["freeze".into()]),
             Some("link") => (at("from"), vec![holder(op)]),
             // an unlink by link id names no object; by end it ends a link the object holds
             Some("unlink") if op.get("end").is_some() => (at("id"), vec![holder(op)]),
             Some("unlink") => (None, vec![]),
+            // approximated: `write` on all types stands for the right of any other op
             _ => (at("id"), vec!["write".into()]),
         };
-        let Some(id) = id else {
-            continue;
+        let mut checks: Vec<(String, String)> = match id {
+            Some(i) => arts.into_iter().map(|a| (i.to_string(), a)).collect(),
+            None => vec![],
         };
-        for a in arts {
-            if !host.may_as_system(id, &a)? {
-                return Ok(Some((id.to_string(), a)));
+        // a `@partOf` reference writes its target too
+        if let Some(t) = part_of(op) {
+            let art = format!("write@{t}");
+            match op["op"].as_str() {
+                Some("link") => {
+                    if let Some(to) = at("to") {
+                        checks.push((to.to_string(), art));
+                    }
+                }
+                Some("unlink") => {
+                    let field = op["reference"]
+                        .as_str()
+                        .and_then(|r| r.rsplit_once('.'))
+                        .map(|(_, f)| f);
+                    if let (Some(i), Some(end)) = (at("id"), op["end"].as_str())
+                        && field == Some(end)
+                        && let Ok(v) = host.get_as_system(i)
+                    {
+                        for target in refs(&v, end) {
+                            if !created.contains(&target.as_str()) {
+                                checks.push((target, art.clone()));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (id, a) in checks {
+            if !host.may_as_system(&id, &a)? {
+                return Ok(Some((id, a)));
             }
         }
     }

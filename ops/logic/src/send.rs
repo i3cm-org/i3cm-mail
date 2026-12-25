@@ -1110,6 +1110,11 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if !carrier && !may_send_from(host, &mb, true)? {
         return Err(not_sender(&mb));
     }
+    // the carrier stands in for the sender only for a released campaign: a caller who is not the
+    // mailing's dispatcher learns that first, before anything about the mailbox
+    if carrier && let Some(c) = attr_str(attrs, "campaign") {
+        crate::rendered::check_campaign(host, &c, &mb)?;
+    }
     // the sending drone sends over the mailbox's SMTP server; without one nothing would go out
     // a retired mailbox sends nothing (a paused one still does)
     crate::channel::refuse_retired(host, &mb)?;
@@ -1233,11 +1238,12 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
 }
 
 /// Whether the caller places a prepared mail of a campaign as the mailing module's carrier: the
-/// mail is `prerendered` (its message stored, never rebuilt) and of a campaign, and the caller
-/// holds `create@mail:CampaignWrite` at the room of the mail's mailbox and reads the campaign as a
-/// mailing (`campaign_writer`). Such a caller needs neither `write@dms:Document` at the mail nor
-/// the marker of sending; the mail is then only queued again unchanged (`resend_rendered`), after
-/// its campaign is checked.
+/// mail is `prerendered` (its message stored, never rebuilt) and of a campaign, the caller holds
+/// `create@mail:CampaignWrite` where the campaign check accepts it (`may_create_at_mailbox`: the
+/// room of the mail's mailbox, or `mail-private` for a mailbox of a mailbox connection) and reads
+/// the campaign as a mailing. Such a caller needs neither `write@dms:Document` at the mail nor the
+/// marker of sending; the mail is then only queued again unchanged (`resend_rendered`), after its
+/// campaign is checked.
 fn campaign_carrier(
     host: &dyn Host,
     attrs: &Map<String, Value>,
@@ -1249,13 +1255,13 @@ fn campaign_carrier(
     let (Some(c), Some(mb)) = (attr_str(attrs, "campaign"), mb) else {
         return Ok(false);
     };
-    let Ok(v) = host.get_as_system(mb) else {
-        return Ok(false);
-    };
-    let Some(room) = crate::work::mailbox_home(host, mb, &v) else {
-        return Ok(false);
-    };
-    crate::campaign::campaign_writer(host, &room, &c)
+    Ok(
+        crate::work::may_create_at_mailbox(host, mb, crate::guard::CAMPAIGN_WRITE)?
+            && host
+                .get(&c)
+                .ok()
+                .is_some_and(|v| part(&v, crate::rendered::MAILING).is_some()),
+    )
 }
 
 /// The fields of the queue of earlier versions (before `mail:SendOrder`): a mail placed for
