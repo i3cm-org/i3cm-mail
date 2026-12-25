@@ -446,7 +446,7 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |
 | `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `prepareStock` |
 | `roomToGive` | `mail:Mailbox` | mailboxes without a room and without a connection; `setup` asks whether one is left |
-| `withoutChannel` | `mail:Mailbox` | mailboxes not yet channels of `dms` (`kind.empty()`, an attribute of the host type), and connection mailboxes adopted with more than one ingest room by earlier versions (`connection.exists() and ingestRooms.count() > 1`); phase `channel` of `prepareStock` |
+| `withoutChannel` | `mail:Mailbox` | mailboxes not yet channels of `dms` (`kind.empty()`, an attribute of the host type), connection mailboxes adopted with more than one ingest room by earlier versions (`connection.exists() and ingestRooms.count() > 1`), and channels whose move to another room is not through yet (`formerRooms.exists()`, dms 0.7.0-alpha.6 and later); phase `channel` of `prepareStock` |
 | `channelToAdopt` | `mail:Mailbox` | mailboxes not yet channels, with a room; `setup` reports them (`pendingChannels`) |
 | `inMailbox` | `mail:Mail` | mails linked to a mailbox; the module's own paging in `prepareStock` |
 | `localFolder` | `mail:Mail` | open received mails under a localized or prefixed drafts or trash folder, in the spellings it names (lower case, capitalized, upper case; prefix `INBOX`, `Inbox` or `inbox`); the module's own paging in `prepareStock` (phase `folders`). `freezeStock` leaves such mails open in any spelling |

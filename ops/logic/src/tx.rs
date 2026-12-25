@@ -17,6 +17,7 @@
 
 use serde_json::{Value, json};
 
+use crate::work::Budget;
 use crate::{Host, error};
 
 /// The deadline of an item's transaction, in seconds: far beyond the 10 s of module code, so that
@@ -25,9 +26,11 @@ use crate::{Host, error};
 /// transactions only briefly.
 pub const TTL_SECS: u64 = 60;
 
-/// How often an end answered with `order.retry` (a lock the end ran into; the transaction stays
-/// open) is tried again before the item is rolled back and left for a later run.
-const END_TRIES: usize = 3;
+/// How often an end answered with `order.retry` (a lock the end ran into after waiting for it; the
+/// transaction stays open) is tried again before the item is rolled back and left for a later run:
+/// once, and only while the run's time budget lasts. The kernel waits up to 5 s for a lock before
+/// it answers `order.retry`, so every further end can cost that much of the 10 s of module code.
+const END_RETRIES: usize = 1;
 
 /// Errors that say the kernel has no room for another transaction now (too many open ones of the
 /// carrier, no slot for side requests): a run stops there and goes on later, instead of passing
@@ -52,9 +55,12 @@ pub(crate) fn not_offered() -> String {
 /// of its own and ends it: the answer of the order (`{local name: id}`), or the error that refused
 /// it. A refusal aborts only this transaction; whatever failed, the transaction is rolled back
 /// (an aborted one needs nothing, the error of that rollback is ignored). An end answered with
-/// `order.retry` is tried again up to `END_TRIES` times. A host without transactions (`Host::
-/// transactions`) writes in the open order instead, where a refusal aborts the request.
-pub fn alone(host: &dyn Host, ops: &Value) -> Result<Value, String> {
+/// `order.retry` is tried again at most `END_RETRIES` times, and only while `budget` (the run's
+/// time budget) is not spent; otherwise the transaction is rolled back and `order.retry` comes
+/// back, which the caller counts as a refused item and passes over while the run goes on. A host
+/// without transactions (`Host::transactions`) writes in the open order instead, where a refusal
+/// aborts the request.
+pub fn alone(host: &dyn Host, ops: &Value, budget: &Budget) -> Result<Value, String> {
     if !host.transactions() {
         return host.order_as_system(ops);
     }
@@ -76,23 +82,25 @@ pub fn alone(host: &dyn Host, ops: &Value) -> Result<Value, String> {
     }
     let r = host
         .order_in_transaction_as_system(&id, &order)
-        .and_then(|answer| end(host, &id).map(|_| answer));
+        .and_then(|answer| end(host, &id, budget).map(|_| answer));
     if r.is_err() {
         let _ = host.rollback_transaction_as_system(&id);
     }
     r
 }
 
-/// Ends transaction `id`, trying again while the end answers `order.retry`.
-fn end(host: &dyn Host, id: &str) -> Result<Value, String> {
-    let mut tries = 0;
+/// Ends transaction `id`, trying again while the end answers `order.retry`, at most `END_RETRIES`
+/// times and only while `budget` lasts.
+fn end(host: &dyn Host, id: &str, budget: &Budget) -> Result<Value, String> {
+    let mut retries = 0;
     loop {
         match host.end_transaction_as_system(id, &json!({})) {
             Err(e)
-                if tries + 1 < END_TRIES
-                    && crate::mailbox::error_id(&e).as_deref() == Some("order.retry") =>
+                if retries < END_RETRIES
+                    && crate::mailbox::error_id(&e).as_deref() == Some("order.retry")
+                    && !budget.spent(host) =>
             {
-                tries += 1;
+                retries += 1;
             }
             r => return r,
         }

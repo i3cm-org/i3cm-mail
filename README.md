@@ -38,7 +38,7 @@ From 0.16.2 it needs kernel 0.13.0-alpha.2 (`minKernel`, with the kernel feature
 `module-transactions` and `failures`): the component is built against WIT `i3cm:module@0.13.0`.
 Runs over many mails (the schedules `freezeReady` and `convertStock`, `freezeStock`, `upgradeStock`)
 write each mail in a transaction of its own, so a mail the kernel refuses is passed over without
-stopping the others. From 0.13 it needs `dms` 0.6.0 or later (inbound channels: `dms:Channel`, `dms:adoptChannel`, `dms:mayIngest`), and it is mandatory: active in every tenant. Rights act at rooms and
+stopping the others. From 0.13 it needs `dms` 0.6.0 or later (inbound channels: `dms:Channel`, `dms:adoptChannel`, `dms:mayIngest`), from 0.16.2 `dms` 0.7.0-alpha.6 or later (`formerRooms` of a channel), and it is mandatory: active in every tenant. Rights act at rooms and
 profiles carry no conditions (see Rooms and Profiles). The module checks every link of a mailbox to
 a room itself (see Mailboxes); this is a rule of the module and stays in force on kernels that
 check room links as well.
@@ -236,7 +236,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 |---|---|---|
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle; any size the kernel takes, see below) or `base64` (at most 16 MiB, only for code in a module and for tests); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`?, `messageId`? (a search aid for an uncut mail until it is cut), `origin`? (`import`, `imap`, `client`), `archive`? (boolean; `false`: no archive PDF), `archivePdf`? (`{ticket, sha256}`, an archive PDF made elsewhere) | `{"mail", "attachments", "embedded", "duplicateOf", "frozen": false, "waiting", "warnings", "recheck"?, "archivePdf"?}` (`waiting` `cut`, `tnef`, `recheck`, `folder`, `archive` or `null`; see Freezing); an uncut mail adds `"cut": "pending"` |
 | `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, `mail` or a room below it, default `mail`; else `mail.bad_parent`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `sendFrom`?, `appendSent`?, `sendRate`? (1–600), `sendWindow`? (1–1000) (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room", "readers"}`: a room below `parent` and the mailbox in it, pointing to it; `readers` `{"profile": "mail:reader", "room", "hint"}` says that readers read once the tenant administrator assigns them `mail:reader` at that room |
-| `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room", "rehomed"}`: the mailbox points to the room it lies in (an earlier link is ended); `rehomed` true when `dms:adoptChannel` moved the channel's own room (`channelRoom`) to that room in this call |
+| `linkMailboxRoom` | `id` (a mailbox created before 0.7) | `{"mailbox", "room", "rehomed", "more"?, "alignLeft"?}`: the mailbox points to the room it lies in (an earlier link is ended); `rehomed` true when `dms:adoptChannel` moved the channel's own room (`channelRoom`) to that room in this call; `more` true while a move of the channel's documents needs further calls (call again) |
 | `checkAttachment` | `id` (an attachment) | `{}`; runs as a hook before every update, delete, new content or new `txt` or `html` text of a `mail:MailAttachment` and before every link or unlink at its `mail`, `fromTnef`, `concerns` and `duplicateOf`: an attachment of a protected mail (placed for sending or uncut; received or sent and not frozen; of an unsent campaign, except for the mailing module's carrier) is written only by the module (`mail.module_only`; `contentHash`, derived texts and attachable types pass); before every update also `mail.tnef_fields` and at the end of every order that links or unlinks TNEF parts (`mail.tnef_fields`) or unlinks an attachment from its mail (`mail.attachment_fixed`) |
 | `checkForwarded` | as a hook | `{}`; runs before every create and update of a `mail:Mail` that writes `forwarded` (see Forwarding) |
 | `fillWindow` | as a hook | `{}`; runs after every update of a `mail:Mailbox` that writes `sendWindow`: the oldest waiting mails take the free places (see Send window) |
@@ -497,8 +497,10 @@ a draft can get one (`mail.not_a_draft`). Deleting a letterhead unlinks the draf
 profile `letterheadEditor` writes letterheads; `drafter`, `sender` and `mailboxUser` read them. Whoever holds
 `letterheadEditor` decides what every mail framed by a letterhead shows.
 
-**Mailings:** `sendRendered` queues mails whose parts were rendered elsewhere (for example by a
-mailing module), one per item, from the mailbox's sender address with `fromName` and `replyTo`. The
+**Mailings:** `sendRendered` is deprecated for campaigns, where `compose` with `original` replaces
+it; for short mails of a module without a mailing it stays supported until an equivalent that
+reports errors per item exists. `sendRendered` queues mails whose parts were rendered elsewhere
+(for example by a mailing module), one per item, from the mailbox's sender address with `fromName` and `replyTo`. The
 caller must read the mailbox and may create mails in its room (asked at the room,
 `may(room, "create@mail:Mail")`, which answers as an order creating there would, so the room object
 itself need not be readable; asked beside the mailbox it would mean every room the mailbox lies in,

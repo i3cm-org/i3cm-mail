@@ -552,7 +552,9 @@ A mailing module that builds its finished messages itself stores each with `mail
 `To` and `Cc` against the mailbox and the parameters and refuses a `Bcc` header
 (`mail.header_mismatch`), and places nothing for sending; the module then attaches
 `mail:SendOrder` (or calls `mail:send`) as for any draft, and the stored message goes out as it
-is. It replaces `mail:sendRendered`, which stays for now and is deprecated. The mailing must name the caller as
+is. It replaces `mail:sendRendered` for campaigns, where that is deprecated; for short mails of a
+module without a mailing `mail:sendRendered` stays supported until an equivalent with errors per
+item exists. The mailing must name the caller as
 dispatcher and point to the mailbox; its approval is not asked, since the mails are stored while
 the mailing is prepared: the mailing module checks the approval when it attaches the order. With `campaign` the
 mail gets neither an archive PDF nor a copy in the IMAP sent folder unless `archive` or

@@ -259,9 +259,9 @@ time budget is spent, so that mails the kernel keeps refusing do not hold back t
 them. A mail whose work is not done yet (an order to send or archive, a TNEF attachment with its
 order, an uncut mail, a re-check order) is passed over; a mail whose archive PDF is wanted and
 not made gets its `mail:ArchiveOrder` instead of the freeze. Answers `{frozen, archiveOrders,
-failed, firstFailure, more}`; a mail the carrier may not freeze as a whole is asked for before
-writing (a refused order would abort the whole run) and counts in `failed` (with the first one in
-`firstFailure`); it is tried again next time. The module also writes a line to its standard
+failed, firstFailure, more}`; each mail is written in a transaction of its own, and a mail the
+kernel refuses counts in `failed` (the first one in `firstFailure` `{mail, error, params?}`, with
+the kernel's error id and parameters); it is tried again next time. The module also writes a line to its standard
 error, which the kernel need not collect: rely on the result fields.
 
 ## `onOrderDetached`

@@ -282,16 +282,14 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
                 Ready::Freeze(ops) => (ops, true),
             };
             // in a transaction of its own: a refusal passes over this mail only
-            if let Err(e) = crate::tx::alone(host, &Value::Array(ops)) {
+            if let Err(e) = crate::tx::alone(host, &Value::Array(ops), &budget) {
                 if crate::tx::busy(&e) {
                     more = true;
                     break 'pages;
                 }
                 failed += 1;
                 eprintln!("mail: freezeReady passed over mail {id} ({e})");
-                first.get_or_insert_with(
-                    || json!({ "mail": id, "error": crate::mailbox::error_id(&e) }),
-                );
+                first.get_or_insert_with(|| crate::mailbox::failure_entry("mail", id, &e));
                 continue;
             }
             if freezes {
@@ -549,8 +547,30 @@ enum Step {
     Stop,
 }
 
+/// The longest message of a failed attempt the kernel takes, in characters (`failure.bad_message`
+/// beyond it).
+const MAX_FAILURE_MESSAGE: usize = 1000;
+
 /// The phases of `upgrade_inbox`, in order, as named in its cursor.
 const PHASES: [&str; 4] = ["archiveTasks", "tnef", "imported", "cuts"];
+
+/// The cursor of `upgrade_inbox`, `<phase>:<id>` (or `<phase>:` from the start of that phase): the
+/// index of the phase and the id to go on after. One that names no phase is `mail.bad_params`
+/// (`inboxAfter`), so that a caller checks it before writing anything.
+pub(crate) fn cursor(after: Option<&str>) -> Result<(usize, Option<String>), String> {
+    let Some(c) = after else {
+        return Ok((0, None));
+    };
+    let (p, id) = c.split_once(':').unwrap_or((c, ""));
+    let Some(i) = PHASES.iter().position(|x| *x == p) else {
+        return Err(bad(
+            "inboxAfter",
+            "inboxAfter is not a cursor of the inbox upgrade",
+            "give the inbox.next of the previous answer",
+        ));
+    };
+    Ok((i, Some(id.to_string()).filter(|s| !s.is_empty())))
+}
 
 /// The inbox and archive work of earlier versions turned into orders, as the carrier, each item in
 /// a transaction of its own (`tx::alone`: one the kernel refuses, also for a lock a worker of an
@@ -591,21 +611,7 @@ pub fn upgrade_inbox(
     after: Option<&str>,
     budget: &crate::work::Budget,
 ) -> Result<Value, String> {
-    // the cursor `<phase>:<id>` (or `<phase>:` from the start of that phase)
-    let (phase0, start) = match after {
-        None => (0, None),
-        Some(c) => {
-            let (p, id) = c.split_once(':').unwrap_or((c, ""));
-            let Some(i) = PHASES.iter().position(|x| *x == p) else {
-                return Err(bad(
-                    "inboxAfter",
-                    "inboxAfter is not a cursor of the inbox upgrade",
-                    "give the inbox.next of the previous answer",
-                ));
-            };
-            (i, Some(id.to_string()).filter(|s| !s.is_empty()))
-        }
-    };
+    let (phase0, start) = cursor(after)?;
     let start_of = |i: usize| if i == phase0 { start.clone() } else { None };
     let (mut tasks, mut tnef, mut done_imported, mut failed) = (0, 0, 0, 0);
     let mut first: Option<Value> = None;
@@ -616,7 +622,7 @@ pub fn upgrade_inbox(
     let mut try_order = |id: &str, ops: Result<Vec<Value>, String>, n: &mut usize| {
         let r = match ops {
             Ok(ops) if ops.is_empty() => return Ok(Step::Go),
-            Ok(ops) => crate::tx::alone(host, &Value::Array(ops)).map(|_| ()),
+            Ok(ops) => crate::tx::alone(host, &Value::Array(ops), budget).map(|_| ()),
             Err(e) => Err(e),
         };
         match r {
@@ -626,7 +632,7 @@ pub fn upgrade_inbox(
                 failed += 1;
                 eprintln!("mail: the upgrade passed over {id} ({e})");
                 if first.is_none() {
-                    first = Some(json!({ "id": id, "error": crate::mailbox::error_id(&e) }));
+                    first = Some(crate::mailbox::failure_entry("id", id, &e));
                 }
             }
         }
@@ -758,14 +764,17 @@ pub fn upgrade_inbox(
                     return Ok(Step::Go);
                 }
                 // reported before the record is written (the kernel refuses `fail` on an object the
-                // open order wrote); a failure the kernel holds already is that report
-                let message = attr("cutError")
+                // open order wrote); a failure the kernel holds already is that report. The kernel
+                // takes at most `MAX_FAILURE_MESSAGE` characters (else `failure.bad_message`)
+                let message: String = attr("cutError")
                     .and_then(Value::as_str)
                     .filter(|e| !e.trim().is_empty())
-                    .map(|e| crate::clean::cut_bytes(e, 2000))
                     .unwrap_or(
                         "cutting this mail was given up by an earlier version of the mail module",
-                    );
+                    )
+                    .chars()
+                    .take(MAX_FAILURE_MESSAGE)
+                    .collect();
                 let report = json!({ "type": crate::CUT_RECORD, "message": message, "final": true,
                 "tool": "mail", "toolVersion": env!("CARGO_PKG_VERSION") });
                 match host.fail_as_system(m, &report) {
@@ -777,6 +786,16 @@ pub fn upgrade_inbox(
                         return try_order(m, Err(e), &mut cut_failures);
                     }
                 }
+                // `fail` wrote the mail in an order of its own (the kernel's failure part, a new
+                // version): the record is opened against the mail as it is now, read again
+                let mv = match host.get_as_system(m) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        failed_cuts += 1;
+                        return try_order(m, Err(e), &mut cut_failures);
+                    }
+                };
+                let attr = |k: &str| part(&mv, crate::CUT_RECORD).and_then(|a| a.get(k));
                 // opened again as `retryCut` does: the kernel's failure holds the mail until it is
                 // retried or discarded
                 let round = attr("cutRound").and_then(Value::as_u64).unwrap_or(0).max(1) + 1;
@@ -788,7 +807,7 @@ pub fn upgrade_inbox(
                     Some(v) => json!({ "ops": [op], "expectVersions": { m: v } }),
                     None => json!([op]),
                 };
-                let step = match crate::tx::alone(host, &order) {
+                let step = match crate::tx::alone(host, &order, budget) {
                     Ok(_) => {
                         cut_failures += 1;
                         Step::Go

@@ -75,7 +75,9 @@ pub fn ingest_rooms(host: &dyn Host, room: &str, connection: bool) -> Result<Vec
 
 /// Calls `dms:adoptChannel` as the carrier for mailbox `id` (name `name`) in room `room`, with the
 /// mail types and the rooms its import creates in. Only where the kernel offers the operation (a
-/// failed call aborts the whole order); returns whether it was called.
+/// failed call aborts the whole order); returns whether it was called. One call: a move of the
+/// channel's documents it begins (a mailbox moved to another room) goes on in `linkMailboxRoom`
+/// or the phase `channel` of `prepareStock`.
 pub fn adopt(
     host: &dyn Host,
     id: &str,
@@ -83,28 +85,38 @@ pub fn adopt(
     room: &str,
     connection: bool,
 ) -> Result<bool, String> {
-    Ok(adopt_answer(host, id, name, room, connection)?.is_some())
+    let budget = crate::work::Budget::start(host);
+    Ok(adopt_answer(host, id, name, room, connection, &budget, false)?.is_some())
 }
 
 /// Most calls of `dms:adoptChannel` per adoption while it answers `more` (a channel moved to
 /// another room: `dms` takes its documents out of the old room one page of 100 per call). What is
-/// left then is taken up by the next adoption of the mailbox: a channel whose `formerRooms` are not
-/// empty counts as not adopted (`adopted`), so `linkMailboxRoom` or the phase `channel` of
-/// `prepareStock` calls again.
+/// left then is taken up by the next adoption of the mailbox in `linkMailboxRoom` or the phase
+/// `channel` of `prepareStock`, which go on with a channel whose `formerRooms` are not empty
+/// (`moving`).
 pub const MAX_ADOPT_CALLS: usize = 10;
 
-/// As `adopt`, but returns the answer of `dms:adoptChannel` (none where it was not called). While
-/// it answers `more` (dms 0.7.0-alpha.6 and later, a channel moved to another room), the call is
-/// repeated with its `next`, passed unchanged, at most `MAX_ADOPT_CALLS` times; the documents each
-/// answer names in `align` (with loose images or parts) are then aligned (`dms:alignRooms`). The
-/// answer is the first one (`rehomed`), with `moved` and `skippedCount` summed over the calls,
-/// `align` all documents named and `more` (with `next`) when calls are left.
+/// Most names of documents `dms:adoptChannel` passed over (`skipped`) an answer keeps, summed over
+/// its calls; `skippedCount` counts them all.
+pub const MAX_SKIPPED_NAMES: usize = 100;
+
+/// As `adopt`, but returns the answer of `dms:adoptChannel` (none where it was not called). With
+/// `follow`, while it answers `more` (dms 0.7.0-alpha.6 and later, a channel moved to another room)
+/// the call is repeated with its `next`, passed unchanged, at most `MAX_ADOPT_CALLS` times and
+/// only while half of `budget` is left; the documents each answer names in `align` (with loose
+/// images or parts) are then aligned (`dms:alignRooms`) while `budget` lasts. The answer is the
+/// first one (`rehomed`), with `moved` and `skippedCount` summed over the calls, `skipped` the
+/// names of all calls (at most `MAX_SKIPPED_NAMES`), `align` all documents named, `alignLeft`
+/// those the budget left unaligned, and `more` (with `next` when calls of `dms:adoptChannel` are
+/// left) when anything is left.
 fn adopt_answer(
     host: &dyn Host,
     id: &str,
     name: &str,
     room: &str,
     connection: bool,
+    budget: &crate::work::Budget,
+    follow: bool,
 ) -> Result<Option<Value>, String> {
     if !host.offers(ADOPT_CHANNEL) {
         return Ok(None);
@@ -115,15 +127,29 @@ fn adopt_answer(
     });
     let mut first: Option<Value> = None;
     let (mut moved, mut skipped) = (0, 0);
+    let mut skipped_names: Vec<Value> = vec![];
     let mut align: Vec<String> = vec![];
     let mut left: Option<Value> = None;
-    for _ in 0..MAX_ADOPT_CALLS {
+    for n in 0..MAX_ADOPT_CALLS {
+        if n > 0 && budget.half_spent(host) {
+            break;
+        }
         let answer = host.call_as_system(ADOPT_CHANNEL, &params)?;
         moved += answer.get("moved").and_then(Value::as_u64).unwrap_or(0);
         skipped += answer
             .get("skippedCount")
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        for s in answer
+            .get("skipped")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if skipped_names.len() < MAX_SKIPPED_NAMES && !skipped_names.contains(s) {
+                skipped_names.push(s.clone());
+            }
+        }
         for d in answer
             .get("align")
             .and_then(Value::as_array)
@@ -143,6 +169,9 @@ fn adopt_answer(
             (true, Some(n)) => {
                 left = Some(n.clone());
                 params = n;
+                if !follow {
+                    break;
+                }
             }
             // a `more` without `next` would only repeat the same call
             _ => {
@@ -151,13 +180,25 @@ fn adopt_answer(
             }
         }
     }
-    crate::work::align_ids(host, &align)?;
+    let align_left = crate::work::align_within(host, &align, Some(budget))?;
+    if !align_left.is_empty() {
+        eprintln!(
+            "mail: the move of mailbox {id} left {} document(s) unaligned",
+            align_left.len()
+        );
+    }
     let mut out = first.unwrap_or_else(|| json!({}));
     if moved > 0 || skipped > 0 || !align.is_empty() || left.is_some() {
         out["moved"] = json!(moved);
         out["skippedCount"] = json!(skipped);
+        if out.get("skipped").is_some() || !skipped_names.is_empty() {
+            out["skipped"] = json!(skipped_names);
+        }
         out["align"] = json!(align);
-        out["more"] = json!(left.is_some());
+        if !align_left.is_empty() {
+            out["alignLeft"] = json!(align_left);
+        }
+        out["more"] = json!(left.is_some() || !align_left.is_empty());
         match left {
             Some(n) => out["next"] = n,
             None => {
@@ -184,19 +225,12 @@ fn strings(v: Option<&Value>) -> Vec<String> {
 }
 
 /// Whether the mailbox (`view`, read as the carrier) is a channel with a room and the ingest lists
-/// a mailbox in `room` needs, and no move of it is under way (`formerRooms` of dms 0.7.0-alpha.6:
-/// the rooms of a move whose documents are not through yet; `dms:adoptChannel` with the channel's
-/// room goes on with them).
+/// a mailbox in `room` needs. A move under way (`moving`) does not count here: the everyday callers
+/// (creating mailboxes, `setup`) only make sure of the lists.
 pub fn adopted(host: &dyn Host, view: &Value, room: &str) -> Result<bool, String> {
     let Some(c) = part(view, CHANNEL) else {
         return Ok(false);
     };
-    if c.get("formerRooms")
-        .and_then(Value::as_array)
-        .is_some_and(|a| !a.is_empty())
-    {
-        return Ok(false);
-    }
     let has_room = view
         .get("references")
         .and_then(|r| r.get(END_CHANNEL_ROOM))
@@ -211,27 +245,65 @@ pub fn adopted(host: &dyn Host, view: &Value, room: &str) -> Result<bool, String
         && strings(c.get("ingestTypes")) == want_types)
 }
 
-/// Adopts mailbox `id` in room `room` unless it is a channel with the right lists already (read
-/// as the carrier): a repeat call changes nothing then. Returns whether it called.
-pub fn ensure(host: &dyn Host, id: &str, room: &str) -> Result<bool, String> {
-    Ok(ensure_answer(host, id, room)?.is_some())
+/// Whether a move of the mailbox's channel is under way (`formerRooms` of dms 0.7.0-alpha.6: the
+/// rooms of a move whose documents are not through yet; `dms:adoptChannel` with the channel's room
+/// goes on with them).
+pub fn moving(view: &Value) -> bool {
+    part(view, CHANNEL)
+        .and_then(|c| c.get("formerRooms"))
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
 }
 
-/// As `ensure`, but returns the answer of `dms:adoptChannel` (none where it was not called).
-pub fn ensure_answer(host: &dyn Host, id: &str, room: &str) -> Result<Option<Value>, String> {
+/// Adopts mailbox `id` in room `room` unless it is a channel with the right lists already (read
+/// as the carrier): a repeat call changes nothing then. A move under way is left to
+/// `ensure_moving`. Returns whether it called.
+pub fn ensure(host: &dyn Host, id: &str, room: &str) -> Result<bool, String> {
+    if !host.offers(ADOPT_CHANNEL) {
+        return Ok(false);
+    }
+    let view = host.get_as_system(id)?;
+    if adopted(host, &view, room)? {
+        return Ok(false);
+    }
+    let budget = crate::work::Budget::start(host);
+    Ok(adopt_with(host, id, &view, room, &budget, false)?.is_some())
+}
+
+/// As `ensure`, but goes on with a move under way too (`moving`), calling `dms:adoptChannel` again
+/// while it answers `more`, within `budget` (`adopt_answer`); returns its answer (none where it
+/// was not called). Only `linkMailboxRoom` and the phase `channel` of `prepareStock` carry moves
+/// on; an answer with `more` tells them to call again.
+pub fn ensure_moving(
+    host: &dyn Host,
+    id: &str,
+    room: &str,
+    budget: &crate::work::Budget,
+) -> Result<Option<Value>, String> {
     if !host.offers(ADOPT_CHANNEL) {
         return Ok(None);
     }
     let view = host.get_as_system(id)?;
-    if adopted(host, &view, room)? {
+    if adopted(host, &view, room)? && !moving(&view) {
         return Ok(None);
     }
-    let name = part(&view, MAILBOX)
+    adopt_with(host, id, &view, room, budget, true)
+}
+
+fn adopt_with(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+    room: &str,
+    budget: &crate::work::Budget,
+    follow: bool,
+) -> Result<Option<Value>, String> {
+    let name = part(view, MAILBOX)
         .and_then(|a| a.get("name"))
         .and_then(Value::as_str)
         .unwrap_or(id)
         .to_string();
-    adopt_answer(host, id, &name, room, of_connection(&view))
+    adopt_answer(host, id, &name, room, of_connection(view), budget, follow)
 }
 
 /// Whether an answer of `dms:adoptChannel` says it moved the channel's own room (`channelRoom`)

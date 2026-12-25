@@ -724,6 +724,21 @@ pub(crate) fn error_id(e: &str) -> Option<String> {
         .map(String::from)
 }
 
+/// An item a run passed over for error `e`, for a `firstFailure`: `{<key>: id, error, params?}`,
+/// `error` the error id and `params` the parameters of the error (left out when it has none).
+pub(crate) fn failure_entry(key: &str, id: &str, e: &str) -> Value {
+    let parsed = serde_json::from_str::<Value>(e).ok();
+    let mut out = json!({ key: id, "error": error_id(e) });
+    if let Some(p) = parsed
+        .as_ref()
+        .and_then(|v| v.get("params"))
+        .filter(|p| p.as_object().is_some_and(|o| !o.is_empty()))
+    {
+        out["params"] = p.clone();
+    }
+    out
+}
+
 /// The checks of a mailbox's own room, read as carrier `system` so they do not depend on what the
 /// caller can read: not the module room, made with the mailbox (at most `ROOM_WINDOW_SECS` after
 /// it) or made by the carrier `system` after it (the module gives an existing mailbox its room),
@@ -899,7 +914,8 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         host.order_as_system(&ops)?;
     }
     // the rooms its import creates in follow the room
-    let adopted = crate::channel::ensure_answer(host, &id, &room)?;
+    let budget = crate::work::Budget::start(host);
+    let adopted = crate::channel::ensure_moving(host, &id, &room, &budget)?;
     let rehomed = crate::channel::rehomed(adopted.as_ref());
     let mut out = json!({ "mailbox": id, "room": room, "rehomed": rehomed });
     // a move of the channel's documents out of the old room that needs further calls: the next
@@ -908,6 +924,9 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         && a.get("more").and_then(Value::as_bool) == Some(true)
     {
         out["more"] = json!(true);
+        if let Some(l) = a.get("alignLeft") {
+            out["alignLeft"] = l.clone();
+        }
     }
     Ok(out)
 }

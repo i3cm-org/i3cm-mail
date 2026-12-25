@@ -19,8 +19,14 @@ Built against kernel 0.13.0-alpha.2 (not yet tagged) and WIT `i3cm:module@0.13.0
   of an earlier version holds no longer fails the call. `firstFailure` now names the kernel's
   error (`{mail, error}` or `{id, error}`) instead of `mail.would_be_refused` with `at` and `art`;
   `freezeStock` answers `firstFailure` too. When the kernel has no room for another transaction
-  (`tx.too_many`, `server.busy`) a call ends before that item (`more`, `next`), or answers that
-  error when it is the first. `freezeStock {dryRun: true}` still asks the rights instead of
+  (`tx.too_many`, `server.busy`) a call ends before that item (`more`, `next`), or, in
+  `freezeStock`, answers that error when it is the first; the queue part of `upgradeStock` and
+  `convertStock` then answers `busy: true` with `next` where it began. `firstFailure` keeps the
+  parameters of the kernel's error (`params`). Items run in transactions of the carrier that
+  commit on their own, also inside a caller's transaction (`?transaction=`); an item the open
+  order already wrote counts as refused (`tx.written_in_order`). An end that runs into a lock
+  (`order.retry`) is tried again once, and only while the call's time budget lasts (the kernel
+  waits up to 5 s for a lock); otherwise the item is rolled back and passed over. `freezeStock {dryRun: true}` still asks the rights instead of
   writing (`mail.would_be_refused`), and asks them more exactly: an unlink by end names the end
   of its object (the holder's or the other), with `target` only that object is asked, and an
   object whose end cannot be read counts as refused.
@@ -29,26 +35,38 @@ Built against kernel 0.13.0-alpha.2 (not yet tagged) and WIT `i3cm:module@0.13.0
   (`fail` from module code) and opens its record again as `retryCut` does; retrying the failure
   in the failure list hands the mail to the cutting drone again. New phase `cuts` in
   `inbox.next`, new count `inbox.cutFailures`; `inbox.failedCuts` now counts the cuts whose
-  report the kernel refused (they stay given up; `retryCut` still opens them).
+  report the kernel refused (they stay given up; `retryCut` still opens them). The record is opened
+  against the mail read again after `fail` (which gives the mail a new version), so it opens in
+  the same run; the message to the kernel is cut to 1000 characters. `upgradeStock` checks
+  `inboxAfter` before it writes anything.
 - **Moving a mailbox's channel goes on until its documents are through** (`dms` 0.7.0-alpha.6 and
   later). When `dms:adoptChannel` moves a channel to another room it answers a page at a time:
   the module repeats the call with the `next` it answers, unchanged, up to 10 times, and aligns
-  the rooms of the documents it names in `align` (`dms:alignRooms`). A channel whose
-  `formerRooms` are not empty counts as not adopted, so `linkMailboxRoom` and the phase `channel`
-  of `prepareStock` go on with it; `linkMailboxRoom` answers `more: true` while calls are left.
+  the rooms of the documents it names in `align` (`dms:alignRooms`), both within a time budget of
+  about 4 s per call (`alignLeft` names documents left unaligned). Only `linkMailboxRoom` and the
+  phase `channel` of `prepareStock` go on with a channel whose `formerRooms` are not empty (the
+  filter `withoutChannel` now finds them); creating mailboxes and `setup` only make sure of the
+  room and the ingest lists. `linkMailboxRoom` answers `more: true` while calls are left; the phase
+  `channel` ends before a mailbox whose move is left half done, so that its `next` begins with it.
+  `skipped` sums the names of all calls (at most 100), as `skippedCount` counts them.
 - Local names of orders: since kernel 0.13.0-alpha.2 they belong to one frame of module code, so
   the suffix that keeps the orders of one operation apart is a plain counter.
 - Kernel errors after 0.13.0-alpha.2: an object the caller cannot read is `object.not_found`
   before any other check of an order, and a refusal at a room the caller cannot read is
   `room.unknown`; both pass through unchanged. The module matches no kernel error that changed.
   Importers treat `room.unknown` like `rights.denied` (`skip`).
+- Errors of an order keep their text: only the scoped forms of the order's own local names are
+  mapped back, not every `~<suffix>` in the message.
 - Docs: `mail.not_sender` of `compose` with `original` always names `mail:Mail` in
-  `params.missing`.
+  `params.missing`. `sendRendered` is deprecated for campaigns only (replaced there by `compose`
+  with `original`); for short mails of a module without a mailing it stays supported until an
+  equivalent that reports errors per item exists.
 
 ### Upgrade notes
 
-- Order of the upgrade: the kernel to 0.13.0-alpha.2 first, then `dms` (0.7.0-alpha.6 or later;
-  0.7.0-alpha.7 recommended), then `mail`. Install `massmail` 0.4.1 together with mail 0.16.1 or
+- Order of the upgrade: the kernel to 0.13.0-alpha.2 first, then `dms` (0.7.0-alpha.6 or later,
+  which the filter `withoutChannel` needs for `formerRooms`; built and checked against
+  0.7.0-alpha.8), then `mail`. Install `massmail` 0.4.1 together with mail 0.16.1 or
   later (not 0.4.0).
 - Before upgrading the kernel, check the kept packages with the new kernel image
   (`i3cm-server module check <modules dir>/.packages/*.tar.gz`): a component built against WIT

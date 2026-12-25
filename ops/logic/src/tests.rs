@@ -328,6 +328,27 @@ impl Fake {
         {
             return Err(error("rights.denied", "refused", json!({ "id": id })));
         }
+        // as the kernel: an order expecting versions is refused when an object it names has
+        // another version now (only objects whose view names a version are checked)
+        if let Some(expect) = ops.get("expectVersions").and_then(Value::as_object) {
+            for (id, want) in expect {
+                let now = self
+                    .views
+                    .borrow()
+                    .iter()
+                    .find(|(i, _)| i == id)
+                    .and_then(|(_, v)| v.get("_version").and_then(Value::as_i64));
+                if let Some(n) = now
+                    && want.as_i64() != Some(n)
+                {
+                    return Err(error(
+                        "version.changed",
+                        "the object changed meanwhile",
+                        json!({ "id": id, "expected": want, "actual": n }),
+                    ));
+                }
+            }
+        }
         // module code's uploads made in the caller's identity cannot be assigned by the carrier (only
         // handles of the request's parameters can)
         uploads_owned(ops, "put-")?;
@@ -882,12 +903,23 @@ impl Host for Fake {
         self.failures
             .borrow_mut()
             .push((id.to_string(), request.clone()));
-        let mut a = self.fail_answers.borrow_mut();
-        if a.is_empty() {
-            Ok(json!({ "counted": true, "failed": request["final"] == true }))
-        } else {
-            a.remove(0)
+        let answer = {
+            let mut a = self.fail_answers.borrow_mut();
+            if a.is_empty() {
+                Ok(json!({ "counted": true, "failed": request["final"] == true }))
+            } else {
+                a.remove(0)
+            }
+        };
+        // as the kernel: a reported attempt writes the object in an order of its own (its
+        // failure part), which gives it a new version
+        if answer.is_ok()
+            && let Some((_, v)) = self.views.borrow_mut().iter_mut().find(|(i, _)| i == id)
+            && let Some(n) = v.get("_version").and_then(Value::as_i64)
+        {
+            v["_version"] = json!(n + 1);
         }
+        answer
     }
     fn uploads(&self) -> bool {
         self.uploads.is_some()
@@ -11696,7 +11728,7 @@ fn freeze_stock_writes_each_mail_alone_and_passes_over_refused_ones() {
     assert_eq!(out["skippedFor"]["cannotFreeze"], 1, "{out}");
     assert_eq!(
         out["firstFailure"],
-        json!({ "mail": "s2", "error": "integrity.violated" })
+        json!({ "mail": "s2", "error": "integrity.violated", "params": { "id": "s2" } })
     );
     assert!(!sys_ops(&h).contains(&json!({ "op": "freeze", "id": "s2" })));
     assert!(h.tx_pending.borrow().is_empty());
@@ -11920,7 +11952,7 @@ fn a_fetcher_with_rights_only_in_mail_private_imports_into_a_connection_mailbox(
 #[test]
 fn the_upgrade_sets_the_ingest_rooms_of_a_connection_mailbox_to_mail_private() {
     let m = include_str!("../../../i3cm/module.ts");
-    assert!(m.contains("withoutChannel: { type: \"mail:Mailbox\", where: \"kind.empty() or (connection.exists() and ingestRooms.count() > 1)\" }"));
+    assert!(m.contains("withoutChannel: { type: \"mail:Mailbox\", where: \"kind.empty() or (connection.exists() and ingestRooms.count() > 1) or formerRooms.exists()\" }"));
     let mut h = admin_host();
     h.offers = true;
     h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "rP", "rooms": ["rP", ROOM_PRIVATE], "parts": [
@@ -13990,7 +14022,9 @@ fn link_mailbox_room_goes_on_with_a_move_of_the_channel_and_aligns_its_documents
             p["attributes"]["formerRooms"] = json!(["r-old"]);
         }
     }
-    assert!(!crate::channel::adopted(&g, &v, "r1").unwrap());
+    // the lists fit: everyday callers leave the move alone; only `ensure_moving` goes on with it
+    assert!(crate::channel::adopted(&g, &v, "r1").unwrap());
+    assert!(crate::channel::moving(&v));
 }
 
 /// A mailbox that is a channel, the caller blind to it, `dms:mayIngest` answering `ok`.
@@ -18360,7 +18394,7 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     assert_eq!(out["archiveOrders"], 1, "{out}");
     assert_eq!(
         out["firstFailure"],
-        json!({ "mail": "r1m", "error": "rights.denied" })
+        json!({ "mail": "r1m", "error": "rights.denied", "params": { "id": "r1m" } })
     );
     assert!(
         !f.system_orders
@@ -18399,10 +18433,10 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
             .iter()
             .any(|o| o.to_string().contains("\"r1m\""))
     );
-    // an end that runs into a lock is ended again
+    // an end that runs into a lock is ended again, once
     let mut r = open_mails_host();
     r.system = true;
-    r.end_retries.set(2);
+    r.end_retries.set(1);
     r.found
         .borrow_mut()
         .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
@@ -19033,7 +19067,15 @@ fn scope_names_every_local_name_of_an_order_apart_and_maps_the_answer_back() {
         serde_json::from_str::<Value>(&e).unwrap()["params"]["ref"],
         "m"
     );
-    assert_eq!(crate::scope::unscope_error("x~t y", &names, "t"), "x y");
+    // only the scoped forms of the order's own names go back; other text keeps its `~t`
+    assert_eq!(crate::scope::unscope_error("m~t y", &names, "t"), "m y");
+    assert_eq!(
+        crate::scope::unscope_error("x~t y m~t", &names, "t"),
+        "x~t y m"
+    );
+    // the longest name first: `m~t` inside `mm~t` is not cut short
+    let two = vec!["m".to_string(), "mm".to_string()];
+    assert_eq!(crate::scope::unscope_error("mm~t m~t", &two, "t"), "mm m");
 }
 
 /// Before writing an item, the carrier is asked for the right each operation needs.
@@ -19222,8 +19264,10 @@ fn the_upgrade_keeps_a_task_it_cannot_place_and_passes_over_refused_ones() {
     assert_eq!(reported[0].1["message"], "mail.cut_failed: boom");
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 5);
-    for (o, id) in [(&orders[3], "u1"), (&orders[4], "u3")] {
-        assert_eq!(o["expectVersions"][id], 7);
+    // the record is opened against the version `fail` left: u1 was reported (a new version),
+    // u3 had its failure already
+    for (o, id, v) in [(&orders[3], "u1", 8), (&orders[4], "u3", 7)] {
+        assert_eq!(o["expectVersions"][id], v);
         let op = &o["ops"][0];
         assert_eq!(op["id"], id);
         assert_eq!(op["types"][CUT_RECORD]["cutStatus"], Value::Null);
@@ -20938,9 +20982,11 @@ fn compose_with_original_finds_a_duplicate_id_with_quotes_and_without_rooms() {
 #[test]
 fn an_item_alone_is_one_transaction_with_its_expected_versions() {
     let h = Fake::new();
+    let budget = crate::work::Budget::start(&h);
     let out = crate::tx::alone(
         &h,
         &json!({ "ops": [ { "op": "create", "ref": "m", "room": "r1", "types": { MAIL: {} } } ], "expectVersions": { "x": 4 } }),
+        &budget,
     )
     .unwrap();
     assert_eq!(out["m"], "id-m");
@@ -20951,15 +20997,16 @@ fn an_item_alone_is_one_transaction_with_its_expected_versions() {
         ]
     );
     assert_eq!(h.tx_log.borrow().clone(), ["begin:tx1", "end:tx1"]);
-    // an end that keeps running into a lock is tried three times, then rolled back
+    // an end that keeps running into a lock is tried again once (the kernel waits for the lock up
+    // to 5 s before every answer), then rolled back
     h.end_retries.set(5);
-    let e = crate::tx::alone(&h, &json!([{ "op": "freeze", "id": "a" }])).unwrap_err();
+    let e = crate::tx::alone(&h, &json!([{ "op": "freeze", "id": "a" }]), &budget).unwrap_err();
     assert_eq!(err_id(&e), "order.retry");
     assert_eq!(
         h.tx_log.borrow()[2..].to_vec(),
         ["begin:tx2", "rollback:tx2"]
     );
-    assert_eq!(h.end_retries.get(), 2);
+    assert_eq!(h.end_retries.get(), 3);
     assert_eq!(h.system_orders.borrow().len(), 1);
     assert!(h.aborted.borrow().is_none());
     assert!(crate::tx::busy(&error("tx.too_many", "", json!({}))));
@@ -20987,7 +21034,8 @@ fn the_queue_upgrade_passes_over_a_refused_mail_and_stops_when_the_kernel_is_bus
     assert_eq!(orders.len(), 2);
     assert_eq!(orders[0]["expectVersions"], json!({ "f1": 2 }));
     assert_eq!(orders[1]["expectVersions"], json!({ "f3": 2 }));
-    // with no room for another transaction at the first mail the run answers that error
+    // with no room for another transaction at the first mail the run ends there (`busy`) instead
+    // of failing
     let mut b = Fake::new();
     b.system = true;
     add_view(&b, "f1", mail("f1"));
@@ -20996,10 +21044,9 @@ fn the_queue_upgrade_passes_over_a_refused_mail_and_stops_when_the_kernel_is_bus
         "sendStatus = 'failed'".into(),
         json!({ "items": [ { "id": "f1" } ], "next": null }),
     ));
-    assert_eq!(
-        err_id(&convert_stock(&b, &json!({})).unwrap_err()),
-        "tx.too_many"
-    );
+    let out = convert_stock(&b, &json!({})).unwrap();
+    assert_eq!(out["busy"], true, "{out}");
+    assert_eq!(out["done"], 0, "{out}");
 }
 
 #[test]
@@ -21044,4 +21091,239 @@ fn the_upgrade_goes_on_in_the_phase_cuts_without_walking_the_others_again() {
         ),
         "mail.bad_params"
     );
+}
+
+#[test]
+fn the_phase_cuts_opens_a_reported_record_against_the_version_fail_left() {
+    let mut h = Fake::new();
+    h.system = true;
+    // `fail` gives the mail a new version (the kernel's failure part): the record is written
+    // against the mail read again, so it is opened in the first pass
+    add_view(
+        &h,
+        "u9",
+        json!({ "id": "u9", "_version": 3, "room": "r1", "parts": [ { "type": MAIL, "attributes": {} },
+            { "type": CUT_RECORD, "attributes": { "cutStatus": "failed", "cutError": "ä".repeat(3000), "cutRound": 4 } } ] }),
+    );
+    h.found
+        .borrow_mut()
+        .push(("cutStatus = 'failed'".into(), json!([{ "id": "u9" }])));
+    let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
+    assert_eq!(out["cutFailures"], 1, "{out}");
+    assert_eq!(out["failedCuts"], 0, "{out}");
+    assert_eq!(out["failed"], 0, "{out}");
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 1, "{orders:?}");
+    assert_eq!(orders[0]["expectVersions"], json!({ "u9": 4 }));
+    let op = &orders[0]["ops"][0];
+    assert_eq!(op["types"][CUT_RECORD]["cutStatus"], Value::Null);
+    assert_eq!(op["types"][CUT_RECORD]["cutRound"], 5);
+    // the kernel takes at most 1000 characters (not bytes) as the message
+    let message = h.failures.borrow()[0].1["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(message.chars().count(), 1000);
+    assert!(message.chars().all(|c| c == 'ä'));
+    // the fake refuses an order against a version the object no longer has
+    let g = Fake::new();
+    add_view(&g, "x1", json!({ "id": "x1", "_version": 2 }));
+    let e = crate::tx::alone(
+        &g,
+        &json!({ "ops": [ { "op": "update", "id": "x1", "types": {} } ], "expectVersions": { "x1": 1 } }),
+        &crate::work::Budget::start(&g),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "version.changed");
+}
+
+#[test]
+fn an_end_is_not_tried_again_once_the_budget_is_spent() {
+    let h = Fake::new();
+    // a budget of 0 ms is spent from the start
+    let spent = crate::work::Budget::start_with(&h, 0);
+    h.end_retries.set(1);
+    let e = crate::tx::alone(&h, &json!([{ "op": "freeze", "id": "a" }]), &spent).unwrap_err();
+    assert_eq!(err_id(&e), "order.retry");
+    assert_eq!(h.end_retries.get(), 0, "one end, no retry");
+    assert_eq!(h.tx_log.borrow().clone(), ["begin:tx1", "rollback:tx1"]);
+    // in a run the item is passed over and counted; the run does not fail
+    let mut r = open_mails_host();
+    r.system = true;
+    r.end_retries.set(5);
+    r.found
+        .borrow_mut()
+        .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+    let out = freeze_ready(&r, &json!({})).unwrap();
+    assert_eq!(out["failed"], 1, "{out}");
+    assert_eq!(out["firstFailure"]["error"], "order.retry", "{out}");
+    assert!(r.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn a_first_failure_keeps_the_params_of_the_kernel_error() {
+    let mut h = open_mails_host();
+    h.system = true;
+    h.refuse_ids.borrow_mut().push("s1m".into());
+    h.found
+        .borrow_mut()
+        .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["failed"], 1, "{out}");
+    assert_eq!(
+        out["firstFailure"],
+        json!({ "mail": "s1m", "error": "rights.denied", "params": { "id": "s1m" } })
+    );
+    // an error without params gives none
+    assert_eq!(
+        crate::mailbox::failure_entry("id", "k1", &error("lock.held", "held", json!({}))),
+        json!({ "id": "k1", "error": "lock.held" })
+    );
+}
+
+#[test]
+fn upgrade_stock_checks_the_inbox_cursor_before_writing_and_ends_early_when_busy() {
+    let upgrading = || {
+        let mut h = sending_host();
+        h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+        h.grants
+            .push(("mb1".into(), "write@mail:Mailbox".into(), true));
+        add_view(
+            &h,
+            "f1",
+            json!({ "id": "f1", "_version": 3, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "failed" } } ], "references": { "mailbox": ["mb1"] } }),
+        );
+        h.found.borrow_mut().push((
+            "sendStatus in ('queued', 'failed', 'cancelled')".into(),
+            json!({ "items": [ { "id": "f1" } ], "next": null }),
+        ));
+        h
+    };
+    let h = upgrading();
+    assert_eq!(
+        err_id(&upgrade_stock(&h, &json!({ "inboxAfter": "nope:x" })).unwrap_err()),
+        "mail.bad_params"
+    );
+    assert!(h.system_orders.borrow().is_empty(), "nothing written");
+    assert!(h.tx_log.borrow().is_empty(), "no transaction opened");
+    // no room for a transaction at the first mail: the page ends there, `next` where it began
+    let mut b = upgrading();
+    b.fail_system_order = Some(error("server.busy", "busy", json!({})));
+    let out = upgrade_stock(&b, &json!({ "after": "f0" })).unwrap();
+    assert_eq!(out["busy"], true, "{out}");
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["next"], "f0", "{out}");
+}
+
+#[test]
+fn everyday_adoptions_leave_a_move_to_link_mailbox_room() {
+    let mut h = admin_host();
+    h.offers = true;
+    as_channel(&h, Some("active"));
+    // lists and room fit, a move is under way
+    h.views.borrow_mut()[0].1["parts"][1]["attributes"]["formerRooms"] = json!(["r-old"]);
+    assert!(!crate::channel::ensure(&h, "mb1", "r1").unwrap());
+    assert!(adopt_calls(&h).is_empty());
+    h.answers
+        .borrow_mut()
+        .push(Ok(json!({ "id": "mb1", "moved": 3, "skippedCount": 0 })));
+    let b = crate::work::Budget::start(&h);
+    let a = crate::channel::ensure_moving(&h, "mb1", "r1", &b).unwrap();
+    assert_eq!(a.unwrap()["moved"], 3);
+    assert_eq!(adopt_calls(&h).len(), 1);
+    // without a move nothing is called
+    h.views.borrow_mut()[0].1["parts"][1]["attributes"]["formerRooms"] = json!([]);
+    assert!(
+        crate::channel::ensure_moving(&h, "mb1", "r1", &b)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(adopt_calls(&h).len(), 1);
+}
+
+#[test]
+fn a_move_of_the_channel_stops_with_the_budget_and_names_what_is_left() {
+    let mut h = admin_host();
+    h.offers = true;
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+    // the clock moves on 3 s at every reading: after the first call half the budget is gone
+    h.tick_ms = 3000;
+    let next = json!({ "id": "mb1", "at": 100 });
+    h.answers.borrow_mut().extend([Ok(
+        json!({ "id": "mb1", "moved": 100, "skipped": ["a.eml"], "skippedCount": 1, "align": ["d1"], "more": true, "next": next }),
+    )]);
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(out["alignLeft"], json!(["d1"]), "{out}");
+    assert_eq!(adopt_calls(&h).len(), 1);
+    assert!(
+        !h.calls
+            .borrow()
+            .iter()
+            .any(|(o, _)| o == crate::work::ALIGN_ROOMS)
+    );
+}
+
+#[test]
+fn the_names_skipped_by_a_move_are_summed_over_its_calls() {
+    let mut h = admin_host();
+    h.offers = true;
+    let next = json!({ "id": "mb1", "at": 100 });
+    h.answers.borrow_mut().extend([
+        Ok(
+            json!({ "id": "mb1", "moved": 100, "skipped": ["a", "b"], "skippedCount": 2, "more": true, "next": next }),
+        ),
+        Ok(json!({ "id": "mb1", "moved": 1, "skipped": ["b", "c"], "skippedCount": 2 })),
+    ]);
+    let b = crate::work::Budget::start(&h);
+    let a = crate::channel::ensure_moving(&h, "mb1", "r1", &b)
+        .unwrap()
+        .unwrap();
+    assert_eq!(a["skippedCount"], 4, "{a}");
+    assert_eq!(a["skipped"], json!(["a", "b", "c"]), "{a}");
+    assert_eq!(a["more"], false, "{a}");
+    // the names kept are bounded
+    let mut g = admin_host();
+    g.offers = true;
+    let many: Vec<String> = (0..150).map(|i| format!("n{i}")).collect();
+    g.answers.borrow_mut().push(Ok(
+        json!({ "id": "mb1", "moved": 1, "skipped": many, "skippedCount": 150 }),
+    ));
+    let a = crate::channel::ensure_moving(&g, "mb1", "r1", &b)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        a["skipped"].as_array().unwrap().len(),
+        crate::channel::MAX_SKIPPED_NAMES
+    );
+    assert_eq!(a["skippedCount"], 150);
+}
+
+#[test]
+fn prepare_stock_goes_on_with_a_move_in_the_phase_channel() {
+    let mut h = Fake::with_uploads(&[]);
+    h.offers = true;
+    h.may = true;
+    add_view(
+        &h,
+        "mbA",
+        json!({ "id": "mbA", "rooms": ["rA"], "parts": [ { "type": MAILBOX, "attributes": { "name": "A", "server": "s", "account": "a" } },
+            { "type": crate::channel::CHANNEL, "attributes": { "name": "A", "kind": "mailbox", "ingestTypes": [MAIL, ATTACHMENT], "ingestRooms": ["rA"], "formerRooms": ["r-old"] } } ],
+            "references": { "room": ["rA"], "channelRoom": ["rA"] } }),
+    );
+    add_room(&h, "rA");
+    h.found.borrow_mut().push((
+        "@withoutChannel".into(),
+        json!({ "items": [ { "id": "mbA" } ], "next": null }),
+    ));
+    let next = json!({ "id": "mbA", "at": 100 });
+    // the move needs more calls than this one makes (the clock moves on 3 s with every reading)
+    h.tick_ms = 3000;
+    h.answers.borrow_mut().push(Ok(
+        json!({ "id": "mbA", "moved": 100, "skippedCount": 0, "more": true, "next": next }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "channel:" })).unwrap();
+    // the next call begins with this mailbox again
+    assert_eq!(out["next"], "channel:", "{out}");
+    assert_eq!(adopt_calls(&h).len(), 1);
 }

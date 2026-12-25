@@ -457,12 +457,30 @@ pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {
 /// unchanged) while it answers `more`, at most `MAX_ALIGN` times. Nothing to do without ids, or
 /// where the kernel does not offer the operation.
 pub fn align_ids(host: &dyn Host, ids: &[String]) -> Result<(), String> {
+    align_within(host, ids, None).map(|_| ())
+}
+
+/// As `align_ids`, but only while `budget` (when given) is not spent: a batch is begun, and a call
+/// repeated with its `next`, only then. Returns the ids left unaligned (the batch the budget ran
+/// out in, and every batch after it); none without a budget.
+pub fn align_within(
+    host: &dyn Host,
+    ids: &[String],
+    budget: Option<&Budget>,
+) -> Result<Vec<String>, String> {
     if ids.is_empty() || !host.offers(ALIGN_ROOMS) {
-        return Ok(());
+        return Ok(vec![]);
     }
-    for batch in ids.chunks(ALIGN_BATCH) {
+    let spent = || budget.is_some_and(|b| b.spent(host));
+    for (i, batch) in ids.chunks(ALIGN_BATCH).enumerate() {
+        if spent() {
+            return Ok(ids[i * ALIGN_BATCH..].to_vec());
+        }
         let mut params = json!({ "ids": batch });
-        for _ in 0..MAX_ALIGN {
+        for n in 0..MAX_ALIGN {
+            if n > 0 && spent() {
+                return Ok(ids[i * ALIGN_BATCH..].to_vec());
+            }
             match host.call_as_system(ALIGN_ROOMS, &params) {
                 Ok(v) if v.get("more").and_then(Value::as_bool) == Some(true) => {
                     // a `more` without `next` would only repeat the same call
@@ -475,13 +493,13 @@ pub fn align_ids(host: &dyn Host, ids: &[String]) -> Result<(), String> {
                 Err(e)
                     if crate::mailbox::error_id(&e).as_deref() == Some("dms.unknown_operation") =>
                 {
-                    return Ok(());
+                    return Ok(vec![]);
                 }
                 Err(e) => return Err(e),
             }
         }
     }
-    Ok(())
+    Ok(vec![])
 }
 
 /// How long an operation over the stock (`setup`, `prepareStock`, `freezeStock`) works on its
@@ -512,6 +530,13 @@ impl Budget {
     pub fn spent(&self, host: &dyn Host) -> bool {
         let ms = (host.now() - self.start).num_milliseconds();
         !(0..self.ms).contains(&ms)
+    }
+
+    /// Whether half of the budget is spent (as `spent`): a step that must leave time for work
+    /// after it stops here.
+    pub fn half_spent(&self, host: &dyn Host) -> bool {
+        let ms = (host.now() - self.start).num_milliseconds();
+        !(0..self.ms / 2).contains(&ms)
     }
 }
 
@@ -825,7 +850,8 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
             stopped = true;
             break;
         }
-        last = Some(id.to_string());
+        // the object before this one: where the next call goes on when this one is left half done
+        let before = last.replace(id.to_string());
         // in the phases over mailboxes, one that cannot be read is reported and passed over, so
         // the phase moves on (a read that fails aborts nothing)
         let view = match host.get_as_system(id) {
@@ -963,16 +989,30 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 };
                 // asked before every call that would adopt or set the lists again (a refused
                 // call aborts the whole run); a channel whose lists fit is not called at all
-                if !crate::channel::adopted(host, &view, &room)?
+                if !(crate::channel::adopted(host, &view, &room)? && !crate::channel::moving(&view))
                     && let Some(reason) = crate::channel::adopt_refusal(host, id, &view, &room)?
                 {
                     failed += 1;
                     first_failure.get_or_insert_with(|| crate::channel::failure(id, reason));
                     continue;
                 }
-                if !crate::channel::ensure(host, id, &room)? {
+                // a move of the channel's documents under way goes on, within the budget
+                let Some(answer) = crate::channel::ensure_moving(host, id, &room, &budget)? else {
                     skipped += 1;
                     continue;
+                };
+                // a move left half done that made progress: the next call begins with this
+                // mailbox again (it stays in `withoutChannel` while `formerRooms` are left)
+                let progress = answer.get("moved").and_then(Value::as_u64).unwrap_or(0) > 0
+                    || answer
+                        .get("align")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty());
+                if answer.get("more").and_then(Value::as_bool) == Some(true) && progress {
+                    done += 1;
+                    last = before;
+                    stopped = true;
+                    break;
                 }
             }
             "mailboxes" => place(WORK_DEPOSIT)?,
@@ -1042,6 +1082,7 @@ pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let next = match (stopped, last, next) {
         (true, Some(id), _) | (false, _, Some(id)) => Some(format!("{phase}:{id}")),
+        (true, None, _) => Some(format!("{phase}:")),
         _ => PHASES.get(n + 1).map(|(p, _, _)| format!("{p}:")),
     };
     let mut out =

@@ -1250,22 +1250,25 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 )
             })?,
     };
+    // the inbox cursor is checked before anything is written
+    let inbox_after = str_param(params, "inboxAfter");
+    crate::inbox::cursor(inbox_after.as_deref())?;
     // one budget for the queue and the inbox: together they must end well within the call's time
     let budget = crate::work::Budget::start(host);
-    let (done, passed, next) = upgrade_page(
+    let page = upgrade_page(
         host,
         STOCK_ALL,
         limit,
         str_param(params, "after").as_deref(),
         &budget,
     )?;
-    let inbox = crate::inbox::upgrade_inbox(
-        host,
-        true,
-        str_param(params, "inboxAfter").as_deref(),
-        &budget,
-    )?;
-    Ok(json!({ "done": done, "passed": passed, "next": next, "inbox": inbox }))
+    let inbox = crate::inbox::upgrade_inbox(host, true, inbox_after.as_deref(), &budget)?;
+    let mut out =
+        json!({ "done": page.done, "passed": page.passed, "next": page.next, "inbox": inbox });
+    if page.busy {
+        out["busy"] = json!(true);
+    }
+    Ok(out)
 }
 
 /// Every open mail of the queue of earlier versions.
@@ -1303,9 +1306,13 @@ pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> 
         ));
     }
     let budget = crate::work::Budget::start(host);
-    let (done, passed, _) = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None, &budget)?;
+    let page = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None, &budget)?;
     let inbox = crate::inbox::upgrade_inbox(host, false, None, &budget)?;
-    Ok(json!({ "done": done, "passed": passed, "inbox": inbox }))
+    let mut out = json!({ "done": page.done, "passed": page.passed, "inbox": inbox });
+    if page.busy {
+        out["busy"] = json!(true);
+    }
+    Ok(out)
 }
 
 /// One page of the queue of earlier versions turned into orders and send logs (`where` selects
@@ -1314,13 +1321,16 @@ pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> 
 /// `next` the last mail handled when the budget, or a kernel without room for another
 /// transaction, ended the page early. A mail the kernel refuses (changed meanwhile, locked by a
 /// drone of an earlier version) counts in `passed` and stays for a later call; the others go on.
+/// When the kernel has no room for a transaction at the first mail, the page ends there with
+/// `busy` and `next` the cursor it started from (`after`), so that the next call begins with that
+/// mail again.
 fn upgrade_page(
     host: &dyn Host,
     where_: &str,
     limit: usize,
     after: Option<&str>,
     budget: &crate::work::Budget,
-) -> Result<(usize, usize, Value), String> {
+) -> Result<Page, String> {
     let mut filter = json!({ "where": where_, "limit": limit });
     if let Some(a) = after {
         filter["after"] = json!(a);
@@ -1328,7 +1338,7 @@ fn upgrade_page(
     let page = host.query_as_system(MAIL, &filter)?;
     let (mut done, mut passed) = (0, 0);
     let mut last: Option<String> = None;
-    let mut stopped = false;
+    let (mut stopped, mut busy) = (false, false);
     for item in page
         .get("items")
         .and_then(Value::as_array)
@@ -1405,12 +1415,11 @@ fn upgrade_page(
             Some(v) => json!({ "ops": item_ops, "expectVersions": { &id: v } }),
             None => Value::Array(item_ops),
         };
-        match crate::tx::alone(host, &order) {
+        match crate::tx::alone(host, &order, budget) {
             Ok(_) => done += 1,
             Err(e) if crate::tx::busy(&e) => {
-                if before.is_none() {
-                    return Err(e);
-                }
+                eprintln!("mail: the queue upgrade stopped before mail {id} ({e})");
+                busy = true;
                 last = before;
                 stopped = true;
                 break;
@@ -1423,9 +1432,26 @@ fn upgrade_page(
     }
     let next = match (stopped, last) {
         (true, Some(l)) => json!(l),
+        // stopped before the first mail: where this call began
+        (true, None) => after.map_or(Value::Null, |a| json!(a)),
         _ => page.get("next").cloned().unwrap_or(Value::Null),
     };
-    Ok((done, passed, next))
+    Ok(Page {
+        done,
+        passed,
+        next,
+        busy,
+    })
+}
+
+/// What `upgrade_page` did with one page.
+struct Page {
+    done: usize,
+    passed: usize,
+    /// where the next call goes on (`after`), null at the end of the filter
+    next: Value,
+    /// the kernel had no room for another transaction: the page ended before a mail
+    busy: bool,
 }
 
 /// The orders of a campaign's mails from a mailbox that `cancelCampaign` takes back per call (two

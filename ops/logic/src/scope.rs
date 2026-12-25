@@ -148,9 +148,18 @@ pub fn write_scoped(
 
 /// A refusal of the kernel to an order scoped by `tag`, with the local names in it (its params,
 /// its message) back as the code named them, so that callers and logs see the names they gave.
+/// Only the scoped forms of the order's own names (`<name>~<tag>`) are replaced, the longest
+/// first, so that other text that happens to hold `~<tag>` stays as the kernel gave it.
 pub fn unscope_error(error: &str, names: &[String], tag: &str) -> String {
     if tag.is_empty() || names.is_empty() {
         return error.to_string();
     }
-    error.replace(&format!("~{tag}"), "")
+    let mut sorted: Vec<&String> = names.iter().collect();
+    sorted.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    sorted.dedup();
+    let mut out = error.to_string();
+    for n in sorted {
+        out = out.replace(&scoped(n, tag), n);
+    }
+    out
 }

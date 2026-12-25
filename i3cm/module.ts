@@ -428,11 +428,12 @@ export const filters: Record<string, FilterDef> = {
   /**
    * Mailboxes not yet channels of `dms` (no `dms:Channel`, so no `kind`, an attribute of the
    * required host type), and mailboxes of mailbox connections adopted by earlier versions with two
-   * ingest rooms (the connection's room and `mail-private`; now only `mail-private`):
+   * ingest rooms (the connection's room and `mail-private`; now only `mail-private`), and channels
+   * whose move to another room is not through yet (`formerRooms`, dms 0.7.0-alpha.6 and later):
    * `withoutChannel` for the phase `channel` of `prepareStock`, `channelToAdopt` (those without a
    * channel, with a room) for the answer of the lifecycle hook `setup`.
    */
-  withoutChannel: { type: "mail:Mailbox", where: "kind.empty() or (connection.exists() and ingestRooms.count() > 1)" },
+  withoutChannel: { type: "mail:Mailbox", where: "kind.empty() or (connection.exists() and ingestRooms.count() > 1) or formerRooms.exists()" },
   channelToAdopt: { type: "mail:Mailbox", where: "kind.empty() and room.exists()" },
   roomToGive: { type: "mail:Mailbox", where: "room.empty() and connection.empty()" },
   inMailbox: { type: "mail:Mail", where: "mailbox.exists()" },
