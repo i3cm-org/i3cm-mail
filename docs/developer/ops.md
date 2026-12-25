@@ -420,10 +420,14 @@ item a run passed over, as `{<key>, error, params?}` (`<key>` `id` or `mail`, `e
 error id). It shows nothing the caller may not see: an item the caller cannot read is given as
 `{<key>: null, error}`, without `params`; for one it can read, `params` keeps only `art`,
 `current`, `expected`, `expires`, `field`, `limit`, `mode` and `op_index` of the kernel's
-parameters, and `id` when the caller can read that object. The account holding a lock
+parameters, each only with a string, number or boolean value, and `id` when the caller can read
+that object. The account holding a lock
 (`holder`), and other objects of the error (`part`, `objects`), never show; `params` is left out
 when nothing is left. `firstFailure` of `prepareStock` names its mailbox the same way: `mailbox`
-is `null` when the caller cannot read it.
+is `null` when the caller cannot read it. The cursors of these runs (`next`, `inbox.next`) and
+`alignLeft` of `prepareStock` are not filtered: they name the last item or the documents of the
+whole tenant the run went over, since the runs work as the carrier over the whole tenant and are
+meant for its administrator.
 
 | Error | Status | When |
 |---|---|---|
