@@ -196,12 +196,16 @@ deleted objects do not count. What this means for mail:
   it from being deleted; release those references (unlink them or end the referencing object in
   its module), then delete. `GET /v1/objects/{id}/blockers` lists what stands in the way.
 - **What stays protected:** a mailbox while live mails point to it (finish, send or delete them,
-  or retire the mailbox instead); the room of a mailbox while the mailbox points to it; an account
-  or group while it is named in `readers` of a mailbox: take it out of `readers` of every mailbox
-  first (a `mailboxAdmin` unlinks it), then delete it; a letterhead series while a draft or a mail
-  not frozen yet
-  is built in it (`letterheadSeries`, `letterheadEdition`): it becomes deletable once no draft
-  points at it any more (send, delete or re-frame the drafts), and is usually retired instead.
+  or retire the mailbox instead); the room of a mailbox while the mailbox points to it; a
+  letterhead series while a draft or a mail not frozen yet is built in it (`letterheadSeries`,
+  `letterheadEdition`): it becomes deletable once no draft points at it any more (send, delete or
+  re-frame the drafts), and is usually retired instead.
+- **Readers do not hold an account or group.** From 0.19.0-alpha.1 `readers` of a mailbox is a weak
+  reference: an account or group named there can be deleted; the kernel ends the link and gives
+  the mailbox a new version. The rights of the deleted account (its `mail:reader` assignment) end
+  with it as before. A mailbox left without readers stays as it is; name new readers if it needs
+  some. A person's own mailbox whose account was deleted is not handed to anyone: a person who
+  calls `createOwnMailbox` for the same address gets a new mailbox.
 - **Runs over many objects** do not fail on one of them: `freezeStock` keeps a deposit preview
   another module points at (it freezes with its mail, `deposits.referenced`), and the upgrade of
   the stock leaves such an archive task for a later run (`referenced`). When the kernel cannot

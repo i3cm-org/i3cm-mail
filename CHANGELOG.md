@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.19.0-alpha.1 (unreleased)
+
+Built against kernel 0.13.0-beta.2 of `i3cm-base` (WIT `i3cm:module@0.13.0`, unchanged from
+0.13.0-beta.1). **`minKernel` is 0.13.0-beta.2**, and `kernelFeatures` adds `weak-references`
+(an older kernel would ignore the mark below, and the reference would protect its target there).
+
+- **`readers` of a mailbox is weak** (`@weak` on `mail:Mailbox.readers`): an account or group
+  named as a reader no longer keeps itself from being deleted. The delete ends the link and gives
+  the mailbox a new version; no hook of the module runs for it, and none is needed: readers are
+  names only (rights come from `mail:reader` at the mailbox's room, which end with the account),
+  so a mailbox without readers stays as it is. A person's own mailbox whose reader was deleted is
+  not handed to another person: `createOwnMailbox` for the same address makes a new one.
+- **Every other reference of the module to another module's object still protects its target,
+  on purpose:** the room of a mailbox (`room`; its mails lie there), the letterhead series and
+  edition a draft or open mail is built in (`letterheadSeries`, `letterheadEdition`; a mail built
+  again uses the same edition). The module's references to its own objects are released by
+  `releaseReferences` as before.
+- **Objects deleted in the same order still read as gone.** From kernel 0.13.0-beta.2, `get` in
+  module code answers an object the order deleted, marked `"deleted": true`, where it answered
+  `object.not_found`. The module reads such an answer as `object.not_found`, as before, so its
+  checks keep treating the object as gone: without this, the check of a TNEF part's
+  `fromTnef` link refused the unlink that `releaseReferences` makes when the TNEF attachment is
+  deleted, and so the delete. `releaseReferences` needs no other change; it keeps asking
+  `blockers`.
+- **References of `dms` records.** `dms` has published no release yet that marks its records of a
+  document (`RenderRecord.document`, `UnpackRecord.document`, `Image.of`,
+  `Document.containerOf`) weak; the module keeps counting them as released by `dms` on the delete,
+  and the CI keeps `dms` 0.7.0-alpha.15.
+- Other changes of kernel 0.13.0-beta.2 need nothing of the module: its drone accounts are now
+  registered to it (the module does not tell its accounts by `base:Registered`), the blocker of a
+  clone's link names the clone's type (the module matches no `"*"`), and the image bundles tasks
+  0.8.0-alpha.5 (the CI keeps tasks 0.7.0-alpha.11, the oldest the required modules support). A
+  deleted object now also leaves the module's work filters at the end of an explicit transaction
+  (`leave` with `deleted`); `placeWork` does nothing for a deleted object, as at the end of an
+  order.
+
 ## 0.18.1-alpha.1 (2026-12-26)
 
 - `cancelCampaign` and `deleteCampaign` take an optional `limit` (a whole number from 1 to 50,

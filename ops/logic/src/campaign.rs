@@ -15,10 +15,8 @@
 //! moment could both create one: the kernel's unique index refuses the second when it writes the
 //! campaign (`value.not_unique`, its `constraint` ending in `_slot_u`), and the call answers
 //! `mail.campaign_busy`; called again, it finds the first. `sendRendered` and `deleteCampaign` also
-//! expect the version of the
-//! mailbox and count its `queueSeq` up, so they never run side by side in one mailbox;
-//! `pauseCampaign`
-//! and `cancelCampaign` rely on the unique slot alone.
+//! expect the version of the mailbox and count its `queueSeq` up, so they never run side by side in
+//! one mailbox; `pauseCampaign` and `cancelCampaign` rely on the unique slot alone.
 
 use serde_json::{Map, Value, json};
 
@@ -147,10 +145,10 @@ pub(crate) fn order_creating(
 
 /// `mail.campaign_paused`: the sending drone is handed no mail of a paused campaign. The drone
 /// releases its lock and reports the mail `sent {status: "retry", errorId: "mail.campaign_paused"}`
-/// (or an `error` that starts with that id):
-/// that takes the mail out of the send window, where it waits while the campaign is paused (also a
-/// mail queued before campaigns existed, which `readyToSend` still offers); it counts no attempt
-/// and sets `retryAfter` one minute ahead, which this error names.
+/// (or an `error` that starts with that id): that takes the mail out of the send window, where it
+/// waits while the campaign is paused (also a mail queued before campaigns existed, which
+/// `readyToSend` still offers); it counts no attempt and sets `retryAfter` one minute ahead, which
+/// this error names.
 pub fn paused_error(mailing: &str, mailbox: &str, retry_after: &str) -> String {
     error(
         "mail.campaign_paused",
@@ -446,41 +444,37 @@ pub(crate) fn limit_param(params: &Value) -> Result<usize, String> {
 /// more left it answers `{deleted: false, released, more: true}`: call again. Released, they are
 /// ordinary cancelled mails that whoever may delete mails there deletes.
 ///
-/// Then it counts the open mails: every mail of the campaign that is neither frozen nor
-/// cancelled (nor withdrawn, its send log says), sent ones too (they may still get reports); while
-/// any is left the call is refused
-/// with `mail.campaign_in_use`, naming how many (`open`, counted up to 100, `more` when there are
-/// more; `sent` of them sent, `failed` of them failed (delete them, or send them again), `until`
-/// the end of their last waiting period, `null` while sent mails freeze at once). Frozen mails do
-/// not hold it (their link ended when they froze), cancelled ones
-/// neither: they let go of it (below). Who may: as for `pauseCampaign`, and the mailing
-/// module's carrier (`create@mail:CampaignWrite` at the mailbox's room). Without a campaign
-/// it answers `{deleted: false}`; else `{deleted: true, campaign, released, unlinked}`.
+/// Then it counts the open mails: every mail of the campaign that is neither frozen nor cancelled
+/// (nor withdrawn, its send log says), sent ones too (they may still get reports); while any is
+/// left the call is refused with `mail.campaign_in_use`, naming how many (`open`, counted up to
+/// 100, `more` when there are more; `sent` of them sent, `failed` of them failed (delete them, or
+/// send them again), `until` the end of their last waiting period, `null` while sent mails freeze
+/// at once). Frozen mails do not hold it (their link ended when they froze), cancelled ones
+/// neither: they let go of it (below). Who may: as for `pauseCampaign`, and the mailing module's
+/// carrier (`create@mail:CampaignWrite` at the mailbox's room). Without a campaign it answers
+/// `{deleted: false}`; else `{deleted: true, campaign, released, unlinked}`.
 ///
 /// A delete keeps the links (kernel 0.13.0-beta.1), and a live mail that still points to the
 /// campaign refuses it (`object.referenced`): the mails not frozen yet that point to it (cancelled
 /// or withdrawn) let go of it in the same order (`unlinked`); with more than `limit` of them a call
 /// unlinks those it found and answers `{deleted: false, released, unlinked, more: true}`: call
-/// again (a call looks through at most 10 pages of `limit` mails, and no further page once half
-/// of its time budget of 4 s is spent; where it stopped is kept at the campaign,
-/// `unlinkAfter`, and the next call and the probe go on from there). The mails let go of the
-/// campaign in the order before its delete; the delete's hook `releaseReferences` releases a mail
-/// linked meanwhile. Mails deleted already (also by the caller earlier in the same order) need no
-/// unlink. A
-/// reference of another module to the campaign still refuses the delete with the kernel's
-/// `object.referenced`.
+/// again (a call looks through at most 10 pages of `limit` mails, and no further page once half of
+/// its time budget of 4 s is spent; where it stopped is kept at the campaign, `unlinkAfter`, and
+/// the next call and the probe go on from there). The mails let go of the campaign in the order
+/// before its delete; the delete's hook `releaseReferences` releases a mail linked meanwhile. Mails
+/// deleted already (also by the caller earlier in the same order) need no unlink. A reference of
+/// another module to the campaign still refuses the delete with the kernel's `object.referenced`.
 ///
 /// With `probe: true` it only looks: nothing is released or deleted, and the state of the campaign
 /// is no error. Answers `{probe: true, campaign, mailing, mailbox, releasable, open, sent, failed,
 /// more, until, unlinkable, unlinkMore, deletable}`: `unlinkable` the mails still pointing to the
-/// campaign a call would unlink (up to `limit`), `unlinkMore` whether more are left beyond
-/// what a call looks through from where the last call stopped (it then unlinks and does not delete
-/// yet); `releasable` the cancelled mails a call would release (counted up to
-/// 100), `open`, `sent`, `failed`, `more` and `until` as in `mail.campaign_in_use` (`open` counted
-/// up to 100, `more` when there are more), `deletable` whether a call would delete the campaign
-/// now (nothing to release, nothing open, nothing beyond the counts, at most one page to unlink).
-/// Without a
-/// campaign `campaign` is null and `deletable` false; a probe that may delete adds `allowed: true`.
+/// campaign a call would unlink (up to `limit`), `unlinkMore` whether more are left beyond what a
+/// call looks through from where the last call stopped (it then unlinks and does not delete yet);
+/// `releasable` the cancelled mails a call would release (counted up to 100), `open`, `sent`,
+/// `failed`, `more` and `until` as in `mail.campaign_in_use` (`open` counted up to 100, `more` when
+/// there are more), `deletable` whether a call would delete the campaign now (nothing to release,
+/// nothing open, nothing beyond the counts, at most one page to unlink). Without a campaign
+/// `campaign` is null and `deletable` false; a probe that may delete adds `allowed: true`.
 /// Parameters and rights are checked as for a call; the refusals `mail.not_a_mailbox`,
 /// `mail.not_sender` and `mail.not_campaign_dispatcher` come back as data, `{probe: true, allowed:
 /// false, reason, mailing, mailbox, hint?}` (`reason` the error id, `hint` when the refusal gives
@@ -679,11 +673,10 @@ pub const HOLD_PAGES: usize = 10;
 /// withdrawn ones, once no open one is left), read as the carrier: page after page from `after`
 /// (where the previous call stopped, `unlinkAfter` of the campaign), pages of `limit`, until
 /// `limit` unlinks are found, `HOLD_PAGES` pages are read or half of the call's `budget` is spent
-/// (after a page, so that one page is always read); and where to go on (`None` when every mail
-/// was looked at). Mails that let go
-/// of the campaign already stay in the query (it cannot ask for the reference), so the cursor,
-/// not the query, moves on. A mail the carrier no longer reads (deleted, also earlier in the
-/// same order) needs none: a deleted object holds no reference that counts.
+/// (after a page, so that one page is always read); and where to go on (`None` when every mail was
+/// looked at). Mails that let go of the campaign already stay in the query (it cannot ask for the
+/// reference), so the cursor, not the query, moves on. A mail the carrier no longer reads (deleted,
+/// also earlier in the same order) needs none: a deleted object holds no reference that counts.
 fn holding_mails(
     host: &dyn Host,
     mailing: &str,

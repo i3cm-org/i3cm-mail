@@ -1,6 +1,7 @@
-// Copied from i3cm-org/i3cm-base, tag v0.13.0-beta.1 (commit b331ed393f59414ad431afbaf63e63691a972e31),
-// wit/module.wit (unchanged below); the module is built against it. It adds `blockers` to the WIT of
-// 0.13.0-alpha.4: a component built against it needs a kernel that has it (0.13.0-beta.1).
+// Copied from i3cm-org/i3cm-base, tag v0.13.0-beta.2 (commit dd0639037c6014cce94345495e660ac6baec34cb),
+// wit/module.wit (unchanged below; the same as in 0.13.0-beta.1); the module is built against it.
+// It adds `blockers` to the WIT of 0.13.0-alpha.4: a component built against it needs a kernel
+// that has it (0.13.0-beta.1 or later).
 package i3cm:module@0.13.0;
 
 /// What the kernel offers module code: a handle on the open order, nothing more.

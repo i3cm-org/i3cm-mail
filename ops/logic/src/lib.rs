@@ -515,5 +515,20 @@ pub fn error(id: &str, description: &str, params: Value) -> String {
     e.to_string()
 }
 
+/// An object view read in module code, with an object the open order deleted read as gone. From
+/// kernel 0.13.0-beta.2, `get` in the order that deleted an object answers it as it was before the
+/// order, marked `"deleted": true`; earlier kernels answered `object.not_found`. The module's checks
+/// and hooks ask whether an object still stands, so such an answer becomes `object.not_found`
+/// (404) here, as before; every other answer comes back unchanged. The host of the component reads
+/// every `get` through this.
+pub fn gone(view: Value, id: &str) -> Result<Value, String> {
+    if view.get("deleted").and_then(Value::as_bool) == Some(true) {
+        let e = json!({ "error_id": "object.not_found", "description": "the object was deleted in this order",
+            "params": { "id": id, "deleted": true }, "status": 404 });
+        return Err(e.to_string());
+    }
+    Ok(view)
+}
+
 #[cfg(test)]
 mod tests;

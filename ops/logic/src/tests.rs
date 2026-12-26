@@ -18141,7 +18141,7 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
     let m = include_str!("../../../i3cm/module.ts");
     let t = include_str!("../../../i3cm/types/mail.ts");
     assert!(m.contains(
-        "minKernel: \"0.13.0-beta.1\", kernelFeatures: [\"module-transactions\", \"failures\"]"
+        "minKernel: \"0.13.0-beta.2\", kernelFeatures: [\"module-transactions\", \"failures\", \"weak-references\"]"
     ));
     assert!(t.contains("@ns(\"mail\") @requires(Mail) @noFreeze @retries(5) @failureContext(\"send\")\nexport class SendOrder"));
     assert!(t.contains("export class SendLog"));
@@ -25883,4 +25883,76 @@ fn cancel_campaign_handles_orders_marked_unclear_and_taken_back_within_one_share
     };
     assert_eq!(limit_of("resentAt.exists()"), Some(json!(2)));
     assert_eq!(limit_of("resentAt.empty()"), Some(json!(1)));
+}
+
+// Kernel 0.13.0-beta.2: module code's `get` reads an object its own order deleted, marked
+// `"deleted": true`. The module keeps reading it as gone (`gone`, through which the component's
+// host reads every `get`).
+
+#[test]
+fn an_object_the_order_deleted_reads_as_gone() {
+    let deleted =
+        json!({ "id": "a1", "deleted": true, "parts": [], "references": { "mail": ["m1"] } });
+    let e = crate::gone(deleted, "a1").unwrap_err();
+    assert_eq!(err_id(&e), "object.not_found");
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["status"], 404);
+    assert_eq!(v["params"]["id"], "a1");
+    assert_eq!(v["params"]["deleted"], true);
+    // a live object, also one that says so, comes back unchanged
+    let live = json!({ "id": "a1", "parts": [], "references": {} });
+    assert_eq!(crate::gone(live.clone(), "a1").unwrap(), live);
+    let said = json!({ "id": "a1", "deleted": false });
+    assert_eq!(crate::gone(said.clone(), "a1").unwrap(), said);
+}
+
+#[test]
+fn the_component_reads_every_get_through_gone() {
+    let src = include_str!("../../component/src/lib.rs");
+    assert!(src.contains("mail_logic::gone(parse(self.0.get(id)?)?, id)"));
+    assert!(
+        src.contains("mail_logic::gone(parse(self.0.impersonate(\"mail:system\")?.get(id)?)?, id)")
+    );
+    // no other read of an object view bypasses it
+    assert_eq!(src.matches(".get(id)?").count(), 2);
+}
+
+#[test]
+fn the_readers_of_a_mailbox_protect_no_account_or_group() {
+    let t = include_str!("../../../i3cm/types/mail.ts");
+    assert!(t.contains("  @weak readers!: Ref<Carrier, \"readableMailboxes\">[];"));
+    // the only weak reference: the others protect their target on purpose (a mailbox's room, the
+    // letterhead series and edition a mail is built in) or are the module's own
+    assert_eq!(t.matches("@weak ").count(), 1);
+    let m = include_str!("../../../i3cm/module.ts");
+    assert!(m.contains("\"weak-references\"]"));
+}
+
+#[test]
+fn an_own_mailbox_whose_reader_was_deleted_is_not_taken_by_another_person() {
+    let h = own_mailbox_host();
+    // the kernel ended the weak link of the deleted account: the mailbox names no reader any more
+    {
+        let mut h = h;
+        h.mailboxes =
+            vec![json!({ "id": "old1", "server": "client", "account": "jane@example.org" })];
+        h.views.borrow_mut().push((
+            "old1".into(),
+            json!({ "id": "old1", "room": "r-old", "references": { "readers": [], "room": ["r-old"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
+        ));
+        let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
+        assert_eq!(out["created"], true, "{out}");
+        assert_eq!(out["mailbox"], "id-mb");
+        let sys = h.system_orders.borrow();
+        assert_eq!(
+            sys[0][1],
+            json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": "acct-person" })
+        );
+        // the old mailbox is left as it is
+        assert!(
+            !sys.iter()
+                .flat_map(|o| o.as_array().cloned().unwrap_or_default())
+                .any(|op| op.to_string().contains("old1"))
+        );
+    }
 }

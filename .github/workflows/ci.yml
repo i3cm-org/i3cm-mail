@@ -27,7 +27,7 @@ jobs:
         https://github.com/i3cm-org/i3cm-text/releases/download/v0.5.0-alpha.3/tpl-0.5.0-alpha.3.tar.gz bb9ba5afdff2a49242fd3685eec278299d0b8b1b706d2b0cf330bd3d9bb9da0c
       # the kernel tag the WIT is copied from (blockers; references protect their target;
       # clone markers `@noClone` and their typecat checks)
-      kernel-ref: v0.13.0-beta.1
+      kernel-ref: v0.13.0-beta.2
       test-command: cargo test --locked -p mail-read -p mail-logic
       clippy-args: -p mail-read -p mail-logic --all-targets -- -D warnings
 

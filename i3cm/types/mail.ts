@@ -1,4 +1,4 @@
-import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, noClone, notClonable, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct, AnyObject } from "@i3cm/lib";
+import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, noClone, notClonable, retries, failureContext, iconWeight, weak, Ref, DateTime, Enum, Int, Struct, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Channel, Document } from "@i3cm/dms";
 import { Template } from "@i3cm/tpl";
@@ -75,7 +75,12 @@ export class Mailbox {
   /** Counted up by `sendRendered` in every order that queues mails into the mailbox, so that two
    * calls at the same moment cannot both queue the same key. Written only by the module. */
   queueSeq?: Int;
-  readers!: Ref<Carrier, "readableMailboxes">[];
+  /** The accounts and groups named as readers (rights come from `mail:reader` at the mailbox's
+   * room). Weak: an account or group named here can still be deleted; the kernel then ends the
+   * link and gives the mailbox a new version. A mailbox left without readers stays as it is: its
+   * readers are only names, nothing of the module depends on there being one (a person whose own
+   * mailbox lost its reader gets a new one from `createOwnMailbox`). */
+  @weak readers!: Ref<Carrier, "readableMailboxes">[];
   /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;
 }

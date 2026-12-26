@@ -87,8 +87,9 @@ fn parse(text: String) -> Result<Value, String> {
 }
 
 impl mail_logic::Host for Kernel<'_> {
+    // an object the open order deleted reads as gone, as on earlier kernels
     fn get(&self, id: &str) -> Result<Value, String> {
-        parse(self.0.get(id)?)
+        mail_logic::gone(parse(self.0.get(id)?)?, id)
     }
 
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
@@ -200,7 +201,7 @@ impl mail_logic::Host for Kernel<'_> {
     }
 
     fn get_as_system(&self, id: &str) -> Result<Value, String> {
-        parse(self.0.impersonate("mail:system")?.get(id)?)
+        mail_logic::gone(parse(self.0.impersonate("mail:system")?.get(id)?)?, id)
     }
 
     fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {

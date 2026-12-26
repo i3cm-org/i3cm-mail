@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "mail-logic"
-version = "0.18.1-alpha.1"
+version = "0.19.0-alpha.1"
 dependencies = [
  "base64",
  "chrono",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "mail-ops"
-version = "0.18.1-alpha.1"
+version = "0.19.0-alpha.1"
 dependencies = [
  "mail-logic",
  "serde_json",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "mail-read"
-version = "0.18.1-alpha.1"
+version = "0.19.0-alpha.1"
 dependencies = [
  "chrono",
  "htmd",

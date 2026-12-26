@@ -174,9 +174,10 @@ pub fn release_references(host: &dyn Host, params: &Value) -> Result<Value, Stri
     else {
         return Ok(json!({ "released": 0 }));
     };
-    // only an object the order deleted: the carrier no longer finds it (`object.not_found`) or
-    // reads it deleted; one still alive was not deleted, and a read that fails otherwise fails
-    // the hook (and the order) with that error
+    // only an object the order deleted: the carrier no longer finds it (`object.not_found`; from
+    // kernel 0.13.0-beta.2 the kernel answers it marked deleted, which the component's host reads
+    // as not found, see `gone`) or reads it deleted; one still alive was not deleted, and a read
+    // that fails otherwise fails the hook (and the order) with that error
     match host.get_as_system(id) {
         Ok(v) if v.get("deleted").and_then(Value::as_bool) == Some(true) => {}
         Ok(_) => return Ok(json!({ "released": 0 })),
