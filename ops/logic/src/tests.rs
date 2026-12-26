@@ -25913,7 +25913,8 @@ fn the_component_reads_every_get_through_gone() {
     assert!(
         src.contains("mail_logic::gone(parse(self.0.impersonate(\"mail:system\")?.get(id)?)?, id)")
     );
-    // no other read of an object view bypasses it
+    // no other read of an object view bypasses it; a new way of reading objects (`ends`, a batch
+    // read) must read through `gone` as well
     assert_eq!(src.matches(".get(id)?").count(), 2);
 }
 

@@ -31,7 +31,7 @@ reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 | `sendRate?` | `Int` | mails per minute the sending drone sends, 1 to 600, default 30 |
 | `sendWindow?` | `Int` | how many queued mails the drone sees at once, 1 to 1000, default 10 |
 | `bounceWait?` | `Int` | days a sent mail waits for bounces before it freezes, 1 to 365, default 30 (`mail.bad_bounce_wait` otherwise); read when the mail is reported sent |
-| `readers` | `Ref<base:Carrier>[]` (other end `readableMailboxes`) | accounts and groups meant to read the mailbox; a record only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room. Empty at a mailbox of a mailbox connection |
+| `readers` | `Ref<base:Carrier>[]` (other end `readableMailboxes`), weak | accounts and groups meant to read the mailbox; weak from 0.19: it keeps no account or group from being deleted, the kernel ends the link and gives the mailbox a new version; a record only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room. Empty at a mailbox of a mailbox connection |
 | `room?` | `Ref<base:Room, "roomMailbox", "0..1">` | the room of the mailbox; set by the module |
 | `queueSeq?` | `Int` | counted up by `sendRendered` in every order that queues mails into the mailbox, so that calls into one mailbox are serialised; written only by the module (`checkMailboxRoom`, `mail.module_only`) |
 

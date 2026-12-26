@@ -9,9 +9,9 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 
 | Item | Requirement |
 |---|---|
-| Kernel | 0.13.0-beta.1 or later (`minKernel`, and the kernel features `module-transactions` and `failures` in `kernelFeatures`): from mail 0.18 the component imports `blockers` (what would stand in the way of a delete), which earlier kernels do not offer, and relies on references protecting their target. A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit, as a kernel before 0.13.0-beta.1 does for this one). Check a kept package before upgrading the kernel with `i3cm-server module check`. |
+| Kernel | 0.13.0-beta.2 or later (`minKernel`, and the kernel features `module-transactions`, `failures` and `weak-references` in `kernelFeatures`): from mail 0.19 `readers` of a mailbox is a weak reference, which an earlier kernel would ignore (the reference would protect its target there); from mail 0.18 the component imports `blockers` (what would stand in the way of a delete), which earlier kernels do not offer, and relies on references protecting their target. A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit), and a kernel before 0.13.0-beta.2 refuses this version by its `minKernel`. Check a kept package before upgrading the kernel with `i3cm-server module check`. |
 | Modules | `base`, `tpl` 0.5.0-alpha.3 or later (from mail 0.17: letterheads are template series of `tpl`; from mail 0.18 of kind `letterhead`, which `tpl` has from 0.5.0-alpha.3; it needs kernel 0.13.0-alpha.3 and `tasks`), and `dms` 0.7.0-alpha.15 or later (from mail 0.18: its delete guard asks for `dms:Document` or a type of the document's own module, so a right on a type another module attached to a mail does not delete it; from mail 0.16.2 0.7.0-alpha.9 or later: the filter `withoutChannel` reads `formerRooms` of a channel, and the documents of a channel move along when its mailbox changes room; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` fails on earlier versions with `object.not_found`). Upgrade `dms` right after the kernel and before `mail` |
-| Module world | the component is built against `i3cm:module@0.13.0` as of kernel 0.13.0-beta.1 (explicit transactions, `fail` and `blockers` for module code; `minKernel` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
+| Module world | the component is built against `i3cm:module@0.13.0` as of kernel 0.13.0-beta.2 (the same as of 0.13.0-beta.1; explicit transactions, `fail` and `blockers` for module code; `minKernel` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
 | Mandatory | yes: the module is active in every tenant |
 | Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are modules of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts` and display texts; they require `base`, `dms` and `mail`. They are **not yet packaged** (see [Way modules from source](#way-modules-from-source)). The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
 
@@ -168,6 +168,15 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 | Attempts of an order to send (counted by the kernel) | 5 |
 | Mails frozen per run of `freezeReady` (every 10 minutes) | 50 |
 | Deposit reports | 8; confirmation valid 7 days |
+
+## Upgrading to module 0.19: readers of a mailbox are weak
+
+Upgrade the kernel to 0.13.0-beta.2 or later first; this version does not install on earlier
+kernels. Nothing is to be run after the upgrade. `readers` of a mailbox no longer keeps an account
+or group from being deleted: the kernel ends the link and gives the mailbox a new version. While a
+run holds the mailbox (a lock or an open transaction), deleting such an account fails for the
+moment with `lock.held` or `order.retry`; repeat it. A mailbox left without readers stays with its
+room and mails (see the tenant administration guide, Deleting and references).
 
 ## Upgrading to module 0.18: references protect their target
 

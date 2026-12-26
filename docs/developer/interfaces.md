@@ -709,6 +709,10 @@ until the reference is released. References held by frozen mails do not count: a
 longer keeps the objects in its `concerns` or `duplicateOf` from being deleted. A mail of this
 module points at its mailbox, its campaign until it freezes, and its letterhead series while it
 is a draft or not frozen yet: a mailbox with live mails and a letterhead in use are not deleted.
+`readers` of a mailbox is weak (from 0.19): an account or group named there is deleted all the
+same; the kernel ends the link and gives the mailbox a new version, without a `link` or `unlink`
+hook. A module that reads `readers` (or `readableMailboxes`) finds the deleted one gone and a
+mailbox perhaps without readers.
 
 Deleting a document needs, from `dms` 0.7.0-alpha.15, a right to delete `dms:Document` or a type
 of the document's own module (`mail:Mail`, `mail:MailAttachment`): a right on a type another

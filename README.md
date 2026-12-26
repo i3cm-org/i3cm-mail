@@ -34,8 +34,9 @@ queue and reports back. Received and sent mails are frozen: they can no longer b
 deleted. An archiving worker (also a separate program) makes a PDF/A copy of each frozen mail,
 which the module stores beside the mail. The module does not fetch or send mail itself.
 
-From 0.16.2 it needs kernel 0.13.0-alpha.2 (`minKernel`, with the kernel features
-`module-transactions` and `failures`): the component is built against WIT `i3cm:module@0.13.0`.
+From 0.19 it needs kernel 0.13.0-beta.2 (`minKernel`, with the kernel features
+`module-transactions`, `failures` and `weak-references`; from 0.18 0.13.0-beta.1, from 0.16.2
+0.13.0-alpha.2): the component is built against WIT `i3cm:module@0.13.0`.
 Runs over many mails (the schedules `freezeReady` and `convertStock`, `freezeStock`, `upgradeStock`)
 write each mail in a transaction of its own, so a mail the kernel refuses is passed over without
 stopping the others. From 0.13 it needs `dms` 0.6.0 or later (inbound channels: `dms:Channel`, `dms:adoptChannel`, `dms:mayIngest`), from 0.16.2 `dms` 0.7.0-alpha.9 or later (`formerRooms` of a channel; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` needs 0.7.0-alpha.9), from 0.18 `dms` 0.7.0-alpha.15 or later (its delete guard), and it is mandatory: active in every tenant. Rights act at rooms and
@@ -56,6 +57,10 @@ From 0.12 every message the module writes is built by the `compose` feature of `
 Markdown text becomes a text and an HTML part, optionally framed by a letterhead
 (`mail:Letterhead` up to 0.16; from 0.17 a template series of `tpl`, see Letterheads). `sendRendered` queues mails rendered elsewhere (a mailing) for the sending
 drone, and a mailbox names how many mails per minute it sends (`sendRate`).
+
+**Upgrading to 0.19:** install kernel 0.13.0-beta.2 or later first; nothing else is to be done.
+`readers` of a mailbox is now a weak reference: an account or group named there can be deleted,
+and the kernel ends the link (see the tenant administration guide, Deleting and references).
 
 **Upgrading to 0.12:**
 - The `md` text of a draft is now rendered as Markdown into a text and an HTML part: raw HTML in it

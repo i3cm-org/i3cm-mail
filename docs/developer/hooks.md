@@ -441,10 +441,12 @@ fails with its cause:
 | `mail:Recheck.replacement`, `mail:Mail.replaces`, `mail:Mail.campaignRef`, `mail:Mail.letterhead`, `mail:MailAttachment.fromTnef` | the live object unlinks (`target` the deleted one) |
 
 Everything else stays and protects its target: `mail:Mail.mailbox` (a mailbox with live mails),
-`mail:Mailbox.room` and `mail:Mailbox.readers`, `mail:Mail.letterheadSeries` and
+`mail:Mailbox.room`, `mail:Mail.letterheadSeries` and
 `mail:Mail.letterheadEdition` (a letterhead in use is retired, not deleted), and references of
 other modules (`tasks:Task.concerns`, `dms:Document.duplicateOf`, binders). A reference pending in
 another open transaction is that transaction's. The kernel's refusal names what is left.
+`mail:Mailbox.readers` is weak (from 0.19): it protects no account or group, and the kernel ends
+the link itself when one is deleted; no hook of the module runs for that, and none is needed.
 
 The module's own deletes in runs over many objects ask first (`blockers`) and leave out what is in
 the way: `freezeStock` keeps such a deposit preview (`deposits.referenced`), the upgrade of the

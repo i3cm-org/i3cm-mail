@@ -203,9 +203,13 @@ deleted objects do not count. What this means for mail:
 - **Readers do not hold an account or group.** From 0.19.0-alpha.1 `readers` of a mailbox is a weak
   reference: an account or group named there can be deleted; the kernel ends the link and gives
   the mailbox a new version. The rights of the deleted account (its `mail:reader` assignment) end
-  with it as before. A mailbox left without readers stays as it is; name new readers if it needs
-  some. A person's own mailbox whose account was deleted is not handed to anyone: a person who
-  calls `createOwnMailbox` for the same address gets a new mailbox.
+  with it as before. Ending the link writes the mailbox: while a run holds it (a lock, an open
+  transaction), deleting the account fails for the moment with `lock.held` or `order.retry`;
+  repeat it. A mailbox left without readers stays as it is, with its room and mails; name new
+  readers if it needs some. A person's own mailbox whose account was deleted is not handed to
+  anyone (a person who calls `createOwnMailbox` for the same address gets a new mailbox): it
+  stays with its room and mails until someone who manages mailboxes (`mailboxAdmin`) cleans it
+  up, by deleting it with its mails or by naming readers.
 - **Runs over many objects** do not fail on one of them: `freezeStock` keeps a deposit preview
   another module points at (it freezes with its mail, `deposits.referenced`), and the upgrade of
   the stock leaves such an archive task for a later run (`referenced`). When the kernel cannot
