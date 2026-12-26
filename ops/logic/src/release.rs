@@ -50,6 +50,39 @@ pub const RELEASED: [(&str, &str, Release); 9] = [
 pub const RELEASED_PARTS: [(&str, &str, Release); 1] =
     [("mail:MailAttachment", "fromTnef", Release::Unlink)];
 
+/// References `{type, field}` of another module to an object that their own module clears when
+/// the object is really deleted (in the open order of the delete), so that they protect nothing:
+/// the records `dms` keeps of its documents. `blockers` tries the delete without hooks and names
+/// them all the same. Once these ends are weak in `dms` (`@weak`), the kernel no longer names them
+/// and this list can go.
+pub const RELEASED_BY_OWNER: &[(&str, &str)] = &[
+    ("dms:RenderRecord", "document"),
+    ("dms:UnpackRecord", "document"),
+    ("dms:Image", "of"),
+    ("dms:Document", "containerOf"),
+];
+
+/// Whether `kind` (`{type, field}` of `blockers`) is cleared by its own module
+/// ([`RELEASED_BY_OWNER`]).
+fn released_by_owner(kind: &Value) -> bool {
+    let (t, f) = (
+        kind["type"].as_str().unwrap_or_default(),
+        kind["field"].as_str().unwrap_or_default(),
+    );
+    RELEASED_BY_OWNER.contains(&(t, f))
+}
+
+/// Whether a kind `{type, field}` of `blockers` holds a delete back: neither one the module
+/// releases itself nor one its own module clears ([`RELEASED_BY_OWNER`]).
+pub fn holds(kind: &Value) -> bool {
+    release_of(
+        kind["type"].as_str().unwrap_or_default(),
+        kind["field"].as_str().unwrap_or_default(),
+    )
+    .is_none()
+        && !released_by_owner(kind)
+}
+
 /// How a reference `(type, field)` is released, if the module releases it.
 pub fn release_of(type_: &str, field: &str) -> Option<Release> {
     RELEASED
@@ -230,7 +263,8 @@ pub fn blocked(host: &dyn Host, ids: &[String]) -> Result<Vec<Value>, String> {
 }
 
 /// The ids of `blocked` a live reference points at, and the first one the kernel could not
-/// answer for with its error.
+/// answer for with its error. An id held only by kinds their own module releases on the delete
+/// ([`RELEASED_BY_OWNER`]), with nothing hidden, is not held.
 pub fn split(blocked: &[Value]) -> (Vec<String>, Option<(String, String)>) {
     let id = |b: &Value| {
         b.get("id")
@@ -241,6 +275,10 @@ pub fn split(blocked: &[Value]) -> (Vec<String>, Option<(String, String)>) {
     let referenced = blocked
         .iter()
         .filter(|b| b.get("reason").is_none())
+        .filter(|b| {
+            let by = b["by"].as_array().cloned().unwrap_or_default();
+            b["hidden"] == true || by.is_empty() || by.iter().any(|k| !released_by_owner(k))
+        })
         .map(id)
         .collect();
     let failed = blocked.iter().find(|b| b.get("reason").is_some()).map(|b| {

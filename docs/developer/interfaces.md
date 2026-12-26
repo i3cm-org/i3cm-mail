@@ -452,10 +452,12 @@ records whose failure hangs or that wait after a failed attempt; poll it as well
   three restarts without a finished cut it is `mail.too_many_restarts` (409). When a live reference
   of another module points at one of those parts (a task that concerns it), the restart is refused
   before anything is written with `mail.cut_blocked` (409, `params.blocked` the kinds of reference
-  `[{type, field}]`, `params.count` the parts held; no ids; a reference whose holder the module's
-  carrier may not read counts in `count` without a kind, also beside a readable reference of the
-  module's own: the module assumes its own references are all readable to its carrier, so what
-  the kernel holds back, or a part held with no kind named, counts as another module's); the cut
+  `[{type, field}]`, `params.count` the parts held; no ids). Only a visible reference counts: not
+  the module's own, not the records `dms` clears on the delete of a document
+  (`dms:RenderRecord.document`, `dms:UnpackRecord.document`, `dms:Image.of`,
+  `dms:Document.containerOf`), and not what the kernel hides from the module's carrier; with only
+  such holders the parts are deleted in the open order, and should something hidden still hold
+  one, the kernel's `object.referenced` is answered as it is. When refused, the cut
   record stays as it is: let the
   reference be released, then report the restart again. When the kernel cannot tell what points at
   a part, its error is answered as it is. `failed` and `retry`

@@ -56,10 +56,11 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   `params.count`; no ids) and writes nothing, instead of the whole order failing at its end with
   `object.referenced` the drone could not read. The module's own references are released by the
   delete's hook as before; an error of `blockers` is answered as it is. A reference whose holder
-  the module's carrier may not read (the kernel answers only `more_hidden`) is refused the same way,
-  counted in `count` without a kind, also beside a readable reference of the module's own on the
-  same part (`release::blocked` now gives `hidden` per part); before, the restart ran into the
-  kernel's empty `object.referenced`.
+  the module's carrier may not read (the kernel answers only `more_hidden`) is no blocker: the
+  parts are deleted in the open order, and the kernel's `object.referenced` goes out should it
+  still refuse. Neither are the records `dms` clears on the delete of a document
+  (`dms:RenderRecord.document`, `dms:UnpackRecord.document`, `dms:Image.of`,
+  `dms:Document.containerOf`); `freezeStock` and `upgradeStock` do not count them as held either.
 - `releaseReferences` releases nothing for an object the carrier still reads alive; a read that
   fails otherwise than with `object.not_found`, and an error of `blockers`, fail the hook with
   that error, so the order fails with its cause.

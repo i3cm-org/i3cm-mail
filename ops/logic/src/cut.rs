@@ -1118,23 +1118,19 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut kinds: Vec<Value> = vec![];
     let mut count = 0;
     for b in &held {
-        // something stands in the way that the carrier may not read (`more_hidden`, beside its
-        // own readable references or alone): another module's, as the module's own references
-        // are all readable to it; counted, without naming a kind
-        let hidden = b["hidden"] == true || b["by"].as_array().is_none_or(Vec::is_empty);
+        // only a visible reference of another module holds the restart back. What the carrier may
+        // not read (`more_hidden`) is no blocker by itself: every stored document carries a
+        // `dms:RenderRecord`, hidden to the carrier, which `dms` clears on the delete; and
+        // neither are the module's own references nor those their own module releases
+        // (`RELEASED_BY_OWNER`). Should something hidden still hold a part, the kernel refuses
+        // the delete at the end of the order with its `object.referenced`
         let foreign: Vec<&Value> = b["by"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|k| {
-                crate::release::release_of(
-                    k["type"].as_str().unwrap_or_default(),
-                    k["field"].as_str().unwrap_or_default(),
-                )
-                .is_none()
-            })
+            .filter(|k| crate::release::holds(k))
             .collect();
-        if foreign.is_empty() && !hidden {
+        if foreign.is_empty() {
             continue;
         }
         count += 1;
