@@ -13,8 +13,8 @@ use serde_json::{Map, Value, json};
 use crate::channel::CHANNEL;
 use crate::import::{MAX_PAGES, PAGE, items, part};
 use crate::{
-    ASSIGNMENT, Host, LINK_HOLDER, LINK_MAILBOX_ROOM, LINK_PARENT, LINK_READERS, MAIL, MAILBOX,
-    ROOM, clean, error,
+    ASSIGNMENT, Host, LINK_HOLDER, LINK_MAILBOX_ROOM, LINK_PARENT, LINK_READERS, MAILBOX, ROOM,
+    clean, error,
 };
 
 /// Most readers named when a mailbox is created.
@@ -1022,8 +1022,6 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
 
 /// The operation whose `next` carries the move of a mailbox's mails.
 const LINK_OP: &str = "linkMailboxRoom";
-/// Mails read per page while the mails of a mailbox are looked for.
-const MAILS_PAGE: usize = 200;
 
 /// The state `given` (a `next` of `linkMailboxRoom`) for mailbox `id`; anything else is
 /// `mail.bad_params`.
@@ -1043,17 +1041,9 @@ fn open_state(host: &dyn Host, id: &str, given: &str) -> Result<Value, String> {
     Ok(state)
 }
 
-/// The mails of mailbox `id` follow it into `room` (`relocate`), out of the rooms it lay in before
-/// (`marked`, its `movedFrom`; for a mailbox without the mark the rule for the stock). The mails
-/// are found by paging through the mails linked to a mailbox (filter `inMailbox`, with their
-/// references), from where the `next` of the previous call (`params.next`) left off; while the
-/// mark is set, a mail already in place is aligned again too, so a pass begun anew finds what a
-/// lost state left. As many as `budget` allows: a further mail only while half of it is left; a
-/// large mail only as the first work of a call (not after `adopted`, a call of `dms:adoptChannel`,
-/// nor after other mails), and the call ends after its order; after a chain taken up that was
-/// large, or with the budget spent, the call takes no further mail. Adds what the moves came to
-/// (`mails`) and, with mails left, `more: true` with `next` (sealed). A pass through to the end that
-/// left nothing empties the mark.
+/// `linkMailboxRoom` after the channel's move: the pass over the mailbox's mails (`pass_mails`),
+/// from where the `next` of the previous call (`params.next`) left off. Adds what the moves came
+/// to (`mails`) and, with mails left, `more: true` with `next` (sealed).
 #[allow(clippy::too_many_arguments)]
 fn move_mails(
     host: &dyn Host,
@@ -1065,32 +1055,99 @@ fn move_mails(
     budget: &crate::work::Budget,
     out: &mut Value,
 ) -> Result<(), String> {
-    let bad = || {
-        error(
-            "mail.bad_params",
-            "next is not a state of linkMailboxRoom for this mailbox",
-            json!({ "param": "next", "hint": "give the next of the previous answer for the same mailbox, or leave it out to start" }),
-        )
-    };
-    let (mut after, mut half_done) = match params.get("next") {
-        None | Some(Value::Null) => (None, None),
-        Some(Value::String(g)) => {
-            let state = open_state(host, id, g)?;
-            (
-                state.get("after").and_then(Value::as_str).map(String::from),
-                state.get("pending").filter(|p| p.is_object()).cloned(),
-            )
+    let state = match params.get("next") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(g)) => Some(open_state(host, id, g)?),
+        Some(_) => {
+            return Err(error(
+                "mail.bad_params",
+                "next is not a state of linkMailboxRoom for this mailbox",
+                json!({ "param": "next", "hint": "give the next of the previous answer for the same mailbox, or leave it out to start" }),
+            ));
         }
-        Some(_) => return Err(bad()),
     };
     let mut tally = crate::relocate::Tally::default();
-    // what this call did that rules out a large mail after it
-    let mut busy = adopted;
+    let left = pass_mails(
+        host,
+        id,
+        room,
+        marked,
+        state.as_ref(),
+        adopted,
+        budget,
+        &mut tally,
+    )?;
+    if !tally.is_empty() {
+        out["mails"] = tally.answer(host);
+    }
+    if let Some(state) = left.state {
+        out["more"] = json!(true);
+        out["next"] = json!(crate::cursor::seal(
+            host,
+            LINK_OP,
+            "next",
+            &state.to_string()
+        )?);
+    }
+    Ok(())
+}
+
+/// Ids read per call of `ends` at the end `mails` of a mailbox.
+const MAILS_PAGE: u32 = 200;
+/// How far a pass reads back to find the last mail it handled when it goes on (mails unlinked
+/// meanwhile shift the positions of the end): mails read twice are handled again, which changes
+/// nothing for a mail in place.
+const MAILS_SLACK: u32 = 50;
+
+/// What `pass_mails` came to: the state to go on from (none: through), and whether it moved or
+/// aligned a mail (then no large mail may follow in the same call).
+pub(crate) struct Pass {
+    pub state: Option<Value>,
+    pub worked: bool,
+}
+
+/// The mails of mailbox `id` follow it into `room` (`relocate`), out of the rooms it lay in before
+/// (`marked`, its `movedFrom`; for a mailbox without the mark the rule for the stock). The mails are
+/// read page by page at the mailbox's end `mails` (`ends`), from where `state` (`{mailbox, at?,
+/// last?, pending?}`) left off: `at` the position after the last mail handled, `last` that mail,
+/// looked for again up to `MAILS_SLACK` positions back. While the mark is set, a mail already in
+/// place is aligned again too, so a pass begun anew finds what a lost state left. As many as
+/// `budget` allows: a further mail only while half of it is left; a large mail only as the first
+/// work of a call (not after `busy`: other work of the call, such as a call of
+/// `dms:adoptChannel`), and the call ends after its order; after a chain taken up that was large, or
+/// with the budget spent, no further mail. A pass through to the end that left nothing empties the
+/// mark.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pass_mails(
+    host: &dyn Host,
+    id: &str,
+    room: &str,
+    marked: &[String],
+    state: Option<&Value>,
+    busy: bool,
+    budget: &crate::work::Budget,
+    tally: &mut crate::relocate::Tally,
+) -> Result<Pass, String> {
+    let mut at = state
+        .and_then(|s| s.get("at"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let mut last = state
+        .and_then(|s| s.get("last"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    let mut half_done = state
+        .and_then(|s| s.get("pending"))
+        .filter(|p| p.is_object())
+        .cloned();
+    let mut busy = busy;
+    let mut worked = false;
     let mut stop = false;
     if let Some(p) = half_done.take() {
-        let (left, heavy) = crate::relocate::resume(host, &p, budget, &mut tally)?;
+        let (left, heavy) = crate::relocate::resume(host, &p, budget, tally)?;
         half_done = left;
         busy = true;
+        worked = true;
         stop = half_done.is_some() || heavy || budget.spent(host);
     }
     let private = crate::channel::of_connection(&host.get_as_system(id)?);
@@ -1098,39 +1155,42 @@ fn move_mails(
     let mut moves = 0;
     let mut read = 0;
     let mut through = false;
+    // where the pass goes on: right after the last mail handled, found again near `at`
+    if !stop && let Some(l) = &last {
+        let from = at.saturating_sub(MAILS_SLACK);
+        let near = host.ends_as_system(id, "mails", from, MAILS_SLACK * 2)?;
+        at = match near.iter().position(|m| m == l) {
+            Some(i) => from + i as u32 + 1,
+            None => from,
+        };
+    }
     'pages: loop {
         if stop {
             break;
         }
-        let mut q = json!({ "where": "@inMailbox", "limit": MAILS_PAGE, "references": true });
-        if let Some(a) = &after {
-            q["after"] = json!(a);
-        }
-        let (page, next) = items(&host.query_as_system(MAIL, &q)?);
-        for item in &page {
-            let Some(mail) = item.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            // mails of other mailboxes, and (without the mark) mails in place, cost no read
-            if !crate::freeze::refs(item, "mailbox").iter().any(|m| m == id)
-                || (marked.is_empty() && rooms.in_place(item, room, private))
-            {
-                after = Some(mail.to_string());
-                continue;
-            }
+        let page = host.ends_as_system(id, "mails", at, MAILS_PAGE)?;
+        for mail in &page {
             if read > 0 && budget.spent(host) {
                 break 'pages;
             }
             read += 1;
             let Ok(view) = host.get_as_system(mail) else {
-                after = Some(mail.to_string());
+                at += 1;
+                last = Some(mail.clone());
                 continue;
             };
+            // without the mark, a mail in place needs nothing
+            if marked.is_empty() && rooms.in_place(&view, room, private) {
+                at += 1;
+                last = Some(mail.clone());
+                continue;
+            }
             let Some(plan) = crate::relocate::plan(
-                host, mail, &view, room, private, marked, true, &mut rooms, &mut tally,
+                host, mail, &view, room, private, marked, true, &mut rooms, tally,
             )?
             else {
-                after = Some(mail.to_string());
+                at += 1;
+                last = Some(mail.clone());
                 continue;
             };
             if (plan.heavy && (busy || moves > 0)) || (moves > 0 && budget.half_spent(host)) {
@@ -1138,23 +1198,19 @@ fn move_mails(
             }
             moves += 1;
             busy = true;
-            after = Some(mail.to_string());
+            worked = true;
+            at += 1;
+            last = Some(mail.clone());
             let heavy = plan.heavy;
-            half_done = crate::relocate::carry_out(host, plan, budget, &mut tally)?.state;
+            half_done = crate::relocate::carry_out(host, plan, budget, tally)?.state;
             if half_done.is_some() || heavy {
                 break 'pages;
             }
         }
-        match next {
-            Some(n) => after = Some(n),
-            None => {
-                through = true;
-                break;
-            }
+        if page.len() < MAILS_PAGE as usize {
+            through = true;
+            break;
         }
-    }
-    if !tally.is_empty() {
-        out["mails"] = tally.answer(host);
     }
     if through && half_done.is_none() {
         // every mail is through: the mark goes, unless a mail stayed behind
@@ -1163,23 +1219,22 @@ fn move_mails(
                 &json!([{ "op": "update", "id": id, "types": { MAILBOX: { "movedFrom": null } } }]),
             )?;
         }
-        return Ok(());
+        return Ok(Pass {
+            state: None,
+            worked,
+        });
     }
-    let mut state = json!({ "mailbox": id });
-    if let Some(a) = after {
-        state["after"] = json!(a);
+    let mut state = json!({ "mailbox": id, "at": at });
+    if let Some(l) = last {
+        state["last"] = json!(l);
     }
     if let Some(p) = half_done {
         state["pending"] = p;
     }
-    out["more"] = json!(true);
-    out["next"] = json!(crate::cursor::seal(
-        host,
-        LINK_OP,
-        "next",
-        &state.to_string()
-    )?);
-    Ok(())
+    Ok(Pass {
+        state: Some(state),
+        worked,
+    })
 }
 
 /// The events of a hook call in phase `commit`: `triggers`, or the parameters themselves for one

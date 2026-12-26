@@ -13467,7 +13467,7 @@ fn passing_over_does_not_count_against_the_budget() {
     ));
     let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
     assert_eq!(out["passed"], 4, "{out}");
-    assert_eq!(out["next"], "smtp:");
+    assert_eq!(out["next"], "movedMailboxes:");
 }
 
 #[test]
@@ -26152,11 +26152,8 @@ fn moving_host() -> Fake {
     let m2 = json!({ "id": "m2", "rooms": ["r1"], "placements": [ { "room": "r1", "origin": "own" } ],
         "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mb1"] } });
     add_view(&h, "m2", m2.clone());
-    let other = json!({ "id": "mX", "rooms": ["r9"], "references": { "mailbox": ["mb9"] } });
-    h.found.borrow_mut().push((
-        "@inMailbox".into(),
-        json!({ "items": [m1, other, m2], "next": null }),
-    ));
+    let _ = (m1, m2);
+    put_at(&h, "mb1", "/references/mails", json!(["m1", "m2"]));
     h
 }
 
@@ -26273,15 +26270,13 @@ fn link_mailbox_room_moves_the_mails_left_in_the_old_room() {
     // through: the mark goes
     assert_eq!(unmarks(&h), 1);
     assert!(adopt_calls(&h).is_empty());
-    // the mails are looked for by the filter, with their references
-    let q = h
-        .queries
-        .borrow()
-        .iter()
-        .find(|(t, f)| t == "system:mail:Mail" && f["where"] == "@inMailbox")
-        .cloned()
-        .unwrap();
-    assert_eq!(q.1["references"], true);
+    // the mails are read at the mailbox's end, not by paging through the tenant's mails
+    assert!(
+        !h.queries
+            .borrow()
+            .iter()
+            .any(|(_, f)| f["where"] == "@inMailbox")
+    );
 }
 
 #[test]
@@ -26467,27 +26462,7 @@ fn a_large_mail_is_moved_in_a_call_of_its_own_and_aligned_in_the_next() {
     let m0 = json!({ "id": "m0", "rooms": ["r-old"], "placements": [ { "room": "r-old", "origin": "own" } ],
         "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mb1"] } });
     add_view(&h, "m0", m0.clone());
-    let m1 = h
-        .views
-        .borrow()
-        .iter()
-        .find(|(i, _)| i == "m1")
-        .unwrap()
-        .1
-        .clone();
-    h.found.borrow_mut().clear();
-    h.found.borrow_mut().push((
-        "@inMailbox after=m1".into(),
-        json!({ "items": [], "next": null }),
-    ));
-    h.found.borrow_mut().push((
-        "@inMailbox after=m0".into(),
-        json!({ "items": [m1], "next": null }),
-    ));
-    h.found.borrow_mut().push((
-        "@inMailbox".into(),
-        json!({ "items": [m0, m1], "next": null }),
-    ));
+    put_at(&h, "mb1", "/references/mails", json!(["m0", "m1"]));
     large_attachment(&h);
     let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
     assert_eq!(moves_of(&h, "m0").len(), 1);
@@ -26757,4 +26732,84 @@ fn a_mail_in_a_room_its_mailbox_lay_in_is_not_in_place() {
     assert!(!rooms.in_place(&mail(json!(["rA", "room-mail"])), "rA", false));
     assert!(rooms.in_place(&mail(json!(["rP", ROOM_PRIVATE])), "rP", true));
     assert!(!rooms.in_place(&mail(json!(["rP"])), "rP", true));
+}
+
+#[test]
+fn the_mails_of_a_mailbox_are_read_at_its_end_page_by_page() {
+    let mut h = moving_host();
+    // the kernel's view names none of them; `ends` reads them all
+    put_at(&h, "mb1", "/references/mails", json!([]));
+    h.ends_store
+        .push(("mb1".into(), "mails".into(), vec!["m1".into(), "m2".into()]));
+    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(moves_of(&h, "m1").len(), 1);
+}
+
+#[test]
+fn a_pass_goes_on_after_the_last_mail_it_handled_when_the_end_shifted() {
+    let h = moving_host();
+    // m2 was handled at position 1; meanwhile m0 before it was unlinked: m2 now stands at 0
+    put_at(&h, "mb1", "/references/mails", json!(["m2", "m1"]));
+    let given = crate::cursor::seal(
+        &h,
+        "linkMailboxRoom",
+        "next",
+        &json!({ "mailbox": "mb1", "at": 2, "last": "m2" }).to_string(),
+    )
+    .unwrap();
+    link_mailbox_room(&h, &json!({ "id": "mb1", "next": given })).unwrap();
+    // m1 is not passed over
+    assert_eq!(moves_of(&h, "m1").len(), 1);
+}
+
+#[test]
+fn prepare_stock_moves_the_mails_of_a_marked_mailbox_as_link_mailbox_room_does() {
+    let h = moving_host();
+    let mut h = h;
+    h.mailboxes = vec![json!({ "id": "mb1" })];
+    // phase rooms leaves the mails of a marked mailbox to the next phase
+    let m1 = h
+        .views
+        .borrow()
+        .iter()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1
+        .clone();
+    put_at(&h, "mb1", "/references/room", json!(["r1"]));
+    h.found
+        .borrow_mut()
+        .push(("@inMailbox".into(), json!({ "items": [m1], "next": null })));
+    let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(out["passed"], 1, "{out}");
+    assert!(moves_of(&h, "m1").is_empty());
+    assert_eq!(out["next"], "movedMailboxes:", "{out}");
+    // phase movedMailboxes: the mail moves, the mail in place is aligned, the mark goes
+    h.found.borrow_mut().push((
+        "@mailsMoving".into(),
+        json!({ "items": [{ "id": "mb1" }], "next": null }),
+    ));
+    h.next_operation();
+    let out = prepare_stock(&h, &json!({ "after": "movedMailboxes:" })).unwrap();
+    assert_eq!(moves_of(&h, "m1").len(), 1, "{out}");
+    assert!(align_calls(&h).contains(&json!({ "id": "m2", "from": ["r-old"], "room": "r1" })));
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["mails"]["moved"], 1, "{out}");
+    assert_eq!(unmarks(&h), 1);
+    assert_eq!(out["next"], "smtp:", "{out}");
+    // a pass the budget leaves goes on in the next call, sealed
+    let mut g = moving_host();
+    g.mailboxes = vec![json!({ "id": "mb1" })];
+    put_at(&g, "mb1", "/references/room", json!(["r1"]));
+    g.tick_ms = 5000;
+    g.answers.borrow_mut().push(Ok(
+        json!({ "more": true, "next": { "id": "m1", "from": ["r-old"], "room": "r1", "walk": [] } }),
+    ));
+    g.found.borrow_mut().push((
+        "@mailsMoving".into(),
+        json!({ "items": [{ "id": "mb1" }], "next": null }),
+    ));
+    let out = prepare_stock(&g, &json!({ "after": "movedMailboxes:" })).unwrap();
+    assert!(out["next"].as_str().unwrap().starts_with("s1."), "{out}");
+    assert_eq!(unmarks(&g), 0);
 }

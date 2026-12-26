@@ -773,12 +773,15 @@ const ROOMS_MAX: usize = 50;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 11] = [
+const PHASES: [(&str, &str, &str); 12] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("channel", MAILBOX, "@withoutChannel"),
     ("mailboxes", MAILBOX, "@reachedOverImap"),
     ("rooms", MAIL, "@inMailbox"),
+    // mailboxes linked to another room whose mails are not through yet (`movedFrom`): their mails
+    // follow them as in `linkMailboxRoom` (`mailbox::pass_mails`)
+    ("movedMailboxes", MAILBOX, "@mailsMoving"),
     ("smtp", MAIL, "@reportable"),
     ("ways", DEPOSIT, "way.empty()"),
     ("deposits", DEPOSIT, "@needsDeposit"),
@@ -913,7 +916,7 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     // phase `rooms` hands out the move of a mail left half done after the mail (`<id>|<state>`,
     // always sealed: the state names no object the caller could read)
     let (after, pending) = match after.split_once('|') {
-        Some((a, p)) if phase == "rooms" => (
+        Some((a, p)) if phase == "rooms" || phase == "movedMailboxes" => (
             a,
             Some(serde_json::from_str::<Value>(p).map_err(|_| {
                 error(
@@ -929,6 +932,9 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     let following = PHASES.get(n + 1).map(|(p, _, _)| *p);
     if phase == "letterheads" {
         return crate::letterhead::convert_page(host, after, limit, following);
+    }
+    if phase == "movedMailboxes" {
+        return moved_page(host, after, pending, limit, following);
     }
     if phase == "letterheadDrafts" {
         return crate::letterhead::move_drafts(host, after, limit, following);
@@ -1236,8 +1242,22 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                             m
                         }
                     };
+                    // the mails of a mailbox linked to another room go in the phase
+                    // `movedMailboxes`, as `linkMailboxRoom` moves them
+                    if !marked.is_empty() {
+                        passed += 1;
+                        continue;
+                    }
                     match crate::relocate::plan(
-                        host, id, &view, &room, private, &marked, false, &mut rooms, &mut tally,
+                        host,
+                        id,
+                        &view,
+                        &room,
+                        private,
+                        &[],
+                        false,
+                        &mut rooms,
+                        &mut tally,
                     )? {
                         // a mail in no room its mailbox lay in before: as `followMailbox` would
                         None => {
@@ -1333,6 +1353,91 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
         if !align_left.is_empty() {
             out["alignLeft"] = json!(align_left);
         }
+    }
+    Ok(out)
+}
+
+/// The phase `movedMailboxes` of `prepareStock`: for each mailbox with `movedFrom` the caller may
+/// write, the pass over its mails `linkMailboxRoom` makes (`mailbox::pass_mails`): mails still in
+/// a room of `movedFrom` move, mails in place are aligned again, and a pass through to the end
+/// empties `movedFrom`. A pass the budget leaves goes on in the next call (the cursor
+/// `movedMailboxes:<mailbox before>|<state>`, always sealed); a further mailbox is begun only while
+/// half the budget is left.
+fn moved_page(
+    host: &dyn Host,
+    after: &str,
+    mut pending: Option<Value>,
+    limit: usize,
+    following: Option<&str>,
+) -> Result<Value, String> {
+    const PHASE: &str = "movedMailboxes";
+    let budget = Budget::start(host);
+    let mut q = json!({ "where": "@mailsMoving", "limit": limit });
+    if !after.is_empty() {
+        q["after"] = json!(after);
+    }
+    let (page, next) = items(&host.query_as_system(MAILBOX, &q)?);
+    let mut tally = crate::relocate::Tally::default();
+    let (mut done, mut skipped, mut passed) = (0, 0, 0);
+    let mut busy = false;
+    let mut before = after.to_string();
+    let mut stopped: Option<String> = None;
+    for item in &page {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if busy && budget.half_spent(host) {
+            stopped = Some(format!("{PHASE}:{before}"));
+            break;
+        }
+        let view = match host.get_as_system(id) {
+            Ok(v) if host.may(id, "write@mail:Mailbox")? => v,
+            _ => {
+                skipped += 1;
+                before = id.to_string();
+                continue;
+            }
+        };
+        let marked = crate::relocate::moved_from(&view);
+        let Some(room) = refs(&view, "room")
+            .into_iter()
+            .next()
+            .filter(|_| !marked.is_empty())
+        else {
+            passed += 1;
+            before = id.to_string();
+            continue;
+        };
+        let state = pending
+            .take()
+            .filter(|p| p.get("mailbox").and_then(Value::as_str) == Some(id));
+        let pass = crate::mailbox::pass_mails(
+            host,
+            id,
+            &room,
+            &marked,
+            state.as_ref(),
+            busy,
+            &budget,
+            &mut tally,
+        )?;
+        busy |= pass.worked;
+        if let Some(st) = pass.state {
+            stopped = Some(format!("{PHASE}:{before}|{st}"));
+            break;
+        }
+        done += 1;
+        before = id.to_string();
+    }
+    let next = match (stopped, next) {
+        (Some(c), _) => Some(c),
+        (None, Some(n)) => Some(format!("{PHASE}:{n}")),
+        (None, None) => following.map(|p| format!("{p}:")),
+    };
+    let mut out =
+        json!({ "phase": PHASE, "done": done, "skipped": skipped, "passed": passed, "next": next });
+    if !tally.is_empty() {
+        out["mails"] = tally.answer(host);
     }
     Ok(out)
 }

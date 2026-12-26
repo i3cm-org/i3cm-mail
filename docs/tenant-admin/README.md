@@ -147,7 +147,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   type of another module at the mail keeps the module from moving it outside `mail`), and
   `mails.skippedCount` what `dms` passed over. If a `next` got lost, call `linkMailboxRoom {id}`
   again: while `movedFrom` is set, the pass aligns every mail of the mailbox again. Mails earlier
-  versions left behind are moved by `prepareStock` (phase `rooms`): there a room counts as one the
+  versions left behind are moved by `prepareStock` (phase `rooms`; mailboxes with `movedFrom` in the phase `movedMailboxes`, as `linkMailboxRoom` does): there a room counts as one the
   mailbox lay in when the module made it and no mailbox points to it now.
 - A mailbox reached through a mailbox connection is created with `createConnectionMailbox` by an
   account that may read the connection and create a mailbox in the connection's room (its owner or

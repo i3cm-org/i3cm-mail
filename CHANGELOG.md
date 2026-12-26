@@ -22,15 +22,20 @@ Built against kernel 0.13.0-beta.2 of `i3cm-base`, as 0.19.1-alpha.1. **Requires
   through to the end empties it. For mailboxes moved by earlier versions (no `movedFrom`) a room
   counts when the mail lies there by a placement of its own, the module's carrier made the room
   and no mailbox points to it now.
-- `linkMailboxRoom` pages through the mails with the filter `inMailbox` (the kernel names at most
-  100 objects per reference end; ends it lists only in part are read with `ends`), within a time
-  budget. A large mail (an attachment with more than 250 parts and images, or one whose end the
+- `linkMailboxRoom` reads the mails page by page at the mailbox's end `mails` with `ends` (a
+  view names at most 100 objects per end; other ends the kernel lists only in part are read the
+  same way), within a time budget; a pass that goes on looks for the last mail it handled near
+  its position, so mails unlinked meanwhile make it pass over none. A large mail (an attachment with more than 250 parts and images, or one whose end the
   kernel lists only in part) is moved only as the first work of a call, which ends after its
   order; its alignment follows in the next call. New parameter `next` and answer fields `mails`
   and `next`: call `linkMailboxRoom {id, next}` until no `more`. `mails.left` names mails that stay
   (`not_removable`, `type_outside_module_room`), `mails.skippedCount` what `dms` passed over.
-- **Stock:** the phase `rooms` of `prepareStock` moves mails left in rooms their mailbox lay in
-  before the same way. A chain of `dms:alignRooms` left half done goes on in the next call (its
+- **New phase `movedMailboxes` of `prepareStock`** (after `rooms`, filter `mailsMoving`): for each
+  mailbox with `movedFrom` the caller may write, the same pass as `linkMailboxRoom` (mails in
+  place aligned again, `movedFrom` emptied after a full pass); phase `rooms` leaves the mails of
+  such mailboxes to it.
+- **Stock:** the phase `rooms` of `prepareStock` moves mails left in rooms their mailbox (without
+  `movedFrom`) lay in before the same way. A chain of `dms:alignRooms` left half done goes on in the next call (its
   cursor is then always sealed). The earlier rule for mails of a taken-over connection mailbox is
   part of this rule now and no longer leaves a room another mailbox points to.
 - The carrier may place and remove attachments (with their TNEF orders), archive PDFs and
