@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.18.1-alpha.1 (unreleased)
+## 0.18.1-alpha.1 (2026-12-26)
 
 - `cancelCampaign` and `deleteCampaign` take an optional `limit` (a whole number from 1 to 50,
   default 50; else `mail.bad_params`), for smaller steps per call. `deleteCampaign` releases at
