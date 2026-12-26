@@ -133,7 +133,10 @@ export class LetterheadFile {
  * an edition in force (or the edition the mail was built in). Deleting a series that carries the
  * mark needs `delete@tpl:Template` on it.
  */
-@ns("mail") @requires(Template)
+// a clone of the template series is a plain series: the mark belongs to the original (only the
+// module puts it on, `checkLetterheadSeries`); a series of kind `letterhead` is a letterhead
+// without it
+@ns("mail") @requires(Template) @noClone
 export class LetterheadSeries {
 }
 

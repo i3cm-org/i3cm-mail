@@ -25021,6 +25021,18 @@ fn a_clone_leaves_out_what_belongs_to_the_original() {
         assert!(line.contains("@notClonable"), "{class}: {line}");
     }
     assert!(types.contains("@ns(\"mail\") @requires(Channel) @noClone"));
+    // a cloned template series has no letterhead mark: every facet on a type of another module
+    // is left out of a clone
+    assert!(
+        types.contains("@ns(\"mail\") @requires(Template) @noClone\nexport class LetterheadSeries")
+    );
+    for line in types
+        .lines()
+        .filter(|l| l.starts_with("@ns(\"mail\") @requires("))
+    {
+        let own = line.contains("@requires(Mail)") || line.contains("@requires(MailAttachment)");
+        assert!(own || line.contains("@noClone"), "{line}");
+    }
     // the orders never freeze and so are never cloned; no marker on a part reference
     assert!(!types.contains("@noClone @partOf") && !types.contains("@partOf @noClone"));
 }

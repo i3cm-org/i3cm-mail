@@ -91,7 +91,8 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   `mail:SendLog` and `mail:Imported`, so a clone leaves them out (it gets its own Message-ID when it
   is built); `@notClonable` on `mail:DeliveryEvent`, `mail:Recheck`, `mail:ArchivePdf`,
   `mail:Deposit`, `mail:ArchiveTask`, `mail:Source`, `mail:Campaign` and `mail:CursorKey`; `@noClone` on the facet
-  `mail:Mailbox`, so a clone of a channel is a plain channel. `checkMail` still refuses those
+  `mail:Mailbox`, so a clone of a channel is a plain channel, and on the facet
+  `mail:LetterheadSeries`, so a clone of a template series is a plain series without the mark. `checkMail` still refuses those
   clones, as a second safeguard beside the markers. The new hook `settleClone` (after the create of
   a cloned mail or attachment) puts the clone into the room of its mailbox, always sets
   `receivedAt` and `documentDate` to the time of the clone, and puts the cloned parts, which the

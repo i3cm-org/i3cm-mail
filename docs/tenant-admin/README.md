@@ -245,7 +245,9 @@ of its mailbox, with its attachments, and counts as received and dated at the ti
 draft whose sending was withdrawn is not cloned either: it keeps its send log. Archive copies,
 delivery events, deposits, re-checks, archive tasks, sources and campaigns are never cloned. A clone of a channel that
 is a mailbox is a plain channel: the mailbox stays with the original; make a new one with
-`createMailbox`. To send
+`createMailbox`. Likewise a clone of a template series marked as a letterhead
+(`mail:LetterheadSeries`) is a plain series without the mark; a series of kind `letterhead` is a
+letterhead all the same, one of kind `other` needs the mark put on again. To send
 something again, write a new draft or a reply.
 
 ## Failures
