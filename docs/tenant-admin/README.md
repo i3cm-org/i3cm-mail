@@ -208,8 +208,14 @@ deleted objects do not count. What this means for mail:
   repeat it. A mailbox left without readers stays as it is, with its room and mails; name new
   readers if it needs some. A person's own mailbox whose account was deleted is not handed to
   anyone (a person who calls `createOwnMailbox` for the same address gets a new mailbox): it
-  stays with its room and mails until someone who manages mailboxes (`mailboxAdmin`) cleans it
-  up, by deleting it with its mails or by naming readers.
+  stays with its room and mails. Its room lies below `mail-private`, which the profiles of people
+  assigned without a room do not reach; to clean it up, the tenant administrator assigns
+  `mail:drafter` and `mail:mailboxAdmin` at the mailbox's room. The drafter deletes the live mails
+  first (drafts, failed or withdrawn ones; a sent mail waits for its bounces and freezes by
+  itself), since a live mail keeps its mailbox from being deleted; frozen mails stay and do not
+  hold the mailbox. Then the mailbox administrator deletes the mailbox. To keep the mailbox
+  instead, name readers and assign them `mail:reader` at its room: readers get rights only
+  through that profile.
 - **Runs over many objects** do not fail on one of them: `freezeStock` keeps a deposit preview
   another module points at (it freezes with its mail, `deposits.referenced`), and the upgrade of
   the stock leaves such an archive task for a later run (`referenced`). When the kernel cannot

@@ -25957,3 +25957,67 @@ fn an_own_mailbox_whose_reader_was_deleted_is_not_taken_by_another_person() {
         );
     }
 }
+
+/// The fake read as the component's host reads the kernel: every `get` through `gone`.
+struct ThroughGone<'a>(&'a Fake);
+
+impl Host for ThroughGone<'_> {
+    fn get(&self, id: &str) -> Result<Value, String> {
+        crate::gone(self.0.get(id)?, id)
+    }
+    fn get_as_system(&self, id: &str) -> Result<Value, String> {
+        crate::gone(self.0.get_as_system(id)?, id)
+    }
+    fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        self.0.query(type_, filter)
+    }
+    fn order(&self, ops: &Value) -> Result<Value, String> {
+        self.0.order(ops)
+    }
+    fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
+        self.0.order_as_system(ops)
+    }
+    fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.0.may(id, art)
+    }
+    fn me(&self) -> Result<String, String> {
+        self.0.me()
+    }
+}
+
+#[test]
+fn deleting_a_tnef_attachment_unlinks_its_parts_past_the_commit_check() {
+    // the order deleted the TNEF attachment t9; kernel 0.13.0-beta.2 answers it marked deleted,
+    // and `releaseReferences` unlinks its part p8 (`fromTnef`), which runs the commit check
+    let h = tnef_host(true);
+    add_view(
+        &h,
+        "t9",
+        json!({ "id": "t9", "deleted": true, "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "references": { "mail": ["m1"], "tnefParts": ["p8"] } }),
+    );
+    add_view(
+        &h,
+        "p8",
+        json!({ "id": "p8", "parts": [ { "type": ATTACHMENT, "attributes": { "tnefDepth": 1 } } ], "references": { "mail": ["m1"] } }),
+    );
+    let t = json!({ "phase": "commit", "on": "unlink", "id": "p8", "other": "t9", "reference": LINK_FROM_TNEF });
+    let mut p = t.clone();
+    p["triggers"] = json!([t]);
+    // read as it comes, the deleted attachment would look alive and the unlink be refused
+    assert_eq!(
+        err_id(&check_attachment(&h, &p).unwrap_err()),
+        "mail.tnef_fields"
+    );
+    // through `gone`, as the component reads it, it is gone and the unlink passes
+    assert_eq!(check_attachment(&ThroughGone(&h), &p).unwrap(), json!({}));
+    // the release itself: the blockers name the part's link, and the carrier unlinks it
+    let ops = crate::release::release_ops(&[
+        json!({ "object": "p8", "type": ATTACHMENT, "field": "fromTnef", "target": "t9" }),
+    ]);
+    assert_eq!(
+        ops,
+        vec![
+            json!({ "op": "unlink", "id": "p8", "end": "fromTnef", "reference": "mail:MailAttachment.fromTnef", "target": "t9" })
+        ]
+    );
+}

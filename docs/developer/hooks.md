@@ -433,7 +433,9 @@ deleted object (`blockers`). The module's own references among them are released
 order, as the carrier, until none is left (at most 20 rounds of 100). An object the carrier still
 reads alive was not deleted, and nothing is released for it; a read that fails otherwise than
 with `object.not_found`, and an error of `blockers`, fail the hook with that error, so the order
-fails with its cause:
+fails with its cause. From kernel 0.13.0-beta.2 `get` answers an object the same order deleted,
+marked `"deleted": true`; the component reads such an answer as `object.not_found` (`gone`), so
+the hook and every check of the module see the object as gone, as on earlier kernels:
 
 | Reference | Release |
 |---|---|
