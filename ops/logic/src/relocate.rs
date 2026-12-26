@@ -699,9 +699,11 @@ fn align(
             };
             let (_, targets, _) = followers(host, &chain.mail, &view)?;
             chain.rest = match last {
+                // `last` gone meanwhile: the group is aligned again from the start, so nothing of
+                // it is dropped
                 Some(l) => match targets.iter().position(|t| *t == l) {
                     Some(i) => targets[i + 1..].to_vec(),
-                    None => vec![],
+                    None => targets,
                 },
                 None => targets,
             };

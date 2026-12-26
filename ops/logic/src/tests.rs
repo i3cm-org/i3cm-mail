@@ -26756,7 +26756,7 @@ fn a_pass_goes_on_after_the_last_mail_it_handled_when_the_end_shifted() {
         &h,
         "linkMailboxRoom",
         "next",
-        &json!({ "mailbox": "mb1", "at": 2, "last": "m2" }).to_string(),
+        &json!({ "mailbox": "mb1", "room": "r1", "at": 2, "last": "m2" }).to_string(),
     )
     .unwrap();
     link_mailbox_room(&h, &json!({ "id": "mb1", "next": given })).unwrap();
@@ -26911,7 +26911,7 @@ fn a_page_the_kernel_filtered_does_not_end_the_reading() {
 fn a_mail_left_in_one_call_keeps_the_mark_through_the_pass_and_only_its_own() {
     // a later call of a pass in which a mail was left: through, but the mark stays
     let h = moving_host();
-    let state = json!({ "mailbox": "mb1", "at": 0, "left": true }).to_string();
+    let state = json!({ "mailbox": "mb1", "room": "r1", "at": 0, "left": true }).to_string();
     let next = crate::cursor::seal(&h, "linkMailboxRoom", "next", &state).unwrap();
     link_mailbox_room(&h, &json!({ "id": "mb1", "next": next })).unwrap();
     assert_eq!(moves_of(&h, "m1").len(), 1);
@@ -26982,7 +26982,7 @@ fn many_small_attachments_together_make_a_mail_large() {
 #[test]
 fn a_pass_that_cannot_find_its_last_mail_begins_again_at_the_start() {
     let h = moving_host();
-    let state = json!({ "mailbox": "mb1", "at": 120, "last": "m-gone" }).to_string();
+    let state = json!({ "mailbox": "mb1", "room": "r1", "at": 120, "last": "m-gone" }).to_string();
     let next = crate::cursor::seal(&h, "linkMailboxRoom", "next", &state).unwrap();
     let out = link_mailbox_room(&h, &json!({ "id": "mb1", "next": next })).unwrap();
     assert_eq!(moves_of(&h, "m1").len(), 1, "{out}");
@@ -27064,4 +27064,49 @@ fn more_than_sixteen_rooms_are_aligned_in_groups() {
     }
     assert_eq!(align_calls(&h).len(), 2);
     assert_eq!(align_calls(&h)[1]["from"], json!(rooms[16..]));
+}
+
+#[test]
+fn a_large_mail_held_back_by_the_channel_goes_alone_in_the_next_call() {
+    let h = moving_host();
+    large_attachment(&h);
+    // `dms` keeps adopting the channel: every call would call adoptChannel first
+    put_at(
+        &h,
+        "mb1",
+        "/parts/1/attributes/ingestRooms",
+        json!(["r-old"]),
+    );
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert!(moves_of(&h, "m1").is_empty(), "{out}");
+    h.next_operation();
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1", "next": out["next"] })).unwrap();
+    // the large mail first, without the channel's move before it
+    assert_eq!(adopt_calls(&h).len(), 1, "{out}");
+    assert_eq!(moves_of(&h, "m1").len(), 1, "{out}");
+}
+
+#[test]
+fn a_state_for_another_room_is_not_taken_up() {
+    let h = moving_host();
+    // a pass into r-other had come past m2 and left a mail; the mailbox now lies in r1
+    put_at(&h, "mb1", "/references/mails", json!(["m1", "m2"]));
+    let state = json!({ "mailbox": "mb1", "room": "r-other", "at": 2, "last": "m2", "left": true });
+    let next = crate::cursor::seal(&h, "linkMailboxRoom", "next", &state.to_string()).unwrap();
+    link_mailbox_room(&h, &json!({ "id": "mb1", "next": next })).unwrap();
+    // the pass begins anew: m1 moves, and the mark goes after a pass that left nothing
+    assert_eq!(moves_of(&h, "m1").len(), 1);
+    assert_eq!(unmarks(&h), 1);
+}
+
+#[test]
+fn a_chain_whose_last_document_is_gone_aligns_its_group_again() {
+    let h = moving_host();
+    let state = json!({ "mail": "m1", "room": "r1", "from": ["r-old"], "rest": [], "last": "a-gone", "heavy": false });
+    let budget = crate::work::Budget::start(&h);
+    let mut tally = crate::relocate::Tally::default();
+    let (left, _) = crate::relocate::resume(&h, &state, &budget, &mut tally).unwrap();
+    assert!(left.is_none());
+    let ids: Vec<Value> = align_calls(&h).iter().map(|c| c["id"].clone()).collect();
+    assert_eq!(ids, vec![json!("m1"), json!("a1"), json!("e1")]);
 }

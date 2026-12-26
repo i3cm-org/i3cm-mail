@@ -980,9 +980,23 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
     if !ops.is_empty() {
         host.order_as_system(&Value::Array(ops))?;
     }
-    // the rooms its import creates in follow the room
+    // the rooms its import creates in follow the room. A large mail that waited in the previous
+    // call for one without other work (`alone` in its state) goes first, without the channel's
+    // move before it: a channel `dms` keeps adopting would otherwise hold it back for good
     let budget = crate::work::Budget::start(host);
-    let adopted = crate::channel::ensure_moving(host, &id, &room, &budget)?;
+    let alone = match params.get("next").and_then(Value::as_str) {
+        Some(n) => {
+            let st = open_state(host, &id, n)?;
+            st.get("alone").and_then(Value::as_bool) == Some(true)
+                && st.get("room").and_then(Value::as_str) == Some(room.as_str())
+        }
+        None => false,
+    };
+    let adopted = if alone {
+        None
+    } else {
+        crate::channel::ensure_moving(host, &id, &room, &budget)?
+    };
     let rehomed = crate::channel::rehomed(adopted.as_ref());
     let mut out = json!({ "mailbox": id, "room": room, "rehomed": rehomed });
     // a move of the channel's documents out of the old room that needs further calls: the next
@@ -1115,7 +1129,7 @@ pub(crate) struct Pass {
 /// (`marked`, its `movedFrom`; for a mailbox without the mark the rule for the stock). The mails are
 /// read page by page at the mailbox's end `mails` (`ends`, `MAILS_PAGE` positions per page; the
 /// kernel leaves out ids the carrier cannot read after it took the page, so only an empty page ends
-/// the pass), from where `state` (`{mailbox, at, last?, pending?, left?}`) left off: `last` the
+/// the pass), from where `state` (`{mailbox, room, at, last?, pending?, left?, alone?}`; a state for another room is not taken up) left off: `last` the
 /// last mail handled, looked for again around `at`, the position after it as far as known; when it
 /// is not found there (mails unlinked meanwhile), the pass begins again at the start, which changes
 /// nothing for a mail in place but its alignment. While the mark is set, a mail already in place is
@@ -1136,6 +1150,9 @@ pub(crate) fn pass_mails(
     budget: &crate::work::Budget,
     tally: &mut crate::relocate::Tally,
 ) -> Result<Pass, String> {
+    // a state of a pass into another room (the mailbox was linked again meanwhile) is not taken
+    // up: the pass begins anew
+    let state = state.filter(|s| s.get("room").and_then(Value::as_str) == Some(room));
     let mut at = state
         .and_then(|s| s.get("at"))
         .and_then(Value::as_u64)
@@ -1166,6 +1183,7 @@ pub(crate) fn pass_mails(
     let mut moves = 0;
     let mut read = 0;
     let mut through = false;
+    let mut alone = false;
     // where the pass goes on: right after the last mail handled, found again near `at`
     let (mut offset, mut limit) = (at, MAILS_PAGE);
     let mut find = None;
@@ -1220,6 +1238,8 @@ pub(crate) fn pass_mails(
                 continue;
             };
             if (plan.heavy && (busy || moves > 0)) || (moves > 0 && budget.half_spent(host)) {
+                // a large mail waits for a call in which it is the first work
+                alone = plan.heavy;
                 break 'pages;
             }
             moves += 1;
@@ -1248,7 +1268,10 @@ pub(crate) fn pass_mails(
             worked,
         });
     }
-    let mut state = json!({ "mailbox": id, "at": at });
+    let mut state = json!({ "mailbox": id, "room": room, "at": at });
+    if alone {
+        state["alone"] = json!(true);
+    }
     if let Some(l) = last {
         state["last"] = json!(l);
     }

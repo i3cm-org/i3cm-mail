@@ -35,7 +35,10 @@ Built against kernel 0.13.0-beta.2 of `i3cm-base`, as 0.19.1-alpha.1. **Requires
   more but passes over none. A large mail (more than 250 parts and images of `dms` at the mail,
   its attachments and nested mails together, or such an end the kernel lists only in part) is
   moved only as the first work of a call, which ends after its order; its alignment follows in
-  the next call. New parameter `next` and answer fields `mails`
+  the next call. A large mail held back that way goes first in the next call, without the
+  channel's move before it. A `next` of a pass into another room (the mailbox was linked again)
+  is not taken up: the pass begins anew. A chain of alignments whose last document is gone
+  aligns its group again from the start. New parameter `next` and answer fields `mails`
   and `next`: call `linkMailboxRoom {id, next}` until no `more`. `mails.left` names mails that stay
   (`not_removable`, `type_outside_module_room`, `rooms_left_for_next_pass`) and are passed over,
   so one mail does not hold up the rest; `mails.skippedCount` what `dms` passed over. A pass
