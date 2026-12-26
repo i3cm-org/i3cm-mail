@@ -21,9 +21,9 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners (see i3cm-org/.github)
       rust-toolchain: stable
       typecat: true
-      module-deps: |                     # required modules dms 0.7 (dms:Channel with formerRooms, adoptChannel, mayIngest) and tpl 0.5.0-alpha.3 (letterheads as template series of kind letterhead), and tasks, which both require; their published packages
-        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.11/tasks-0.7.0-alpha.11.tar.gz 1dbbc0d0c70160b684bdf82280664aa1dcfd272a7f1182db43db2c8b2c94126a
-        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.7.0-alpha.15/dms-0.7.0-alpha.15.tar.gz 1611e4489e47114deb2b19d27af77e6639dfd3dfd6f2f0965cb0717f4ad5e685
+      module-deps: |                     # required modules dms 0.7.0-alpha.20 (dms:Channel with formerRooms, adoptChannel, mayIngest; its records of a document weak) and tpl 0.5.0-alpha.3 (letterheads as template series of kind letterhead), and tasks, which both require; their published packages
+        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.8.0-alpha.5/tasks-0.8.0-alpha.5.tar.gz 2dd709f033cb72e38541da64996cb715d6dacf1c78ecf640a4c6bb896a6f2985
+        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.7.0-alpha.20/dms-0.7.0-alpha.20.tar.gz 4ec1fc075d982857046ec7fe41552c78a0b6fc1ae7ecee9c576d86a41a6714a5
         https://github.com/i3cm-org/i3cm-text/releases/download/v0.5.0-alpha.3/tpl-0.5.0-alpha.3.tar.gz bb9ba5afdff2a49242fd3685eec278299d0b8b1b706d2b0cf330bd3d9bb9da0c
       # the kernel tag the WIT is copied from (blockers; references protect their target;
       # clone markers `@noClone` and their typecat checks)

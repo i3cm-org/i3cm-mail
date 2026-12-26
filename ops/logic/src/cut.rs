@@ -1117,23 +1117,25 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let mut kinds: Vec<Value> = vec![];
     let mut count = 0;
+    let mut hidden = false;
     for b in &held {
-        // only a visible reference of another module holds the restart back. What the carrier may
-        // not read (`more_hidden`) is no blocker by itself: every stored document carries a
-        // `dms:RenderRecord`, hidden to the carrier, which `dms` clears on the delete; and
-        // neither are the module's own references nor those their own module releases
-        // (`RELEASED_BY_OWNER`). Should something hidden still hold a part, the kernel refuses
-        // the delete at the end of the order with its `object.referenced`
+        // a visible reference of another module holds the restart back, and so does what the
+        // carrier may not read (`more_hidden`, a task of another module, say): weak references
+        // (the records `dms` keeps of a document) are never named, and the module's own
+        // references are released by the delete's hook
         let foreign: Vec<&Value> = b["by"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|k| crate::release::holds(k))
             .collect();
-        if foreign.is_empty() {
+        // held by something the kernel does not name to the carrier
+        let unseen = b["hidden"] == true || b["by"].as_array().is_none_or(|k| k.is_empty());
+        if foreign.is_empty() && !unseen {
             continue;
         }
         count += 1;
+        hidden |= unseen;
         for k in foreign {
             if !kinds.contains(k) {
                 kinds.push(k.clone());
@@ -1141,11 +1143,15 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     }
     if count > 0 {
+        let mut p = json!({ "id": id, "blocked": kinds, "count": count,
+            "hint": "release the reference (end or unlink it in its module), then report the restart again" });
+        if hidden {
+            p["hidden"] = json!(true);
+        }
         return Err(error(
             "mail.cut_blocked",
             "a part stored so far is referenced by another module and cannot be deleted for the restart",
-            json!({ "id": id, "blocked": kinds, "count": count,
-                "hint": "release the reference (end or unlink it in its module), then report the restart again" }),
+            p,
         ));
     }
     let mut all = vec![json!({ "op": "update", "id": id, "types": { CUT_RECORD: a } })];

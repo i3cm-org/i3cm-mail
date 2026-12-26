@@ -449,6 +449,11 @@ other modules (`tasks:Task.concerns`, `dms:Document.duplicateOf`, binders). A re
 another open transaction is that transaction's. The kernel's refusal names what is left.
 `mail:Mailbox.readers` is weak (from 0.19): it protects no account or group, and the kernel ends
 the link itself when one is deleted; no hook of the module runs for that, and none is needed.
+Weak references of `dms` (from `dms` 0.7.0-alpha.20: its records of a document, `concerns`, the
+readers of a channel) protect nothing either: `blockers` never names them, so the module's runs
+neither count nor release them, and the kernel ends their links with the target. A mail or
+attachment not frozen yet whose `concerns` points at a deleted object loses that link without a
+hook of the module (the guard `mail.module_only` does not see it); a frozen one keeps it.
 
 The module's own deletes in runs over many objects ask first (`blockers`) and leave out what is in
 the way: `freezeStock` keeps such a deposit preview (`deposits.referenced`), the upgrade of the

@@ -390,8 +390,10 @@ impl Fake {
         self.pointers
             .borrow()
             .iter()
-            .filter(|(h, _, f, t)| {
-                set.contains(t)
+            .filter(|(h, ty, f, t)| {
+                // weak references protect nothing: the kernel never lists them
+                !WEAK.contains(&(ty.as_str(), f.as_str()))
+                    && set.contains(t)
                     && !set.contains(h)
                     && !unlinked(h, f, t)
                     && !self
@@ -842,6 +844,19 @@ fn no_reference_path(filter: &Value) {
         }
     }
 }
+
+/// The weak references of the modules the tests point with (`@weak`): `blockers` never names
+/// them, and the kernel ends their links when the target is deleted.
+const WEAK: [(&str, &str); 8] = [
+    ("mail:Mailbox", "readers"),
+    ("dms:RenderRecord", "document"),
+    ("dms:UnpackRecord", "document"),
+    ("dms:Image", "of"),
+    ("dms:Document", "containerOf"),
+    ("dms:Document", "concerns"),
+    ("dms:Channel", "channelReaders"),
+    ("dms:ScanSource", "readers"),
+];
 
 impl Host for Fake {
     fn blockers_as_system(&self, ids: &[String]) -> Result<Value, String> {
@@ -23335,28 +23350,27 @@ fn blocked_tells_which_objects_are_in_the_way() {
     let (referenced, failed) = crate::release::split(&got);
     assert_eq!(referenced, vec!["d2".to_string()]);
     assert_eq!(failed.map(|(i, _)| i), Some("d3".to_string()));
-    // held only by what its own module releases on the delete: not held; hidden or beside
-    // another kind: held
-    let rr = json!([{ "type": "dms:RenderRecord", "field": "document" }]);
+    // every id named or hidden is held, whatever the kind (weak references are never named)
     let task = json!({ "type": "tasks:Task", "field": "concerns" });
+    let own = json!({ "type": "mail:Source", "field": "mail" });
     let (referenced, _) = crate::release::split(&[
-        json!({ "id": "e1", "by": rr }),
-        json!({ "id": "e2", "by": rr, "hidden": true }),
-        json!({ "id": "e3", "by": [rr[0], task] }),
+        json!({ "id": "e1", "by": [own] }),
+        json!({ "id": "e2", "by": [], "hidden": true }),
+        json!({ "id": "e3", "by": [task] }),
         json!({ "id": "e4", "by": [] }),
     ]);
-    assert_eq!(referenced, ["e2", "e3", "e4"].map(String::from).to_vec());
-    // the four ends `dms` clears itself; another field of the same type holds
-    for (t, f) in [
-        ("dms:RenderRecord", "document"),
-        ("dms:UnpackRecord", "document"),
-        ("dms:Image", "of"),
-        ("dms:Document", "containerOf"),
-    ] {
-        assert!(!crate::release::holds(&json!({ "type": t, "field": f })));
-    }
+    assert_eq!(
+        referenced,
+        ["e1", "e2", "e3", "e4"].map(String::from).to_vec()
+    );
+    // what holds a delete back: any kind the module does not release itself
+    assert!(!crate::release::holds(&own));
+    assert!(!crate::release::holds(
+        &json!({ "type": "mail:MailAttachment", "field": "fromTnef" })
+    ));
+    assert!(crate::release::holds(&task));
     assert!(crate::release::holds(
-        &json!({ "type": "dms:Document", "field": "other" })
+        &json!({ "type": "dms:Document", "field": "duplicateOf" })
     ));
 }
 
@@ -23991,58 +24005,54 @@ fn fail_cut_restart_names_a_reference_of_another_module_instead_of_failing_at_th
         h.system_orders.borrow().is_empty(),
         "the cut record stays as it is"
     );
-    // only hidden to the carrier (every stored document carries a `dms:RenderRecord` that `dms`
-    // releases on the delete): no blocker, the delete is tried in the open order
-    let mut h = cut_host_with_parts(&["a1", "a2"]);
+    // weak records of `dms` at a part (its rendering record, an image of it): never named, so
+    // no blocker; the delete ends their links
+    let h = cut_host_with_parts(&["a1", "a2"]);
     h.point("rr1", "dms:RenderRecord", "document", "a2");
-    h.hidden_holders = vec!["rr1".into()];
+    h.point("img1", "dms:Image", "of", "a1");
     crate::cut::fail_cut(&h, &restart).unwrap();
     assert!(sys_ops(&h).contains(&json!({ "op": "delete", "id": "a2" })));
-    // the same beside a readable reference of the module's own
-    let mut h = cut_host_with_parts(&["a1", "a2"]);
-    h.point("a1", "mail:MailAttachment", "fromTnef", "a2");
-    h.point("rr1", "dms:RenderRecord", "document", "a2");
-    h.hidden_holders = vec!["rr1".into()];
-    crate::cut::fail_cut(&h, &restart).unwrap();
-    assert!(sys_ops(&h).contains(&json!({ "op": "delete", "id": "a2" })));
-    // a real task of another module, hidden to the carrier (it reads no `tasks:Task`): no
-    // `mail.cut_blocked`; the delete is tried and the kernel refuses the order at its end with
-    // its own `object.referenced` (the whole order discarded, so no restart counted)
+    assert!(sys_ops(&h).contains(&json!({ "op": "delete", "id": "a1" })));
+    // a task of another module hidden to the carrier (it reads no `tasks:Task`): refused before
+    // anything is written, with `hidden` and no kind
     let mut h = cut_host_with_parts(&["a1", "a2"]);
     h.point("task1", "tasks:Task", "concerns", "a2");
     h.hidden_holders = vec!["task1".into()];
-    crate::cut::fail_cut(&h, &restart).unwrap();
-    assert!(sys_ops(&h).contains(&json!({ "op": "delete", "id": "a2" })));
-    // refused at the order itself: the kernel's error goes out as it is, nothing written
-    let mut h = cut_host_with_parts(&["a1", "a2"]);
-    h.point("task1", "tasks:Task", "concerns", "a2");
-    h.hidden_holders = vec!["task1".into()];
-    let refused = error(
-        "object.referenced",
-        "live references point at what the order deletes",
-        json!({ "blockers": [], "total": 1, "more_hidden": true }),
-    );
-    h.fail_system_order = Some(refused.clone());
-    assert_eq!(crate::cut::fail_cut(&h, &restart).unwrap_err(), refused);
-    assert!(h.system_orders.borrow().is_empty());
-    // a visible render record: released by `dms`, no blocker either
-    let h = cut_host_with_parts(&["a1", "a2"]);
-    h.point("rr1", "dms:RenderRecord", "document", "a2");
-    crate::cut::fail_cut(&h, &restart).unwrap();
-    assert!(sys_ops(&h).contains(&json!({ "op": "delete", "id": "a2" })));
-    // a visible task beside a render record: refused, naming the task's kind only
-    let h = cut_host_with_parts(&["a1", "a2"]);
-    h.point("rr1", "dms:RenderRecord", "document", "a2");
-    h.point("task1", "tasks:Task", "concerns", "a2");
     let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
     let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!(v["error_id"], "mail.cut_blocked", "{e}");
+    assert_eq!(v["params"]["blocked"], json!([]), "{e}");
+    assert_eq!(v["params"]["count"], 1, "{e}");
+    assert_eq!(v["params"]["hidden"], true, "{e}");
+    assert!(!e.contains("task1"), "no ids: {e}");
+    assert!(h.system_orders.borrow().is_empty());
+    // the same beside a readable reference of the module's own
+    let mut h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("a1", "mail:MailAttachment", "fromTnef", "a2");
+    h.point("task1", "tasks:Task", "concerns", "a2");
+    h.hidden_holders = vec!["task1".into()];
+    let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
+    assert_eq!(err_id(&e), "mail.cut_blocked", "{e}");
+    assert!(h.system_orders.borrow().is_empty());
+    // a visible task beside a hidden one at another part: both counted, the visible kind named
+    let mut h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("task1", "tasks:Task", "concerns", "a2");
+    h.point("task2", "tasks:Task", "concerns", "a1");
+    h.hidden_holders = vec!["task2".into()];
+    let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!(
         v["params"]["blocked"],
         json!([{ "type": "tasks:Task", "field": "concerns" }])
     );
-    assert_eq!(v["params"]["count"], 1, "{e}");
-    assert!(h.system_orders.borrow().is_empty());
+    assert_eq!(v["params"]["count"], 2, "{e}");
+    assert_eq!(v["params"]["hidden"], true, "{e}");
+    // no hidden part: no `hidden` in the answer
+    let h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("task1", "tasks:Task", "concerns", "a2");
+    let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert!(v["params"].get("hidden").is_none(), "{e}");
     // the module's own reference alone: released, the restart goes on
     let h = cut_host_with_parts(&["a1", "a2"]);
     h.point("a1", "mail:MailAttachment", "fromTnef", "a2");

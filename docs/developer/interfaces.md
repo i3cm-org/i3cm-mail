@@ -451,16 +451,14 @@ records whose failure hangs or that wait after a failed attempt; poll it as well
 - `failCut {id, status: "restart", errorId?, description?, error?}` starts a new round (the
   drone's reading changed, the groups so far are void) and deletes the parts stored so far; after
   three restarts without a finished cut it is `mail.too_many_restarts` (409). When a live reference
-  of another module points at one of those parts (a task that concerns it), the restart fails and
-  nothing is written. As a rule the module's carrier cannot read the holder (it reads no
-  `tasks:Task`): the parts are deleted in the open order, and the kernel refuses that order at its
-  end with its `object.referenced` (409; the whole order discarded, no restart counted). Only a
-  holder the carrier can read is refused beforehand with `mail.cut_blocked` (409,
-  `params.blocked` the kinds of reference `[{type, field}]`, `params.count` the parts held; no
-  ids). Not counted are the module's own references and the records `dms` keeps of a document
-  (`dms:RenderRecord.document`, `dms:UnpackRecord.document`, `dms:Image.of`,
-  `dms:Document.containerOf`; `dms` clears them when it deletes a document with content, one
-  without content the kernel refuses to delete, so nothing is lost). Either way the cut record
+  of another module points at one of those parts (a task that concerns it), the restart is refused
+  beforehand with `mail.cut_blocked` (409, `params.blocked` the kinds of reference the module's
+  carrier can read `[{type, field}]`, `params.count` the parts held, `params.hidden: true` when the
+  kernel holds back a holder the carrier cannot read, such as a `tasks:Task`; no ids) and nothing
+  is written. Not counted are the module's own references (released by the delete's hook); weak
+  references (the records `dms` keeps of a document from `dms` 0.7.0-alpha.20 on,
+  `dms:RenderRecord.document`, `dms:UnpackRecord.document`, `dms:Image.of`,
+  `dms:Document.containerOf`) are never named by the kernel and end with the part. The cut record
   stays as it is: the drone lets the reference be released, then reports the restart again. When the kernel cannot tell what points at
   a part, its error is answered as it is. `failed` and `retry`
   are `mail.report_to_kernel` (409): report a failed attempt to the kernel (`fail` on

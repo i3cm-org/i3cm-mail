@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.19.1-alpha.1 (unreleased)
+
+Built against kernel 0.13.0-beta.2 of `i3cm-base`, as 0.19.0-alpha.1. **Requires `dms`
+0.7.0-alpha.20 or later** (which needs kernel 0.13.0-beta.2): its records of a document
+(`RenderRecord.document`, `UnpackRecord.document`, `Image.of`, `Document.containerOf`), its
+`concerns` and the readers of a channel are weak references. The kernel never names a weak
+reference in `blockers` and ends its links with the target.
+
+- **No exceptions for `dms` records any more.** The module no longer keeps a list of references
+  of `dms` that `dms` clears on a delete: such a reference is never named now. Every reference
+  `blockers` names that the module does not release itself holds a delete back.
+- **`failCut` with `restart` refuses a hidden holder beforehand.** A part stored so far that the
+  kernel names a holder for which the carrier cannot read (`more_hidden`, as a rule a task of
+  another module) is now counted in `mail.cut_blocked` (409, new `params.hidden: true`, the kinds
+  in `params.blocked` only for what the carrier can read), and nothing is written. Before, the
+  parts were deleted in the open order (the rendering record of every stored document was
+  hidden) and the kernel refused the order at its end with `object.referenced`.
+- `freezeStock` and `upgradeStock`: unchanged in effect; a deposit preview or archive task the
+  kernel names any reference for, or holds something hidden back for, is kept as before.
+- The module's own references to objects of `dms` need nothing: a mail and its attachments are
+  `dms:Document`s themselves, and a mailbox is a `dms:Channel`. A mail not frozen yet whose
+  `concerns` points at a deleted object loses that link through the kernel, without a hook of the
+  module; a frozen mail keeps it.
+- CI: `dms` 0.7.0-alpha.20 and `tasks` 0.8.0-alpha.5 (the one the kernel 0.13.0-beta.2 image
+  bundles).
+
 ## 0.19.0-alpha.1 (2026-12-26)
 
 Built against kernel 0.13.0-beta.2 of `i3cm-base` (WIT `i3cm:module@0.13.0`, unchanged from
