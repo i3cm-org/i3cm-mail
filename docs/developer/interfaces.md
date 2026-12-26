@@ -452,7 +452,8 @@ records whose failure hangs or that wait after a failed attempt; poll it as well
   three restarts without a finished cut it is `mail.too_many_restarts` (409). When a live reference
   of another module points at one of those parts (a task that concerns it), the restart is refused
   before anything is written with `mail.cut_blocked` (409, `params.blocked` the kinds of reference
-  `[{type, field}]`, `params.count` the parts held; no ids); the cut record stays as it is: let the
+  `[{type, field}]`, `params.count` the parts held; no ids; a reference whose holder the module's
+  carrier may not read counts in `count` without a kind); the cut record stays as it is: let the
   reference be released, then report the restart again. When the kernel cannot tell what points at
   a part, its error is answered as it is. `failed` and `retry`
   are `mail.report_to_kernel` (409): report a failed attempt to the kernel (`fail` on

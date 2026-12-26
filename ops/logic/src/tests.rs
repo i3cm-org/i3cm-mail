@@ -208,6 +208,12 @@ struct Fake {
     tx_pending: RefCell<Vec<(String, Value)>>,
     /// what happened to transactions: `begin:<id>`, `end:<id>`, `rollback:<id>`, `abort:<id>`
     tx_log: RefCell<Vec<String>>,
+    /// holders of references the carrier may not read: `blockers` leaves them out and answers
+    /// `more_hidden`, as the kernel does
+    hidden_holders: Vec<String>,
+    /// ids the open order of the call wrote (`order`, `order_as_system`): a transaction beside it
+    /// that names one anywhere is refused (`tx.written_in_order`), as the kernel does
+    open_written: RefCell<Vec<String>>,
     /// how many ends answer `order.retry` (the transaction stays open) before one goes through
     end_retries: std::cell::Cell<u32>,
     /// ids whose transactions the end refuses (as a hook of the end would; `integrity.violated`)
@@ -321,6 +327,8 @@ impl Fake {
             tx_count: RefCell::new(0),
             tx_pending: RefCell::new(vec![]),
             tx_log: RefCell::new(vec![]),
+            hidden_holders: vec![],
+            open_written: RefCell::new(vec![]),
             end_retries: std::cell::Cell::new(0),
             refuse_end_ids: RefCell::new(vec![]),
             published: std::cell::Cell::new(false),
@@ -840,8 +848,19 @@ impl Host for Fake {
         if let Some((_, e)) = self.blockers_refuse.iter().find(|(i, _)| ids.contains(i)) {
             return Err(error(e, "the trial delete was refused", json!({})));
         }
-        let b = self.blockers_of(ids);
-        Ok(json!({ "blockers": b, "total": b.len(), "more_hidden": false }))
+        let all = self.blockers_of(ids);
+        let b: Vec<Value> = all
+            .iter()
+            .filter(|x| {
+                !self
+                    .hidden_holders
+                    .iter()
+                    .any(|h| x["object"].as_str() == Some(h.as_str()))
+            })
+            .cloned()
+            .collect();
+        let hidden = b.len() < all.len();
+        Ok(json!({ "blockers": b, "total": b.len(), "more_hidden": hidden }))
     }
 
     fn get(&self, id: &str) -> Result<Value, String> {
@@ -893,6 +912,7 @@ impl Host for Fake {
     }
 
     fn order(&self, ops: &Value) -> Result<Value, String> {
+        self.note_written(ops);
         self.aborting(|| {
             // uploads belong to who made them: the caller cannot assign one of the carrier
             uploads_owned(ops, "sys-")?;
@@ -1043,6 +1063,7 @@ impl Host for Fake {
     }
 
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
+        self.note_written(ops);
         self.aborting(|| self.system_order(ops))
     }
 
@@ -1066,6 +1087,21 @@ impl Host for Fake {
             order.get("ops").is_some(),
             "an order of a transaction is {{ops, …}}"
         );
+        // as the kernel: every id string anywhere in the order counts, also in attribute values
+        let mut named = vec![];
+        strings_in(order, &mut named);
+        if let Some(id) = named
+            .iter()
+            .find(|s| self.open_written.borrow().contains(s))
+        {
+            self.tx_pending.borrow_mut().retain(|(t, _)| t != tx);
+            self.tx_log.borrow_mut().push(format!("abort:{tx}"));
+            return Err(error(
+                "tx.written_in_order",
+                "the open order wrote this object",
+                json!({ "id": id }),
+            ));
+        }
         let refusal = {
             let mut r = self.tx_refusals.borrow_mut();
             (!r.is_empty()).then(|| r.remove(0))
@@ -4134,6 +4170,35 @@ fn draft_view(status: &str) -> Value {
         "parts": [ { "type": MAIL, "attributes": { "subject": "Offer", "to": ["bob@example.com"], "cc": ["carol@example.com"], "bcc": ["dave@example.com"], "inReplyTo": "m-1@example.org", "references": ["m-0@example.org", "m-1@example.org"], "sendStatus": status, "sendAttempts": 1 } } ],
         "texts": [TEXT_MD],
         "references": { "mailbox": ["mb1"], "attachments": ["att1"] } })
+}
+
+/// Every string in `v`, at any depth.
+fn strings_in(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| strings_in(x, out)),
+        Value::Object(m) => m.values().for_each(|x| strings_in(x, out)),
+        _ => {}
+    }
+}
+
+impl Fake {
+    /// Records the ids an order of the open order writes: the objects it names and the ones it
+    /// creates (`id-<ref>`, as the fake names them).
+    fn note_written(&self, ops: &Value) {
+        let list = ops.get("ops").unwrap_or(ops);
+        let mut w = self.open_written.borrow_mut();
+        for op in list.as_array().into_iter().flatten() {
+            if let Some(r) = op.get("ref").and_then(Value::as_str) {
+                w.push(format!("id-{r}"));
+            }
+            for k in ["id", "from"] {
+                if let Some(i) = op.get(k).and_then(Value::as_str) {
+                    w.push(i.to_string());
+                }
+            }
+        }
+    }
 }
 
 fn add_view(h: &Fake, id: &str, v: Value) {
@@ -23863,6 +23928,18 @@ fn fail_cut_restart_names_a_reference_of_another_module_instead_of_failing_at_th
         h.system_orders.borrow().is_empty(),
         "the cut record stays as it is"
     );
+    // the carrier may not read the task (another module's type): the kernel answers only that
+    // something is hidden; refused all the same, before anything is written, naming no kind
+    let mut h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("task1", "tasks:Task", "concerns", "a2");
+    h.hidden_holders = vec!["task1".into()];
+    let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "mail.cut_blocked", "{e}");
+    assert_eq!(v["params"]["blocked"], json!([]), "{e}");
+    assert_eq!(v["params"]["count"], 1, "{e}");
+    assert!(!e.contains("task1"), "no ids: {e}");
+    assert!(h.system_orders.borrow().is_empty());
     // the kernel cannot tell: its error, and nothing written
     let mut h = cut_host_with_parts(&["a1"]);
     h.blockers_refuse.push(("a1".into(), "lock.held".into()));
@@ -23968,7 +24045,16 @@ fn an_imported_delivery_status_notification_records_its_bounce_at_the_sent_mail(
     assert_eq!(ev["kind"], "bounce");
     assert_eq!(ev["recipient"], "bob@example.com");
     assert_eq!(ev["source"], "dsn");
-    assert_eq!(ev["report"], out["mail"]);
+    // the report is the mail the import's open order wrote: the transaction beside it may not
+    // name it (the fake refuses that as the kernel does, `tx.written_in_order`)
+    assert!(ev.get("report").is_none(), "{ev}");
+    assert!(
+        h.open_written
+            .borrow()
+            .iter()
+            .any(|w| Some(w.as_str()) == out["mail"].as_str())
+    );
+    assert!(h.tx_log.borrow().iter().any(|l| l.starts_with("begin:")));
     assert_eq!(ev["at"], "2026-11-24T09:00:00Z");
     assert_eq!(logs[0]["bouncedRecipients"], json!(["bob@example.com"]));
     // the report stays an imported mail
@@ -24712,21 +24798,34 @@ fn an_error_of_a_run_names_nothing_the_caller_cannot_read_anywhere_in_it() {
 
 #[test]
 fn setup_never_fails_on_the_key_of_the_sealed_cursors() {
-    // the transaction that would make the key is refused: setup answers all the same
+    // the lifecycle order wrote the module room (the sync makes its rooms there): a transaction
+    // beside it is refused, so setup makes the key in that order itself
     let h = rooms_host();
-    h.tx_refusals.borrow_mut().push("rights.denied".into());
-    let out = setup(&h, &json!({})).unwrap();
-    assert_eq!(
-        out["cursorKey"],
-        json!({ "error": "rights.denied" }),
-        "{out}"
+    let room = crate::work::room_id(&h, crate::work::MODULE_ROOM).unwrap();
+    h.open_written.borrow_mut().push(room.clone());
+    assert!(
+        crate::cursor::ensure_key(&h).is_err(),
+        "beside the order: refused"
     );
+    let out = setup(&h, &json!({})).unwrap();
+    assert!(out.get("cursorKey").is_none(), "{out}");
     assert_eq!(out["more"], false);
-    assert!(crate::cursor::keys(&h).unwrap().is_empty());
-    // the random source fails: the same
+    assert_eq!(crate::cursor::keys(&h).unwrap().len(), 1);
+    assert!(
+        h.system_orders.borrow().iter().any(|o| o
+            .as_array()
+            .is_some_and(|l| l[0]["types"].get(crate::cursor::CURSOR_KEY).is_some()
+                && l[0]["room"] == json!(room))),
+        "in the open order"
+    );
+    // a second run finds it and writes nothing
+    let n = h.system_orders.borrow().len();
+    setup(&h, &json!({})).unwrap();
+    assert_eq!(h.system_orders.borrow().len(), n);
+    // the random source fails: setup answers all the same
     let h = rooms_host();
     let out = crate::work::setup_with(&h, &json!({}), |h| {
-        crate::cursor::ensure_key_with(h, |_| Err("no entropy".into()))
+        crate::cursor::ensure_key_in_order_with(h, |_| Err("no entropy".into()))
     })
     .unwrap();
     assert_eq!(

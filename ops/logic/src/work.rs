@@ -731,11 +731,11 @@ fn give_room(
 /// `pendingMailboxRooms` is true when a mailbox without a `room` and without a connection is left
 /// for `prepareStock` (one outside the module room, which `prepareStock` leaves, counts too);
 /// `pendingChannels` when a mailbox with a room is no channel yet. The only write: the tenant's
-/// `mail:CursorKey` when there is none yet (`crate::cursor`), in a transaction of its own and
-/// never failing the hook: when it cannot be made, the answer adds `cursorKey: {error}` and the
-/// first stock run that seals a cursor makes it.
+/// `mail:CursorKey` when there is none yet (`crate::cursor::ensure_key_in_order`), in the order of
+/// the hook (a transaction beside it is refused there); when the random source fails, the answer
+/// adds `cursorKey: {error}` and the first stock run that seals a cursor makes it.
 pub fn setup(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    setup_with(host, params, |h| crate::cursor::ensure_key(h))
+    setup_with(host, params, |h| crate::cursor::ensure_key_in_order(h))
 }
 
 /// `setup`, the key made by `ensure_key`.

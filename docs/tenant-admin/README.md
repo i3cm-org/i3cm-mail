@@ -201,8 +201,8 @@ deleted objects do not count. What this means for mail:
   run; a dry run of `freezeStock` asks the same and answers as the run would.
 - **A restarted cut** (`failCut` of the cutting drone) deletes the parts stored so far. While a
   task or another object of another module points at one of them, the restart is refused with
-  `mail.cut_blocked`, naming the kind of reference (`tasks:Task.concerns`, …); the mail waits as
-  it was. Release that reference (end or unlink it in its module), then let the drone report the
+  `mail.cut_blocked`, naming the kind of reference (`tasks:Task.concerns`, …) where the module may
+  read it, else only counting it; the mail waits as it was. Release that reference (end or unlink it in its module), then let the drone report the
   restart again.
 - **`deleteCampaign` with many mails:** while it answers `more: true` call it again; where a call
   stopped is kept at the campaign, and the probe counts from there. It deletes the campaign only

@@ -164,9 +164,43 @@ pub(crate) fn ensure_key_with(
     Ok(())
 }
 
-/// `ensure_key_with` the system's random source.
+/// `ensure_key_with` the system's random source (the runs make the key through `key_with`).
+#[cfg(test)]
 pub(crate) fn ensure_key(host: &dyn Host) -> Result<(), String> {
     ensure_key_with(host, system_random)
+}
+
+/// Makes the tenant's key when there is none, as the carrier, in the module room, in the open
+/// order: for the lifecycle hook `setup`, whose order is the activation or upgrade itself. A
+/// transaction beside that order cannot make it: the sync writes the module's rooms in that order
+/// (and holds them), so a request naming the module room is refused (`tx.written_in_order`) or
+/// waits for the lock (`order.retry`), and the key never came. The activation is all or nothing
+/// anyway; a create of the key in the module's own room is refused by nothing the module meets.
+pub(crate) fn ensure_key_in_order_with(
+    host: &dyn Host,
+    random: impl Fn(&mut [u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    if !keys(host)?.is_empty() {
+        return Ok(());
+    }
+    let mut k = vec![0u8; 32];
+    random(&mut k).map_err(|reason| {
+        error(
+            "mail.no_random",
+            "the system's random source failed",
+            json!({ "reason": reason, "hint": "call again later" }),
+        )
+    })?;
+    let room = crate::work::room_id(host, crate::work::MODULE_ROOM)?;
+    host.order_as_system(
+        &json!([{ "op": "create", "ref": "cursorKey", "room": room, "types": { CURSOR_KEY: { "key": hex(&k) } } }]),
+    )?;
+    Ok(())
+}
+
+/// `ensure_key_in_order_with` the system's random source.
+pub(crate) fn ensure_key_in_order(host: &dyn Host) -> Result<(), String> {
+    ensure_key_in_order_with(host, system_random)
 }
 
 /// The key to seal with: the tenant's first by id. Without one (a kernel that has not run `setup`

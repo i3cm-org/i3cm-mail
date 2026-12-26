@@ -34,7 +34,8 @@ const IMPORT_MS: i64 = 4_000;
 /// recipient already recorded as bounced, from any source (`bouncedRecipients`, a bounce event, a
 /// bounce `mail:DeliveryEvent` of the mail), counts in `already` and is not recorded again;
 /// recipients beyond the reader's limit count in `skipped`. The bounces are recorded as
-/// `recordDeliveryEvent` records them (`source` `dsn`, `report` the stored report, `at` its
+/// `recordDeliveryEvent` records them (`source` `dsn`, without `report`: the stored report is the
+/// mail this import's open order wrote, which a transaction beside it may not name; `at` its
 /// `Arrival-Date` when it lies between the mail's sending and now, else now), as the carrier, all
 /// in one transaction of its own (on a host without transactions in the open order, where a
 /// refusal aborts the import): into the send log of the open mail, or beside a frozen one as
@@ -127,7 +128,10 @@ pub(crate) fn record(
                 reporter: reporter.clone(),
                 recipient: Some(r.clone()),
                 source: Some("dsn".into()),
-                report: Some(report_id.to_string()),
+                // the report is the mail the open order of this import just wrote: a transaction
+                // beside that order may not name it anywhere (`tx.written_in_order`), so the
+                // event names its source only; the import's answer names the report (`mail`)
+                report: None,
             })
             .collect();
         if events.is_empty() {
