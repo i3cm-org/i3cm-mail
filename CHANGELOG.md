@@ -71,7 +71,12 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   reason than an unknown id (`unreadable`). A value the clone operation gives for an attribute only
   the module writes (`sendStatus`, `campaign`, `prerendered`, `queueMailbox`, …) other than the
   source's is `mail.module_only`, as at any create. The clone markers of the kernel are set: `@noClone` on `campaignRef`, `letterheadEdition`,
-  `replaces` and on the facets `mail:SendLog` and `mail:Imported`, so a clone leaves them out;
+  `replaces`, on the header values of the original message (`messageId`, `sentAt`,
+  `dateAsWritten`), on the send and queue state (`queuedAt`, `retryAfter`, `sendAttempts`,
+  `sendError`, `smtpResponse`, `inWindow`, `queueMailbox`, `prerendered`, `waitsFor`), on the
+  campaign item (`campaign`, `campaignKey`, `campaignSlot`), on `letterheadName` and on the facets
+  `mail:SendLog` and `mail:Imported`, so a clone leaves them out (it gets its own Message-ID when it
+  is built; the required `receivedAt` comes over);
   `checkMail` still refuses those clones, for kernels and callers that would take them over.
 - **Bounces from delivery status notifications**: `import` into a mailbox reads a
   `multipart/report` of type `delivery-status` (RFC 3464, new reader `mail_read::dsn`) and records

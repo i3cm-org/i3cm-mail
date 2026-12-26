@@ -24857,9 +24857,36 @@ fn a_clone_leaves_out_what_belongs_to_the_original() {
         "@noClone letterheadEdition?:",
         "@noClone campaignRef?:",
         "@noClone replaces?:",
+        // a clone is a new message with its own Message-ID and date, and without send state
+        "@indexed @noClone messageId?:",
+        "@indexed @noClone sentAt?:",
+        "@noClone dateAsWritten?:",
+        "@noClone queuedAt?:",
+        "@noClone retryAfter?:",
+        "@noClone sendAttempts?:",
+        "@noClone sendError?:",
+        "@noClone smtpResponse?:",
+        "@noClone letterheadName?:",
+        "@indexed @noClone campaign?:",
+        "@indexed @noClone campaignKey?:",
+        "@indexed @noClone campaignSlot?:",
+        "@noClone prerendered?:",
+        "@noClone inWindow?:",
+        "@indexed @noClone queueMailbox?:",
+        "@indexed @noClone waitsFor?:",
     ] {
         assert!(types.contains(line), "{line}");
     }
+    // a required value is never marked (the kernel warns), and the draft state comes over
+    for line in [
+        "@indexed receivedAt!:",
+        "  @indexed sendStatus?:",
+        "  archive?:",
+        "  sentCopy?:",
+    ] {
+        assert!(types.contains(line), "{line}");
+    }
+    assert!(!types.contains("@noClone receivedAt"));
     for class in ["SendLog", "Imported"] {
         assert!(
             types.contains(&format!(

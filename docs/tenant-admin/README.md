@@ -238,7 +238,10 @@ campaign, a finished original and a frozen mail are refused with `mail.not_clona
 reason (also a draft with a deposit preview: `deposit`). A clone that gives its own value for
 an attribute only the module writes (`sendStatus`, `campaign`, …) is refused with
 `mail.module_only`. A clone never takes over a send log, that a mail was received, its campaign,
-the letterhead edition it was built in, or the mail it replaces (the module marks them so). To send
+the letterhead edition it was built in, or the mail it replaces (the module marks them so). Nor
+does it take over the Message-ID, the date or the send and queue state of the original: the clone
+is a new message and gets its own Message-ID when it is built and sent. The time it was received
+(`receivedAt`, which every mail has) comes over. To send
 something again, write a new draft or a reply.
 
 ## Failures

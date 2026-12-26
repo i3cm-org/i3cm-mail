@@ -231,10 +231,13 @@ export class Mail extends Document {
   bcc?: string[];
   replyTo?: string[];
   recipients?: string[];
-  @indexed sentAt?: DateTime;
-  dateAsWritten?: string;
+  // a clone is a new message: it gets its own Message-ID and date when it is built, and takes over
+  // no send or queue state, no campaign item and no letterhead it was built in (`@noClone`);
+  // `receivedAt` is required, so it is not marked and comes over
+  @indexed @noClone sentAt?: DateTime;
+  @noClone dateAsWritten?: string;
   @indexed receivedAt!: DateTime;
-  @indexed messageId?: string;
+  @indexed @noClone messageId?: string;
   inReplyTo?: string;
   references?: string[];
   contentType?: string;
@@ -247,10 +250,10 @@ export class Mail extends Document {
    * `cancelled` are what earlier versions wrote; `upgradeStock` turns their queue into orders. */
   @indexed sendStatus?: Enum<"draft" | "queued" | "sent" | "failed" | "cancelled">;
   /** When `send` of an earlier version queued the mail (since 0.16: `since` of its order). */
-  queuedAt?: DateTime;
+  @noClone queuedAt?: DateTime;
   /** After a `retry` report of a mail queued by an earlier version: the earliest time of the next
    * try (filter `readyToSendStock`; the kernel's waiting times serve orders). */
-  retryAfter?: DateTime;
+  @noClone retryAfter?: DateTime;
   /** Whether the archiving worker makes an archive PDF of the mail before it freezes (missing:
    * yes, but not for a mail of a mailing or rendered elsewhere). `import` takes it as `archive`,
    * mails of `sendRendered` get `false`, `compose` with a finished original takes it as `archive`
@@ -259,13 +262,13 @@ export class Mail extends Document {
   archive?: boolean;
   /** How often the sending drone reported on a mail queued by an earlier version (since 0.16 the
    * kernel counts the attempts of an order, the send log lists them). */
-  sendAttempts?: Int;
+  @noClone sendAttempts?: Int;
   /** The last error the drone reported on a mail queued by an earlier version (since 0.16: the
    * entries of the send log); it stays until a report names another, and a `sent` report clears an earlier one it does not replace. */
-  sendError?: string;
+  @noClone sendError?: string;
   /** The server's answer when it took a mail queued by an earlier version (since 0.16: the entry
    * of the send log); a `sent` report clears an earlier one it does not replace. */
-  smtpResponse?: string;
+  @noClone smtpResponse?: string;
   @partOf carrier?: Ref<Mail, "embedded">;
   /** At a draft made by `forward`: ids of objects sent along as files, read in the sender's
    * identity when the message is built: attachments of the forwarded mail (the same objects, not
@@ -288,10 +291,10 @@ export class Mail extends Document {
   // one, for kernels before the clone markers)
   @noClone letterheadEdition?: Ref<AnyObject, "framedMails", "0..n">;
   /** The name of the letterhead the message was built in, written by `send`. */
-  letterheadName?: string;
+  @noClone letterheadName?: string;
   /** The id of the mailing a mail queued by `sendRendered` belongs to (an id, not a reference: the
    * mailing module is optional). Written only by the module. */
-  @indexed campaign?: string;
+  @indexed @noClone campaign?: string;
   /** The campaign of the mailing from the mail's mailbox (`mail:Campaign`), linked by
    * `sendRendered`; the link ends when the mail freezes (`campaign` keeps the mailing's id), so a
    * frozen mail never holds a campaign. Mails queued before 0.16 have only `campaign`. Linked only
@@ -301,13 +304,13 @@ export class Mail extends Document {
   @noClone campaignRef?: Ref<Campaign, "mails">;
   /** The `key` of the `sendRendered` item (the recipient row of the mailing): an item with a key
    * already queued in the room is not queued again. Written only by the module. */
-  @indexed campaignKey?: string;
+  @indexed @noClone campaignKey?: string;
   /** Campaign and key (`<campaign>|<key>`, `|<key>` without campaign): `sendRendered` queues a key
    * once per mailbox room. Written only by the module. */
-  @indexed campaignSlot?: string;
+  @indexed @noClone campaignSlot?: string;
   /** Set by `sendRendered`: the stored message is sent as it is, never rebuilt from `md`. Written
    * only by the module. */
-  prerendered?: boolean;
+  @noClone prerendered?: boolean;
   /** Whether the sending drone puts a copy into the IMAP sent folder (with the mailbox's
    * `appendSent`). Set by `compose` with a finished original (with a campaign false unless given,
    * else as `appendSent`); missing at other mails, where a mail rendered elsewhere gets none.
@@ -316,14 +319,14 @@ export class Mail extends Document {
   /** A mail queued by an earlier version is in the send window of its mailbox (`true`) or waits
    * for a place (`false`); missing at mails queued before the window, which count as in it. Orders
    * have the kernel's window (`readyToSend`) instead. Written only by the module. */
-  inWindow?: boolean;
+  @noClone inWindow?: boolean;
   /** The id of the mailbox a mail of `sendRendered` is sent from (and a mail queued by an earlier
    * version waits in), so that the campaign operations find the mails of a mailbox by a query.
    * Written only by the module. */
-  @indexed queueMailbox?: string;
+  @indexed @noClone queueMailbox?: string;
   /** At a received top mail: `tnef` while a TNEF attachment of it (or of a nested mail) waits for
    * the unpacking worker. The mail freezes when it is cleared. Written only by the module. */
-  @indexed waitsFor?: Enum<"tnef">;
+  @indexed @noClone waitsFor?: Enum<"tnef">;
   /** At a mail stored again from the original of a mail whose re-check found a difference: that
    * mail (which stays as it is, frozen). Written only by the module (`checkMail`). */
   // a clone of a mail that replaces another does not replace it too (a re-check stores such mails,
