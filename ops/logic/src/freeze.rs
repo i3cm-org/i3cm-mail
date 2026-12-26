@@ -762,17 +762,18 @@ fn bump(e: &mut Value, k: &str) {
 }
 
 /// `freezeStock {count: true, limit?, after?}`: counts what a run would do from the query page
-/// alone (the mails with their references; a mail without them is read as the carrier): mails are
-/// grouped by the set of rooms they lie in (work rooms and `mail-private` aside), and for each set
-/// and mailbox whether the caller may write that mailbox (as in a run; a mail without a mailbox
-/// is asked on its own: read and write of the mail) and the carrier's freezing are asked once, at
-/// its first mail; whether the caller reads a mail is asked per mail. Mails whose
+/// alone (the mails with their references; a mail without them is read as the carrier): for each
+/// set of rooms the mails lie in (work rooms and `mail-private` aside) and mailbox, whether the
+/// caller may write that mailbox (as in a run; a mail without a mailbox is asked on its own: read
+/// and write of the mail) and the carrier's freezing are asked once, at its first mail; each mail
+/// is read in the caller's identity and counted under the rooms the caller sees it in. Mails whose
 /// work still hangs (a TNEF order, an archive order) count as `frozen` (the count does not follow
 /// their work); every folder freezes (`open` is always 0);
 /// deposits are not counted. Answers `{frozen, open, skipped, skippedFor, byRoom: {<rooms>: {frozen,
-/// open, skipped}}, next, dryRun: true, count: true}`; a mail the caller does not read is counted
-/// under `others` (`none` for mails in work rooms only), so no room is named that the caller would
-/// not see at a mail.
+/// open, skipped}}, next, dryRun: true, count: true}`; a mail the caller does not read, or whose
+/// rooms it sees none of, is counted under `others` (`none` for mails in work rooms only), so no
+/// room is named that the caller would not see at a mail. A mail gone meanwhile counts as not
+/// writable under `others`.
 fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<Value, String> {
     // with their references: the mailbox of each mail decides, as in a run
     let mut q = json!({ "where": STOCK_WHERE, "limit": limit.min(COUNT_MAX), "references": true });
@@ -795,13 +796,33 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
         };
-        // the kernel's query answers whole objects; an item without them is read
+        // every mail costs at least a read in the caller's identity: only while the budget lasts
+        if last.is_some() && budget.spent(host) {
+            stopped = true;
+            break;
+        }
+        last = Some(id.to_string());
+        // the kernel's query answers whole objects; an item without them is read; a mail gone
+        // meanwhile counts as not writable, as in a run
         let read;
         let item = if item.get("parts").is_some() && item.get("rooms").is_some() {
             item
         } else {
-            read = host.get_as_system(id)?;
-            &read
+            match host.get_as_system(id) {
+                Ok(v) => {
+                    read = v;
+                    &read
+                }
+                Err(_) => {
+                    let entry = by_room
+                        .entry("others".to_string())
+                        .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
+                    skipped += 1;
+                    not_writable += 1;
+                    bump(entry, "skipped");
+                    continue;
+                }
+            }
         };
         let mut rooms: Vec<String> = work::rooms_of(item)
             .into_iter()
@@ -809,16 +830,6 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
             .collect();
         rooms.sort();
         let set = rooms.join(",");
-        // a set of rooms not met before costs a read of its first mail and three checks: only
-        // while the budget lasts
-        if last.is_some()
-            && budget.spent(host)
-            && !rights.keys().any(|k| k.starts_with(&format!("{set}|")))
-        {
-            stopped = true;
-            break;
-        }
-        last = Some(id.to_string());
         // a mail lying in work rooms only has no room of its own: skipped, as a run does
         if rooms.is_empty() {
             let entry = by_room
@@ -862,12 +873,21 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
             let freezes = host.may_as_system(id, FREEZE_MAIL)?;
             rights.insert(key.clone(), json!([may, freezes]));
         }
-        // the rooms are named only for a mail the caller reads (it shows them), asked per mail
+        // the rooms are named as the caller sees the mail: the kernel's read in its identity names
+        // only the rooms it may read; a mail it does not read (or one whose rooms it sees none of)
+        // counts under `others`
+        let seen = host.get(id).ok().map(|v| {
+            let mut r: Vec<String> = work::rooms_of(&v)
+                .into_iter()
+                .filter(|r| !aside.contains(r))
+                .collect();
+            r.sort();
+            r.join(",")
+        });
         let entry = by_room
-            .entry(if host.get(id).is_ok() {
-                set.clone()
-            } else {
-                "others".into()
+            .entry(match seen {
+                Some(r) if !r.is_empty() => r,
+                _ => "others".into(),
             })
             .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
         let (may, freezes) = (

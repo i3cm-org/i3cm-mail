@@ -402,6 +402,53 @@ pub fn follow_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     Ok(json!({ "mail": mail, "ops": ops.len() }))
 }
 
+/// `settleClone` (hook after the create of a mail, carrier): for a clone (`clonedFrom`) only. A
+/// clone is a new draft: it lies in the room of its mailbox as `followMailbox` would put it (the
+/// kernel links the mailbox it takes over without running link hooks, and places the clone where
+/// the clone operation asks), and it was received, as far as the module is concerned, now:
+/// `receivedAt` and `documentDate` are set to the time of the clone (both are required or always
+/// set, so a marker cannot leave them out). A nested mail of the clone lies where its carrier lies
+/// and gets the times only. Writes nothing when everything is in place already.
+pub fn settle_clone(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let (Some(id), Some(_)) = (
+        params.get("id").and_then(Value::as_str),
+        crate::guard::cloned_from(params),
+    ) else {
+        return Ok(json!({}));
+    };
+    let Ok(view) = host.get_as_system(id) else {
+        return Ok(json!({}));
+    };
+    let Some(attrs) = part(&view, MAIL) else {
+        return Ok(json!({}));
+    };
+    let now = host.now();
+    let mut ops = vec![];
+    let (at, day) = (crate::archive::stamp(now), crate::parse::day(now));
+    if attrs.get("receivedAt").and_then(Value::as_str) != Some(at.as_str())
+        || attrs.get("documentDate").and_then(Value::as_str) != Some(day.as_str())
+    {
+        ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "receivedAt": at, "documentDate": day } } }));
+    }
+    let mut placed = 0;
+    if refs(&view, "carrier").is_empty()
+        && let Some(mb) = refs(&view, "mailbox").into_iter().next()
+        && let Some((room, private)) = mailbox_room(host, &mb)
+    {
+        let moves = follow_ops(host, id, &view, &room, private)?;
+        placed = moves.len();
+        ops.extend(moves);
+    }
+    if ops.is_empty() {
+        return Ok(json!({}));
+    }
+    host.order_as_system(&Value::Array(ops))?;
+    if placed > 0 {
+        align_rooms(host, id)?;
+    }
+    Ok(json!({ "mail": id, "placed": placed }))
+}
+
 /// The room alignment of `dms`: the loose objects of attachments (page images, unpacked parts)
 /// follow the rooms of their attachment.
 pub const ALIGN_ROOMS: &str = "dms:alignRooms";

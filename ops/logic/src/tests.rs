@@ -138,6 +138,8 @@ struct Fake {
     system_hidden: Vec<String>,
     /// part types the caller's `get` leaves out (no read on them)
     hidden_parts: Vec<&'static str>,
+    /// rooms the caller may not read: the kernel's read in its identity does not name them
+    hidden_rooms: Vec<String>,
     mailboxes: Vec<Value>,
     views: RefCell<Vec<(String, Value)>>,
     orders: RefCell<Vec<Value>>,
@@ -273,6 +275,7 @@ impl Fake {
             get_fails: vec![],
             system_hidden: vec![],
             hidden_parts: vec![],
+            hidden_rooms: vec![],
             mailboxes: vec![],
             views: RefCell::new(vec![("mb1".into(), mailbox)]),
             orders: RefCell::new(vec![]),
@@ -856,6 +859,9 @@ impl Host for Fake {
             if let Some(ps) = v.get_mut("parts").and_then(Value::as_array_mut) {
                 ps.retain(|p| !self.hidden_parts.iter().any(|t| p["type"] == *t));
             }
+            if let Some(rs) = v.get_mut("rooms").and_then(Value::as_array_mut) {
+                rs.retain(|r| !self.hidden_rooms.iter().any(|h| r == h));
+            }
             return Ok(v);
         }
         if let Some(d) = self.docs.iter().find(|d| d.id == id) {
@@ -897,6 +903,14 @@ impl Host for Fake {
     }
 
     fn get_as_system(&self, id: &str) -> Result<Value, String> {
+        // a failure of the carrier's read: an entry `system:<id>` of `get_fails`
+        if let Some((_, e)) = self
+            .get_fails
+            .iter()
+            .find(|(i, _)| i.strip_prefix("system:") == Some(id))
+        {
+            return Err(error(e, "cannot read now", json!({})));
+        }
         if self.system_hidden.iter().any(|h| h == id) {
             return Err(error(
                 "object.not_found",
@@ -20240,7 +20254,7 @@ fn the_catalog_freezes_every_folder_and_open_sent_mails_of_earlier_versions() {
     assert!(!m.contains("stockToFreeze"));
     assert!(!t.contains("recheckKey"));
     // delivery events freeze when they are made; reporting needs the marker of its own
-    assert!(t.contains("@ns(\"mail\")\nexport class DeliveryEvent"));
+    assert!(t.contains("@ns(\"mail\") @notClonable\nexport class DeliveryEvent"));
     assert!(t.contains("export class DeliveryReport"));
     assert!(m.contains("{ type: \"mail:DeliveryReport\", on: \"create\", phase: \"before\", op: \"checkModuleOnly\" }"));
     assert!(m.contains(
@@ -23482,6 +23496,23 @@ fn a_clone_is_made_only_of_an_ordinary_draft() {
         json!({ "parts": [ { "type": "mail:SendLog", "attributes": {} } ] }),
     );
     mail("q1", json!({ "sendStatus": "queued" }), json!({}));
+    // sending withdrawn before anything went out: cloned like a draft never placed
+    mail(
+        "w1",
+        json!({ "sendStatus": "draft" }),
+        json!({ "parts": [ { "type": "mail:SendLog", "attributes": { "outcome": "withdrawn", "entries": [ { "attempt": 1, "at": "2026-01-01T00:00:00Z", "result": "retry" } ] } } ] }),
+    );
+    // withdrawn after an attempt that may have gone out: refused
+    mail(
+        "w2",
+        json!({ "sendStatus": "draft" }),
+        json!({ "parts": [ { "type": "mail:SendLog", "attributes": { "outcome": "withdrawn", "entries": [ { "attempt": 1, "at": "2026-01-01T00:00:00Z", "result": "unclear" } ] } } ] }),
+    );
+    mail(
+        "w3",
+        json!({ "sendStatus": "draft" }),
+        json!({ "parts": [ { "type": "mail:SendLog", "attributes": { "outcome": "failed" } } ] }),
+    );
     mail(
         "c1",
         json!({ "sendStatus": "draft" }),
@@ -23513,7 +23544,7 @@ fn a_clone_is_made_only_of_an_ordinary_draft() {
         json!({}),
         json!({ "references": { "carrier": ["s1"] } }),
     );
-    for ok in ["d1", "d2"] {
+    for ok in ["d1", "d2", "w1"] {
         assert!(
             check_mail(&h, &clone_hook(ok, MAIL, json!({ "subject": "hi" }))).is_ok(),
             "{ok}"
@@ -23525,6 +23556,8 @@ fn a_clone_is_made_only_of_an_ordinary_draft() {
         ("s1", "sent"),
         ("s2", "sent"),
         ("s3", "sent"),
+        ("w2", "sent"),
+        ("w3", "sent"),
         ("q1", "sent"),
         ("c1", "campaign"),
         ("c2", "campaign"),
@@ -23607,9 +23640,53 @@ fn a_clone_takes_what_only_the_module_writes_over_as_it_is() {
         "d1",
         json!({ "id": "d1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "prerendered": false, "inWindow": false, "subject": "hi" } } ] }),
     );
-    // taken over unchanged, also the stored `false`s: a clone
-    assert!(check_mail(&h, &clone_hook("d1", MAIL, json!({ "sendStatus": "draft", "prerendered": false, "inWindow": false, "subject": "other" }))).is_ok());
+    // taken over unchanged: a clone; the attributes the clone leaves out (`@noClone`) are absent
+    assert!(
+        check_mail(
+            &h,
+            &clone_hook(
+                "d1",
+                MAIL,
+                json!({ "sendStatus": "draft", "subject": "other" })
+            )
+        )
+        .is_ok()
+    );
     assert!(check_mail(&h, &clone_hook("d1", MAIL, json!({ "subject": "hi" }))).is_ok());
+    // a value given for one the clone leaves out is compared with none, not with the source's
+    for k in ["prerendered", "inWindow"] {
+        let e = check_mail(
+            &h,
+            &clone_hook("d1", MAIL, json!({ "subject": "hi", k: false })),
+        )
+        .unwrap_err();
+        let ev: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(
+            (ev["error_id"].clone(), ev["params"]["attribute"].clone()),
+            (json!("mail.module_only"), json!(k)),
+            "{e}"
+        );
+    }
+    // one the clone takes over (`archive`) is compared with the source's
+    let a = Fake::new();
+    add_view(
+        &a,
+        "d1",
+        json!({ "id": "d1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "archive": false } } ] }),
+    );
+    assert!(check_mail(&a, &clone_hook("d1", MAIL, json!({ "archive": false }))).is_ok());
+    assert!(check_mail(&a, &clone_hook("d1", MAIL, json!({ "archive": true }))).is_err());
+    // every attribute the clone leaves out is marked so in the types
+    let types = include_str!("../../../i3cm/types/mail.ts");
+    for k in crate::guard::NOT_CLONED {
+        assert!(types.contains(&format!("@noClone {k}?:")), "{k}");
+        assert!(crate::guard::MODULE_ONLY.contains(&k), "{k}");
+    }
+    for k in crate::guard::MODULE_ONLY {
+        if !crate::guard::NOT_CLONED.contains(&k) {
+            assert!(!types.contains(&format!("@noClone {k}?:")), "{k}");
+        }
+    }
     // values the clone operation gives instead are the module's
     for (k, v) in [
         ("sendStatus", json!("queued")),
@@ -24895,6 +24972,139 @@ fn a_clone_leaves_out_what_belongs_to_the_original() {
             "{class}"
         );
     }
+    // objects of their own about the original are never cloned; a cloned channel has no mailbox
+    for class in [
+        "CursorKey",
+        "DeliveryEvent",
+        "Recheck",
+        "ArchivePdf",
+        "Deposit",
+        "ArchiveTask",
+        "Source",
+    ] {
+        let at = types
+            .find(&format!("export class {class} "))
+            .unwrap_or_else(|| panic!("{class}"));
+        let line = types[..at].lines().last().unwrap_or_default();
+        assert!(line.contains("@notClonable"), "{class}: {line}");
+    }
+    assert!(types.contains("@ns(\"mail\") @requires(Channel) @noClone"));
     // the orders never freeze and so are never cloned; no marker on a part reference
     assert!(!types.contains("@noClone @partOf") && !types.contains("@partOf @noClone"));
+}
+
+#[test]
+fn a_count_names_only_the_rooms_the_caller_sees() {
+    // s3 lies in rA, which the caller reads, and in rB, which it does not: counted under rA alone
+    let mut h = stock_host();
+    set_at(&h, "s3", "/rooms", json!(["rA", "rB"]));
+    h.hidden_rooms = vec!["rB".into()];
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    let rooms = out["byRoom"].as_object().unwrap();
+    assert!(rooms.keys().all(|k| !k.contains("rB")), "{out}");
+    let base = freeze_stock(&stock_host(), &json!({ "count": true })).unwrap();
+    assert_eq!(out["frozen"], base["frozen"], "{out}");
+    assert_eq!(
+        out["byRoom"]["rA"]["frozen"], base["byRoom"]["rA"]["frozen"],
+        "{out}"
+    );
+    // a mail whose rooms the caller sees none of counts under others
+    let mut h = stock_host();
+    set_at(&h, "s1", "/rooms", json!(["rB"]));
+    h.hidden_rooms = vec!["rB".into()];
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    assert!(
+        out["byRoom"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|k| !k.contains("rB")),
+        "{out}"
+    );
+    assert_eq!(out["byRoom"]["others"]["frozen"], 1, "{out}");
+    // a mail gone meanwhile counts as not writable, and the count goes on
+    let mut h = stock_host();
+    h.system_hidden = vec!["s1".into()];
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    assert_eq!(
+        out["byRoom"]["others"]["skipped"],
+        base["byRoom"]["others"]["skipped"].as_u64().unwrap_or(0) + 1,
+        "{out}"
+    );
+    assert_eq!(
+        out["skippedFor"]["notWritable"],
+        base["skippedFor"]["notWritable"].as_u64().unwrap() + 1,
+        "{out}"
+    );
+}
+
+#[test]
+fn a_clone_is_settled_in_the_room_of_its_mailbox_and_received_now() {
+    let h = rooms_host();
+    add_view(
+        &h,
+        "c1",
+        json!({ "id": "c1", "rooms": ["mail"], "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "receivedAt": "2020-01-01T00:00:00Z", "documentDate": "2020-01-01" } } ], "references": { "mailbox": ["mbA"] } }),
+    );
+    let hook = json!({ "on": "create", "phase": "after", "id": "c1", "clonedFrom": "d1" });
+    let out = crate::settle_clone(&h, &hook).unwrap();
+    assert_eq!(out["mail"], "c1", "{out}");
+    let ops = sys_ops(&h);
+    let now = crate::archive::stamp(h.now());
+    assert!(
+        ops.iter().any(|o| o["op"] == "update"
+            && o["id"] == "c1"
+            && o["types"][MAIL]["receivedAt"] == json!(now)
+            && o["types"][MAIL]["documentDate"] == json!(crate::parse::day(h.now()))),
+        "{ops:?}"
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "place" && o["id"] == "c1" && o["room"] == "rA"),
+        "{ops:?}"
+    );
+    // not a clone: nothing
+    let h = rooms_host();
+    add_view(
+        &h,
+        "c1",
+        json!({ "id": "c1", "rooms": ["mail"], "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mbA"] } }),
+    );
+    let plain = json!({ "on": "create", "phase": "after", "id": "c1" });
+    assert_eq!(crate::settle_clone(&h, &plain).unwrap(), json!({}));
+    assert!(h.system_orders.borrow().is_empty());
+    // a nested mail of a clone gets the times only; it lies where its carrier lies
+    let h = rooms_host();
+    add_view(
+        &h,
+        "n1",
+        json!({ "id": "n1", "rooms": ["mail"], "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mbA"], "carrier": ["c1"] } }),
+    );
+    crate::settle_clone(
+        &h,
+        &json!({ "on": "create", "phase": "after", "id": "n1", "clonedFrom": "n0" }),
+    )
+    .unwrap();
+    let ops = sys_ops(&h);
+    assert!(ops.iter().all(|o| o["op"] == "update"), "{ops:?}");
+}
+
+#[test]
+fn an_attachment_clone_with_an_unreadable_source_is_refused() {
+    let mut h = Fake::new();
+    h.get_fails
+        .push(("system:a1".into(), "kernel.internal".into()));
+    let hook = json!({ "on": "create", "phase": "before", "id": "clone1", "clonedFrom": "a1",
+        "op": { "op": "create", "room": "r1", "types": { ATTACHMENT: {} } } });
+    let e = crate::check_attachment(&h, &hook).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        (v["error_id"].clone(), v["params"]["reason"].clone()),
+        (json!("mail.not_clonable"), json!("unreadable")),
+        "{e}"
+    );
+    // a source the kernel does not know is left to the kernel
+    let mut h = Fake::new();
+    h.system_hidden = vec!["a1".into()];
+    assert!(crate::check_attachment(&h, &hook).is_ok());
 }

@@ -29,6 +29,20 @@ pub const MODULE_ONLY: [&str; 11] = [
     "queuedAt",
     "retryAfter",
 ];
+/// The attributes of `MODULE_ONLY` a clone leaves out (`@noClone` in the types): a clone never
+/// holds them unless the clone operation gives them, so a value given there is compared with none,
+/// not with the source's.
+pub const NOT_CLONED: [&str; 9] = [
+    "waitsFor",
+    "campaign",
+    "campaignKey",
+    "campaignSlot",
+    "prerendered",
+    "inWindow",
+    "queueMailbox",
+    "queuedAt",
+    "retryAfter",
+];
 /// What a queued mail is sent as: fixed while it is queued, except for the module.
 pub const QUEUED_FIXED: [&str; 9] = [
     "to",
@@ -271,7 +285,7 @@ pub(crate) fn clone_refusal(host: &dyn Host, src: &str) -> Option<&'static str> 
             Some("frozen")
         } else if crate::inbox::is_imported(v) {
             Some("received")
-        } else if part(v, crate::order::SEND_LOG).is_some()
+        } else if part(v, crate::order::SEND_LOG).is_some_and(|l| !withdrawn_only(l))
             || status.is_some()
             || crate::order::is_sent(v)
         {
@@ -297,6 +311,24 @@ pub(crate) fn clone_refusal(host: &dyn Host, src: &str) -> Option<&'static str> 
     reason(&own).or_else(|| top.as_ref().and_then(reason))
 }
 
+/// Whether a send log tells only of sending withdrawn before anything may have gone out: its last
+/// order was withdrawn and no attempt was sent or unclear. The draft is then cloned like one that
+/// was never placed (the clone leaves the log out).
+fn withdrawn_only(log: &serde_json::Map<String, Value>) -> bool {
+    log.get("outcome").and_then(Value::as_str) == Some("withdrawn")
+        && !log
+            .get("entries")
+            .and_then(Value::as_array)
+            .is_some_and(|es| {
+                es.iter().any(|e| {
+                    matches!(
+                        e.get("result").and_then(Value::as_str),
+                        Some("sent" | "unclear" | "resent")
+                    )
+                })
+            })
+}
+
 /// `mail.not_clonable` for the clone of `src`, `why` as `clone_refusal` tells it.
 pub(crate) fn not_clonable(src: &str, why: &str) -> String {
     error(
@@ -317,8 +349,9 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         if let Some(why) = clone_refusal(host, src) {
             return Err(not_clonable(src, why));
         }
-        // what only the module writes comes over from the source as it is: a value the clone
-        // operation gives instead (in `op.types`) is refused, as at any create
+        // what only the module writes comes over from the source as it is, or (marked
+        // `@noClone`) stays empty: a value the clone operation gives instead (in `op.types`) is
+        // refused, as at any create
         if !host.is_system()?
             && let Some(m) = params
                 .get("op")
@@ -339,8 +372,14 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 .iter()
                 .copied()
                 .find(|k| {
-                    m.get(*k)
-                        .is_some_and(|v| v != stored.get(*k).unwrap_or(&Value::Null))
+                    m.get(*k).is_some_and(|v| {
+                        let was = if NOT_CLONED.contains(k) {
+                            &Value::Null
+                        } else {
+                            stored.get(*k).unwrap_or(&Value::Null)
+                        };
+                        v != was
+                    })
                 })
                 .or_else(|| {
                     (status(m.get("sendStatus")) != status(stored.get("sendStatus")))
@@ -350,7 +389,7 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 return Err(error(
                     "mail.module_only",
                     "this attribute of a mail is written only by the module",
-                    json!({ "id": params.get("id"), "attribute": k, "hint": "leave this attribute out of the clone; it comes over from the source" }),
+                    json!({ "id": params.get("id"), "attribute": k, "hint": "leave this attribute out of the clone; it comes over from the source, or stays empty where the clone leaves it out" }),
                 ));
             }
         }

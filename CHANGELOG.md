@@ -68,16 +68,22 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   frozen, received, sent, queued, failed, cancelled or held mails, mails of a campaign, finished
   originals (`prerendered`, content) and mails built in an edition are not cloned, for any
   caller; also a draft with a deposit (`deposit`), and one the carrier cannot read for another
-  reason than an unknown id (`unreadable`). A value the clone operation gives for an attribute only
+  reason than an unknown id (`unreadable`; for an attachment's source too). A draft whose sending
+  was withdrawn before any attempt was sent or unclear is cloned like a draft never placed. A value the clone operation gives for an attribute only
   the module writes (`sendStatus`, `campaign`, `prerendered`, `queueMailbox`, …) other than the
-  source's is `mail.module_only`, as at any create. The clone markers of the kernel are set: `@noClone` on `campaignRef`, `letterheadEdition`,
+  source's is `mail.module_only`, as at any create (for an attribute the clone leaves out, any
+  value is). The clone markers of the kernel are set: `@noClone` on `campaignRef`, `letterheadEdition`,
   `replaces`, on the header values of the original message (`messageId`, `sentAt`,
   `dateAsWritten`), on the send and queue state (`queuedAt`, `retryAfter`, `sendAttempts`,
   `sendError`, `smtpResponse`, `inWindow`, `queueMailbox`, `prerendered`, `waitsFor`), on the
   campaign item (`campaign`, `campaignKey`, `campaignSlot`), on `letterheadName` and on the facets
   `mail:SendLog` and `mail:Imported`, so a clone leaves them out (it gets its own Message-ID when it
-  is built; the required `receivedAt` comes over);
-  `checkMail` still refuses those clones, for kernels and callers that would take them over.
+  is built); `@notClonable` on `mail:DeliveryEvent`, `mail:Recheck`, `mail:ArchivePdf`,
+  `mail:Deposit`, `mail:ArchiveTask`, `mail:Source` and `mail:CursorKey`; `@noClone` on the facet
+  `mail:Mailbox`, so a clone of a channel is a plain channel. `checkMail` still refuses those
+  clones, as a second safeguard beside the markers. The new hook `settleClone` (after the create of
+  a clone) puts the clone into the room of its mailbox and sets `receivedAt` and `documentDate` to
+  the time of the clone.
 - **Bounces from delivery status notifications**: `import` into a mailbox reads a
   `multipart/report` of type `delivery-status` (RFC 3464, new reader `mail_read::dsn`) and records
   its bounces at the mail it reports on, as `recordDeliveryEvent` does (`source: "dsn"`, `report`
@@ -115,7 +121,8 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   mailbox (a mail without one: the mail itself); reading the mail is no longer needed. Before,
   every mail the caller could not read counted in `notWritable`, and the profile `mailboxAdmin`
   reads no mails, so its runs froze nothing. The count (`count: true`) asks the mailbox the same
-  way, reading the first mail of each set of rooms as the carrier. No right is added: the module
+  way, once per set of rooms and mailbox, and groups the mails by the rooms the caller sees them in
+  (a mail it does not read, or whose rooms it sees none of, under `others`). No right is added: the module
   freezes as its carrier, as before, and the answer names a mail only to a caller who reads it.
 - The way modules `mail-smtp` and `mail-imap` move to 0.18.0-alpha.1 with the module, unchanged.
 

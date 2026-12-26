@@ -694,7 +694,7 @@ export const filters: Record<string, FilterDef> = {
  *   `readyToFreeze`, each in an order of its own (letterhead and campaign links end first);
  * - `freezeStock {limit?, after?, dryRun?, count?}` does the same in pages for a caller who may
  *   write the mailboxes of the mails, without needing to read the mails (`waiting` counts mails
- *   whose work still hangs; `count: true` counts per set of rooms, asked after its first mail); like `prepareStock` and
+ *   whose work still hangs; `count: true` counts per set of rooms the caller sees, the rights asked once per set of rooms and mailbox); like `prepareStock` and
  *   `upgradeStock` it hands out a cursor naming a mail the caller cannot read sealed (`s1.…`, with
  *   the tenant's `mail:CursorKey`), and its answers name no object the caller cannot read;
  * - `recordDeliveryEvent {mail, kind, recipient?, at?, source?, report?}` records a bounce or
@@ -797,7 +797,8 @@ export const filters: Record<string, FilterDef> = {
  *   in `mail-work/imap-proposal` from a caller who holds `mail:Report` there
  *   (`mail-imap-proposal:depositor`);
  * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
- *   `followMailbox` (hook) keeps a mail in the room of its mailbox; `setup` (lifecycle hooks)
+ *   `followMailbox` (hook) keeps a mail in the room of its mailbox, `settleClone` (hook) puts a
+ *   cloned mail there and dates it to the clone; `setup` (lifecycle hooks)
  *   adopts nothing, calls no other module and does no work over the stock: it answers `{linked:
  *   0, created: 0, skipped: [], more: false, pendingMailboxRooms, pendingChannels}`, the two flags
  *   true while mailboxes are left for the phases `mailboxRooms` and `channel` of `prepareStock`;
@@ -929,6 +930,7 @@ export const operations: OperationDef[] = [
   { name: "placeWork", impersonates: ["system"], hookOnly: true },
   // a mail lies in the room of its mailbox; relinked, it moves along
   { name: "followMailbox", impersonates: ["system"], hookOnly: true },
+  { name: "settleClone", impersonates: ["system"], hookOnly: true },
   // lifecycle: reports what earlier versions left for `prepareStock`; adopts nothing, calls nothing
   { name: "setup", impersonates: ["system"], hookOnly: true },
   // takes a queued mail out of the queue, for a caller who may write it
@@ -964,6 +966,8 @@ export const hooks: HookDef[] = [
   // attributes only sendRendered writes; a letterhead only for drafts; a clone (clonedFrom) only
   // of an ordinary draft (mail.not_clonable)
   { type: "mail:Mail", on: "create", phase: "before", op: "checkMail" },
+  // a clone lies in the room of its mailbox and is received at the time of the clone
+  { type: "mail:Mail", on: "create", phase: "after", op: "settleClone" },
   { type: "mail:Mail", on: "update", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "content", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "text", phase: "before", op: "checkMail" },

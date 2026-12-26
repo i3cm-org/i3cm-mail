@@ -18,6 +18,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:LetterheadSeries` | create (and attach), delete (and detach) | before | `checkLetterheadSeries` |
 | `mail:Mail` | link, unlink at `mailbox`, `carrier`, `concerns`, `duplicateOf`; delete | before | `checkMail` |
 | `mail:Mail` | link, unlink at `mailbox` | after | `followMailbox` |
+| `mail:Mail` | create (a clone only) | after | `settleClone` |
 | `mail:Letterhead` | create, update | before | `checkLetterhead` |
 | `mail:LetterheadFile` | create, update, content | before | `checkLetterhead` |
 | `mail:MailAttachment` | update, delete, content, text; link, unlink at `mail`, `fromTnef`, `concerns`, `duplicateOf` | before | `checkAttachment` |
@@ -52,7 +53,7 @@ is activated in a tenant or its version rises:
 | module | activate, upgrade | `setup` |
 | module | upgrade | `upgradeSending` |
 
-`placeWork`, `followMailbox`, `onOrderDetached`, `releaseReferences` and `setup` run only as hooks and write as the
+`placeWork`, `followMailbox`, `settleClone`, `onOrderDetached`, `releaseReferences` and `setup` run only as hooks and write as the
 carrier. The schedules `convertStock` and `freezeReady` are described at the end.
 
 The module's own writes as its carrier `system` pass the hooks that guard module-only data.
@@ -107,12 +108,16 @@ Guards the queue, the send window and the mails that are not frozen yet.
   for a nested mail, its top mail) is frozen (`frozen`), received (`received`), queued, sent,
   failed or cancelled or has a send log (`sent`), held for a drone (`held`), of a campaign
   (`campaignRef` or `campaign`: `campaign`), has a deposit preview (`deposit`), a finished original (`prerendered` or content:
-  `original`), or built in an edition (`letterheadEdition`: `built`). A source the carrier cannot
+  `original`), or built in an edition (`letterheadEdition`: `built`). A draft whose sending was
+  withdrawn before any attempt was sent or unclear (send log `outcome` `withdrawn`) is cloned like
+  a draft never placed. A source the carrier cannot
   read is left to the kernel when it is unknown (`object.not_found`) and refused otherwise
   (`unreadable`). A draft without these is cloned as a draft. A value the clone operation gives
   for an attribute only the module writes (the attributes `sendRendered` writes, and a
   `sendStatus` other than `draft`) that differs from the source's is `mail.module_only`, as at any
-  create; the carrier is free. The hook cannot reset values, so it refuses rather than clean up; the kernel's
+  create; for one the clone leaves out (marked `@noClone`) any value given is compared with none;
+  the carrier is free. The `before` hook refuses rather than clean up; what a clone must not keep is
+  left out by the kernel's markers, and `settleClone` sets what a new draft needs afterwards; the kernel's
   clone markers are set as well (`@noClone` on `campaignRef`, `letterheadEdition`, `replaces`, the original's
   `messageId`, `sentAt` and `dateAsWritten`, the send, queue and campaign values, `letterheadName`,
   `mail:SendLog` and `mail:Imported`; not on the required `receivedAt`): a clone the hook lets through leaves them out. The order parts (`mail:SendOrder`,
@@ -150,6 +155,15 @@ read everything in its room.
 Called directly (`checkMailboxRoom {id}`) it answers `{}` or the error; the caller need not read
 the mailbox. One who cannot read it gets the same error ids, without the rooms or mailboxes
 involved in `params`.
+
+## `settleClone`
+
+After the create of a mail, as the carrier, for a clone only (`clonedFrom` set; any other create
+returns at once). The clone of a mail is a new draft: the hook puts it into the room of its
+mailbox as `followMailbox` would (the links a clone takes over run no link hooks) and sets
+`receivedAt` and `documentDate` to the time of the clone (`receivedAt` is required, so no marker
+leaves it out). A nested mail of the clone lies where its carrier lies and gets the times only. It
+writes nothing when everything is in place already.
 
 ## `followMailbox`
 

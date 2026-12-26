@@ -1,4 +1,4 @@
-import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, noClone, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct, AnyObject } from "@i3cm/lib";
+import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, noClone, notClonable, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Channel, Document } from "@i3cm/dms";
 import { Template } from "@i3cm/tpl";
@@ -43,7 +43,10 @@ import { Template } from "@i3cm/tpl";
  * mailbox's `name` and `description` hide the channel's of the same name in paths at a mailbox
  * (they read the mailbox's own); `createMailbox` writes the same name to both.
  */
-@ns("mail") @requires(Channel) @iconWeight(500)
+// a clone of the channel is a plain channel: a mailbox (its account, its mailbox connection, which
+// only the module binds, and its room) belongs to the original; a new one is made with
+// `createMailbox`
+@ns("mail") @requires(Channel) @noClone @iconWeight(500)
 export class Mailbox {
   @indexed name!: string;
   @indexed server!: string;
@@ -165,7 +168,8 @@ export class Campaign {
  * by the first sealed cursor), in the module room `mail`; read and written only by the module
  * (`checkModuleOnly`), never frozen.
  */
-@ns("mail") @noFreeze
+// never cloned (the tenant's key, one per tenant)
+@ns("mail") @noFreeze @notClonable
 export class CursorKey {
   key!: string;
 }
@@ -288,7 +292,7 @@ export class Mail extends Document {
    * changes. (`tpl` does not export its edition type to other modules, so the reference names any
    * object; only the module links it, to an edition it read.) */
   // a clone does not take the edition over (`checkMail` still refuses the clone of a mail built in
-  // one, for kernels before the clone markers)
+  // one: a second safeguard beside the marker)
   @noClone letterheadEdition?: Ref<AnyObject, "framedMails", "0..n">;
   /** The name of the letterhead the message was built in, written by `send`. */
   @noClone letterheadName?: string;
@@ -483,7 +487,8 @@ export class RecheckOrder {
  * `kind`, `at`, `recipient`, `source`, `report` and `reportedBy` as in the send log. Written only
  * by the module (`recordDeliveryEvent`).
  */
-@ns("mail")
+// never cloned (a record of the original mail)
+@ns("mail") @notClonable
 export class DeliveryEvent {
   mail?: Ref<Mail, "deliveryEvents">;
   @indexed kind!: Enum<"bounce" | "complaint">;
@@ -546,7 +551,8 @@ export class CutRecord {
  *   attempts go to the kernel, `fail`); `lastKey`: the idempotency key of the last report.
  * Written only by the module (`checkModuleOnly`); the drone holds `write` on it only to lock it.
  */
-@ns("mail") @noFreeze @retries(3) @failureContext("inbox")
+// never cloned (a job about the original mail)
+@ns("mail") @noFreeze @notClonable @retries(3) @failureContext("inbox")
 export class Recheck {
   mail?: Ref<Mail, "recheck", "0..1">;
   @indexed status!: Enum<"open" | "matches" | "differs" | "failed">;
@@ -617,7 +623,8 @@ export class TnefOrder {
  * are what the worker reports. `fromSha256` is the hash of the original it was made from;
  * `warnings` name what could not be shown (for example an inline image that no part holds).
  */
-@ns("mail") @hasContent("application/pdf") @retries(3) @failureContext("archive")
+// never cloned (the archive copy of the original mail)
+@ns("mail") @hasContent("application/pdf") @notClonable @retries(3) @failureContext("archive")
 export class ArchivePdf {
   /** Archive PDFs stored by earlier versions: part of the mail. */
   @partOf @inheritsRights mail?: Ref<Mail, "archivePdf", "0..1">;
@@ -648,7 +655,8 @@ export class ArchivePdf {
  * mail; written only by the module (no profile but the carrier's writes it, the drone through
  * `deposited`).
  */
-@ns("mail") @hasContent("message/rfc822")
+// never cloned (a delivery of the original mail)
+@ns("mail") @hasContent("message/rfc822") @notClonable
 export class Deposit {
   @partOf mail!: Ref<Mail, "deposit", "0..1">;
   depositStatus!: Enum<"preview" | "confirmed" | "queued" | "deposited" | "failed">;
@@ -682,7 +690,8 @@ export class Deposit {
  * nothing makes it: `upgradeStock` (and the schedule `convertStock`) turn each open one into a
  * `mail:ArchivePdf` with `state` `open` and delete it. Written only by the module.
  */
-@ns("mail")
+// never cloned (a job about the original mail)
+@ns("mail") @notClonable
 export class ArchiveTask {
   source?: Ref<Mail, "archiveTask", "0..1">;
   @indexed status!: Enum<"open" | "failed">;
@@ -698,7 +707,8 @@ export class ArchiveTask {
  * recorded. It lies in the room of its mail and points to it, so it is added to a frozen mail as
  * well. Written only by the module (`checkModuleOnly`).
  */
-@ns("mail")
+// never cloned (a place the original message was found)
+@ns("mail") @notClonable
 export class Source {
   mail?: Ref<Mail, "sources">;
   @indexed origin!: Enum<"imap" | "import" | "send" | "deposit" | "client">;

@@ -102,7 +102,7 @@ pub use send::{cancel_send, compose, draft, send, sent};
 pub use source::add_source;
 pub use tnef::{add_tnef_parts, check_attachment, tnef_job};
 pub use window::fill_window;
-pub use work::{follow_mailbox, place_work, prepare_stock, setup};
+pub use work::{follow_mailbox, place_work, prepare_stock, settle_clone, setup};
 
 pub const MAIL: &str = "mail:Mail";
 pub const ATTACHMENT: &str = "mail:MailAttachment";

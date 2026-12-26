@@ -240,8 +240,12 @@ an attribute only the module writes (`sendStatus`, `campaign`, …) is refused w
 `mail.module_only`. A clone never takes over a send log, that a mail was received, its campaign,
 the letterhead edition it was built in, or the mail it replaces (the module marks them so). Nor
 does it take over the Message-ID, the date or the send and queue state of the original: the clone
-is a new message and gets its own Message-ID when it is built and sent. The time it was received
-(`receivedAt`, which every mail has) comes over. To send
+is a new message and gets its own Message-ID when it is built and sent. The clone lies in the room
+of its mailbox and counts as received and dated at the time of the clone. A draft whose sending
+was withdrawn before anything may have gone out is cloned like any draft. Archive copies, delivery
+events, deposits, re-checks, archive tasks and sources are never cloned. A clone of a channel that
+is a mailbox is a plain channel: the mailbox stays with the original; make a new one with
+`createMailbox`. To send
 something again, write a new draft or a reply.
 
 ## Failures

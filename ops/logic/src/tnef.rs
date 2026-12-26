@@ -722,10 +722,13 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
         if params.get("phase").and_then(Value::as_str) != Some("before") {
             return Ok(json!({}));
         }
-        let mail = host
-            .get_as_system(src)
-            .ok()
-            .and_then(|v| crate::freeze::refs(&v, "mail").into_iter().next());
+        // a source the kernel does not know is left to the kernel; any other failure to read it
+        // refuses the clone, as for the mail (`unreadable`)
+        let mail = match host.get_as_system(src) {
+            Ok(v) => crate::freeze::refs(&v, "mail").into_iter().next(),
+            Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("object.not_found") => None,
+            Err(_) => return Err(crate::guard::not_clonable(src, "unreadable")),
+        };
         if let Some(m) = mail
             && let Some(why) = crate::guard::clone_refusal(host, &m)
         {
