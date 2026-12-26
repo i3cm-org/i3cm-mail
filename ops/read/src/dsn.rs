@@ -34,6 +34,8 @@ pub struct Recipient {
 pub struct Report {
     /// the `Message-ID` of the message reported on, without angle brackets
     pub message_id: Option<String>,
+    /// the report's own `Message-ID`, without angle brackets
+    pub own_message_id: Option<String>,
     /// `Original-Envelope-Id`
     pub envelope_id: Option<String>,
     /// `Arrival-Date`, as written (an RFC 5322 date)
@@ -63,7 +65,10 @@ pub fn read(raw: &[u8]) -> Option<Report> {
     let boundary = param(&ct, "boundary").filter(|b| !b.is_empty() && b.len() <= 200)?;
     let body = String::from_utf8_lossy(&body[..body.len().min(MAX_REPORT)]);
     let body: Vec<&str> = lines(&body);
-    let mut out = Report::default();
+    let mut out = Report {
+        own_message_id: header(&h, "message-id").and_then(|m| bare_id(&m)),
+        ..Report::default()
+    };
     for p in split(&body, &boundary).into_iter().take(MAX_PARTS) {
         let (ph, pb) = section(p);
         let ph = fields(ph);
@@ -83,20 +88,24 @@ pub fn read(raw: &[u8]) -> Option<Report> {
             {
                 // the returned message: its header section only
                 let (oh, _) = section(pb);
-                out.message_id = header(&fields(oh), "message-id")
-                    .map(|m| {
-                        m.trim()
-                            .trim_start_matches('<')
-                            .trim_end_matches('>')
-                            .trim()
-                            .to_string()
-                    })
-                    .filter(|m| !m.is_empty());
+                out.message_id = header(&fields(oh), "message-id").and_then(|m| bare_id(&m));
             }
             _ => {}
         }
     }
     Some(out)
+}
+
+/// A `Message-ID` without its angle brackets; `None` when nothing is left.
+fn bare_id(m: &str) -> Option<String> {
+    Some(
+        m.trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .trim()
+            .to_string(),
+    )
+    .filter(|m| !m.is_empty())
 }
 
 /// The header section of `raw` (up to the first empty line, at most `max` bytes) and the rest;

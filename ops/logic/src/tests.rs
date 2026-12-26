@@ -1166,6 +1166,7 @@ impl Host for Fake {
             self.end_retries.set(self.end_retries.get() - 1);
             return Err(error("order.retry", "an object is busy", json!({})));
         }
+        self.refuse_pending_written(tx)?;
         let ops: Vec<Value> = self
             .tx_pending
             .borrow()
@@ -1194,6 +1195,7 @@ impl Host for Fake {
     }
 
     fn rollback_transaction_as_system(&self, tx: &str) -> Result<Value, String> {
+        self.refuse_pending_written(tx)?;
         self.tx_pending.borrow_mut().retain(|(t, _)| t != tx);
         self.tx_log.borrow_mut().push(format!("rollback:{tx}"));
         Ok(json!({ "id": tx, "state": "rolled_back" }))
@@ -4186,19 +4188,52 @@ impl Fake {
     /// Records the ids an order of the open order writes: the objects it names and the ones it
     /// creates (`id-<ref>`, as the fake names them).
     fn note_written(&self, ops: &Value) {
-        let list = ops.get("ops").unwrap_or(ops);
-        let mut w = self.open_written.borrow_mut();
-        for op in list.as_array().into_iter().flatten() {
-            if let Some(r) = op.get("ref").and_then(Value::as_str) {
-                w.push(format!("id-{r}"));
-            }
-            for k in ["id", "from"] {
-                if let Some(i) = op.get(k).and_then(Value::as_str) {
-                    w.push(i.to_string());
-                }
+        self.open_written.borrow_mut().extend(objects_of(ops));
+    }
+
+    /// A new order of the module begins (another call, or the next lifecycle order): what the
+    /// order before wrote no longer holds a transaction back.
+    fn new_order(&self) {
+        self.open_written.borrow_mut().clear();
+    }
+
+    /// As the kernel at `end` and `rollback`: refused when an object transaction `tx` holds
+    /// pending work of was written by the open order meanwhile; the transaction stays as it is.
+    fn refuse_pending_written(&self, tx: &str) -> Result<(), String> {
+        let written = self.open_written.borrow();
+        let found = self
+            .tx_pending
+            .borrow()
+            .iter()
+            .filter(|(t, _)| t == tx)
+            .flat_map(|(_, o)| objects_of(o))
+            .find(|i| written.contains(i));
+        match found {
+            Some(id) => Err(error(
+                "tx.written_in_order",
+                "the open order wrote this object",
+                json!({ "id": id }),
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The objects an order names or creates (`id-<ref>`, as the fake names created ones).
+fn objects_of(ops: &Value) -> Vec<String> {
+    let list = ops.get("ops").unwrap_or(ops);
+    let mut out = vec![];
+    for op in list.as_array().into_iter().flatten() {
+        if let Some(r) = op.get("ref").and_then(Value::as_str) {
+            out.push(format!("id-{r}"));
+        }
+        for k in ["id", "from"] {
+            if let Some(i) = op.get(k).and_then(Value::as_str) {
+                out.push(i.to_string());
             }
         }
     }
+    out
 }
 
 fn add_view(h: &Fake, id: &str, v: Value) {
@@ -23940,6 +23975,23 @@ fn fail_cut_restart_names_a_reference_of_another_module_instead_of_failing_at_th
     assert_eq!(v["params"]["count"], 1, "{e}");
     assert!(!e.contains("task1"), "no ids: {e}");
     assert!(h.system_orders.borrow().is_empty());
+    // both on one part: a reference of the module's own (readable, released by the delete) and a
+    // hidden one of another module: refused all the same, the hidden one counted
+    let mut h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("a1", "mail:MailAttachment", "fromTnef", "a2");
+    h.point("task1", "tasks:Task", "concerns", "a2");
+    h.hidden_holders = vec!["task1".into()];
+    let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "mail.cut_blocked", "{e}");
+    assert_eq!(v["params"]["blocked"], json!([]), "{e}");
+    assert_eq!(v["params"]["count"], 1, "{e}");
+    assert!(!e.contains("task1"), "no ids: {e}");
+    assert!(h.system_orders.borrow().is_empty());
+    // the module's own reference alone: released, the restart goes on
+    let h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("a1", "mail:MailAttachment", "fromTnef", "a2");
+    crate::cut::fail_cut(&h, &restart).unwrap();
     // the kernel cannot tell: its error, and nothing written
     let mut h = cut_host_with_parts(&["a1"]);
     h.blockers_refuse.push(("a1".into(), "lock.held".into()));
@@ -23997,6 +24049,7 @@ fn sent1_logs(h: &Fake) -> Vec<Value> {
 fn the_reader_tells_a_delivery_status_notification_and_what_it_says() {
     let r = crate::dsn_read::read(DSN_POSTFIX.as_bytes()).unwrap();
     assert_eq!(r.message_id.as_deref(), Some("orig-1@example.org"));
+    assert_eq!(r.own_message_id.as_deref(), Some("dsn-pf-1@mx.example.com"));
     assert_eq!(
         r.arrival_date.as_deref(),
         Some("Tue, 24 Nov 2026 10:00:00 +0100 (CET)")
@@ -24048,6 +24101,10 @@ fn an_imported_delivery_status_notification_records_its_bounce_at_the_sent_mail(
     // the report is the mail the import's open order wrote: the transaction beside it may not
     // name it (the fake refuses that as the kernel does, `tx.written_in_order`)
     assert!(ev.get("report").is_none(), "{ev}");
+    // the trace instead: the report's own Message-ID, which is no id the kernel rule looks for
+    assert_eq!(ev["reportMessageId"], "dsn-pf-1@mx.example.com", "{ev}");
+    // (an `@` is in no form of a UUID, plain, hyphenated, braced or as URN)
+    assert!(ev["reportMessageId"].as_str().unwrap().contains('@'));
     assert!(
         h.open_written
             .borrow()
@@ -24093,6 +24150,10 @@ fn a_delivery_status_notification_for_a_frozen_mail_becomes_a_delivery_event() {
     let ops = sys_ops(&h);
     let ev = create(&ops, "event:sent1");
     assert_eq!(ev["types"]["mail:DeliveryEvent"]["source"], "dsn");
+    assert_eq!(
+        ev["types"]["mail:DeliveryEvent"]["reportMessageId"],
+        "dsn-pf-1@mx.example.com"
+    );
     assert!(ops.contains(&json!({ "op": "freeze", "id": "event:sent1" })));
 }
 
@@ -24797,7 +24858,7 @@ fn an_error_of_a_run_names_nothing_the_caller_cannot_read_anywhere_in_it() {
 }
 
 #[test]
-fn setup_never_fails_on_the_key_of_the_sealed_cursors() {
+fn setup_makes_the_key_in_its_order_and_fails_when_that_is_refused() {
     // the lifecycle order wrote the module room (the sync makes its rooms there): a transaction
     // beside it is refused, so setup makes the key in that order itself
     let h = rooms_host();
@@ -24818,7 +24879,8 @@ fn setup_never_fails_on_the_key_of_the_sealed_cursors() {
                 && l[0]["room"] == json!(room))),
         "in the open order"
     );
-    // a second run finds it and writes nothing
+    // a second run (another order) finds it and writes nothing
+    h.new_order();
     let n = h.system_orders.borrow().len();
     setup(&h, &json!({})).unwrap();
     assert_eq!(h.system_orders.borrow().len(), n);
@@ -24833,6 +24895,13 @@ fn setup_never_fails_on_the_key_of_the_sealed_cursors() {
         json!({ "error": "mail.no_random" }),
         "{out}"
     );
+    // the kernel refuses the create of the key in the open order: setup fails, and with it the
+    // activation (all or nothing), instead of answering as if nothing had happened
+    let mut r = rooms_host();
+    r.fail_system_order = Some(error("rights.denied", "refused", json!({})));
+    let e = setup(&r, &json!({})).unwrap_err();
+    assert_eq!(err_id(&e), "rights.denied");
+    assert!(r.system_orders.borrow().is_empty());
     // a run that has to seal then makes it, or names why it cannot
     let e = crate::cursor::key_with(&h, |_| Err("no entropy".into())).unwrap_err();
     assert_eq!(err_id(&e), "mail.no_random");
@@ -25513,4 +25582,23 @@ fn upgrade_stock_gives_prerendered_mails_their_flags() {
     assert_eq!(out["flags"]["done"], 0, "{out}");
     assert_eq!(out["busy"], true, "{out}");
     assert_eq!(out["flags"]["next"], json!(null), "{out}");
+}
+
+#[test]
+fn the_fake_refuses_end_and_rollback_over_what_the_open_order_wrote_meanwhile() {
+    // as the kernel: the pending objects of a transaction are asked again at its end and rollback
+    let h = Fake::new();
+    h.tx_pending
+        .borrow_mut()
+        .push(("tx9".into(), json!([{ "op": "update", "id": "m1" }])));
+    h.open_written.borrow_mut().push("m1".into());
+    let e = h.end_transaction_as_system("tx9", &json!({})).unwrap_err();
+    assert_eq!(err_id(&e), "tx.written_in_order");
+    let e = h.rollback_transaction_as_system("tx9").unwrap_err();
+    assert_eq!(err_id(&e), "tx.written_in_order");
+    assert_eq!(h.tx_pending.borrow().len(), 1, "the transaction stays");
+    // the next order: nothing written by it, the end goes through
+    h.new_order();
+    h.end_transaction_as_system("tx9", &json!({})).unwrap();
+    assert!(h.tx_pending.borrow().is_empty());
 }

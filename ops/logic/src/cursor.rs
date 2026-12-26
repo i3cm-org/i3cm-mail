@@ -137,8 +137,9 @@ fn system_random(k: &mut [u8]) -> Result<(), String> {
 }
 
 /// Makes the tenant's key when there is none, as the carrier, in the module room, in a
-/// transaction of its own (`tx::alone`), so that a refusal aborts only that. The lifecycle hook
-/// `setup` does, so that no run, not even a dry one, writes it; `random` fills the key.
+/// transaction of its own (`tx::alone`), so that a refusal aborts only that: for the first run
+/// that seals a cursor when `setup` has not made it (`key_with`); `random` fills the key. The
+/// lifecycle hook makes it in its own order instead (`ensure_key_in_order_with`).
 pub(crate) fn ensure_key_with(
     host: &dyn Host,
     random: impl Fn(&mut [u8]) -> Result<(), String>,
@@ -174,8 +175,10 @@ pub(crate) fn ensure_key(host: &dyn Host) -> Result<(), String> {
 /// order: for the lifecycle hook `setup`, whose order is the activation or upgrade itself. A
 /// transaction beside that order cannot make it: the sync writes the module's rooms in that order
 /// (and holds them), so a request naming the module room is refused (`tx.written_in_order`) or
-/// waits for the lock (`order.retry`), and the key never came. The activation is all or nothing
-/// anyway; a create of the key in the module's own room is refused by nothing the module meets.
+/// waits for the lock (`order.retry`), and the key never came. A refused create fails the hook
+/// and the activation with it (all or nothing; the kernel retries the sync); a create of the key in
+/// the module's own room is refused by nothing the module meets. A failed random source writes
+/// nothing (`mail.no_random`), which `setup` passes over.
 pub(crate) fn ensure_key_in_order_with(
     host: &dyn Host,
     random: impl Fn(&mut [u8]) -> Result<(), String>,

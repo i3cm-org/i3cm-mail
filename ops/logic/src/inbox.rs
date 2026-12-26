@@ -410,6 +410,7 @@ pub fn record_delivery_event(host: &dyn Host, params: &Value) -> Result<Value, S
         recipient: short("recipient").map(|r| r.to_lowercase()),
         source: short("source"),
         report: short("report"),
+        report_message_id: None,
     };
     let (order, evs) = event_order(host, &mail, &sv, std::slice::from_ref(&event))?;
     // a mail frozen meanwhile fails the call (`version.changed`): a refused order aborts the
@@ -431,6 +432,9 @@ pub(crate) struct Event<'a> {
     pub recipient: Option<String>,
     pub source: Option<String>,
     pub report: Option<String>,
+    /// the `Message-ID` of the report the event comes from (`source` `dsn`), a trace that names
+    /// no object
+    pub report_message_id: Option<String>,
 }
 
 /// The order that records `events` at the sent mail `mail` (its view `sv`, read as the carrier),
@@ -452,6 +456,7 @@ pub(crate) fn event_order(
             ("recipient", &e.recipient),
             ("source", &e.source),
             ("report", &e.report),
+            ("reportMessageId", &e.report_message_id),
         ] {
             if let Some(v) = v {
                 event.insert(k.into(), json!(v));

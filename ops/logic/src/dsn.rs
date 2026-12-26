@@ -35,7 +35,8 @@ const IMPORT_MS: i64 = 4_000;
 /// bounce `mail:DeliveryEvent` of the mail), counts in `already` and is not recorded again;
 /// recipients beyond the reader's limit count in `skipped`. The bounces are recorded as
 /// `recordDeliveryEvent` records them (`source` `dsn`, without `report`: the stored report is the
-/// mail this import's open order wrote, which a transaction beside it may not name; `at` its
+/// mail this import's open order wrote, which a transaction beside it may not name; instead
+/// `reportMessageId`, the report's own `Message-ID`, as a trace; `at` its
 /// `Arrival-Date` when it lies between the mail's sending and now, else now), as the carrier, all
 /// in one transaction of its own (on a host without transactions in the open order, where a
 /// refusal aborts the import): into the send log of the open mail, or beside a frozen one as
@@ -130,8 +131,13 @@ pub(crate) fn record(
                 source: Some("dsn".into()),
                 // the report is the mail the open order of this import just wrote: a transaction
                 // beside that order may not name it anywhere (`tx.written_in_order`), so the
-                // event names its source only; the import's answer names the report (`mail`)
+                // event names its source and the report's `Message-ID` (no UUID, which the kernel
+                // rule looks for) instead; the import's answer names the report (`mail`)
                 report: None,
+                report_message_id: report
+                    .own_message_id
+                    .as_deref()
+                    .map(|m| crate::clean::cut_bytes(m, 1000).to_string()),
             })
             .collect();
         if events.is_empty() {

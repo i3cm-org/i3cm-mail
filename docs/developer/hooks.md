@@ -211,8 +211,10 @@ upgrade cannot lock a tenant over the stock. Its only write is the tenant's `mai
 there is none yet, written in the hook's own order (the activation or upgrade): a transaction
 beside that order cannot write into the module room, which the sync writes and holds in the same
 order (`tx.written_in_order`, or a wait ending in `order.retry`), so earlier versions never made the
-key there. When the random source fails the answer adds `cursorKey: {error}`, the error is
-logged, and the first stock run that seals a cursor makes it (in a transaction of its own). What earlier versions left is unfinished work found
+key there. A refused write of the key fails the hook and with it the
+activation or upgrade (the kernel retries the sync). Only when the random source fails is it passed
+over: the answer adds `cursorKey: {error}`, the error is logged, and the first stock run that seals
+a cursor makes it (in a transaction of its own). What earlier versions left is unfinished work found
 by named filters: mailboxes with a room that are no channel of `dms` yet (filter
 `channelToAdopt`) are adopted by the phase `channel` of `prepareStock`, which passes over and
 reports any that `dms:adoptChannel` would refuse (`mail.channel_not_adoptable`), and a mailbox

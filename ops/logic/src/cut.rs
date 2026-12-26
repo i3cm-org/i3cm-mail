@@ -1118,13 +1118,10 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut kinds: Vec<Value> = vec![];
     let mut count = 0;
     for b in &held {
-        // something stands in the way that the carrier may not read (`more_hidden`, no entry):
-        // another module's, as the module's own references are all readable to it; counted,
-        // without naming a kind
-        if b["by"].as_array().is_none_or(Vec::is_empty) {
-            count += 1;
-            continue;
-        }
+        // something stands in the way that the carrier may not read (`more_hidden`, beside its
+        // own readable references or alone): another module's, as the module's own references
+        // are all readable to it; counted, without naming a kind
+        let hidden = b["hidden"] == true || b["by"].as_array().is_none_or(Vec::is_empty);
         let foreign: Vec<&Value> = b["by"]
             .as_array()
             .into_iter()
@@ -1137,7 +1134,7 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 .is_none()
             })
             .collect();
-        if foreign.is_empty() {
+        if foreign.is_empty() && !hidden {
             continue;
         }
         count += 1;

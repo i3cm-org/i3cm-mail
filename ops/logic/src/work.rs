@@ -732,8 +732,10 @@ fn give_room(
 /// for `prepareStock` (one outside the module room, which `prepareStock` leaves, counts too);
 /// `pendingChannels` when a mailbox with a room is no channel yet. The only write: the tenant's
 /// `mail:CursorKey` when there is none yet (`crate::cursor::ensure_key_in_order`), in the order of
-/// the hook (a transaction beside it is refused there); when the random source fails, the answer
-/// adds `cursorKey: {error}` and the first stock run that seals a cursor makes it.
+/// the hook (a transaction beside it is refused there). When the random source fails, the answer
+/// adds `cursorKey: {error}` and the first stock run that seals a cursor makes it; a refused write
+/// of the key fails the hook and with it the activation or upgrade (the order is lost anyway, and
+/// the kernel retries the sync), which a create in the module's own room does not meet in practice.
 pub fn setup(host: &dyn Host, params: &Value) -> Result<Value, String> {
     setup_with(host, params, |h| crate::cursor::ensure_key_in_order(h))
 }
@@ -744,13 +746,17 @@ pub(crate) fn setup_with(
     _params: &Value,
     ensure_key: impl Fn(&dyn Host) -> Result<(), String>,
 ) -> Result<Value, String> {
-    // the key the stock runs seal their cursors with, once per tenant, so that no run writes it;
-    // best effort: a hook that fails holds the module back in the tenant
-    let key_error = ensure_key(host).err().map(|e| {
-        let id = crate::mailbox::error_id(&e).unwrap_or_default();
-        eprintln!("mail: setup did not make the key of the sealed cursors ({id})");
-        id
-    });
+    // the key the stock runs seal their cursors with, once per tenant, so that no run writes it.
+    // Only a failed random source is passed over (nothing was written); a refused write failed the
+    // open order of the hook, which then fails as well
+    let key_error = match ensure_key(host) {
+        Ok(()) => None,
+        Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("mail.no_random") => {
+            eprintln!("mail: setup did not make the key of the sealed cursors (mail.no_random)");
+            Some("mail.no_random".to_string())
+        }
+        Err(e) => return Err(e),
+    };
     // a reference in a query of module code only through a named filter alone
     let pending = |filter: &str| -> Result<bool, String> {
         let (page, _) =

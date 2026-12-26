@@ -57,8 +57,9 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   `object.referenced` the drone could not read. The module's own references are released by the
   delete's hook as before; an error of `blockers` is answered as it is. A reference whose holder
   the module's carrier may not read (the kernel answers only `more_hidden`) is refused the same way,
-  counted in `count` without a kind; before, the restart ran into the kernel's empty
-  `object.referenced`.
+  counted in `count` without a kind, also beside a readable reference of the module's own on the
+  same part (`release::blocked` now gives `hidden` per part); before, the restart ran into the
+  kernel's empty `object.referenced`.
 - `releaseReferences` releases nothing for an object the carrier still reads alive; a read that
   fails otherwise than with `object.not_found`, and an error of `blockers`, fail the hook with
   that error, so the order fails with its cause.
@@ -105,7 +106,9 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   its bounces at the mail it reports on, as `recordDeliveryEvent` does (`source: "dsn"`, `at` its
   `Arrival-Date`; no `report`: the imported report is the mail the import's open order wrote, and
   the kernel refuses a transaction beside that order that names it, `tx.written_in_order`, which
-  left every such bounce unrecorded before): matched by the `Message-ID` of the returned
+  left every such bounce unrecorded before; instead the new field `reportMessageId` of the send
+  log's `events` and of `mail:DeliveryEvent` keeps the report's own `Message-ID`, a trace that
+  names no object): matched by the `Message-ID` of the returned
   message to a mail the module sent from the same mailbox object, only for recipients with
   `Action: failed` that are envelope recipients of that mail. Each bounce is written as the
   carrier, all bounces of a report in one transaction of its own; `version.changed` and
@@ -124,8 +127,9 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   with a key of the tenant that only the module reads: new type `mail:CursorKey` in the module
   room, made by the lifecycle hook `setup` from the system's random source in the hook's own order (a
   transaction beside the activation could not write into the module room the sync writes there,
-  so the key was never made by `setup`; `cursorKey: {error}` when the random source fails, the
-  first sealed cursor makes it then, in a transaction of its own),
+  so the key was never made by `setup`; a refused write of the key now fails the activation;
+  only a failed random source is passed over with `cursorKey: {error}`, the first sealed cursor
+  makes it then, in a transaction of its own),
   `checkModuleOnly`;
   new dependencies `hmac` and `getrandom`). A cursor given back is taken when sealed for the same
   run and parameter, or plain and naming no object or one the caller reads; any other is

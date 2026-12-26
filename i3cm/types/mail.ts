@@ -168,8 +168,9 @@ export class Campaign {
 /**
  * The key of the tenant the stock runs (`prepareStock`, `freezeStock`, `upgradeStock`) seal their
  * cursors with, so that a cursor naming an object the caller cannot read tells nothing about it.
- * Made by the lifecycle hook `setup` (best effort, in a transaction of its own; when that fails,
- * by the first sealed cursor), in the module room `mail`; read and written only by the module
+ * Made by the lifecycle hook `setup` in its own order (a refused write fails the activation; when
+ * the random source fails, the first sealed cursor makes it), in the module room `mail`; read and
+ * written only by the module
  * (`checkModuleOnly`), never frozen.
  */
 // never cloned (the tenant's key, one per tenant)
@@ -430,9 +431,11 @@ export class SendLog {
   /** Delivery events reported while the mail is open (`recordDeliveryEvent`), the newest 200:
    * `kind` `bounce` or `complaint`, when, the recipient, where the event came from (`source`: `dsn`,
    * a delivery status notification imported, or the reporting module), the object reporting it
-   * and the reporting account. After the freeze the events are objects of their own
-   * (`mail:DeliveryEvent`). */
-  events?: Struct<{ kind: Enum<"bounce" | "complaint">; at: DateTime; recipient?: string; source?: string; report?: string; reportedBy?: string }>[];
+   * and the reporting account. With `source` `dsn` there is no `report` (the imported report is
+   * the mail of the import's open order, which the event's transaction may not name); instead
+   * `reportMessageId`, the report's own `Message-ID`, traces it. After the freeze the events are
+   * objects of their own (`mail:DeliveryEvent`). */
+  events?: Struct<{ kind: Enum<"bounce" | "complaint">; at: DateTime; recipient?: string; source?: string; report?: string; reportMessageId?: string; reportedBy?: string }>[];
   /** How many bounces and complaints were reported while the mail was open (all, also those
    * `events` no longer keeps). */
   bounces?: Int;
@@ -490,7 +493,8 @@ export class RecheckOrder {
  * A bounce or complaint for a sent mail that came after the mail was frozen (before, it is an
  * entry of the mail's send log): it points to the mail (`mail`, the end at this object, so the
  * frozen mail is not written), lies in the room of the mail and is frozen when it is created.
- * `kind`, `at`, `recipient`, `source`, `report` and `reportedBy` as in the send log. Written only
+ * `kind`, `at`, `recipient`, `source`, `report`, `reportMessageId` and `reportedBy` as in the send
+ * log. Written only
  * by the module (`recordDeliveryEvent`).
  */
 // never cloned (a record of the original mail)
@@ -502,6 +506,7 @@ export class DeliveryEvent {
   recipient?: string;
   source?: string;
   report?: string;
+  reportMessageId?: string;
   reportedBy?: string;
 }
 

@@ -221,7 +221,7 @@ lies in the room of the mail. Written only by the module (`recordDeliveryEvent`)
 | `mail?` | `Ref<Mail, "deliveryEvents">` | |
 | `kind` | `Enum<"bounce" \| "complaint">`, indexed | |
 | `at` | `DateTime` | |
-| `recipient?`, `source?`, `report?`, `reportedBy?` | `string` | the recipient, where it came from (`dsn` or the reporting module), the object reporting it, the reporting account |
+| `recipient?`, `source?`, `report?`, `reportMessageId?`, `reportedBy?` | `string` | the recipient, where it came from (`dsn` or the reporting module), the object reporting it, the `Message-ID` of the report it came from, the reporting account. With `source` `dsn` there is no `report` (the imported report is the mail of the import's open order, which the event's transaction may not name); `reportMessageId` is the trace to it instead |
 
 ## `mail:Source`
 
@@ -352,9 +352,9 @@ by the module (`checkModuleOnly`); the cutting drone holds `write` on it only to
 
 The key of the tenant that `prepareStock`, `freezeStock` and `upgradeStock` seal their cursors with
 (see *Cursors of the stock runs* in [ops](ops.md#rooms)). The lifecycle hook `setup` makes it in
-the module room `mail`, best effort (when it cannot, or on a kernel that has not run it yet, the
-first sealed cursor does); only
-the module writes it (`checkModuleOnly`), and it is never frozen (`@noFreeze`). It cannot be
+the module room `mail`, in the hook's own order: a refused write fails the activation or upgrade
+(all or nothing); when the random source fails, or on a kernel that has not run the hook yet, the
+first sealed cursor makes it. Only the module writes it (`checkModuleOnly`), and it is never frozen (`@noFreeze`). It cannot be
 turned or deleted: a cursor sealed with it would no longer open (a run then starts again). The
 tenant administrator, who reads every room, reads it too and could open the cursors, which name
 only objects that administrator reads anyway. A backup, an export or a clone of the tenant takes

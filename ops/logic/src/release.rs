@@ -170,7 +170,8 @@ pub fn release_references(host: &dyn Host, params: &Value) -> Result<Value, Stri
 /// it (or the kernel refuses its trial delete for another reason), asked of the kernel as the
 /// carrier (`blockers`) without changing the order. The ids are asked together first, and one by
 /// one only when the answer does not tell which of them is in the way. Each blocked id comes with
-/// what is in the way, as far as the carrier may name it: `{id, by: [{type, field}]}`, without
+/// what is in the way, as far as the carrier may name it: `{id, by: [{type, field}], hidden?}`
+/// (`hidden: true`: the kernel holds back more it does not name to the carrier), without
 /// the referencing objects (the caller may not read them). An id the kernel could not answer for
 /// (its trial refused, `blockers.unavailable`, a lock held …) comes as `{id, by: [], reason,
 /// error}` (`reason` the error id, `error` the whole error): that is no reference, and the caller
@@ -182,7 +183,14 @@ pub fn blocked(host: &dyn Host, ids: &[String]) -> Result<Vec<Value>, String> {
     let one = |id: &String| -> Option<Value> {
         match host.blockers_as_system(std::slice::from_ref(id)) {
             Ok(a) if clear(&a) => None,
-            Ok(a) => Some(json!({ "id": id, "by": by(&entries(&a)) })),
+            Ok(a) => {
+                let mut b = json!({ "id": id, "by": by(&entries(&a)) });
+                // the kernel holds back more it does not name to the carrier
+                if a.get("more_hidden").and_then(Value::as_bool) == Some(true) {
+                    b["hidden"] = json!(true);
+                }
+                Some(b)
+            }
             Err(e) => Some(json!({ "id": id, "by": [],
                 "reason": crate::mailbox::error_id(&e).unwrap_or_else(|| "blockers.unavailable".into()),
                 "error": e })),
