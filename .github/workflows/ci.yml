@@ -25,9 +25,10 @@ jobs:
         https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.11/tasks-0.7.0-alpha.11.tar.gz 1dbbc0d0c70160b684bdf82280664aa1dcfd272a7f1182db43db2c8b2c94126a
         https://github.com/i3cm-org/i3cm-dms/releases/download/v0.7.0-alpha.15/dms-0.7.0-alpha.15.tar.gz 1611e4489e47114deb2b19d27af77e6639dfd3dfd6f2f0965cb0717f4ad5e685
         https://github.com/i3cm-org/i3cm-text/releases/download/v0.5.0-alpha.3/tpl-0.5.0-alpha.3.tar.gz bb9ba5afdff2a49242fd3685eec278299d0b8b1b706d2b0cf330bd3d9bb9da0c
-      # the kernel commit the WIT is copied from (it adds blockers; references protect their target);
+      # the kernel commit the WIT is copied from (it adds blockers; references protect their target;
+      # clone markers `@noClone` and their typecat checks);
       # set to v0.13.0-beta.1 once that tag exists
-      kernel-ref: cf228d21286f3ad41680ef02601a8e23fdafa6b5
+      kernel-ref: ac43f37e1797445fc5768099f4a10969916b1707
       test-command: cargo test --locked -p mail-read -p mail-logic
       clippy-args: -p mail-read -p mail-logic --all-targets -- -D warnings
 

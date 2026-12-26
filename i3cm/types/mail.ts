@@ -1,4 +1,4 @@
-import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct, AnyObject } from "@i3cm/lib";
+import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, noClone, retries, failureContext, iconWeight, Ref, DateTime, Enum, Int, Struct, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Channel, Document } from "@i3cm/dms";
 import { Template } from "@i3cm/tpl";
@@ -284,9 +284,9 @@ export class Mail extends Document {
    * while it points to that series. It stays after sending: a published edition is frozen and never
    * changes. (`tpl` does not export its edition type to other modules, so the reference names any
    * object; only the module links it, to an edition it read.) */
-  // with the kernel tag 0.13.0-beta.1 (clone markers): `@noClone`; until then `checkMail` refuses
-  // the clone of a mail built in an edition
-  letterheadEdition?: Ref<AnyObject, "framedMails", "0..n">;
+  // a clone does not take the edition over (`checkMail` still refuses the clone of a mail built in
+  // one, for kernels before the clone markers)
+  @noClone letterheadEdition?: Ref<AnyObject, "framedMails", "0..n">;
   /** The name of the letterhead the message was built in, written by `send`. */
   letterheadName?: string;
   /** The id of the mailing a mail queued by `sendRendered` belongs to (an id, not a reference: the
@@ -296,9 +296,9 @@ export class Mail extends Document {
    * `sendRendered`; the link ends when the mail freezes (`campaign` keeps the mailing's id), so a
    * frozen mail never holds a campaign. Mails queued before 0.16 have only `campaign`. Linked only
    * by the module. */
-  // with the kernel tag 0.13.0-beta.1 (clone markers): `@noClone`; until then `checkMail` refuses
-  // the clone of a mail of a campaign
-  campaignRef?: Ref<Campaign, "mails">;
+  // a clone does not take the campaign over (`checkMail` still refuses the clone of a mail of a
+  // campaign)
+  @noClone campaignRef?: Ref<Campaign, "mails">;
   /** The `key` of the `sendRendered` item (the recipient row of the mailing): an item with a key
    * already queued in the room is not queued again. Written only by the module. */
   @indexed campaignKey?: string;
@@ -326,10 +326,9 @@ export class Mail extends Document {
   @indexed waitsFor?: Enum<"tnef">;
   /** At a mail stored again from the original of a mail whose re-check found a difference: that
    * mail (which stays as it is, frozen). Written only by the module (`checkMail`). */
-  // with the kernel tag 0.13.0-beta.1 (clone markers): `@noClone`; a clone of a mail that replaces
-  // another would replace it too (a re-check stores such mails, received ones, so `checkMail`
-  // refuses their clone until then)
-  replaces?: Ref<Mail, "replacedBy", "0..1">;
+  // a clone of a mail that replaces another does not replace it too (a re-check stores such mails,
+  // received ones, whose clone `checkMail` refuses anyway)
+  @noClone replaces?: Ref<Mail, "replacedBy", "0..1">;
 }
 
 /**
@@ -392,9 +391,8 @@ export class SendOrder {
  *   short message, the result of the copy in the sent folder, and the recipients the server
  *   refused (`rejected`, comma-separated), when it took the mail for the others.
  */
-// With the kernel tag 0.13.0-beta.1 (clone markers): `@noClone` here, so a clone never takes over
-// a send log; until then `checkMail` refuses the clone of a mail that has one.
-@ns("mail") @requires(Mail)
+// A clone never takes over a send log (`checkMail` refuses the clone of a mail that has one as well).
+@ns("mail") @noClone @requires(Mail)
 export class SendLog {
   placedBy?: string;
   placedAt?: DateTime;
@@ -439,9 +437,9 @@ export class SendLog {
  * the failure of the inbox work on it (cutting, unpacking TNEF, re-checking): the mail then freezes
  * as it is. It freezes with the mail. Written only by the module (`checkModuleOnly`).
  */
-// With the kernel tag 0.13.0-beta.1 (clone markers): `@noClone` here, so a clone never takes over
-// that a mail was received; until then `checkMail` refuses the clone of a received mail.
-@ns("mail") @requires(Mail)
+// A clone never takes over that a mail was received (`checkMail` refuses the clone of a received mail
+// as well).
+@ns("mail") @noClone @requires(Mail)
 export class Imported {
   importedVia?: string;
   importedAccount?: string;

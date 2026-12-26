@@ -237,7 +237,9 @@ its attachments, as a new draft); a received, sent, queued, failed or held mail,
 campaign, a finished original and a frozen mail are refused with `mail.not_clonable`, naming the
 reason (also a draft with a deposit preview: `deposit`). A clone that gives its own value for
 an attribute only the module writes (`sendStatus`, `campaign`, …) is refused with
-`mail.module_only`. To send something again, write a new draft or a reply.
+`mail.module_only`. A clone never takes over a send log, that a mail was received, its campaign,
+the letterhead edition it was built in, or the mail it replaces (the module marks them so). To send
+something again, write a new draft or a reply.
 
 ## Failures
 

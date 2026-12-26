@@ -2,7 +2,7 @@
 
 ## 0.18.0-alpha.1 (unreleased)
 
-Built against kernel commit cf228d21 of `i3cm-base`, a placeholder until the kernel tag 0.13.0-beta.1 (WIT
+Built against kernel commit ac43f37e of `i3cm-base`, a placeholder until the kernel tag 0.13.0-beta.1 (WIT
 `i3cm:module@0.13.0` with `blockers` added). **Breaking: `minKernel` is 0.13.0-beta.1**: the
 component imports `blockers`, which earlier kernels do not offer, so it does not link there. It
 requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks against.
@@ -70,9 +70,9 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   caller; also a draft with a deposit (`deposit`), and one the carrier cannot read for another
   reason than an unknown id (`unreadable`). A value the clone operation gives for an attribute only
   the module writes (`sendStatus`, `campaign`, `prerendered`, `queueMailbox`, …) other than the
-  source's is `mail.module_only`, as at any create. The clone markers of the kernel (`@noClone` on `campaignRef`, `letterheadEdition`, `replaces`,
-  `mail:SendLog`, `mail:Imported`) come with the kernel tag 0.13.0-beta.1: the kernel commit this
-  version is built against does not know them yet, so they are prepared as comments.
+  source's is `mail.module_only`, as at any create. The clone markers of the kernel are set: `@noClone` on `campaignRef`, `letterheadEdition`,
+  `replaces` and on the facets `mail:SendLog` and `mail:Imported`, so a clone leaves them out;
+  `checkMail` still refuses those clones, for kernels and callers that would take them over.
 - **Bounces from delivery status notifications**: `import` into a mailbox reads a
   `multipart/report` of type `delivery-status` (RFC 3464, new reader `mail_read::dsn`) and records
   its bounces at the mail it reports on, as `recordDeliveryEvent` does (`source: "dsn"`, `report`

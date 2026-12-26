@@ -112,9 +112,9 @@ Guards the queue, the send window and the mails that are not frozen yet.
   (`unreadable`). A draft without these is cloned as a draft. A value the clone operation gives
   for an attribute only the module writes (the attributes `sendRendered` writes, and a
   `sendStatus` other than `draft`) that differs from the source's is `mail.module_only`, as at any
-  create; the carrier is free. The hook cannot reset values, so it refuses rather than clean up; with the
-  kernel's clone markers (`@noClone` on `campaignRef`, `letterheadEdition`, `replaces`, `mail:SendLog` and
-  `mail:Imported`) a clone will leave them out. The order parts (`mail:SendOrder`,
+  create; the carrier is free. The hook cannot reset values, so it refuses rather than clean up; the kernel's
+  clone markers are set as well (`@noClone` on `campaignRef`, `letterheadEdition`, `replaces`,
+  `mail:SendLog` and `mail:Imported`): a clone the hook lets through leaves them out. The order parts (`mail:SendOrder`,
   `mail:ArchiveOrder`, `mail:RecheckOrder`, `mail:CutRecord`, `mail:TnefOrder`) are `@noFreeze`
   and never cloned; sources, re-checks, deposits, archive PDFs, archive tasks and delivery events
   are objects of their own that hold the reference to the mail, so a clone does not take them.

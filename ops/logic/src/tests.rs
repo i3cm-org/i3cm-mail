@@ -24848,3 +24848,26 @@ fn freeze_stock_with_hidden_mails_in_every_case() {
         "{out}"
     );
 }
+
+#[test]
+fn a_clone_leaves_out_what_belongs_to_the_original() {
+    // the kernel's clone markers: the references and facets a clone must not take over
+    let types = include_str!("../../../i3cm/types/mail.ts");
+    for line in [
+        "@noClone letterheadEdition?:",
+        "@noClone campaignRef?:",
+        "@noClone replaces?:",
+    ] {
+        assert!(types.contains(line), "{line}");
+    }
+    for class in ["SendLog", "Imported"] {
+        assert!(
+            types.contains(&format!(
+                "@ns(\"mail\") @noClone @requires(Mail)\nexport class {class} {{"
+            )),
+            "{class}"
+        );
+    }
+    // the orders never freeze and so are never cloned; no marker on a part reference
+    assert!(!types.contains("@noClone @partOf") && !types.contains("@partOf @noClone"));
+}
