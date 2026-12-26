@@ -354,8 +354,8 @@ pub const STOCK_WHERE: &str = "@readyToFreeze";
 /// The parameters `freezeStock` knows.
 const STOCK_PARAMS: [&str; 4] = ["limit", "after", "dryRun", "count"];
 /// Mails `freezeStock` counts per call with `count: true`, and pages of mailboxes it reads for
-/// their rooms: a count reads one mail per set of rooms (for its mailbox), so a call takes one query
-/// page.
+/// their rooms: a count takes one query page with the mails' references and asks the rights once per
+/// set of rooms and mailbox.
 pub const COUNT_MAX: usize = 500;
 pub const COUNT_DEFAULT: usize = 200;
 
@@ -762,19 +762,20 @@ fn bump(e: &mut Value, k: &str) {
 }
 
 /// `freezeStock {count: true, limit?, after?}`: counts what a run would do from the query page
-/// alone, without reading a mail's references: mails are grouped by the set of rooms they lie in
-/// (work rooms and `mail-private` aside), and for each set the caller's reading, whether it may
-/// write the mailbox of the mail (as in a run, the mail itself for one without a mailbox; the
-/// first mail of the set read once as the carrier for that) and the carrier's freezing are asked
-/// once, at its first mail. Mails whose
+/// alone (the mails with their references; a mail without them is read as the carrier): mails are
+/// grouped by the set of rooms they lie in (work rooms and `mail-private` aside), and for each set
+/// and mailbox whether the caller may write that mailbox (as in a run; a mail without a mailbox
+/// is asked on its own: read and write of the mail) and the carrier's freezing are asked once, at
+/// its first mail; whether the caller reads a mail is asked per mail. Mails whose
 /// work still hangs (a TNEF order, an archive order) count as `frozen` (the count does not follow
 /// their work); every folder freezes (`open` is always 0);
 /// deposits are not counted. Answers `{frozen, open, skipped, skippedFor, byRoom: {<rooms>: {frozen,
-/// open, skipped}}, next, dryRun: true, count: true}`; a set whose first mail the caller does not
-/// read is counted under `others` (`none` for mails in work rooms only), so no room is named that
-/// the caller would not see at a mail.
+/// open, skipped}}, next, dryRun: true, count: true}`; a mail the caller does not read is counted
+/// under `others` (`none` for mails in work rooms only), so no room is named that the caller would
+/// not see at a mail.
 fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<Value, String> {
-    let mut q = json!({ "where": STOCK_WHERE, "limit": limit.min(COUNT_MAX) });
+    // with their references: the mailbox of each mail decides, as in a run
+    let mut q = json!({ "where": STOCK_WHERE, "limit": limit.min(COUNT_MAX), "references": true });
     let mut writable: Map<String, Value> = Map::new();
     if let Some(a) = &after {
         q["after"] = json!(a);
@@ -810,7 +811,10 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
         let set = rooms.join(",");
         // a set of rooms not met before costs a read of its first mail and three checks: only
         // while the budget lasts
-        if last.is_some() && !rights.contains_key(&set) && budget.spent(host) {
+        if last.is_some()
+            && budget.spent(host)
+            && !rights.keys().any(|k| k.starts_with(&format!("{set}|")))
+        {
             stopped = true;
             break;
         }
@@ -825,42 +829,50 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
             bump(entry, "skipped");
             continue;
         }
-        if !rights.contains_key(&set) {
-            // the rooms are named only to a caller who reads the mail (it shows them); whether it
-            // freezes is decided by its mailbox, as in a run
-            let reads = host.get(id).is_ok();
-            // the mailbox from the first mail of the set, read as the carrier (the page brings no
-            // references)
-            let may = match item.get("references") {
-                Some(_) => manages_mail(host, id, item, &mut writable)?,
-                None => match host.get_as_system(id) {
-                    Ok(v) => manages_mail(host, id, &v, &mut writable)?,
-                    // gone meanwhile: counted as not writable, and the set is asked at its next
-                    // mail
-                    Err(_) => {
-                        let entry = by_room
-                            .entry("others".to_string())
-                            .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
-                        skipped += 1;
-                        not_writable += 1;
-                        bump(entry, "skipped");
-                        continue;
-                    }
-                },
-            };
+        // the mailbox of the mail, from the page's references (or read as the carrier when the
+        // kernel brings none); gone meanwhile: counted as not writable
+        let read_refs;
+        let with_refs = if item.get("references").is_some() {
+            item
+        } else {
+            match host.get_as_system(id) {
+                Ok(v) => {
+                    read_refs = v;
+                    &read_refs
+                }
+                Err(_) => {
+                    let entry = by_room
+                        .entry("others".to_string())
+                        .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
+                    skipped += 1;
+                    not_writable += 1;
+                    bump(entry, "skipped");
+                    continue;
+                }
+            }
+        };
+        // asked once per set of rooms and mailbox; a mail without a mailbox on its own
+        let key = match refs(with_refs, "mailbox").into_iter().next() {
+            Some(mb) => format!("{set}|{mb}"),
+            None => format!("{set}|mail:{id}"),
+        };
+        if !rights.contains_key(&key) {
+            // whether it freezes is decided by its mailbox, as in a run
+            let may = manages_mail(host, id, with_refs, &mut writable)?;
             let freezes = host.may_as_system(id, FREEZE_MAIL)?;
-            rights.insert(set.clone(), json!([may, freezes, reads]));
+            rights.insert(key.clone(), json!([may, freezes]));
         }
+        // the rooms are named only for a mail the caller reads (it shows them), asked per mail
         let entry = by_room
-            .entry(if rights[&set][2].as_bool() == Some(true) {
+            .entry(if host.get(id).is_ok() {
                 set.clone()
             } else {
                 "others".into()
             })
             .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
         let (may, freezes) = (
-            rights[&set][0].as_bool() == Some(true),
-            rights[&set][1].as_bool() == Some(true),
+            rights[&key][0].as_bool() == Some(true),
+            rights[&key][1].as_bool() == Some(true),
         );
         if !may {
             skipped += 1;

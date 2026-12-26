@@ -1031,11 +1031,11 @@ freeze last, once their work is done:
   "failed"}, "next", "dryRun"}`; with `dryRun: true` it counts and writes nothing. When a call runs
   into the kernel's time limit, call it again with the same `after` and a smaller `limit`; call it
   until `next` is `null`. With `count: true` (a dry run; not with `dryRun: false`) it only counts,
-  from the query page alone, without reading a mail's references (`limit` default 200, at most
+  from the query page alone, with the mails' references (`limit` default 200, at most
   500): mails are grouped by the set of rooms they lie in (work rooms and `mail-private` aside; in
-  none: `skipped`), and per set, after its first mail, the caller's reading (else the set counts
-  under `others`), whether it may write the mailbox (as in a run) and the carrier's freezing are
-  asked once; deposits are not counted. It answers `{frozen, open, skipped, skippedFor, byRoom:
+  none: `skipped`); per set and mailbox whether the caller may write the mailbox (as in a run)
+  and the carrier's freezing are asked once, per mail whether the caller reads it (else it counts
+  under `others`); deposits are not counted. It answers `{frozen, open, skipped, skippedFor, byRoom:
   {<rooms>: {frozen, open, skipped}}, next, dryRun: true, count: true}`.
 - Freezing cannot be undone: a frozen mail is never unfrozen. Mails in `Junk` freeze too and can
   then no longer be deleted (spam handling is planned); objects that mails point to through

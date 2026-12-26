@@ -13362,7 +13362,8 @@ fn freeze_stock_counts_from_the_page_alone() {
         (json!(200), json!("s0"))
     );
     assert!(!qs.iter().any(|(t, _)| t == "system:mail:Mailbox"));
-    assert!(qs.iter().all(|(_, f)| f.get("references").is_none()));
+    // the mails come with their references (the mailbox decides); no mailbox is queried
+    assert_eq!(q["references"], true);
     drop(qs);
     // the carrier may not freeze there: skipped for that
     h.system_may = false;
@@ -24825,9 +24826,25 @@ fn freeze_stock_with_hidden_mails_in_every_case() {
     }
     h.hidden.push("s5".into());
     let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
-    assert!(
-        out["byRoom"]["others"]["frozen"].as_u64().unwrap() > 0,
+    // s1 and s2 freeze under others; s5 (mbX, not writable) is skipped there
+    assert_eq!(out["byRoom"]["others"]["frozen"], 2, "{out}");
+    assert_eq!(out["byRoom"]["others"]["skipped"], 1, "{out}");
+    // rX and rA are named for s7 and s3, which the caller reads
+    names_none_of(&out, &["s1", "s2", "s5"]);
+    // a hidden mail without a mailbox in a set of rooms with writable ones is asked on its own:
+    // not writable, while the others of its set still freeze
+    let mut h = stock_host();
+    set_at(&h, "s2", "/references/mailbox", json!([]));
+    h.hidden = vec!["s2".into()];
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    assert_eq!(
+        out["byRoom"]["others"],
+        json!({ "frozen": 0, "open": 0, "skipped": 1 }),
         "{out}"
     );
-    names_none_of(&out, &["rA", "rX", "s1", "s2", "s5"]);
+    assert_eq!(out["skippedFor"]["notWritable"], 3, "s2, s5, s7: {out}");
+    assert!(
+        out["byRoom"]["rA"]["frozen"].as_u64().unwrap() >= 3,
+        "{out}"
+    );
 }
