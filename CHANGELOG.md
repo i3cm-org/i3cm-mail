@@ -7,9 +7,10 @@
   most `limit` cancelled mails per call and looks for mails still pointing to the campaign in
   pages of `limit` (at most 10 pages, a page no larger than the unlinks still allowed), unlinking
   at most `limit`. A `limit` written as `5.0` counts as 5. `cancelCampaign` keeps its writes
-  within `limit` (but all mails of the window it takes, at least one, with the waiting mails
-  moving into their places: up to 12 writes for a limit below 12), fills the window only when a
-  mail of the window leaves, and handles half of `limit` orders per call (taken back or marked
+  within `limit` plus the mark of the campaign in the first call (51 at the default; but all
+  mails of the window it takes, at least one, with the waiting mails moving into their places: up
+  to 12 writes for a limit below 12); when no mail of the window leaves in a call, nothing moves
+  into the window in that call (no fill), and handles half of `limit` orders per call (taken back or marked
   unclear together), at least one. Both calls also have a time budget of 4 s:
   once half of it is spent, `deleteCampaign` reads no further page and `cancelCampaign` cancels
   only waiting mails, leaving those of the window; both answer `more: true` as before.

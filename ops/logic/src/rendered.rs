@@ -1002,9 +1002,9 @@ pub const CANCEL_CHUNK: usize = 50;
 
 /// `cancelCampaign {mailbox, campaign, limit?}`: the queued mails of a campaign from a mailbox
 /// become `cancelled`, at most `limit` writes per call (a whole number from 1 to 50, default 50,
-/// else `mail.bad_params`; fewer mails when waiting mails move into freed places, and at least one
-/// mail of the window with the waiting mails moving into its place, so up to 12 writes for a
-/// limit below 12) (`more` says whether queued ones remain: call again; a call that answers it
+/// else `mail.bad_params`), plus the mark of the campaign in the first call (51 at the default);
+/// fewer mails when waiting mails move into freed places, and at least one mail of the window
+/// with the waiting mails moving into its place, so up to 12 writes for a limit below 12 (`more` says whether queued ones remain: call again; a call that answers it
 /// cancels at least one mail). Only mails of the window free places: a call that takes none fills
 /// nothing. Once half of its time budget of 4 s is spent before the window is filled, a call
 /// cancels only waiting mails and leaves those of the window for the next call. The

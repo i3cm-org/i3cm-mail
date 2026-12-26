@@ -14,8 +14,10 @@
 //! tenant), and every write that creates a campaign looks for it first. Two orders open at the same
 //! moment could both create one: the kernel's unique index refuses the second when it writes the
 //! campaign (`value.not_unique`, its `constraint` ending in `_slot_u`), and the call answers
-//! `mail.campaign_busy`; called again, it finds the first. `sendRendered` and `deleteCampaign` also expect the version of the
-//! mailbox and count its `queueSeq` up, so they never run side by side in one mailbox; `pauseCampaign`
+//! `mail.campaign_busy`; called again, it finds the first. `sendRendered` and `deleteCampaign` also
+//! expect the version of the
+//! mailbox and count its `queueSeq` up, so they never run side by side in one mailbox;
+//! `pauseCampaign`
 //! and `cancelCampaign` rely on the unique slot alone.
 
 use serde_json::{Map, Value, json};
@@ -144,7 +146,8 @@ pub(crate) fn order_creating(
 }
 
 /// `mail.campaign_paused`: the sending drone is handed no mail of a paused campaign. The drone
-/// releases its lock and reports the mail `sent {status: "retry", errorId: "mail.campaign_paused"}` (or an `error` that starts with that id):
+/// releases its lock and reports the mail `sent {status: "retry", errorId: "mail.campaign_paused"}`
+/// (or an `error` that starts with that id):
 /// that takes the mail out of the send window, where it waits while the campaign is paused (also a
 /// mail queued before campaigns existed, which `readyToSend` still offers); it counts no attempt
 /// and sets `retryAfter` one minute ahead, which this error names.
@@ -437,16 +440,19 @@ pub(crate) fn limit_param(params: &Value) -> Result<usize, String> {
 /// no open mail of it is left. First it releases the cancelled mails of the campaign that were in
 /// the send window when they were cancelled: they stay protected while the sending drone may still
 /// hold them, and nothing else ends that. As the carrier it writes them `inWindow: false`, at most
-/// `limit` per call (a whole number from 1 to 50, default 50, else `mail.bad_params`), expecting the versions it read; a mail the drone holds (its lock, `lock.held`) or
+/// `limit` per call (a whole number from 1 to 50, default 50, else `mail.bad_params`), expecting
+/// the versions it read; a mail the drone holds (its lock, `lock.held`) or
 /// reports meanwhile (`version.changed`) fails the call, and the caller calls again later. With
 /// more left it answers `{deleted: false, released, more: true}`: call again. Released, they are
 /// ordinary cancelled mails that whoever may delete mails there deletes.
 ///
 /// Then it counts the open mails: every mail of the campaign that is neither frozen nor
-/// cancelled (nor withdrawn, its send log says), sent ones too (they may still get reports); while any is left the call is refused
+/// cancelled (nor withdrawn, its send log says), sent ones too (they may still get reports); while
+/// any is left the call is refused
 /// with `mail.campaign_in_use`, naming how many (`open`, counted up to 100, `more` when there are
 /// more; `sent` of them sent, `failed` of them failed (delete them, or send them again), `until`
-/// the end of their last waiting period, `null` while sent mails freeze at once). Frozen mails do not hold it (their link ended when they froze), cancelled ones
+/// the end of their last waiting period, `null` while sent mails freeze at once). Frozen mails do
+/// not hold it (their link ended when they froze), cancelled ones
 /// neither: they let go of it (below). Who may: as for `pauseCampaign`, and the mailing
 /// module's carrier (`create@mail:CampaignWrite` at the mailbox's room). Without a campaign
 /// it answers `{deleted: false}`; else `{deleted: true, campaign, released, unlinked}`.
@@ -472,7 +478,8 @@ pub(crate) fn limit_param(params: &Value) -> Result<usize, String> {
 /// yet); `releasable` the cancelled mails a call would release (counted up to
 /// 100), `open`, `sent`, `failed`, `more` and `until` as in `mail.campaign_in_use` (`open` counted
 /// up to 100, `more` when there are more), `deletable` whether a call would delete the campaign
-/// now (nothing to release, nothing open, nothing beyond the counts, at most one page to unlink). Without a
+/// now (nothing to release, nothing open, nothing beyond the counts, at most one page to unlink).
+/// Without a
 /// campaign `campaign` is null and `deletable` false; a probe that may delete adds `allowed: true`.
 /// Parameters and rights are checked as for a call; the refusals `mail.not_a_mailbox`,
 /// `mail.not_sender` and `mail.not_campaign_dispatcher` come back as data, `{probe: true, allowed:

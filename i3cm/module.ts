@@ -630,8 +630,8 @@ export const filters: Record<string, FilterDef> = {
  *   `create@mail:CampaignWrite` at the mail) still writes an unsent campaign mail, and such a mail
  *   may be deleted; received and sent mails are deleted only by the module;
  * - `cancelCampaign {mailbox, campaign, limit?}`: the queued mails of a campaign from the mailbox
- *   become `cancelled`, `limit` writes per call (1 to 50, default 50; fewer when half of the call's
- *   time is spent) (`{cancelled, more}`: call again while `more`); the caller must be
+ *   become `cancelled`, `limit` writes per call (1 to 50, default 50, plus the campaign's mark in
+ *   the first call; fewer when half of the call's time is spent) (`{cancelled, more}`: call again while `more`); the caller must be
  *   allowed to create mails at the mailbox's room and be the mailing's dispatcher, or the mailing
  *   (read in the caller's identity, else as carrier `system`) must be `cancelled` and the caller
  *   hold `create@mail:SendRight` at that room (profile `sender`, `mail.not_sender`); the mailing
