@@ -192,6 +192,23 @@ pub trait Host {
             json!({ "hint": "run the operation in the kernel" }),
         ))
     }
+    /// The ids at reference end `end` of object `id`, read as the carrier `system`, from `offset`,
+    /// at most `limit` (1 to 500): for an end `get` lists in `referencesTruncated` (it names at
+    /// most 100 per end). The default reads the end from `get_as_system`.
+    fn ends_as_system(
+        &self,
+        id: &str,
+        end: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<String>, String> {
+        let v = self.get_as_system(id)?;
+        Ok(crate::freeze::refs(&v, end)
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect())
+    }
     /// `get` as the carrier `system` (for checks that must not depend on what the caller can read).
     fn get_as_system(&self, id: &str) -> Result<Value, String> {
         Err(error(

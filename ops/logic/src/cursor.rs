@@ -29,7 +29,7 @@ const SEALED: &str = "s1.";
 /// Keys looked at when a cursor is opened (two calls may make one each at the very start).
 const KEYS_READ: usize = 10;
 /// The longest cursor taken.
-const MAX_CURSOR: usize = 4096;
+const MAX_CURSOR: usize = 8192;
 
 fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     // HMAC takes a key of any length
@@ -288,7 +288,9 @@ pub(crate) fn hand_out(
         return Ok(Value::Null);
     };
     match object(r).filter(|o| !o.is_empty()) {
-        Some(o) if host.get(o).is_err() => Ok(json!(seal_with(&key(host)?, op, param, r))),
+        Some(o) if host.get(o).is_err() => {
+            Ok(json!(checked(seal_with(&key(host)?, op, param, r))?))
+        }
         _ => Ok(json!(r)),
     }
 }
@@ -296,7 +298,20 @@ pub(crate) fn hand_out(
 /// `raw` sealed for the parameter `param` of the operation `op`, whatever it names: for a state the
 /// caller hands back but can neither read nor make (the move of a mailbox's mails).
 pub(crate) fn seal(host: &dyn Host, op: &str, param: &str, raw: &str) -> Result<String, String> {
-    Ok(seal_with(&key(host)?, op, param, raw))
+    checked(seal_with(&key(host)?, op, param, raw))
+}
+
+/// A sealed cursor no longer than one `open` takes back; a longer one is refused when it is made,
+/// not when it is handed back.
+fn checked(sealed: String) -> Result<String, String> {
+    if sealed.len() > MAX_CURSOR {
+        return Err(error(
+            "mail.cursor_too_long",
+            "the state of the run does not fit into a cursor",
+            json!({ "length": sealed.len(), "limit": MAX_CURSOR, "hint": "report this to the operator of the instance" }),
+        ));
+    }
+    Ok(sealed)
 }
 
 /// A state sealed by `seal` for the parameter `param` of `op`; anything else is `mail.bad_params`.

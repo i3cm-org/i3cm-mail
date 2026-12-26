@@ -952,17 +952,26 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     // phase `rooms`: mails that leave the rooms their mailbox lay in before (`relocate`)
     let mut tally = crate::relocate::Tally::default();
     let mut rooms = crate::relocate::Rooms::new(host)?;
-    if let Some(p) = pending
-        && let Some(left) = crate::relocate::resume(host, &p, &budget, &mut tally)?
-    {
-        return Ok(
-            json!({ "phase": phase, "done": 0, "skipped": 0, "passed": 0,
-            "next": format!("{phase}:{after}|{left}"), "mails": tally.answer(host) }),
-        );
+    // a chain left half done goes on first; after a large mail's chain, or with the budget
+    // spent, the call ends there
+    if let Some(p) = pending {
+        let (left, heavy) = crate::relocate::resume(host, &p, &budget, &mut tally)?;
+        if left.is_some() || heavy || budget.spent(host) {
+            let next = match left {
+                Some(l) => format!("{phase}:{after}|{l}"),
+                None => format!("{phase}:{after}"),
+            };
+            return Ok(
+                json!({ "phase": phase, "done": 0, "skipped": 0, "passed": 0,
+                "next": next, "mails": tally.answer(host) }),
+            );
+        }
     }
-    // the state of a move the budget left half done, and the mails moved in this call
+    // the state of a move the budget left half done, the mails moved in this call, and the rooms
+    // the mailboxes met lay in before (`movedFrom`)
     let mut half_done: Option<Value> = None;
     let mut moves = 0;
+    let mut marks: Map<String, Value> = Map::new();
     let mut q = json!({ "where": filter, "limit": limit });
     if !after.is_empty() {
         q["after"] = json!(after);
@@ -1216,7 +1225,20 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             "mailboxes" => place(WORK_DEPOSIT)?,
             "rooms" => match mailbox_room(host, &mb) {
                 Some((room, private)) => {
-                    match crate::relocate::plan(host, id, &view, &room, private, &mut rooms)? {
+                    let marked: Vec<String> = match marks.get(&mb) {
+                        Some(m) => serde_json::from_value(m.clone()).unwrap_or_default(),
+                        None => {
+                            let m = host
+                                .get_as_system(&mb)
+                                .map(|v| crate::relocate::moved_from(&v))
+                                .unwrap_or_default();
+                            marks.insert(mb.clone(), json!(m));
+                            m
+                        }
+                    };
+                    match crate::relocate::plan(
+                        host, id, &view, &room, private, &marked, false, &mut rooms, &mut tally,
+                    )? {
                         // a mail in no room its mailbox lay in before: as `followMailbox` would
                         None => {
                             ops.extend(follow_ops(host, id, &view, &room, private)?);
@@ -1226,9 +1248,11 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                         }
                         // a mail left behind by a move of its mailbox: moved and aligned in an
                         // order of its own. A further one is begun only while half the budget is
-                        // left, and a large one only as the first of a call, which it ends
+                        // left; a large one only as the first work of a call (nothing collected
+                        // for the page's order or alignments yet), which ends after its order
                         Some(plan) => {
-                            if moves > 0 && (plan.heavy || budget.half_spent(host)) {
+                            let busy = moves > 0 || !ops.is_empty() || !aligned.is_empty();
+                            if (plan.heavy && busy) || (moves > 0 && budget.half_spent(host)) {
                                 last = before;
                                 stopped = true;
                                 break;
@@ -1236,7 +1260,7 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                             moves += 1;
                             let heavy = plan.heavy;
                             half_done =
-                                crate::relocate::carry_out(host, plan, &budget, &mut tally)?;
+                                crate::relocate::carry_out(host, plan, &budget, &mut tally)?.state;
                             if half_done.is_some() || heavy {
                                 done += 1;
                                 stopped = true;

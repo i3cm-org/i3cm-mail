@@ -83,6 +83,11 @@ export class Mailbox {
   @weak readers!: Ref<Carrier, "readableMailboxes">[];
   /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;
+  /** The ids of the rooms the mailbox lay in before `linkMailboxRoom` linked it to `room`, while
+   * its mails may still lie there or their parts and images are not aligned yet. Written only by
+   * the module: set when the mailbox is linked to another room, emptied when `linkMailboxRoom`
+   * has gone through all its mails. Only mails in these rooms are taken out of them. */
+  movedFrom?: string[];
 }
 
 /**

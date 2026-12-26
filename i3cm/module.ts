@@ -344,8 +344,12 @@ export const profiles: ProfileDef[] = [
     // mailbox carries its parts along: every part type of a mail is named, its failure types too.
     // The list names this module's types and `dms:Channel` only, no part types of other modules
     // (no `*` at the root room): a mail carrying such a part is refused when it would follow its
-    // mailbox, rather than the carrier holding a right on every type everywhere
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:SendOrder", "mail:SendLog", "mail:Imported", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:CutRecord", "mail:SendOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure"], room: "root" } ] },
+    // mailbox, rather than the carrier holding a right on every type everywhere. When the mails
+    // follow their mailbox out of a room it lay in before (`linkMailboxRoom`, `prepareStock`), the
+    // own placements of their followers there end too: attachments (with their TNEF order), archive
+    // PDFs and deposits, with their failure types; the module asks first that an object carries
+    // only types of this list before it moves it outside `mail`
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:SendOrder", "mail:SendLog", "mail:Imported", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:CutRecord", "mail:SendOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:MailAttachment", "mail:TnefOrder", "mail:TnefOrderFailure", "mail:ArchivePdf", "mail:ArchivePdfFailure", "mail:Deposit"], room: "root" } ] },
   /**
    * Only for the carrier `owner`: hands on `mail:reader` and `mail:importer` at the room of a
    * person's own mailbox to that person (`createOwnMailbox`, an operation only a person starts).
@@ -548,8 +552,8 @@ export const filters: Record<string, FilterDef> = {
  *   earlier link; the room is checked as `system`: made with the mailbox (or by the carrier after
  *   it), no other mailbox in it or
  *   linked to it); `prepareStock` does the same for every mailbox without a room; the mailbox's
- *   channel is adopted again for the room unless its lists fit already; then the mails still in a
- *   room the mailbox lay in before follow it (placed in its room and removed from the old one with
+ *   channel is adopted again for the room unless its lists fit already; the rooms the channel lay
+ *   in go into `movedFrom`; then the mails still in a room the mailbox lay in before follow it (placed in its room and removed from the old one with
  *   their followers' own placements, then `dms:alignRooms {id, from, room}` for each mail,
  *   attachment and nested mail, `next` followed unchanged), within a time budget: `more` with a
  *   sealed `next` to call again with (`linkMailboxRoom {id, next}`);

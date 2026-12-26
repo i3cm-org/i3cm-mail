@@ -178,9 +178,17 @@ Earlier versions moved a mailbox and its channel to another room with `linkMailb
 left its mails, attachments, parts and images in the old room. After the upgrade a tenant
 administrator runs `prepareStock` (from the start, or from `{"after": "rooms:"}`) until `next` is
 null: its phase `rooms` moves such mails into the room of their mailbox and takes their parts and
-images along. A mail the carrier may not move (it carries a type of another module outside the
-module room) is named in `mails.left` and stays; so do placements of attachments outside the
-module room. What `dms` passes over is counted in `mails.skippedCount`.
+images along. Those mailboxes carry no `movedFrom` (the new attribute in which `linkMailboxRoom`
+notes the rooms a mailbox lay in), so here a room counts as one the mailbox lay in when the module's
+carrier made it and no mailbox points to it now; a mail placed in such a room on purpose is moved
+too. A mail the carrier may not move (it carries a type of another module outside the module
+room) is named in `mails.left` and stays, as does a follower's placement there. What `dms` passes
+over is counted in `mails.skippedCount`. The update adds `mail:Mailbox.movedFrom` to the schema;
+the carrier's right to place and remove at the root room now also covers attachments, TNEF
+orders, archive PDFs and deposits. If a run's cursor is lost while a chain of alignments is half
+done, align the rest by hand: as an administrator of `dms`, `dms:alignRooms {id, from: [<old
+room>], room: <mailbox room>}` for the mail and for each of its attachments, following `next`
+until no `more`.
 
 ## Upgrading to module 0.19.1: `dms` 0.7.0-alpha.20 first
 

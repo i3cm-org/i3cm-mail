@@ -140,13 +140,15 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   `prepareStock` (`mailboxRooms`) links or creates rooms for them. `linkMailboxRoom {id}` remains
   for a single
   mailbox.
-- When `linkMailboxRoom` links a mailbox to another room, its mails follow it: each mail still in
-  a room the mailbox lay in before (a room the module made, which no mailbox points to now) moves
-  into the new room with its attachments, parts and images. Call it again with the `next` of its
+- When `linkMailboxRoom` links a mailbox to another room, its mails follow it: the module notes
+  the rooms the mailbox lay in (`movedFrom`), and each mail still in one of them moves into the new
+  room with its attachments, parts and images; mails placed elsewhere on purpose stay. Call it again with the `next` of its
   answer until the answer has no `more`. `mails.left` names mails that stay (`not_removable`: a
   type of another module at the mail keeps the module from moving it outside `mail`), and
-  `mails.skippedCount` what `dms` passed over. Mails earlier versions left behind are moved by
-  `prepareStock` (phase `rooms`).
+  `mails.skippedCount` what `dms` passed over. If a `next` got lost, call `linkMailboxRoom {id}`
+  again: while `movedFrom` is set, the pass aligns every mail of the mailbox again. Mails earlier
+  versions left behind are moved by `prepareStock` (phase `rooms`): there a room counts as one the
+  mailbox lay in when the module made it and no mailbox points to it now.
 - A mailbox reached through a mailbox connection is created with `createConnectionMailbox` by an
   account that may read the connection and create a mailbox in the connection's room (its owner or
   its drone). The mailbox lies in `mail-private` and in its own room below the connection's room.

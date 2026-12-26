@@ -10,30 +10,34 @@ Built against kernel 0.13.0-beta.2 of `i3cm-base`, as 0.19.1-alpha.1. **Requires
   a channel when the channel's room changes; mails and attachments are documents of the module's
   own types and never are, so `linkMailboxRoom` moved the mailbox and its channel and left the
   mails, attachments and their parts and images in the old room. Now the module moves them
-  itself: once the channel's move is through, each mail of the mailbox that still lies in a room
-  the mailbox lay in before is placed in the mailbox's room and removed from the old one in one
-  order, its attachments, nested mails, archive PDF and deposit lose their own placements there,
-  and `dms:alignRooms {id, from, room}` is called for the mail and for each of its attachments
-  and nested mails (the walk of `dms` does not reach them), following `next` unchanged until no
-  `more`. The parts, images and loose objects of `dms` below them leave the old room.
-- A room counts as one the mailbox lay in before when the mail lies there by a placement of its
-  own, the module's carrier made the room and no mailbox points to it now. A room someone else
-  made, or one another mailbox points to, is never left.
-- `linkMailboxRoom` works within a time budget: a mail is begun only while half of it is left,
-  and a mail whose attachments carry more than 250 parts and images is moved in a call of its own.
-  What is left comes back as `more: true` with a sealed `next`; call `linkMailboxRoom {id, next}`
-  again until no `more`. New answer field `mails: {moved, left?, leftOthers?, skipped?,
-  skippedCount?, skippedOthers?}`: `left` names mails the carrier may not remove (`not_removable`)
-  and own placements of followers outside the module room (`outside_module_room`), which stay;
-  `skipped` collects what `dms` passed over (`followers.skipped`). New error: a `next` that is not
-  one the module handed out for this mailbox is `mail.bad_params`.
-- **Stock:** the phase `rooms` of `prepareStock` brings mails of mailboxes moved by earlier
-  versions out of the rooms they were left in, the same way: a mail that lies in such a room no
-  longer counts as in place. A chain of `dms:alignRooms` the budget leaves half done goes on with
-  the next call (its cursor is then always sealed). The answer adds `mails` as above. The earlier
-  rule for mails of a taken-over connection mailbox (leave the earlier rooms the module made) is
-  part of this rule now, and no longer leaves a room another mailbox points to.
-- Sealed cursors may be up to 4096 characters long.
+  itself: each mail still in a room the mailbox lay in before is placed in the mailbox's room and
+  removed from the old one in one order, its attachments, nested mails, archive PDF and deposit
+  lose their own placements there, and `dms:alignRooms {id, from, room}` is called for the mail
+  and for each of its attachments and nested mails (the walk of `dms` does not reach them),
+  following `next` unchanged until no `more`.
+- **New attribute `mail:Mailbox.movedFrom`** (written only by the module, `mail.module_only`
+  otherwise): `linkMailboxRoom` keeps there the rooms the mailbox's channel lay in, and only
+  those rooms are left; a mail placed in another room on purpose stays. While it is set, a pass
+  aligns mails already in place again, so a pass begun anew finds what a lost state left; a pass
+  through to the end empties it. For mailboxes moved by earlier versions (no `movedFrom`) a room
+  counts when the mail lies there by a placement of its own, the module's carrier made the room
+  and no mailbox points to it now.
+- `linkMailboxRoom` pages through the mails with the filter `inMailbox` (the kernel names at most
+  100 objects per reference end; ends it lists only in part are read with `ends`), within a time
+  budget. A large mail (an attachment with more than 250 parts and images, or one whose end the
+  kernel lists only in part) is moved only as the first work of a call, which ends after its
+  order; its alignment follows in the next call. New parameter `next` and answer fields `mails`
+  and `next`: call `linkMailboxRoom {id, next}` until no `more`. `mails.left` names mails that stay
+  (`not_removable`, `type_outside_module_room`), `mails.skippedCount` what `dms` passed over.
+- **Stock:** the phase `rooms` of `prepareStock` moves mails left in rooms their mailbox lay in
+  before the same way. A chain of `dms:alignRooms` left half done goes on in the next call (its
+  cursor is then always sealed). The earlier rule for mails of a taken-over connection mailbox is
+  part of this rule now and no longer leaves a room another mailbox points to.
+- The carrier may place and remove attachments (with their TNEF orders), archive PDFs and
+  deposits at the root room, as it may mails: followers' own placements in rooms outside `mail`
+  end with the move. An object carrying a type of another module is not moved there.
+- Sealed cursors may be up to 8192 characters long; a longer one is refused when it is made
+  (`mail.cursor_too_long`).
 - CI: `dms` 0.7.0-alpha.22.
 
 ## 0.19.1-alpha.1 (2026-12-26)

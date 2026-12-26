@@ -204,6 +204,20 @@ impl mail_logic::Host for Kernel<'_> {
         mail_logic::gone(parse(self.0.impersonate("mail:system")?.get(id)?)?, id)
     }
 
+    fn ends_as_system(
+        &self,
+        id: &str,
+        end: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<String>, String> {
+        let text = self
+            .0
+            .impersonate("mail:system")?
+            .ends(id, end, offset, limit)?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    }
+
     fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {
         parse(
             self.0
