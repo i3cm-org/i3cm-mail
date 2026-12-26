@@ -142,7 +142,8 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   mailbox.
 - When `linkMailboxRoom` links a mailbox to another room, its mails follow it: the module notes
   the rooms the mailbox lay in (`movedFrom`), and each mail still in one of them moves into the new
-  room with its attachments, parts and images; mails placed elsewhere on purpose stay. Call it again with the `next` of its
+  room with its attachments, parts and images, its sources, delivery events and re-check; mails
+  placed elsewhere on purpose stay. Call it again with the `next` of its
   answer until the answer has no `more`. `mails.left` names mails that stay (`not_removable`: a
   type of another module at the mail keeps the module from moving it outside `mail`), and
   `mails.skippedCount` what `dms` passed over. If a `next` got lost, call `linkMailboxRoom {id}`

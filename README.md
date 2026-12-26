@@ -1421,8 +1421,9 @@ rely on it) but writes none, since the rooms of connection mailboxes lie below
 the connections' rooms, outside the module's rooms; and it places and removes, per room, only the
 types placed there: mailboxes, mails and attachments in `mail` and `mail-private`, mails in
 `mail-work/smtp`, archive tasks in `mail-work/archive` and attachments in `mail-work/tnef` (to take
-out what earlier versions put there), mailboxes and deposits in `mail-work/imap-proposal`, and mailboxes and mails at the root room (for the rooms of
-connection mailboxes). A mailbox carries its `dms:Channel` part, and the kernel checks placing and
+out what earlier versions put there), mailboxes and deposits in `mail-work/imap-proposal`, and mailboxes, mails and what follows a
+mail (attachments, archive PDFs, deposits, sources, delivery events, re-checks) at the root room
+(for the rooms of connection mailboxes and the rooms a mailbox lay in before). A mailbox carries its `dms:Channel` part, and the kernel checks placing and
 removing on every type of the object: wherever it places or removes mailboxes in the module's rooms
 (`mail`, `mail-private`, `mail-work/imap-proposal`), and at the root room (for the rooms of connection mailboxes, which lie in a module `mail` does not
 require, so no narrower room covers them), it holds the same on `dms:Channel`. It places, removes

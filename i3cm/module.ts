@@ -322,7 +322,6 @@ export const profiles: ProfileDef[] = [
     // mailbox's room as well, wherever that lies
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Recheck"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Recheck"], room: "mail-private" },
-    { sign: "+", art: ["place"], types: ["mail:Recheck"], room: "root" },
     // the campaigns of mailings, in the rooms of their mailboxes (sendRendered, pauseCampaign,
     // resumeCampaign, cancelCampaign, deleteCampaign)
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail" },
@@ -347,9 +346,12 @@ export const profiles: ProfileDef[] = [
     // mailbox, rather than the carrier holding a right on every type everywhere. When the mails
     // follow their mailbox out of a room it lay in before (`linkMailboxRoom`, `prepareStock`), the
     // own placements of their followers there end too: attachments (with their TNEF order), archive
-    // PDFs and deposits, with their failure types; the module asks first that an object carries
-    // only types of this list before it moves it outside `mail`
-    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:SendOrder", "mail:SendLog", "mail:Imported", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:CutRecord", "mail:SendOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:MailAttachment", "mail:TnefOrder", "mail:TnefOrderFailure", "mail:ArchivePdf", "mail:ArchivePdfFailure", "mail:Deposit"], room: "root" } ] },
+    // PDFs and deposits, with their failure types; the objects that point to a mail without being
+    // its parts (sources, delivery events, re-checks with their failure type, archive PDFs by
+    // `source`) are placed in the mailbox's room and leave the old one (the place of a re-check in
+    // a connection's mailbox room needs the same rule); the module asks first that an object
+    // carries only types of this list before it moves it outside `mail`
+    { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:SendOrder", "mail:SendLog", "mail:Imported", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:CutRecord", "mail:SendOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:MailAttachment", "mail:TnefOrder", "mail:TnefOrderFailure", "mail:ArchivePdf", "mail:ArchivePdfFailure", "mail:Deposit", "mail:Source", "mail:DeliveryEvent", "mail:Recheck", "mail:RecheckFailure"], room: "root" } ] },
   /**
    * Only for the carrier `owner`: hands on `mail:reader` and `mail:importer` at the room of a
    * person's own mailbox to that person (`createOwnMailbox`, an operation only a person starts).

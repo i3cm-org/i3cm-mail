@@ -185,7 +185,7 @@ too. A mail the carrier may not move (it carries a type of another module outsid
 room) is named in `mails.left` and stays, as does a follower's placement there. What `dms` passes
 over is counted in `mails.skippedCount`. The update adds `mail:Mailbox.movedFrom` to the schema;
 the carrier's right to place and remove at the root room now also covers attachments, TNEF
-orders, archive PDFs and deposits. If a run's cursor is lost while a chain of alignments is half
+orders, archive PDFs, deposits, sources, delivery events and re-checks (with their failure types). If a run's cursor is lost while a chain of alignments is half
 done, align the rest by hand: as an administrator of `dms`, `dms:alignRooms {id, from: [<old
 room>], room: <mailbox room>}` for the mail and for each of its attachments, following `next`
 until no `more`.

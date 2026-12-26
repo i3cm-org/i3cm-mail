@@ -965,10 +965,12 @@ impl Host for Fake {
             Some((_, _, ids)) => ids.clone(),
             None => crate::freeze::refs(&self.get_as_system(id)?, end),
         };
+        // as the kernel: what the carrier cannot read is left out after the page was taken
         Ok(all
             .into_iter()
             .skip(offset as usize)
             .take(limit as usize)
+            .filter(|i| !self.system_hidden.contains(i))
             .collect())
     }
 
@@ -26812,4 +26814,254 @@ fn prepare_stock_moves_the_mails_of_a_marked_mailbox_as_link_mailbox_room_does()
     let out = prepare_stock(&g, &json!({ "after": "movedMailboxes:" })).unwrap();
     assert!(out["next"].as_str().unwrap().starts_with("s1."), "{out}");
     assert_eq!(unmarks(&g), 0);
+}
+
+/// A follower of `m1` that points to it without being its part, lying in `rooms`.
+fn loose_follower(h: &Fake, id: &str, t: &str, rooms: &[&str]) {
+    let placements: Vec<Value> = rooms
+        .iter()
+        .map(|r| json!({ "room": r, "origin": "own" }))
+        .collect();
+    add_view(
+        h,
+        id,
+        json!({ "id": id, "rooms": rooms, "placements": placements,
+            "parts": [ { "type": t, "attributes": {} } ], "references": { "mail": ["m1"] } }),
+    );
+}
+
+#[test]
+fn what_points_to_a_mail_without_being_its_part_moves_with_it() {
+    let h = moving_host();
+    loose_follower(&h, "src-a", crate::SOURCE, &["r-old"]);
+    loose_follower(&h, "src-b", crate::SOURCE, &["r-else"]);
+    loose_follower(&h, "ev-a", crate::inbox::DELIVERY_EVENT, &["r-old", "r1"]);
+    loose_follower(&h, "rc-a", crate::RECHECK, &["r-old"]);
+    loose_follower(&h, "pc-a", crate::ARCHIVE, &["r-old"]);
+    put_at(&h, "m1", "/references/sources", json!(["src-a", "src-b"]));
+    put_at(&h, "m1", "/references/deliveryEvents", json!(["ev-a"]));
+    put_at(&h, "m1", "/references/recheck", json!(["rc-a"]));
+    put_at(&h, "m1", "/references/archiveCopies", json!(["pc-a"]));
+    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    let order = moves_of(&h, "m1").remove(0);
+    let ops = order.as_array().unwrap();
+    for id in ["src-a", "rc-a", "pc-a"] {
+        assert!(
+            ops.contains(&json!({ "op": "place", "id": id, "room": "r1" })),
+            "{id}: {order}"
+        );
+        assert!(
+            ops.contains(&json!({ "op": "remove", "id": id, "room": "r-old" })),
+            "{id}: {order}"
+        );
+    }
+    // already in the new room: only the old placement ends
+    assert!(!ops.contains(&json!({ "op": "place", "id": "ev-a", "room": "r1" })));
+    assert!(ops.contains(&json!({ "op": "remove", "id": "ev-a", "room": "r-old" })));
+    // one in a room the mail does not leave stays where it is
+    assert!(!order.to_string().contains("src-b"), "{order}");
+    // and they are no documents to align
+    assert!(
+        align_calls(&h)
+            .iter()
+            .all(|c| !["src-a", "ev-a", "rc-a", "pc-a"].contains(&c["id"].as_str().unwrap()))
+    );
+}
+
+#[test]
+fn a_page_the_kernel_filtered_does_not_end_the_reading() {
+    // the mailbox's end: m2, then 199 mails the carrier cannot read, then m1 on the next page
+    let mut h = moving_host();
+    let mut mails = vec!["m2".to_string()];
+    for i in 0..199 {
+        mails.push(format!("hx{i}"));
+        h.system_hidden.push(format!("hx{i}"));
+    }
+    mails.push("m1".into());
+    h.ends_store.push(("mb1".into(), "mails".into(), mails));
+    // an attachment end listed in part: one page of 500 positions shows a single attachment
+    put_at(&h, "m1", "/referencesTruncated", json!(["attachments"]));
+    let mut atts: Vec<String> = (0..499).map(|i| format!("hy{i}")).collect();
+    h.system_hidden.extend(atts.clone());
+    atts.push("a1".into());
+    atts.push("a2".into());
+    h.ends_store.push(("m1".into(), "attachments".into(), atts));
+    add_view(
+        &h,
+        "a2",
+        json!({ "id": "a2", "rooms": ["r-old"], "placements": [ { "room": "r-old", "origin": "own" } ],
+            "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "references": { "mail": ["m1"] } }),
+    );
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    let order = moves_of(&h, "m1");
+    assert_eq!(order.len(), 1, "{out}");
+    assert!(
+        order[0]
+            .as_array()
+            .unwrap()
+            .contains(&json!({ "op": "remove", "id": "a2", "room": "r-old" })),
+        "{}",
+        order[0]
+    );
+    assert!(out.get("more").is_none(), "{out}");
+    assert_eq!(unmarks(&h), 1);
+}
+
+#[test]
+fn a_mail_left_in_one_call_keeps_the_mark_through_the_pass_and_only_its_own() {
+    // a later call of a pass in which a mail was left: through, but the mark stays
+    let h = moving_host();
+    let state = json!({ "mailbox": "mb1", "at": 0, "left": true }).to_string();
+    let next = crate::cursor::seal(&h, "linkMailboxRoom", "next", &state).unwrap();
+    link_mailbox_room(&h, &json!({ "id": "mb1", "next": next })).unwrap();
+    assert_eq!(moves_of(&h, "m1").len(), 1);
+    assert_eq!(unmarks(&h), 0);
+    // a mailbox whose pass left a mail does not keep another one's mark: one tally, two passes
+    let mut h = moving_host();
+    h.system_may = false;
+    let budget = crate::work::Budget::start(&h);
+    let mut tally = crate::relocate::Tally::default();
+    let marked = vec!["r-old".to_string()];
+    let pass =
+        crate::mailbox::pass_mails(&h, "mb1", "r1", &marked, None, false, &budget, &mut tally)
+            .unwrap();
+    assert!(pass.state.is_none());
+    assert_eq!(unmarks(&h), 0);
+    h.system_may = true;
+    let pass =
+        crate::mailbox::pass_mails(&h, "mb1", "r1", &marked, None, false, &budget, &mut tally)
+            .unwrap();
+    assert!(pass.state.is_none());
+    assert_eq!(unmarks(&h), 1);
+}
+
+#[test]
+fn rooms_that_are_gone_are_not_left_and_a_refused_mail_does_not_hold_up_the_rest() {
+    let h = moving_host();
+    // r-gone no longer exists; r1, the mailbox's room, is never left
+    mark(&h, &["r-old", "r-gone", "r1"]);
+    let m0 = json!({ "id": "m0", "rooms": ["r-old"], "placements": [ { "room": "r-old", "origin": "own" } ],
+        "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mb1"] } });
+    add_view(&h, "m0", m0);
+    put_at(&h, "mb1", "/references/mails", json!(["m0", "m1", "m2"]));
+    h.refuse_ids.borrow_mut().push("m0".into());
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    // the mail the carrier may not remove is named and passed over; the next one moves
+    assert!(moves_of(&h, "m0").is_empty());
+    assert_eq!(moves_of(&h, "m1").len(), 1, "{out}");
+    assert_eq!(out["mails"]["left"][0]["reason"], "not_removable", "{out}");
+    assert!(
+        align_calls(&h)
+            .iter()
+            .all(|c| c["from"] == json!(["r-old"])),
+        "{:?}",
+        align_calls(&h)
+    );
+    // the mailbox's own room leaves the mark
+    let first = h.system_orders.borrow()[0].clone();
+    assert_eq!(
+        first[0],
+        json!({ "op": "update", "id": "mb1", "types": { MAILBOX: { "movedFrom": ["r-old", "r-gone"] } } })
+    );
+}
+
+#[test]
+fn many_small_attachments_together_make_a_mail_large() {
+    let h = moving_host();
+    let parts: Vec<String> = (0..130).map(|i| format!("d{i}")).collect();
+    let images: Vec<String> = (0..130).map(|i| format!("g{i}")).collect();
+    put_at(&h, "a1", "/references/parts", json!(parts));
+    put_at(&h, "e1", "/references/images", json!(images));
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    // moved in its order, aligned only by the next call
+    assert_eq!(moves_of(&h, "m1").len(), 1);
+    assert!(align_calls(&h).is_empty(), "{out}");
+    assert_eq!(out["more"], true, "{out}");
+}
+
+#[test]
+fn a_pass_that_cannot_find_its_last_mail_begins_again_at_the_start() {
+    let h = moving_host();
+    let state = json!({ "mailbox": "mb1", "at": 120, "last": "m-gone" }).to_string();
+    let next = crate::cursor::seal(&h, "linkMailboxRoom", "next", &state).unwrap();
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1", "next": next })).unwrap();
+    assert_eq!(moves_of(&h, "m1").len(), 1, "{out}");
+    assert_eq!(unmarks(&h), 1);
+}
+
+#[test]
+fn prepare_stock_rooms_passes_over_a_mail_the_carrier_may_not_move() {
+    let mut h = rooms_host();
+    h.offers = true;
+    old_room(&h, "r-old", SYSTEM_ACCOUNT, "room-conn", &[]);
+    let q1 = json!({ "id": "q1", "rooms": ["r-old"], "placements": [ { "room": "r-old", "origin": "own" } ],
+        "parts": [ { "type": MAIL, "attributes": {} }, { "type": "other:Note", "attributes": {} } ],
+        "references": { "mailbox": ["mbA"] } });
+    add_view(&h, "q1", q1.clone());
+    h.found
+        .borrow_mut()
+        .push(("@inMailbox".into(), json!({ "items": [q1], "next": null })));
+    let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    // nothing ordered for it, not even what `followMailbox` would do
+    assert!(
+        !h.system_orders
+            .borrow()
+            .iter()
+            .any(|o| o.to_string().contains("\"q1\"")),
+        "{:?}",
+        h.system_orders.borrow()
+    );
+    assert!(align_calls(&h).is_empty());
+    assert_eq!(out["skipped"], 1, "{out}");
+    assert_eq!(
+        out["mails"]["left"][0]["reason"], "type_outside_module_room",
+        "{out}"
+    );
+}
+
+#[test]
+fn more_than_sixteen_rooms_are_aligned_in_groups() {
+    let h = moving_host();
+    let rooms: Vec<String> = (0..20).map(|i| format!("r-o{i}")).collect();
+    for r in &rooms {
+        old_room(&h, r, SYSTEM_ACCOUNT, "room-mail", &[]);
+    }
+    let names: Vec<&str> = rooms.iter().map(String::as_str).collect();
+    mark(&h, &names);
+    // m2 lies in place: aligned again from every marked room, sixteen per call
+    put_at(&h, "mb1", "/references/mails", json!(["m2"]));
+    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(
+        align_calls(&h),
+        vec![
+            json!({ "id": "m2", "from": rooms[..16], "room": "r1" }),
+            json!({ "id": "m2", "from": rooms[16..], "room": "r1" }),
+        ]
+    );
+    // a mail that left more rooms than one call takes: all in its order, aligned in groups
+    let h = moving_host();
+    for r in &rooms {
+        old_room(&h, r, SYSTEM_ACCOUNT, "room-mail", &[]);
+    }
+    mark(&h, &names);
+    let placements: Vec<Value> = rooms
+        .iter()
+        .map(|r| json!({ "room": r, "origin": "own" }))
+        .collect();
+    put_at(&h, "m2", "/rooms", json!(rooms));
+    put_at(&h, "m2", "/placements", json!(placements));
+    put_at(&h, "mb1", "/references/mails", json!(["m2"]));
+    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    let order = moves_of(&h, "m2").remove(0);
+    for r in &rooms {
+        assert!(
+            order
+                .as_array()
+                .unwrap()
+                .contains(&json!({ "op": "remove", "id": "m2", "room": r })),
+            "{r}"
+        );
+    }
+    assert_eq!(align_calls(&h).len(), 2);
+    assert_eq!(align_calls(&h)[1]["from"], json!(rooms[16..]));
 }

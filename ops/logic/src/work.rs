@@ -1248,6 +1248,7 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                         passed += 1;
                         continue;
                     }
+                    let left_before = tally.left_count();
                     match crate::relocate::plan(
                         host,
                         id,
@@ -1259,6 +1260,13 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                         &mut rooms,
                         &mut tally,
                     )? {
+                        // a mail the carrier may not move (a type it may not place or remove
+                        // outside the module room): left as it is and named in `left`, so the
+                        // page's order is not refused for it
+                        None if tally.left_count() > left_before => {
+                            skipped += 1;
+                            continue;
+                        }
                         // a mail in no room its mailbox lay in before: as `followMailbox` would
                         None => {
                             ops.extend(follow_ops(host, id, &view, &room, private)?);

@@ -954,7 +954,9 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
             .map(String::from),
     );
     let mut ops: Vec<Value> = vec![];
-    let mut mark = false;
+    // the room the mailbox lies in now is never one it leaves (a mailbox linked back)
+    let mut mark = marked.contains(&room);
+    marked.retain(|r| *r != room);
     for r in earlier {
         if r != room && !marked.contains(&r) {
             marked.push(r);
@@ -962,9 +964,12 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         }
     }
     if mark {
-        ops.push(
-            json!({ "op": "update", "id": id, "types": { MAILBOX: { "movedFrom": marked } } }),
-        );
+        let value = if marked.is_empty() {
+            Value::Null
+        } else {
+            json!(marked)
+        };
+        ops.push(json!({ "op": "update", "id": id, "types": { MAILBOX: { "movedFrom": value } } }));
     }
     if linked != [id.clone()] {
         ops.push(
@@ -1092,11 +1097,11 @@ fn move_mails(
     Ok(())
 }
 
-/// Ids read per call of `ends` at the end `mails` of a mailbox.
+/// Positions read per call of `ends` at the end `mails` of a mailbox.
 const MAILS_PAGE: u32 = 200;
 /// How far a pass reads back to find the last mail it handled when it goes on (mails unlinked
-/// meanwhile shift the positions of the end): mails read twice are handled again, which changes
-/// nothing for a mail in place.
+/// meanwhile shift the positions of the end, and the kernel leaves out ids the carrier cannot read
+/// after it took the page).
 const MAILS_SLACK: u32 = 50;
 
 /// What `pass_mails` came to: the state to go on from (none: through), and whether it moved or
@@ -1108,15 +1113,18 @@ pub(crate) struct Pass {
 
 /// The mails of mailbox `id` follow it into `room` (`relocate`), out of the rooms it lay in before
 /// (`marked`, its `movedFrom`; for a mailbox without the mark the rule for the stock). The mails are
-/// read page by page at the mailbox's end `mails` (`ends`), from where `state` (`{mailbox, at?,
-/// last?, pending?}`) left off: `at` the position after the last mail handled, `last` that mail,
-/// looked for again up to `MAILS_SLACK` positions back. While the mark is set, a mail already in
-/// place is aligned again too, so a pass begun anew finds what a lost state left. As many as
-/// `budget` allows: a further mail only while half of it is left; a large mail only as the first
-/// work of a call (not after `busy`: other work of the call, such as a call of
-/// `dms:adoptChannel`), and the call ends after its order; after a chain taken up that was large, or
-/// with the budget spent, no further mail. A pass through to the end that left nothing empties the
-/// mark.
+/// read page by page at the mailbox's end `mails` (`ends`, `MAILS_PAGE` positions per page; the
+/// kernel leaves out ids the carrier cannot read after it took the page, so only an empty page ends
+/// the pass), from where `state` (`{mailbox, at, last?, pending?, left?}`) left off: `last` the
+/// last mail handled, looked for again around `at`, the position after it as far as known; when it
+/// is not found there (mails unlinked meanwhile), the pass begins again at the start, which changes
+/// nothing for a mail in place but its alignment. While the mark is set, a mail already in place is
+/// aligned again too, so a pass begun anew finds what a lost state left. As many as `budget`
+/// allows: a further mail only while half of it is left; a large mail only as the first work of a
+/// call (not after `busy`: other work of the call, such as a call of `dms:adoptChannel`), and the
+/// call ends after its order; after a chain taken up that was large, or with the budget spent, no
+/// further mail. A pass through to the end empties the mark, unless a mail was left in any of its
+/// calls (`left` of the state).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pass_mails(
     host: &dyn Host,
@@ -1140,6 +1148,9 @@ pub(crate) fn pass_mails(
         .and_then(|s| s.get("pending"))
         .filter(|p| p.is_object())
         .cloned();
+    // a mail left behind in an earlier call of this pass keeps the mark
+    let left_earlier = state.and_then(|s| s.get("left")).and_then(Value::as_bool) == Some(true);
+    let left_before = tally.left_count();
     let mut busy = busy;
     let mut worked = false;
     let mut stop = false;
@@ -1156,41 +1167,56 @@ pub(crate) fn pass_mails(
     let mut read = 0;
     let mut through = false;
     // where the pass goes on: right after the last mail handled, found again near `at`
-    if !stop && let Some(l) = &last {
-        let from = at.saturating_sub(MAILS_SLACK);
-        let near = host.ends_as_system(id, "mails", from, MAILS_SLACK * 2)?;
-        at = match near.iter().position(|m| m == l) {
-            Some(i) => from + i as u32 + 1,
-            None => from,
-        };
+    let (mut offset, mut limit) = (at, MAILS_PAGE);
+    let mut find = None;
+    if let Some(l) = &last {
+        offset = at.saturating_sub(MAILS_SLACK);
+        limit = MAILS_PAGE + 2 * MAILS_SLACK;
+        find = Some(l.clone());
     }
     'pages: loop {
         if stop {
             break;
         }
-        let page = host.ends_as_system(id, "mails", at, MAILS_PAGE)?;
-        for mail in &page {
+        let page = host.ends_as_system(id, "mails", offset, limit)?;
+        let mut start = 0;
+        if let Some(l) = find.take() {
+            match page.iter().position(|m| *m == l) {
+                Some(i) => start = i + 1,
+                None => {
+                    // not found near where it was: the pass begins again at the start
+                    (offset, limit) = (0, MAILS_PAGE);
+                    continue;
+                }
+            }
+        }
+        if page.is_empty() {
+            through = true;
+            break;
+        }
+        for (i, mail) in page.iter().enumerate().skip(start) {
             if read > 0 && budget.spent(host) {
                 break 'pages;
             }
             read += 1;
+            let handled = |last: &mut Option<String>, at: &mut u32| {
+                *last = Some(mail.clone());
+                *at = offset + i as u32 + 1;
+            };
             let Ok(view) = host.get_as_system(mail) else {
-                at += 1;
-                last = Some(mail.clone());
+                handled(&mut last, &mut at);
                 continue;
             };
             // without the mark, a mail in place needs nothing
             if marked.is_empty() && rooms.in_place(&view, room, private) {
-                at += 1;
-                last = Some(mail.clone());
+                handled(&mut last, &mut at);
                 continue;
             }
             let Some(plan) = crate::relocate::plan(
                 host, mail, &view, room, private, marked, true, &mut rooms, tally,
             )?
             else {
-                at += 1;
-                last = Some(mail.clone());
+                handled(&mut last, &mut at);
                 continue;
             };
             if (plan.heavy && (busy || moves > 0)) || (moves > 0 && budget.half_spent(host)) {
@@ -1199,22 +1225,20 @@ pub(crate) fn pass_mails(
             moves += 1;
             busy = true;
             worked = true;
-            at += 1;
-            last = Some(mail.clone());
+            handled(&mut last, &mut at);
             let heavy = plan.heavy;
             half_done = crate::relocate::carry_out(host, plan, budget, tally)?.state;
             if half_done.is_some() || heavy {
                 break 'pages;
             }
         }
-        if page.len() < MAILS_PAGE as usize {
-            through = true;
-            break;
-        }
+        offset += limit;
+        limit = MAILS_PAGE;
     }
+    let left = left_earlier || tally.left_count() > left_before;
     if through && half_done.is_none() {
-        // every mail is through: the mark goes, unless a mail stayed behind
-        if !marked.is_empty() && !tally.left_any() {
+        // every mail is through: the mark goes, unless a mail stayed behind in this pass
+        if !marked.is_empty() && !left {
             host.order_as_system(
                 &json!([{ "op": "update", "id": id, "types": { MAILBOX: { "movedFrom": null } } }]),
             )?;
@@ -1230,6 +1254,9 @@ pub(crate) fn pass_mails(
     }
     if let Some(p) = half_done {
         state["pending"] = p;
+    }
+    if left {
+        state["left"] = json!(true);
     }
     Ok(Pass {
         state: Some(state),
