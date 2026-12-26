@@ -1,8 +1,9 @@
 //! `compose` with `original`: a finished message, built elsewhere, stored as a mail of the
 //! mailbox without building it again ("has an original, do not build"). It is stored as `import`
 //! stores a message (header data, texts, attachments as documents of their own, nested mails) and
-//! marked as a mail rendered elsewhere (`prerendered`), so that `send`, an order attached directly
-//! and the sending drone take the stored message unchanged, as for the mails of `sendRendered`.
+//! it holds its original and the mailbox it is sent from (`queueMailbox`), so that `send`, an order
+//! attached directly and the sending drone take the stored message unchanged, as for the mails of
+//! `sendRendered` (`guard::has_original`).
 //!
 //! The module never alters a finished original, with one exception: an original without a `Date`
 //! header gets one at the time of the call, put in front of its header; `contentHash` and the key
@@ -227,7 +228,7 @@ fn not_storing(host: &dyn Host, mb: &str, room: &str) -> Result<String, String> 
 /// finished message as a mail of the mailbox, unchanged (only a missing `Date` is added), in the
 /// room of the mailbox, as the carrier, after checking that the caller may create mails there
 /// (`mail.not_sender`). The mail is ready to be sent like a mail of `sendRendered`
-/// (`prerendered`, `sendStatus` `draft`, no folder, `recipients` the envelope `to`+`cc`+`bcc`,
+/// (it has its original, `sendStatus` `draft`, no folder, `recipients` the envelope `to`+`cc`+`bcc`,
 /// `archive` and `sentCopy` as given: with `campaign` both default to false, without it `archive`
 /// to true and `sentCopy` to the mailbox's `appendSent`);
 /// nothing is placed for sending: the caller attaches `mail:SendOrder` or calls `send`. With
@@ -426,7 +427,6 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
     let mut extra = Map::new();
     // a mail made here starts as a draft; an order says that it waits for the drone
     extra.insert("sendStatus".into(), json!("draft"));
-    extra.insert("prerendered".into(), json!(true));
     extra.insert("archive".into(), json!(archive));
     extra.insert("sentCopy".into(), json!(sent_copy));
     extra.insert("recipients".into(), json!(envelope(&to, &cc, &bcc)));

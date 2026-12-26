@@ -200,10 +200,11 @@ export class CursorKey {
  * has a text and an HTML part. A draft may point to a letterhead that frames it (`letterheadSeries`, a
  * template series of `tpl`); `send` builds the message in its edition in force, records the edition
  * in `letterheadEdition` and its name in `letterheadName`; the reference to the series goes once the
- * drone reports the mail sent (a failed mail keeps its frame). `sendRendered` queues mails rendered elsewhere
- * directly (no draft, `prerendered`); `campaign` then names the mailing they belong to,
- * `campaignRef` its `mail:Campaign` and `campaignKey` the item. Such mails are never rebuilt, get no copy in the IMAP sent folder and no
- * archive PDF.
+ * drone reports the mail sent (a failed mail keeps its frame). `sendRendered` (deprecated: `compose` with
+ * `original`) queues mails rendered elsewhere directly (no draft, with their original); `campaign` then names the mailing they belong to,
+ * `campaignRef` its `mail:Campaign` and `campaignKey` the item. Such mails are never rebuilt ("has an original, do not build":
+ * content and `queueMailbox`), and `archive` and `sentCopy` `false` give them no copy in the IMAP
+ * sent folder and no archive PDF.
  *
  * Mails freeze last (since 0.16), by the module's schedule `freezeReady` (filter `readyToFreeze`):
  * a received mail (one carrying `mail:Imported`) once no work and no failure hangs at it or its
@@ -313,7 +314,10 @@ export class Mail extends Document {
   /** Campaign and key (`<campaign>|<key>`, `|<key>` without campaign): `sendRendered` queues a key
    * once per mailbox room. Written only by the module. */
   @indexed @noClone campaignSlot?: string;
-  /** Set by `sendRendered`: the stored message is sent as it is, never rebuilt from `md`. Written
+  /** Deprecated since 0.18, no longer written: set by `sendRendered` and `compose` with `original`
+   * of earlier versions (the stored message is sent as it is, never rebuilt). Read only for such
+   * mails, which count as having an original; `upgradeStock` gives the open ones `archive` and
+   * `sentCopy` `false`. A mail stored finished now has its original and `queueMailbox`. Written
    * only by the module. */
   @noClone prerendered?: boolean;
   /** Whether the sending drone puts a copy into the IMAP sent folder (with the mailbox's

@@ -1108,7 +1108,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // the mailing module's carrier places the prepared mails of its own campaigns: the campaign
     // check of `resend_rendered` (the caller is the mailing's dispatcher, the mailing points to the
     // mailbox and is not cancelled) stands in for the document's write and the sender's marker
-    let carrier = campaign_carrier(host, attrs, mb.as_deref())?;
+    let carrier = campaign_carrier(host, &sv, attrs, mb.as_deref())?;
     // only the module puts a mail into `queued` (as the carrier), for a caller who may write it
     if !host.may(&id, "write@mail:Mail")? || (!carrier && !host.may(&id, "write@dms:Document")?) {
         return Err(error(
@@ -1168,7 +1168,8 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
             }
         }
     }
-    if attrs.get("prerendered").and_then(Value::as_bool) == Some(true) {
+    // has an original: not built, sent as stored
+    if crate::guard::has_original(&sv) {
         return resend_rendered(host, &id, &view, &sv, attrs, &mb, resend_if_unclear);
     }
     let p = prepare(host, &id, &view, attrs)?;
@@ -1265,7 +1266,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
 }
 
 /// Whether the caller places a prepared mail of a campaign as the mailing module's carrier: the
-/// mail is `prerendered` (its message stored, never rebuilt) and of a campaign, the caller holds
+/// mail has its original (`has_original`: its message stored, never rebuilt) and is of a campaign, the caller holds
 /// `create@mail:CampaignWrite` where the campaign check accepts it (`may_create_at_mailbox`: the
 /// room of the mail's mailbox, or `mail-private` for a mailbox of a mailbox connection) and reads
 /// the campaign as a mailing. Such a caller needs neither `write@dms:Document` at the mail nor the
@@ -1273,10 +1274,11 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// campaign is checked.
 fn campaign_carrier(
     host: &dyn Host,
+    sv: &Value,
     attrs: &Map<String, Value>,
     mb: Option<&str>,
 ) -> Result<bool, String> {
-    if attrs.get("prerendered").and_then(Value::as_bool) != Some(true) {
+    if !crate::guard::has_original(sv) {
         return Ok(false);
     }
     let (Some(c), Some(mb)) = (attr_str(attrs, "campaign"), mb) else {

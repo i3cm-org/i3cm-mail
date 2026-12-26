@@ -281,6 +281,15 @@ modules attach to it (or to its attachments), can be changed, and it cannot be d
 and mails whose sending failed never freeze; received mails freeze in every folder (`Trash` and
 `Drafts` too). Mails frozen by earlier versions stay frozen.
 
+## After an upgrade to module 0.18
+
+- Call `upgradeStock` again, with `flagsAfter: flags.next` while `flags.next` is set: open mails
+  an earlier version stored as rendered elsewhere (`prerendered`, no longer written) get `archive`
+  and `sentCopy` `false`, so they keep getting no archive PDF and no copy in the sent folder. The
+  module reads `prerendered` of such mails until then. A mail stored finished (`compose` with
+  `original`) is sent unchanged as before; `sendRendered` is deprecated, use `compose` with
+  `original`.
+
 ## After an upgrade to module 0.16
 
 - Call `upgradeStock` until `inbox.more` is false and `next` is `null`, and while `busy` is

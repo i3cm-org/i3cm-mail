@@ -443,8 +443,10 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .and_then(Value::as_i64)
         .filter(|r| *r >= 1)
         .unwrap_or(crate::send::DEFAULT_SEND_RATE);
-    let rendered = attrs.get("prerendered").and_then(Value::as_bool) == Some(true);
-    // `sentCopy` of the mail decides where it is set (a finished original given to `compose`)
+    // `sentCopy` of the mail decides where it is set (a finished original given to `compose`, and
+    // the mails `upgradeStock` turned); missing at a mail of an earlier version marked rendered
+    // elsewhere: none
+    let rendered = crate::guard::legacy_rendered(&attrs);
     let copy = attrs
         .get("sentCopy")
         .and_then(Value::as_bool)
@@ -1222,12 +1224,14 @@ pub const UPGRADE_MAX: usize = 100;
 /// carrier: a `queued` mail gets its order (`since` its `queuedAt`; counted attempts do not go
 /// along, the kernel counts anew), a `failed` one a send log with the outcome `failed` (`withdrawn`
 /// when it was taken back with `cancelSend`), a `cancelled` one `withdrawn`; each then counts as a
-/// draft again (`sendStatus` `draft`) and loses the fields of the queue. Repeatable: what it
+/// draft again (`sendStatus` `draft`) and loses the fields of the queue. Open mails marked
+/// rendered elsewhere (`prerendered`, no longer written) get `archive` and `sentCopy` `false`,
+/// which stand for that mark from now on (`flags`, paged with `flagsAfter`). Repeatable: what it
 /// finds tells what is left. Each mail is written in a transaction of its own: a mail the sending
 /// drone of an earlier version holds (`lock.held`), or one changed meanwhile, is passed over
 /// (`passed`) and stays for a later call; stop that drone first so that none is left. Returns
-/// `{done, passed, next, inbox}` (`next`: call again with `after`; `inbox.next`: with
-/// `inboxAfter`). A cursor that names an object the caller cannot read is handed out sealed
+/// `{done, passed, next, inbox, flags}` (`next`: call again with `after`; `inbox.next`: with
+/// `inboxAfter`; `flags.next`: with `flagsAfter`). A cursor that names an object the caller cannot read is handed out sealed
 /// (`crate::cursor`); a failure names only what the caller reads.
 pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     upgrade_stock_page(host, params).map_err(|e| crate::cursor::error_for_caller(host, e))
@@ -1274,7 +1278,15 @@ fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> 
     )?;
     // one budget for the queue and the inbox: together they must end well within the call's time
     let budget = crate::work::Budget::start(host);
+    let flags_after = crate::cursor::open(
+        host,
+        OP,
+        "flagsAfter",
+        str_param(params, "flagsAfter").as_deref(),
+        crate::cursor::whole,
+    )?;
     let page = upgrade_page(host, STOCK_ALL, limit, after.as_deref(), &budget)?;
+    let flags = upgrade_flags(host, limit, flags_after.as_deref(), &budget)?;
     let mut inbox = crate::inbox::upgrade_inbox(host, true, inbox_after.as_deref(), &budget)?;
     let inbox_next = inbox.get("next").and_then(Value::as_str).map(String::from);
     inbox["next"] = crate::cursor::hand_out(
@@ -1286,9 +1298,17 @@ fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> 
     )?;
     let next =
         crate::cursor::hand_out(host, OP, "after", page.next.as_str(), crate::cursor::whole)?;
-    let mut out = json!({ "done": page.done, "passed": page.passed, "next": next, "inbox": inbox });
+    let flags_next = crate::cursor::hand_out(
+        host,
+        OP,
+        "flagsAfter",
+        flags.next.as_str(),
+        crate::cursor::whole,
+    )?;
+    let mut out = json!({ "done": page.done, "passed": page.passed, "next": next, "inbox": inbox,
+        "flags": { "done": flags.done, "passed": flags.passed, "next": flags_next } });
     crate::cursor::failures_for_caller(host, &mut out);
-    if page.busy {
+    if page.busy || flags.busy {
         out["busy"] = json!(true);
     }
     Ok(out)
@@ -1456,6 +1476,88 @@ fn upgrade_page(
     let next = match (stopped, last) {
         (true, Some(l)) => json!(l),
         // stopped before the first mail: where this call began
+        (true, None) => after.map_or(Value::Null, |a| json!(a)),
+        _ => page.get("next").cloned().unwrap_or(Value::Null),
+    };
+    Ok(Page {
+        done,
+        passed,
+        next,
+        busy,
+    })
+}
+
+/// Open mails of earlier versions marked rendered elsewhere (`prerendered`) whose flags do not yet
+/// say "no archive PDF, no copy in the sent folder".
+const FLAGS_STOCK: &str =
+    "_frozen = false and prerendered = true and not(archive = false and sentCopy = false)";
+
+/// One page of `FLAGS_STOCK`: each mail gets `archive` and `sentCopy` `false`, which stand for
+/// `prerendered` from now on, in a transaction of its own that expects the version read, as in
+/// `upgrade_page` (same budget, `passed`, `busy` and `next`). Repeatable: a mail turned no longer
+/// matches the filter.
+fn upgrade_flags(
+    host: &dyn Host,
+    limit: usize,
+    after: Option<&str>,
+    budget: &crate::work::Budget,
+) -> Result<Page, String> {
+    let mut filter = json!({ "where": FLAGS_STOCK, "limit": limit });
+    if let Some(a) = after {
+        filter["after"] = json!(a);
+    }
+    let page = host.query_as_system(MAIL, &filter)?;
+    let (mut done, mut passed) = (0, 0);
+    let mut last: Option<String> = None;
+    let (mut stopped, mut busy) = (false, false);
+    for item in page
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let Some(id) = item.get("id").and_then(Value::as_str).map(String::from) else {
+            continue;
+        };
+        if budget.spent(host) {
+            stopped = true;
+            break;
+        }
+        let before = last.replace(id.clone());
+        let Ok(sv) = host.get_as_system(&id) else {
+            passed += 1;
+            continue;
+        };
+        let a = part(&sv, MAIL).cloned().unwrap_or_default();
+        if crate::freeze::is_frozen(&sv) || !crate::guard::legacy_rendered(&a) {
+            passed += 1;
+            continue;
+        }
+        let off = |k: &str| a.get(k).and_then(Value::as_bool) == Some(false);
+        if off("archive") && off("sentCopy") {
+            continue;
+        }
+        let op = json!({ "op": "update", "id": id, "types": { MAIL: { "archive": false, "sentCopy": false } } });
+        let order = match sv.get("_version").and_then(Value::as_i64) {
+            Some(v) => json!({ "ops": [op], "expectVersions": { &id: v } }),
+            None => json!([op]),
+        };
+        match crate::tx::alone(host, &order, budget) {
+            Ok(_) => done += 1,
+            Err(e) if crate::tx::busy(&e) => {
+                busy = true;
+                last = before;
+                stopped = true;
+                break;
+            }
+            Err(e) => {
+                eprintln!("mail: the flag upgrade passed over mail {id} ({e})");
+                passed += 1;
+            }
+        }
+    }
+    let next = match (stopped, last) {
+        (true, Some(l)) => json!(l),
         (true, None) => after.map_or(Value::Null, |a| json!(a)),
         _ => page.get("next").cloned().unwrap_or(Value::Null),
     };

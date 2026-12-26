@@ -623,7 +623,7 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail.module_only`; a value written back unchanged passes), so is a `sendStatus` that sets or
  *   ends `cancelled` or `queued`; only a draft gets a letterhead (`mail.not_a_draft`); a mail placed
  *   for sending or waiting for a drone is fixed as a whole; a received or sent mail until it is
- *   frozen, and a mail of a campaign or a finished message stored unchanged (`prerendered`) from
+ *   frozen, and a mail of a campaign or a finished message stored unchanged (it has its original) from
  *   compose on, keep their header data, content, message
  *   texts, attachments, nested mails, links and `archive` (only the module writes them), while
  *   folder, flags and attachable types stay free; the mailing module's carrier (marker

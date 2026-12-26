@@ -99,7 +99,7 @@ pub(crate) enum Guard {
     /// not protected (a draft, a mail whose sending failed or was withdrawn, a frozen mail, which
     /// the kernel protects)
     None,
-    /// a mail of a campaign, or a finished message stored unchanged (`prerendered`), not sent:
+    /// a mail of a campaign, or a finished message stored unchanged (`has_original`), not sent:
     /// protected like a sent one, but it may be deleted, and the mailing module's carrier
     /// (`create@mail:CampaignWrite` at the mail) still writes it
     Campaign,
@@ -161,6 +161,32 @@ pub(crate) fn is_failure_type(t: &str) -> bool {
 /// The marker of the mailing module's carrier at a mail of a campaign.
 pub const CAMPAIGN_WRITE: &str = "create@mail:CampaignWrite";
 
+/// Whether a mail holds a finished original that the module does not build: "has an original, do
+/// not build". It holds its message (content) and was stored finished: `compose` with `original`
+/// and `sendRendered` record the mailbox it is sent from (`queueMailbox`), which `send` clears at a
+/// draft it builds. A draft the module built from its Markdown also holds a message, but it is
+/// built again when it is sent again (it may have been edited after a failure). Mails of earlier
+/// versions marked `prerendered` count too (the attribute is no longer written, only read for
+/// them).
+pub(crate) fn has_original(view: &Value) -> bool {
+    let Some(a) = part(view, MAIL) else {
+        return false;
+    };
+    if legacy_rendered(a) {
+        return true;
+    }
+    view.get("content").is_some_and(Value::is_object)
+        && a.get("queueMailbox")
+            .and_then(Value::as_str)
+            .is_some_and(|m| !m.is_empty())
+}
+
+/// A mail of an earlier version marked as rendered elsewhere (`prerendered`, deprecated: read only,
+/// never written since 0.18).
+pub(crate) fn legacy_rendered(attrs: &Map<String, Value>) -> bool {
+    attrs.get("prerendered").and_then(Value::as_bool) == Some(true)
+}
+
 /// The protection of a mail view, without the exemption of the mailing module.
 pub(crate) fn guard_view(view: &Value) -> Guard {
     if crate::freeze::is_frozen(view) {
@@ -172,14 +198,14 @@ pub(crate) fn guard_view(view: &Value) -> Guard {
     if crate::inbox::is_imported(view) || crate::order::is_sent(view) {
         return Guard::Open;
     }
-    // a mail of a campaign, and a finished message stored unchanged (`prerendered`: `compose`
+    // a mail of a campaign, and a finished message stored unchanged (`has_original`: `compose`
     // with `original`, `sendRendered`), keep what was rendered until they are sent
     if part(view, MAIL).is_some_and(|a| {
         a.get("campaign")
             .and_then(Value::as_str)
             .is_some_and(|c| !c.is_empty())
-            || a.get("prerendered").and_then(Value::as_bool) == Some(true)
-    }) {
+    }) || has_original(view)
+    {
         return Guard::Campaign;
     }
     Guard::None
@@ -298,9 +324,7 @@ pub(crate) fn clone_refusal(host: &dyn Host, src: &str) -> Option<&'static str> 
             Some("campaign")
         } else if !crate::freeze::refs(v, "deposit").is_empty() {
             Some("deposit")
-        } else if a.is_some_and(|a| a.get("prerendered").and_then(Value::as_bool) == Some(true))
-            || v.get("content").is_some_and(|c| !c.is_null())
-        {
+        } else if a.is_some_and(legacy_rendered) || v.get("content").is_some_and(|c| !c.is_null()) {
             Some("original")
         } else if !crate::freeze::refs(v, "letterheadEdition").is_empty() {
             Some("built")

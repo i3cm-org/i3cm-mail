@@ -74,12 +74,13 @@ pub fn order_op(host: &dyn Host, id: &str, t: &str) -> Value {
 }
 
 /// Whether the mail's archive PDF is still to be made: `archive` is `true` (missing: the mail is
-/// not of a mailing nor rendered elsewhere), it is a top mail with its original, carries no archive order, and has no archive PDF (of its
+/// not of a mailing nor, an earlier version's, marked rendered elsewhere), it is a top mail with its original, carries no archive order, and has no archive PDF (of its
 /// own, `archiveCopies`, or of an earlier version, `archivePdf`).
 pub fn archive_wanted(view: &Value) -> bool {
     let a = part(view, MAIL).cloned().unwrap_or_default();
-    let rendered = a.get("prerendered").and_then(Value::as_bool) == Some(true)
-        || attr_str(&a, "campaign").is_some();
+    // mails of earlier versions without the flag: one rendered elsewhere or of a mailing gets none
+    // (`upgradeStock` sets the flag at them)
+    let rendered = crate::guard::legacy_rendered(&a) || attr_str(&a, "campaign").is_some();
     // `archive` set decides (`compose` with a finished original sets it); missing: every mail but
     // one of a mailing or rendered elsewhere
     let flag = a

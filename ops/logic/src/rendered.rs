@@ -1,8 +1,9 @@
-//! `sendRendered`: mails rendered elsewhere (the mails of a mailing), queued for the sending drone
-//! one per item. The parts come finished (HTML, text, inline images); the module adds the headers
-//! of its mailbox, builds each message with the shared builder and stores it as a queued mail
-//! (`prerendered`), which `sendJob` hands to the drone unchanged and `send` queues again unchanged
-//! after a failure.
+//! `sendRendered` (deprecated: use `compose` with `original`): mails rendered elsewhere (the mails
+//! of a mailing), queued for the sending drone one per item. The parts come finished (HTML, text,
+//! inline images); the module adds the headers of its mailbox, builds each message with the shared
+//! builder and stores it as a queued mail with its original and `queueMailbox` ("has an original,
+//! do not build"), which `sendJob` hands to the drone unchanged and `send`
+//! queues again unchanged after a failure.
 //!
 //! One call is one transaction: every item is checked and built first (an item that fails gives
 //! its error and is left out), then all mails are created in one order of the module's carrier;
@@ -484,9 +485,10 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
         extra.insert("bcc".into(), json!(bcc));
     }
     extra.insert("recipients".into(), json!(envelope(&to, &cc, &bcc)));
-    extra.insert("prerendered".into(), json!(true));
-    // a mail of a mailing gets no archive PDF
+    // a mail of a mailing gets no archive PDF and no copy in the sent folder (the flags stand for
+    // the `prerendered` of earlier versions)
     extra.insert("archive".into(), json!(false));
+    extra.insert("sentCopy".into(), json!(false));
     if let Some(c) = c.campaign {
         extra.insert("campaign".into(), json!(c));
     }

@@ -8048,7 +8048,11 @@ fn send_rendered_queues_one_mail_per_item() {
         "a refused item gets none"
     );
     assert_eq!(m["folder"], "Sent");
-    assert_eq!(m["prerendered"], true);
+    assert!(m.get("prerendered").is_none(), "{m}");
+    assert_eq!(
+        (m["archive"].clone(), m["sentCopy"].clone()),
+        (json!(false), json!(false))
+    );
     assert_eq!(
         m["recipients"],
         json!(["bob@example.com", "dave@example.com"]),
@@ -17251,6 +17255,20 @@ fn the_mailing_modules_carrier_places_the_order_of_a_campaign_mail() {
         !ops.iter().any(|o| o["op"] == "content"),
         "nothing rebuilt: {ops:?}"
     );
+    // a mail stored by `compose` with `original` since 0.18 carries no mark: its original and its
+    // `queueMailbox` say the same
+    let mut m = campaign_mail("c1");
+    let a = m["parts"][0]["attributes"].as_object_mut().unwrap();
+    a.remove("prerendered");
+    a.insert("queueMailbox".into(), json!("mb1"));
+    let h = carrier(true, m);
+    place_send_order(&h, &hook).unwrap();
+    let ops = sys_ops(&h);
+    assert!(attach_of(&ops, "p1", crate::order::SEND_LOG).is_some());
+    assert!(
+        !ops.iter().any(|o| o["op"] == "content"),
+        "nothing rebuilt: {ops:?}"
+    );
     // without the marker the rights of a sender are asked, and it has none
     let h = carrier(false, campaign_mail("c1"));
     assert_eq!(
@@ -17638,7 +17656,7 @@ fn upgrade_stock_turns_the_queue_of_earlier_versions_into_orders() {
     let out = upgrade_stock(&h, &json!({ "limit": 5 })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null } })
+        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null }, "flags": { "done": 0, "passed": 0, "next": null } })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 4, "one transaction per mail");
@@ -20322,7 +20340,8 @@ fn compose_with_original_stores_it_unchanged_without_building() {
     let ops = sys_ops(&h);
     let m = &create(&ops, "m")["types"][MAIL];
     assert_eq!(create(&ops, "m")["room"], "r1");
-    assert_eq!(m["prerendered"], true);
+    // "has an original, do not build": the message and the mailbox it is sent from, no mark
+    assert!(m.get("prerendered").is_none(), "{m}");
     assert_eq!(m["sendStatus"], "draft");
     assert!(m.get("folder").is_none(), "not sent yet: no folder");
     assert_eq!(m["archive"], true, "without campaign: archived");
@@ -25206,4 +25225,153 @@ fn an_attachment_clone_with_an_unreadable_source_is_refused() {
     let mut h = Fake::new();
     h.system_hidden = vec!["a1".into()];
     assert!(crate::check_attachment(&h, &hook).is_ok());
+}
+
+#[test]
+fn a_mail_has_an_original_when_it_was_stored_finished() {
+    use crate::guard::{Guard, guard_view, has_original};
+    let content = json!({ "sha256": "ab".repeat(32), "mediaType": "message/rfc822" });
+    // `compose` with `original` and `sendRendered`: the message and the mailbox it is sent from
+    let finished = json!({ "id": "o1", "content": content, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "queueMailbox": "mb1", "archive": true, "sentCopy": false } } ], "references": { "mailbox": ["mb1"] } });
+    assert!(has_original(&finished));
+    assert_eq!(guard_view(&finished), Guard::Campaign, "kept until sent");
+    // a draft the module built (and whose sending failed): built again, still editable
+    let built = json!({ "id": "d1", "content": content, "texts": [crate::TEXT_MD], "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "folder": "Sent" } } ], "references": { "mailbox": ["mb1"] } });
+    assert!(!has_original(&built));
+    assert_eq!(guard_view(&built), Guard::None);
+    // a draft not built yet
+    let draft = json!({ "id": "d2", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "queueMailbox": "mb1" } } ] });
+    assert!(!has_original(&draft));
+    // a mail of an earlier version marked rendered elsewhere: read, never written
+    let legacy = json!({ "id": "l1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "prerendered": true } } ] });
+    assert!(has_original(&legacy));
+    // its flags decide archive and the sent copy; missing at a legacy mail: none of both
+    assert!(!crate::inbox::archive_wanted(
+        &json!({ "id": "l1", "content": content, "parts": [ { "type": MAIL, "attributes": { "prerendered": true } } ] })
+    ));
+    assert!(crate::inbox::archive_wanted(
+        &json!({ "id": "l2", "content": content, "parts": [ { "type": MAIL, "attributes": { "prerendered": true, "archive": true } } ] })
+    ));
+    assert!(crate::inbox::archive_wanted(
+        &json!({ "id": "r1", "content": content, "parts": [ { "type": MAIL, "attributes": {} } ] })
+    ));
+    // no write of the module names the attribute any more
+    for (name, src) in [
+        ("original.rs", include_str!("original.rs")),
+        ("rendered.rs", include_str!("rendered.rs")),
+        ("send.rs", include_str!("send.rs")),
+        ("order.rs", include_str!("order.rs")),
+    ] {
+        assert!(!src.contains("\"prerendered\".into()"), "{name}");
+    }
+}
+
+#[test]
+fn compose_with_original_answers_as_before_and_builds_nothing() {
+    let eml = finished_eml("", true, true);
+    let h = original_host(eml.as_bytes());
+    mailing_of(&h, "approved", "acct-person");
+    let mut p = original_params(eml.as_bytes());
+    p["campaign"] = json!("c1");
+    p["key"] = json!("row-1");
+    let out = compose(&h, &p).unwrap();
+    let mut keys: Vec<&str> = out
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![
+            "attachments",
+            "contentHash",
+            "dateAdded",
+            "embedded",
+            "mail",
+            "messageId",
+            "sendStatus",
+            "state"
+        ],
+        "{out}"
+    );
+    assert_eq!(
+        (out["sendStatus"].clone(), out["state"].clone()),
+        (json!("draft"), json!("draft"))
+    );
+    let ops = sys_ops(&h);
+    let m = &create(&ops, "m")["types"][MAIL];
+    // no letterhead output: nothing is built, no edition linked, no name recorded
+    assert!(m.get("letterheadName").is_none(), "{m}");
+    assert!(
+        !ops.iter()
+            .any(|o| o["reference"] == LINK_LETTERHEAD_EDITION || o["end"] == "letterheadEdition"),
+        "{ops:?}"
+    );
+    assert!(
+        !h.calls.borrow().iter().any(|c| c.0.starts_with("tpl:")),
+        "no template call"
+    );
+    // with a campaign both flags default to no; the stored mail has its original
+    assert_eq!(
+        (m["archive"].clone(), m["sentCopy"].clone()),
+        (json!(false), json!(false))
+    );
+    assert!(m.get("prerendered").is_none(), "{m}");
+    assert_eq!(m["queueMailbox"], "mb1");
+    // the same errors: a missing key, a header mismatch
+    let mut no_key = p.clone();
+    no_key.as_object_mut().unwrap().remove("key");
+    let h = original_host(eml.as_bytes());
+    mailing_of(&h, "approved", "acct-person");
+    assert_eq!(
+        err_id(&compose(&h, &no_key).unwrap_err()),
+        "mail.bad_params"
+    );
+}
+
+#[test]
+fn upgrade_stock_gives_prerendered_mails_their_flags() {
+    let mut h = sending_host();
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+    h.grants
+        .push(("mb1".into(), "write@mail:Mailbox".into(), true));
+    let mail = |id: &str, a: Value| json!({ "id": id, "_version": 3, "parts": [ { "type": MAIL, "attributes": a } ], "references": { "mailbox": ["mb1"] } });
+    add_view(
+        &h,
+        "p1",
+        mail("p1", json!({ "prerendered": true, "archive": false })),
+    );
+    add_view(&h, "p2", mail("p2", json!({ "prerendered": true })));
+    add_view(
+        &h,
+        "p3",
+        mail(
+            "p3",
+            json!({ "prerendered": true, "archive": false, "sentCopy": false }),
+        ),
+    );
+    h.found.borrow_mut().push((
+        "prerendered = true".into(),
+        json!({ "items": [ { "id": "p1" }, { "id": "p2" }, { "id": "p3" } ], "next": null }),
+    ));
+    let out = upgrade_stock(&h, &json!({})).unwrap();
+    assert_eq!(
+        out["flags"],
+        json!({ "done": 2, "passed": 0, "next": null }),
+        "{out}"
+    );
+    let orders = h.system_orders.borrow().clone();
+    for id in ["p1", "p2"] {
+        assert!(
+            orders.iter().any(|o| o["expectVersions"][id] == 3
+                && o["ops"][0] == json!({ "op": "update", "id": id, "types": { MAIL: { "archive": false, "sentCopy": false } } })),
+            "{id}: {orders:?}"
+        );
+    }
+    assert!(
+        !orders.iter().any(|o| o["ops"][0]["id"] == "p3"),
+        "already turned"
+    );
 }
