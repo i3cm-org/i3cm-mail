@@ -1589,7 +1589,7 @@ struct Page {
 }
 
 /// The orders of a campaign's mails from a mailbox that `cancelCampaign` takes back per call (two
-/// writes each).
+/// writes each) with the default `limit`; a smaller one takes back as many as fit, at least one.
 pub const CANCEL_ORDERS: usize = 25;
 
 /// What `cancelCampaign` writes for the orders of a campaign's mails in one call.
@@ -1629,18 +1629,19 @@ pub(crate) fn cancel_order_ops(
     host: &dyn Host,
     mailing: &str,
     mailbox: &str,
+    max: usize,
 ) -> Result<CancelOrders, String> {
     let base = format!("campaign = '{mailing}' and queueMailbox = '{mailbox}'");
     let open = format!("{base} and failedAt.empty() and startedAt.empty() and unclearAt.empty()");
     let page = host.query_as_system(
         SEND_ORDER,
-        &json!({ "where": format!("{open} and resentAt.empty()"), "limit": CANCEL_ORDERS }),
+        &json!({ "where": format!("{open} and resentAt.empty()"), "limit": max }),
     )?;
     let (mut ops, mut versions, mut n) = (vec![], Map::new(), 0);
     // sent again after an unclear attempt: for a person, not taken back
     let resent = host.query_as_system(
         SEND_ORDER,
-        &json!({ "where": format!("{open} and resentAt.exists()"), "limit": CANCEL_ORDERS }),
+        &json!({ "where": format!("{open} and resentAt.exists()"), "limit": max }),
     )?;
     let mut marked = 0;
     for i in crate::import::items(&resent).0 {

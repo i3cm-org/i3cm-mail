@@ -15,7 +15,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.18.0-alpha.1", minKernel: "0.13.0-beta.1", kernelFeatures: ["module-transactions", "failures"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.18.1-alpha.1", minKernel: "0.13.0-beta.1", kernelFeatures: ["module-transactions", "failures"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -629,8 +629,9 @@ export const filters: Record<string, FilterDef> = {
  *   folder, flags and attachable types stay free; the mailing module's carrier (marker
  *   `create@mail:CampaignWrite` at the mail) still writes an unsent campaign mail, and such a mail
  *   may be deleted; received and sent mails are deleted only by the module;
- * - `cancelCampaign {mailbox, campaign}`: the queued mails of a campaign from the mailbox become
- *   `cancelled`, 50 per call (`{cancelled, more}`: call again while `more`); the caller must be
+ * - `cancelCampaign {mailbox, campaign, limit?}`: the queued mails of a campaign from the mailbox
+ *   become `cancelled`, `limit` writes per call (1 to 50, default 50; fewer when half of the call's
+ *   time is spent) (`{cancelled, more}`: call again while `more`); the caller must be
  *   allowed to create mails at the mailbox's room and be the mailing's dispatcher, or the mailing
  *   (read in the caller's identity, else as carrier `system`) must be `cancelled` and the caller
  *   hold `create@mail:SendRight` at that room (profile `sender`, `mail.not_sender`); the mailing
@@ -644,8 +645,8 @@ export const filters: Record<string, FilterDef> = {
  *   the mailing was queued from the mailbox or for the dispatcher at the mailbox the mailing points
  *   to (else `mail.campaign_not_released`; a campaign created by another order at the same moment
  *   is `mail.campaign_busy`, retry);
- * - `deleteCampaign {mailbox, campaign}` first releases the cancelled mails of the campaign still
- *   counted in the send window (`inWindow: false`, 50 per call, `{deleted: false, released, more}`
+ * - `deleteCampaign {mailbox, campaign, limit?}` first releases the cancelled mails of the campaign
+ *   still counted in the send window (`inWindow: false`, `limit` per call, 1 to 50, default 50, `{deleted: false, released, more}`
  *   while more are left), then deletes the campaign once no open (neither frozen nor cancelled) mail
  *   of it is left, else `mail.campaign_in_use` with the number of open mails (`open`, `sent`, `failed`,
  *   `until`); rights as for `pauseCampaign`; with `probe: true` it only looks and answers

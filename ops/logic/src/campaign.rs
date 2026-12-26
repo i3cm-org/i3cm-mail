@@ -409,14 +409,34 @@ fn set_paused(host: &dyn Host, params: &Value, paused: bool) -> Result<Value, St
 
 /// Mails of a campaign `deleteCampaign` reads to tell how many still hold it.
 pub const OPEN_READ: usize = 100;
-/// Cancelled mails of the send window `deleteCampaign` releases per call.
+/// Cancelled mails of the send window `deleteCampaign` releases per call, and the most a `limit`
+/// of `deleteCampaign` and `cancelCampaign` may ask for (its default).
 pub const RELEASE_CHUNK: usize = 50;
+
+/// `limit` of `cancelCampaign` and `deleteCampaign`: the writes of one call, a whole number from 1
+/// to [`RELEASE_CHUNK`] (the default), so that a caller with little time left gets smaller steps.
+pub(crate) fn limit_param(params: &Value) -> Result<usize, String> {
+    match params.get("limit") {
+        None | Some(Value::Null) => Ok(RELEASE_CHUNK),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=RELEASE_CHUNK as u64).contains(n))
+            .map(|n| n as usize)
+            .ok_or_else(|| {
+                bad(
+                    "limit",
+                    "limit must be a whole number from 1 to 50",
+                    "leave it out for 50",
+                )
+            }),
+    }
+}
 
 /// `deleteCampaign {mailbox, campaign}`: deletes the campaign of the mailing from the mailbox once
 /// no open mail of it is left. First it releases the cancelled mails of the campaign that were in
 /// the send window when they were cancelled: they stay protected while the sending drone may still
 /// hold them, and nothing else ends that. As the carrier it writes them `inWindow: false`, at most
-/// 50 per call, expecting the versions it read; a mail the drone holds (its lock, `lock.held`) or
+/// `limit` per call (a whole number from 1 to 50, default 50, else `mail.bad_params`), expecting the versions it read; a mail the drone holds (its lock, `lock.held`) or
 /// reports meanwhile (`version.changed`) fails the call, and the caller calls again later. With
 /// more left it answers `{deleted: false, released, more: true}`: call again. Released, they are
 /// ordinary cancelled mails that whoever may delete mails there deletes.
@@ -432,9 +452,10 @@ pub const RELEASE_CHUNK: usize = 50;
 ///
 /// A delete keeps the links (kernel 0.13.0-beta.1), and a live mail that still points to the
 /// campaign refuses it (`object.referenced`): the mails not frozen yet that point to it (cancelled
-/// or withdrawn) let go of it in the same order (`unlinked`); with more than 50 of them a call
-/// unlinks 50 and answers `{deleted: false, released, unlinked, more: true}`: call again (a call
-/// looks through at most 10 pages of 50 mails; where it stopped is kept at the campaign,
+/// or withdrawn) let go of it in the same order (`unlinked`); with more than `limit` of them a call
+/// unlinks those it found and answers `{deleted: false, released, unlinked, more: true}`: call
+/// again (a call looks through at most 10 pages of `limit` mails, and no further page once half
+/// of its time budget of 4 s is spent; where it stopped is kept at the campaign,
 /// `unlinkAfter`, and the next call and the probe go on from there). The mails let go of the
 /// campaign in the order before its delete; the delete's hook `releaseReferences` releases a mail
 /// linked meanwhile. Mails deleted already (also by the caller earlier in the same order) need no
@@ -445,7 +466,7 @@ pub const RELEASE_CHUNK: usize = 50;
 /// With `probe: true` it only looks: nothing is released or deleted, and the state of the campaign
 /// is no error. Answers `{probe: true, campaign, mailing, mailbox, releasable, open, sent, failed,
 /// more, until, unlinkable, unlinkMore, deletable}`: `unlinkable` the mails still pointing to the
-/// campaign a call would unlink (up to 50 of a page), `unlinkMore` whether more are left beyond
+/// campaign a call would unlink (up to `limit`), `unlinkMore` whether more are left beyond
 /// what a call looks through from where the last call stopped (it then unlinks and does not delete
 /// yet); `releasable` the cancelled mails a call would release (counted up to
 /// 100), `open`, `sent`, `failed`, `more` and `until` as in `mail.campaign_in_use` (`open` counted
@@ -518,6 +539,8 @@ fn refused_probe(params: &Value, e: String) -> Result<Value, String> {
 }
 
 fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value, String> {
+    let limit = limit_param(params)?;
+    let budget = crate::work::Budget::start(host);
     let (mb, _, room, mailing) = call_params(host, params)?;
     // the mailing module's carrier deletes the campaigns of the mailings it retires
     if !campaign_writer(host, &room, &mailing)? {
@@ -542,8 +565,15 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
         .len();
         let o = open_mails(host, &mailing, &mb)?;
         // the mails still pointing to the campaign: a call unlinks up to 50 with the delete
-        let (unlinks, unlink_next) =
-            holding_mails(host, &mailing, &mb, &c.id, c.unlink_after.clone())?;
+        let (unlinks, unlink_next) = holding_mails(
+            host,
+            &mailing,
+            &mb,
+            &c.id,
+            c.unlink_after.clone(),
+            limit,
+            &budget,
+        )?;
         let unlink_more = unlink_next.is_some();
         return Ok(json!({
             "probe": true, "campaign": c.id, "mailing": mailing, "mailbox": mb,
@@ -568,7 +598,7 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
         .unwrap_or(0);
     // the cancelled mails of the window first: they no longer count as open, and once released
     // they can be deleted
-    let (released, more) = release_cancelled(host, &mailing, &mb)?;
+    let (released, more) = release_cancelled(host, &mailing, &mb, limit)?;
     if more {
         return Ok(
             json!({ "deleted": false, "campaign": c.id, "mailing": mailing, "mailbox": mb, "released": released, "more": true }),
@@ -589,7 +619,15 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
     // a delete keeps the links, and a live mail that still points to the campaign (a cancelled
     // or withdrawn one) refuses it: those mails let go of it first, at most `RELEASE_CHUNK` per
     // call (more left: call again)
-    let (unlinks, next) = holding_mails(host, &mailing, &mb, &c.id, c.unlink_after.clone())?;
+    let (unlinks, next) = holding_mails(
+        host,
+        &mailing,
+        &mb,
+        &c.id,
+        c.unlink_after.clone(),
+        limit,
+        &budget,
+    )?;
     if let Some(next) = next {
         // where the next call goes on is kept at the campaign, not handed to the caller (a mail
         // id the caller may not read)
@@ -626,13 +664,15 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
 }
 
 /// Pages of mails `deleteCampaign` looks through per call for mails still pointing to the
-/// campaign (of `RELEASE_CHUNK` each).
+/// campaign (of `limit` each, `RELEASE_CHUNK` by default).
 pub const HOLD_PAGES: usize = 10;
 
 /// The unlinks of the mails of a campaign not frozen yet that still point to it (cancelled or
 /// withdrawn ones, once no open one is left), read as the carrier: page after page from `after`
-/// (where the previous call stopped, `unlinkAfter` of the campaign), until `RELEASE_CHUNK` unlinks are found or `HOLD_PAGES`
-/// pages are read; and where to go on (`None` when every mail was looked at). Mails that let go
+/// (where the previous call stopped, `unlinkAfter` of the campaign), pages of `limit`, until
+/// `limit` unlinks are found, `HOLD_PAGES` pages are read or half of the call's `budget` is spent
+/// (after a page, so that one page is always read); and where to go on (`None` when every mail
+/// was looked at). Mails that let go
 /// of the campaign already stay in the query (it cannot ask for the reference), so the cursor,
 /// not the query, moves on. A mail the carrier no longer reads (deleted, also earlier in the
 /// same order) needs none: a deleted object holds no reference that counts.
@@ -642,12 +682,14 @@ fn holding_mails(
     mb: &str,
     campaign: &str,
     after: Option<String>,
+    limit: usize,
+    budget: &crate::work::Budget,
 ) -> Result<(Vec<Value>, Option<String>), String> {
     let w = format!("campaign = '{mailing}' and queueMailbox = '{mb}' and _frozen = false");
     let mut ops = vec![];
     let mut cursor = after;
     for _ in 0..HOLD_PAGES {
-        let mut q = json!({ "where": w, "limit": RELEASE_CHUNK });
+        let mut q = json!({ "where": w, "limit": limit });
         if let Some(a) = &cursor {
             q["after"] = json!(a);
         }
@@ -674,7 +716,7 @@ fn holding_mails(
             Some(n) if cursor.as_deref() != Some(n.as_str()) => cursor = Some(n),
             _ => return Ok((ops, None)),
         }
-        if ops.len() >= RELEASE_CHUNK {
+        if ops.len() >= limit || budget.half_spent(host) {
             break;
         }
     }
@@ -733,16 +775,17 @@ fn window_cancelled_where(mailing: &str, mailbox: &str) -> String {
     )
 }
 
-/// Releases up to `RELEASE_CHUNK` cancelled mails of a campaign that are still counted in the send
+/// Releases up to `limit` cancelled mails of a campaign that are still counted in the send
 /// window (`inWindow` true, or missing for mails queued before the window), as the carrier,
 /// expecting the versions read. Returns how many, and whether more are left.
 fn release_cancelled(
     host: &dyn Host,
     mailing: &str,
     mailbox: &str,
+    limit: usize,
 ) -> Result<(usize, bool), String> {
     let w = window_cancelled_where(mailing, mailbox);
-    let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": RELEASE_CHUNK }))?;
+    let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": limit }))?;
     let more = page.get("next").and_then(Value::as_str).is_some();
     let mut ops = Vec::new();
     let mut versions = Map::new();

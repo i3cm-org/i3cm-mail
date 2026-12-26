@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.18.1-alpha.1 (unreleased)
+
+- `cancelCampaign` and `deleteCampaign` take an optional `limit` (a whole number from 1 to 50,
+  default 50; else `mail.bad_params`), for smaller steps per call. `deleteCampaign` releases at
+  most `limit` cancelled mails per call and looks for mails still pointing to the campaign in
+  pages of `limit` (at most 10 pages), unlinking at most `limit`. `cancelCampaign` keeps its writes
+  within `limit` (at least one mail of the window with the waiting mails moving into its place)
+  and takes back half of `limit` orders, at least one. Both calls also have a time budget of 4 s:
+  once half of it is spent, `deleteCampaign` reads no further page and `cancelCampaign` cancels
+  only waiting mails, leaving those of the window; both answer `more: true` as before.
+
 ## 0.18.0-alpha.1 (2026-12-26)
 
 Built against kernel 0.13.0-beta.1 of `i3cm-base` (WIT

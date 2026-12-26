@@ -23404,16 +23404,21 @@ fn delete_campaign_probe_counts_the_mails_to_unlink_and_skips_deleted_ones() {
 /// Holding mails `x000`… of the campaign `camp1`, `with` of them (from `from` on) still pointing
 /// to it, answered in pages of 50 by the cursor (`<where> after=<last id>`).
 fn holding_pages(h: &mut Fake, n: usize, from: usize) {
+    holding_pages_of(h, n, from, 50);
+}
+
+/// `holding_pages` in pages of `size`.
+fn holding_pages_of(h: &mut Fake, n: usize, from: usize, size: usize) {
     let holding = "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false";
     let open = "campaign = 'c1' and queueMailbox = 'mb1' and _frozen = false and (sendStatus.empty() or sendStatus != 'cancelled') and not(outcome = 'withdrawn')";
     let ids: Vec<String> = (0..n).map(|i| format!("x{i:03}")).collect();
     let mut pages = vec![];
-    for (k, chunk) in ids.chunks(50).enumerate() {
-        let next = (k * 50 + 50 < n).then(|| chunk.last().unwrap().clone());
+    for (k, chunk) in ids.chunks(size).enumerate() {
+        let next = (k * size + size < n).then(|| chunk.last().unwrap().clone());
         let key = if k == 0 {
             holding.to_string()
         } else {
-            format!("{holding} after={}", ids[k * 50 - 1])
+            format!("{holding} after={}", ids[k * size - 1])
         };
         let items: Vec<Value> = chunk.iter().map(|i| json!({ "id": i })).collect();
         pages.push((key, json!({ "items": items, "next": next })));
@@ -25665,4 +25670,121 @@ fn the_fake_refuses_end_and_rollback_over_what_the_open_order_wrote_meanwhile() 
     h.new_order();
     h.end_transaction_as_system("tx9", &json!({})).unwrap();
     assert!(h.tx_pending.borrow().is_empty());
+}
+
+#[test]
+fn campaign_calls_take_a_limit_from_1_to_50() {
+    let h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    for bad in [json!(0), json!(51), json!("5"), json!(2.5), json!(-1)] {
+        for call in [cancel_campaign, delete_campaign] {
+            let e = call(
+                &h,
+                &json!({ "mailbox": "mb1", "campaign": "c1", "limit": bad }),
+            )
+            .unwrap_err();
+            assert_eq!(err_id(&e), "mail.bad_params", "{bad}: {e}");
+            assert!(e.contains("limit"), "{e}");
+        }
+    }
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn delete_campaign_unlinks_at_most_limit_and_stops_when_half_its_time_is_spent() {
+    // 120 mails still pointing, a limit of 20: 20 a call, in pages of 20
+    let mut h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found_after(&h, None);
+    holding_pages_of(&mut h, 120, 0, 20);
+    let out = delete_campaign(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "limit": 20 }),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            out["deleted"].clone(),
+            out["unlinked"].clone(),
+            out["more"].clone()
+        ),
+        (json!(false), json!(20), json!(true)),
+        "{out}"
+    );
+    assert_eq!(kept_cursor(&h), "x019");
+    assert!(h.queries.borrow().iter().any(|(_, f)| f["limit"] == 20));
+    // a slow kernel: after the first page half of the 4 s are spent, the call stops there
+    let mut h = rendering_host();
+    h.tick_ms = 2500;
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found_after(&h, None);
+    holding_pages(&mut h, 600, 600);
+    let out = delete_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(kept_cursor(&h), "x049", "one page, not ten");
+}
+
+#[test]
+fn cancel_campaign_writes_at_most_limit_and_leaves_the_window_when_late() {
+    let setup = |tick: i64| {
+        let mut h = rendering_host();
+        h.tick_ms = tick;
+        mailing_of(&h, "draft", "acct-person");
+        let queued = |id: &str| json!({ "id": id, "_version": 1, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued", "campaign": "c1" } } ] });
+        for q in ["q1", "q2", "q3"] {
+            add_view(&h, q, queued(q));
+        }
+        h.found.borrow_mut().push((
+            format!("{CAMPAIGN_QUEUED} and (inWindow.empty() or inWindow = true)"),
+            json!({ "items": [ { "id": "q1", "_version": 1 } ], "next": "q1" }),
+        ));
+        h.found.borrow_mut().push((
+            format!("{CAMPAIGN_QUEUED} and inWindow = false"),
+            json!({ "items": [ { "id": "q2", "_version": 1 }, { "id": "q3", "_version": 1 } ], "next": "q3" }),
+        ));
+        h
+    };
+    let cancelled = |h: &Fake| -> Vec<String> {
+        sys_ops(h)
+            .iter()
+            .filter(|o| o["types"][MAIL]["sendStatus"] == "cancelled")
+            .map(|o| o["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // limit 3: the campaign's create, the mail of the window and one waiting mail
+    let h = setup(0);
+    let out = cancel_campaign(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "limit": 3 }),
+    )
+    .unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(cancelled(&h), ["q1", "q2"]);
+    let q = h.queries.borrow();
+    let limit_of = |type_: &str, part: &str| {
+        q.iter()
+            .find(|(t, f)| t == type_ && f["where"].as_str().is_some_and(|w| w.contains(part)))
+            .map(|(_, f)| f["limit"].clone())
+    };
+    assert_eq!(
+        limit_of(
+            &format!("system:{}", crate::order::SEND_ORDER),
+            "resentAt.empty()"
+        ),
+        Some(json!(1))
+    );
+    assert_eq!(
+        limit_of(&format!("system:{MAIL}"), "inWindow = true)"),
+        Some(json!(1))
+    );
+    assert_eq!(
+        limit_of(&format!("system:{MAIL}"), "inWindow = false"),
+        Some(json!(2))
+    );
+    drop(q);
+    // late (half of the 4 s spent before the fill): only waiting mails, the window stays
+    let h = setup(2500);
+    let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(cancelled(&h), ["q2", "q3"]);
 }

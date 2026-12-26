@@ -584,7 +584,9 @@ A mailing module renders its messages itself and places them with `mail:sendRend
 mail gets its `mail:SendOrder`, `bulk`: it waits behind single mails of the mailbox), up to 50
 items per call, in batches of at most 2 MB; on a timeout or kernel error it repeats the same batch
 with the same keys (keys already queued come back as `existing`) and halves the batch after two
-failures. `mail:cancelCampaign` stops a campaign. The caller (the mailing's dispatcher) needs the
+failures. `mail:cancelCampaign` stops a campaign. `cancelCampaign` and `deleteCampaign` take
+`limit` (1 to 50, default 50) for smaller steps per call, and each call stops early once half of
+its time budget of 4 s is spent; both answer `more: true` while work is left. The caller (the mailing's dispatcher) needs the
 right to create mails in the mailbox's room (`mail:importer` or above); with a `campaign` it needs
 no right to send (`mail:SendRight`, profile `mail:sender`): the approved mailing names who sends
 it, and from which mailbox. Without a `campaign`, `sendRendered` asks for that right at the
