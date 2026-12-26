@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.18.0-alpha.1 (unreleased)
+## 0.18.0-alpha.1 (2026-12-26)
 
 Built against kernel 0.13.0-beta.1 of `i3cm-base` (WIT
 `i3cm:module@0.13.0` with `blockers` added). **Breaking: `minKernel` is 0.13.0-beta.1**: the
