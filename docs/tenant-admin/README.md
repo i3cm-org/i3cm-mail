@@ -225,7 +225,7 @@ deleted objects do not count. What this means for mail:
 - **A restarted cut** (`failCut` of the cutting drone) deletes the parts stored so far. While a
   task or another object of another module points at one of them, the restart fails and the mail
   waits as it was: it is refused beforehand with `mail.cut_blocked`, naming the kind of a
-  reference the module can see and saying `hidden` for one it cannot (as a rule a task). The
+  reference the module can see and saying `hidden` for one it cannot (a task, or a person's own setting: `hiddenSettings`). The
   records `dms` keeps of a document do not count (from `dms` 0.7.0-alpha.20 they are weak
   references, which end with the document). Release the reference (end or unlink it in its
   module), then let the drone report the restart again.

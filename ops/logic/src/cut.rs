@@ -1118,9 +1118,10 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut kinds: Vec<Value> = vec![];
     let mut count = 0;
     let mut hidden = false;
+    let mut settings = false;
     for b in &held {
         // a visible reference of another module holds the restart back, and so does what the
-        // carrier may not read (`more_hidden`, a task of another module, say): weak references
+        // carrier may not read (`more_hidden`: a task of another module or a person's own setting): weak references
         // (the records `dms` keeps of a document) are never named, and the module's own
         // references are released by the delete's hook
         let foreign: Vec<&Value> = b["by"]
@@ -1136,6 +1137,7 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         count += 1;
         hidden |= unseen;
+        settings |= b["hiddenSettings"] == true;
         for k in foreign {
             if !kinds.contains(k) {
                 kinds.push(k.clone());
@@ -1147,6 +1149,16 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "hint": "release the reference (end or unlink it in its module), then report the restart again" });
         if hidden {
             p["hidden"] = json!(true);
+        }
+        if settings {
+            p["hiddenSettings"] = json!(true);
+        }
+        if hidden && kinds.is_empty() {
+            // nothing the carrier can read: also what a `dms` before 0.7.0-alpha.20 answers for
+            // every rendered part (its records of a document were not weak yet)
+            p["hint"] = json!(
+                "release the reference (a task or a person's own setting the module cannot read), then report the restart again; when every restart of rendered parts answers this, dms is older than 0.7.0-alpha.20: upgrade it"
+            );
         }
         return Err(error(
             "mail.cut_blocked",

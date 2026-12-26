@@ -175,9 +175,10 @@ Upgrade the kernel to 0.13.0-beta.2 or later and then `dms` to 0.7.0-alpha.20 or
 (`dms` needs that kernel) before this version. The module no longer counts the records `dms`
 keeps of a document as held by their own module: from that `dms` version they are weak
 references, which the kernel never names as blockers and ends itself when a document is deleted.
-With an earlier `dms` those records still count as references: a restart of a cut whose stored
-parts were rendered would be refused (`mail.cut_blocked`). Nothing is to be run after the
-upgrade.
+With an earlier `dms` those records still count as references: every restart of a cut whose
+stored parts were rendered is refused for good with `mail.cut_blocked`, `hidden: true` and an
+empty `blocked`. That answer, for every such restart, means `dms` is too old: upgrade it. Nothing
+is to be run after the upgrade.
 
 ## Upgrading to module 0.19: readers of a mailbox are weak
 

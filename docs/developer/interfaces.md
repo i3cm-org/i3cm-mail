@@ -454,13 +454,16 @@ records whose failure hangs or that wait after a failed attempt; poll it as well
   of another module points at one of those parts (a task that concerns it), the restart is refused
   beforehand with `mail.cut_blocked` (409, `params.blocked` the kinds of reference the module's
   carrier can read `[{type, field}]`, `params.count` the parts held, `params.hidden: true` when the
-  kernel holds back a holder the carrier cannot read, such as a `tasks:Task`; no ids) and nothing
+  kernel holds back a holder the carrier cannot read, a task or a person's own setting,
+  `params.hiddenSettings: true` when one of those is a person's own setting; no ids) and nothing
   is written. Not counted are the module's own references (released by the delete's hook); weak
   references (the records `dms` keeps of a document from `dms` 0.7.0-alpha.20 on,
   `dms:RenderRecord.document`, `dms:UnpackRecord.document`, `dms:Image.of`,
   `dms:Document.containerOf`) are never named by the kernel and end with the part. The cut record
   stays as it is: the drone lets the reference be released, then reports the restart again. When the kernel cannot tell what points at
-  a part, its error is answered as it is. `failed` and `retry`
+  a part, its error is answered as it is: `lock.held` while someone holds the holder of a weak
+  link locked (a renderer writing a document's record, say) is passing, report the restart again
+  later. `failed` and `retry`
   are `mail.report_to_kernel` (409): report a failed attempt to the kernel (`fail` on
   `mail:CutRecord`) instead.
 - `retryCut {id}`, for whoever may write the mailbox (profile `mailboxAdmin`; the mail, when it has

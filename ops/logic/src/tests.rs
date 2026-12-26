@@ -846,7 +846,9 @@ fn no_reference_path(filter: &Value) {
 }
 
 /// The weak references of the modules the tests point with (`@weak`): `blockers` never names
-/// them, and the kernel ends their links when the target is deleted.
+/// them, and the kernel ends their links when the target is deleted. Bound to the types of `dms`
+/// 0.7.0-alpha.20 and of this module: update it when `dms` marks other references weak (or no
+/// longer weak).
 const WEAK: [(&str, &str); 8] = [
     ("mail:Mailbox", "readers"),
     ("dms:RenderRecord", "document"),
@@ -875,7 +877,18 @@ impl Host for Fake {
             .cloned()
             .collect();
         let hidden = b.len() < all.len();
-        Ok(json!({ "blockers": b, "total": b.len(), "more_hidden": hidden }))
+        let mut a = json!({ "blockers": b, "total": b.len(), "more_hidden": hidden });
+        // a hidden person's own setting is told as such, without naming it
+        if all.iter().any(|x| {
+            x["type"] == "base:PersonSettings"
+                && self
+                    .hidden_holders
+                    .iter()
+                    .any(|h| x["object"].as_str() == Some(h.as_str()))
+        }) {
+            a["hidden_settings"] = json!(true);
+        }
+        Ok(a)
     }
 
     fn get(&self, id: &str) -> Result<Value, String> {
@@ -24047,6 +24060,51 @@ fn fail_cut_restart_names_a_reference_of_another_module_instead_of_failing_at_th
     );
     assert_eq!(v["params"]["count"], 2, "{e}");
     assert_eq!(v["params"]["hidden"], true, "{e}");
+    // only hidden holders: the hint names an outdated `dms` as a cause as well
+    assert!(
+        crate::cut::fail_cut(
+            &{
+                let mut h = cut_host_with_parts(&["a1", "a2"]);
+                h.point("task1", "tasks:Task", "concerns", "a2");
+                h.hidden_holders = vec!["task1".into()];
+                h
+            },
+            &restart
+        )
+        .unwrap_err()
+        .contains("0.7.0-alpha.20")
+    );
+    // a person's own setting hidden to the carrier: `hiddenSettings`, no id
+    let mut h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("ps1", "base:PersonSettings", "favourite", "a1");
+    h.hidden_holders = vec!["ps1".into()];
+    let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "mail.cut_blocked", "{e}");
+    assert_eq!(v["params"]["hidden"], true, "{e}");
+    assert_eq!(v["params"]["hiddenSettings"], true, "{e}");
+    assert!(!e.contains("ps1"), "no ids: {e}");
+    // the same through `blocked` with several ids: asked one by one, the setting told
+    let got = crate::release::blocked(&h, &["a1".to_string(), "a2".to_string()]).unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["hiddenSettings"], true, "{got:?}");
+    // a visible task beside it at another part: the hint stays the general one
+    let mut h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("task1", "tasks:Task", "concerns", "a2");
+    h.point("task2", "tasks:Task", "concerns", "a1");
+    h.hidden_holders = vec!["task2".into()];
+    let e = crate::cut::fail_cut(&h, &restart).unwrap_err();
+    assert!(!e.contains("0.7.0-alpha.20"), "{e}");
+    // a lock on a part's holder (a renderer writing its record): the kernel's `lock.held`, as
+    // it is, nothing written; a later restart goes on
+    let mut h = cut_host_with_parts(&["a1"]);
+    h.blockers_refuse.push(("a1".into(), "lock.held".into()));
+    assert_eq!(
+        err_id(&crate::cut::fail_cut(&h, &restart).unwrap_err()),
+        "lock.held"
+    );
+    h.blockers_refuse.clear();
+    crate::cut::fail_cut(&h, &restart).unwrap();
     // no hidden part: no `hidden` in the answer
     let h = cut_host_with_parts(&["a1", "a2"]);
     h.point("task1", "tasks:Task", "concerns", "a2");

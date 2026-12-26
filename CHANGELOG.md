@@ -12,13 +12,17 @@ reference in `blockers` and ends its links with the target.
   of `dms` that `dms` clears on a delete: such a reference is never named now. Every reference
   `blockers` names that the module does not release itself holds a delete back.
 - **`failCut` with `restart` refuses a hidden holder beforehand.** A part stored so far that the
-  kernel names a holder for which the carrier cannot read (`more_hidden`, as a rule a task of
-  another module) is now counted in `mail.cut_blocked` (409, new `params.hidden: true`, the kinds
-  in `params.blocked` only for what the carrier can read), and nothing is written. Before, the
+  kernel names a holder for which the carrier cannot read (`more_hidden`: a task or a person's
+  own setting) is now counted in `mail.cut_blocked` (409, new `params.hidden: true`, new
+  `params.hiddenSettings: true` when one of them is a person's own setting, the kinds in
+  `params.blocked` only for what the carrier can read), and nothing is written. With only hidden
+  holders the hint also names a `dms` older than 0.7.0-alpha.20 as a cause. A `lock.held` (someone
+  holds the holder of a weak link locked) is passed on as before and is passing. Before, the
   parts were deleted in the open order (the rendering record of every stored document was
   hidden) and the kernel refused the order at its end with `object.referenced`.
-- `freezeStock` and `upgradeStock`: unchanged in effect; a deposit preview or archive task the
-  kernel names any reference for, or holds something hidden back for, is kept as before.
+- `freezeStock` and `upgradeStock`: a deposit preview or archive task the kernel names any
+  reference for, or holds something hidden back for, is kept as before; with a `dms` older than
+  0.7.0-alpha.20 they now also keep an object held only by a record of `dms`.
 - The module's own references to objects of `dms` need nothing: a mail and its attachments are
   `dms:Document`s themselves, and a mailbox is a `dms:Channel`. A mail not frozen yet whose
   `concerns` points at a deleted object loses that link through the kernel, without a hook of the

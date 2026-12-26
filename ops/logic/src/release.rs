@@ -183,7 +183,8 @@ pub fn release_references(host: &dyn Host, params: &Value) -> Result<Value, Stri
 /// carrier (`blockers`) without changing the order. The ids are asked together first, and one by
 /// one only when the answer does not tell which of them is in the way. Each blocked id comes with
 /// what is in the way, as far as the carrier may name it: `{id, by: [{type, field}], hidden?}`
-/// (`hidden: true`: the kernel holds back more it does not name to the carrier), without
+/// (`hidden: true`: the kernel holds back more it does not name to the carrier;
+/// `hiddenSettings: true`: one of those is a person's own setting), without
 /// the referencing objects (the caller may not read them). An id the kernel could not answer for
 /// (its trial refused, `blockers.unavailable`, a lock held …) comes as `{id, by: [], reason,
 /// error}` (`reason` the error id, `error` the whole error): that is no reference, and the caller
@@ -200,6 +201,10 @@ pub fn blocked(host: &dyn Host, ids: &[String]) -> Result<Vec<Value>, String> {
                 // the kernel holds back more it does not name to the carrier
                 if a.get("more_hidden").and_then(Value::as_bool) == Some(true) {
                     b["hidden"] = json!(true);
+                }
+                // one of the hidden references is a person's own setting
+                if a.get("hidden_settings").and_then(Value::as_bool) == Some(true) {
+                    b["hiddenSettings"] = json!(true);
                 }
                 Some(b)
             }
@@ -221,6 +226,7 @@ pub fn blocked(host: &dyn Host, ids: &[String]) -> Result<Vec<Value>, String> {
     let list = entries(&answer);
     let total = answer.get("total").and_then(Value::as_u64).unwrap_or(0) as usize;
     let all_named = answer.get("more_hidden").and_then(Value::as_bool) != Some(true)
+        && answer.get("hidden_settings").and_then(Value::as_bool) != Some(true)
         && total <= list.len()
         && list
             .iter()
