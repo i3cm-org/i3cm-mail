@@ -1004,9 +1004,10 @@ pub const CANCEL_CHUNK: usize = 50;
 /// become `cancelled`, at most `limit` writes per call (a whole number from 1 to 50, default 50,
 /// else `mail.bad_params`; fewer mails when waiting mails move into freed places, and at least one
 /// mail of the window with the waiting mails moving into its place, so up to 12 writes for a
-/// limit below 12) (`more` says whether queued ones remain: call again). Once half of its time
-/// budget of 4 s is spent before the window is filled, a call cancels only waiting mails (they free
-/// no place) and leaves those of the window for the next call. The
+/// limit below 12) (`more` says whether queued ones remain: call again; a call that answers it
+/// cancels at least one mail). Only mails of the window free places: a call that takes none fills
+/// nothing. Once half of its time budget of 4 s is spent before the window is filled, a call
+/// cancels only waiting mails and leaves those of the window for the next call. The
 /// caller must be the mailing's `dispatcher` (read in the caller's identity, whatever its status),
 /// or the mailing (read as the caller, else as the carrier) must be `cancelled`, else `mail.not_campaign_dispatcher`;
 /// and the caller may create mails in the mailbox's room (as for
@@ -1019,8 +1020,8 @@ pub const CANCEL_CHUNK: usize = 50;
 /// `sendRendered` queues nothing more into it. Cancelled mails leave the send window; waiting mails
 /// of other campaigns take the places. Mails in the window go first. Mails placed with an order
 /// (`mail:SendOrder`, since 0.16) come before the queued mails of earlier versions: their orders
-/// are detached with the outcome `withdrawn` in their send logs, 25 per call (half of `limit`, at
-/// least one); a mail whose failure
+/// are detached with the outcome `withdrawn` in their send logs, 25 per call together with those
+/// marked unclear below (half of `limit`, at least one); a mail whose failure
 /// hangs at the kernel stays (`failing` counts them, up to 100; the failure list resolves them),
 /// and so does one whose attempt the drone began (`started`: its report decides), and one whose
 /// last attempt was unclear (`unclear`: a person decides with `resolveUnclear`; an order sent again
@@ -1164,7 +1165,9 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
     // campaigns, or of none, take them
     let leaving: Vec<String> = found.iter().map(|(id, _)| id.clone()).collect();
     let leaving: Vec<&str> = leaving.iter().map(String::as_str).collect();
-    let fill = if late {
+    // no mail of the window leaves (only waiting ones of the campaign, or too late for a fill): no
+    // place is freed, so nothing moves in
+    let fill = if late || in_window == 0 {
         crate::window::Fill {
             promoted: vec![],
             entering: 0,
@@ -1181,10 +1184,12 @@ pub fn cancel_campaign(host: &dyn Host, params: &Value) -> Result<Value, String>
         )?
     };
     // the writes stay within `limit`: waiting mails of the campaign (last in the list) are left
-    // for the next call; the mails of the window stay all, as the fill counted on their places
+    // for the next call; the mails of the window stay all, as the fill counted on their places,
+    // and at least one mail goes, so that a call never answers `more` without progress
     let keep = limit
         .saturating_sub(fill.promoted.len() + state_ops.len())
-        .max(in_window);
+        .max(in_window)
+        .max(1);
     if found.len() > keep {
         found.truncate(keep);
         more = true;

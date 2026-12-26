@@ -1633,12 +1633,9 @@ pub(crate) fn cancel_order_ops(
 ) -> Result<CancelOrders, String> {
     let base = format!("campaign = '{mailing}' and queueMailbox = '{mailbox}'");
     let open = format!("{base} and failedAt.empty() and startedAt.empty() and unclearAt.empty()");
-    let page = host.query_as_system(
-        SEND_ORDER,
-        &json!({ "where": format!("{open} and resentAt.empty()"), "limit": max }),
-    )?;
     let (mut ops, mut versions, mut n) = (vec![], Map::new(), 0);
-    // sent again after an unclear attempt: for a person, not taken back
+    // sent again after an unclear attempt: for a person, not taken back; these and the orders
+    // taken back are `max` together
     let resent = host.query_as_system(
         SEND_ORDER,
         &json!({ "where": format!("{open} and resentAt.exists()"), "limit": max }),
@@ -1654,6 +1651,14 @@ pub(crate) fn cancel_order_ops(
         ops.push(json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "unclearAt": stamp(host.now()) } } }));
         marked += 1;
     }
+    let page = if marked < max {
+        host.query_as_system(
+            SEND_ORDER,
+            &json!({ "where": format!("{open} and resentAt.empty()"), "limit": max - marked }),
+        )?
+    } else {
+        json!({ "items": [] })
+    };
     for i in crate::import::items(&page).0 {
         let Some(id) = i.get("id").and_then(Value::as_str) else {
             continue;

@@ -418,9 +418,10 @@ pub const RELEASE_CHUNK: usize = 50;
 pub(crate) fn limit_param(params: &Value) -> Result<usize, String> {
     match params.get("limit") {
         None | Some(Value::Null) => Ok(RELEASE_CHUNK),
+        // a whole number, also written as one with a point (`5.0`)
         Some(v) => v
-            .as_u64()
-            .filter(|n| (1..=RELEASE_CHUNK as u64).contains(n))
+            .as_f64()
+            .filter(|n| n.fract() == 0.0 && (1.0..=RELEASE_CHUNK as f64).contains(n))
             .map(|n| n as usize)
             .ok_or_else(|| {
                 bad(
@@ -564,7 +565,7 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
         .0
         .len();
         let o = open_mails(host, &mailing, &mb)?;
-        // the mails still pointing to the campaign: a call unlinks up to 50 with the delete
+        // the mails still pointing to the campaign: a call unlinks up to `limit` with the delete
         let (unlinks, unlink_next) = holding_mails(
             host,
             &mailing,
@@ -617,8 +618,8 @@ fn delete_or_probe(host: &dyn Host, params: &Value, probe: bool) -> Result<Value
         ));
     }
     // a delete keeps the links, and a live mail that still points to the campaign (a cancelled
-    // or withdrawn one) refuses it: those mails let go of it first, at most `RELEASE_CHUNK` per
-    // call (more left: call again)
+    // or withdrawn one) refuses it: those mails let go of it first, at most `limit` per call (more
+    // left: call again)
     let (unlinks, next) = holding_mails(
         host,
         &mailing,
@@ -689,7 +690,8 @@ fn holding_mails(
     let mut ops = vec![];
     let mut cursor = after;
     for _ in 0..HOLD_PAGES {
-        let mut q = json!({ "where": w, "limit": limit });
+        // never more than `limit` unlinks a call: the page shrinks by those found
+        let mut q = json!({ "where": w, "limit": limit - ops.len() });
         if let Some(a) = &cursor {
             q["after"] = json!(a);
         }

@@ -25688,6 +25688,12 @@ fn campaign_calls_take_a_limit_from_1_to_50() {
         }
     }
     assert!(h.system_orders.borrow().is_empty());
+    // a whole number written with a point counts
+    cancel_campaign(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "limit": 5.0 }),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -25713,6 +25719,28 @@ fn delete_campaign_unlinks_at_most_limit_and_stops_when_half_its_time_is_spent()
     );
     assert_eq!(kept_cursor(&h), "x019");
     assert!(h.queries.borrow().iter().any(|(_, f)| f["limit"] == 20));
+    // ten of the first page let go already: the next page asks only for the ten still allowed
+    let mut h = rendering_host();
+    mailing_of(&h, "approved", "acct-person");
+    campaign_found_after(&h, None);
+    holding_pages_of(&mut h, 120, 10, 20);
+    delete_campaign(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "limit": 20 }),
+    )
+    .unwrap();
+    let limits: Vec<Value> = h
+        .queries
+        .borrow()
+        .iter()
+        .filter(|(_, f)| {
+            f["where"]
+                .as_str()
+                .is_some_and(|w| w.ends_with("_frozen = false") && !w.contains("sendStatus"))
+        })
+        .map(|(_, f)| f["limit"].clone())
+        .collect();
+    assert_eq!(limits, [json!(20), json!(10)], "{limits:?}");
     // a slow kernel: after the first page half of the 4 s are spent, the call stops there
     let mut h = rendering_host();
     h.tick_ms = 2500;
@@ -25787,4 +25815,72 @@ fn cancel_campaign_writes_at_most_limit_and_leaves_the_window_when_late() {
     let out = cancel_campaign(&h, &json!({ "mailbox": "mb1", "campaign": "c1" })).unwrap();
     assert_eq!(out["more"], true, "{out}");
     assert_eq!(cancelled(&h), ["q2", "q3"]);
+}
+
+#[test]
+fn cancel_campaign_with_only_waiting_mails_fills_nothing_and_always_progresses() {
+    // limit 1, the campaign still to create, only waiting mails of the campaign, a waiting mail
+    // of another campaign: one mail is cancelled all the same, nothing moves into the window
+    let h = rendering_host();
+    mailing_of(&h, "draft", "acct-person");
+    add_view(
+        &h,
+        "q2",
+        json!({ "id": "q2", "_version": 1, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "queued", "campaign": "c1" } } ] }),
+    );
+    h.found.borrow_mut().push((
+        format!("{CAMPAIGN_QUEUED} and inWindow = false"),
+        json!({ "items": [ { "id": "q2", "_version": 1 } ], "next": "q2" }),
+    ));
+    h.found.borrow_mut().push((
+        WAITING.into(),
+        json!([ { "id": "w1", "attributes": { "queuedAt": "2026-11-29T09:00:00Z", "campaign": "c2" } } ]),
+    ));
+    add_view(
+        &h,
+        "c2",
+        json!({ "id": "c2", "parts": [ { "type": "massmail:Mailing", "attributes": { "status": "approved" } } ] }),
+    );
+    let out = cancel_campaign(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "limit": 1 }),
+    )
+    .unwrap();
+    assert_eq!(
+        (out["cancelled"].clone(), out["more"].clone()),
+        (json!(1), json!(true)),
+        "{out}"
+    );
+    assert!(window_update(&h, "w1").is_none(), "no place was freed");
+    assert!(
+        !h.queries
+            .borrow()
+            .iter()
+            .any(|(_, f)| f["where"] == WAITING),
+        "no fill"
+    );
+}
+
+#[test]
+fn cancel_campaign_handles_orders_marked_unclear_and_taken_back_within_one_share() {
+    // limit 4: two orders a call; one sent again after an unclear attempt leaves room for one more
+    let h = rendering_host();
+    mailing_of(&h, "draft", "acct-person");
+    h.found.borrow_mut().push((
+        "resentAt.exists()".into(),
+        json!([ { "id": "so1", "_version": 1 } ]),
+    ));
+    cancel_campaign(
+        &h,
+        &json!({ "mailbox": "mb1", "campaign": "c1", "limit": 4 }),
+    )
+    .unwrap();
+    let q = h.queries.borrow();
+    let limit_of = |part: &str| {
+        q.iter()
+            .find(|(_, f)| f["where"].as_str().is_some_and(|w| w.contains(part)))
+            .map(|(_, f)| f["limit"].clone())
+    };
+    assert_eq!(limit_of("resentAt.exists()"), Some(json!(2)));
+    assert_eq!(limit_of("resentAt.empty()"), Some(json!(1)));
 }

@@ -646,8 +646,8 @@ export const filters: Record<string, FilterDef> = {
  *   to (else `mail.campaign_not_released`; a campaign created by another order at the same moment
  *   is `mail.campaign_busy`, retry);
  * - `deleteCampaign {mailbox, campaign, limit?}` first releases the cancelled mails of the campaign
- *   still counted in the send window (`inWindow: false`, `limit` per call, 1 to 50, default 50, `{deleted: false, released, more}`
- *   while more are left), then deletes the campaign once no open (neither frozen nor cancelled) mail
+ *   still counted in the send window (`inWindow: false`, `limit` per call, 1 to 50, default 50,
+ *   `{deleted: false, released, more}` while more are left), then deletes the campaign once no open (neither frozen nor cancelled) mail
  *   of it is left, else `mail.campaign_in_use` with the number of open mails (`open`, `sent`, `failed`,
  *   `until`); rights as for `pauseCampaign`; with `probe: true` it only looks and answers
  *   `{probe: true, allowed: true, ..., deletable}`, while the refusals `mail.not_a_mailbox`,
