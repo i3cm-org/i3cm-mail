@@ -276,6 +276,9 @@ Mails freeze last, once their work is done: the schedule `freezeReady` (every 10
 a received mail when its unpacking, cut, re-check and archive PDF are done (or their failures
 discarded), and a sent mail when it has waited for bounces (`bounceWait` of its mailbox, 1 to 365
 days, default 30; set it on the mailbox, profile `mailboxAdmin`) and its archive PDF is made.
+Whether a mail gets an archive PDF and a copy in the sent folder is decided by its flags `archive`
+and `sentCopy`; a missing flag means yes, but no for a mail stored finished (`prerendered`) or of
+a mailing, the same rule for both.
 Until then a received or sent mail is protected: only its folder and flags, and the types other
 modules attach to it (or to its attachments), can be changed, and it cannot be deleted. Drafts
 and mails whose sending failed never freeze; received mails freeze in every folder (`Trash` and

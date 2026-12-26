@@ -102,7 +102,8 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `sendAttempts?` | `Int` | reports of the drone so far |
 | `sendError?`, `smtpResponse?` | `string` | last error; the server's answer |
 | `waitsFor?` | `Enum<"tnef">`, indexed | written by earlier versions (a mail waiting for the TNEF worker); `upgradeStock` and `convertStock` clear it and attach `mail:TnefOrder` instead |
-| `archive?` | `boolean` | whether an archive PDF is made before the mail freezes; missing counts as `true`; `false` at mails of `sendRendered`, from `import` with `archive: false`, and when an administrator discards the failure of its archive order; module only while the mail is protected |
+| `archive?` | `boolean` | whether an archive PDF is made before the mail freezes; missing counts as `true`, but as `false` at a mail stored finished (`prerendered`) or of a mailing (`campaign`); `false` at mails of `sendRendered`, from `import` with `archive: false`, and when an administrator discards the failure of its archive order; module only while the mail is protected |
+| `sentCopy?` | `boolean` | whether the sending drone puts a copy into the IMAP sent folder (with the mailbox's `appendSent`); missing counts as `true`, but as `false` at a mail stored finished (`prerendered`) or of a mailing (`campaign`), as for `archive`; `false` at mails of `sendRendered`; set by `compose` with `original`; module only |
 | `forwarded?` | `string[]` | at a draft from `forward`: ids of objects sent along as files |
 | `letterhead?` | `Ref<Letterhead, "mails">` | kept for the stock: a letterhead of an earlier version, only at a draft; removed once the mail is sent |
 | `letterheadSeries?` | `Ref<tpl:Template, "letterheadMails", "0..n">` | the letterhead series, only at a draft (`checkLetterheadSeries`); removed once the mail is sent |

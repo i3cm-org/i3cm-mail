@@ -18300,6 +18300,20 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
     let out = upgrade_sending(&h, &json!({})).unwrap();
     assert_eq!(out, json!({ "pendingStock": true, "pendingUnheld": true }));
     assert!(out.get("more").is_none());
+    // the flags phase alone keeps the stock pending
+    let f = sending_host();
+    assert_eq!(
+        upgrade_sending(&f, &json!({})).unwrap(),
+        json!({ "pendingStock": false, "pendingUnheld": false })
+    );
+    f.found.borrow_mut().push((
+        "prerendered = true and (archive.empty() or sentCopy.empty())".into(),
+        json!([ { "id": "p1" } ]),
+    ));
+    assert_eq!(
+        upgrade_sending(&f, &json!({})).unwrap(),
+        json!({ "pendingStock": true, "pendingUnheld": false })
+    );
     assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty());
     // the schedule, as the carrier: one page of the mails no drone can hold
     let e = convert_stock(&h, &json!({ "scheduled": true })).unwrap_err();

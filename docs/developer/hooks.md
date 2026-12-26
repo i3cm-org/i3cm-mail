@@ -323,7 +323,8 @@ of earlier versions): a mail leaving one stays while it matches the other.
 ## `upgradeSending`
 
 On the upgrade, as the carrier: only reads. It answers `{pendingStock, pendingUnheld}`: whether
-mails of the queue of earlier versions are left, and whether some of them no drone can hold (the
+mails of the queue of earlier versions, or open mails stored finished that miss a flag (the
+`flags` phase of `upgradeStock`), are left, and whether some of them no drone can hold (the
 schedule `convertStock` turns those). It writes nothing over the stock (a drone's lock on one mail
 would hold the tenant's upgrade back) and never answers `more`.
 

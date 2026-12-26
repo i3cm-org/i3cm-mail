@@ -1322,15 +1322,18 @@ const STOCK_UNHELD: &str = "_frozen = false and (sendStatus = 'failed' or (sendS
 
 /// `upgradeSending` (lifecycle hook `upgrade`, as the carrier): only reads. An upgrade writes
 /// nothing over the stock (a lock of a drone on one mail would hold the whole tenant back);
-/// it answers `{pendingStock, pendingUnheld}`: whether mails of the queue of earlier versions are
-/// left at all, and whether some of them no drone can hold, which the schedule `convertStock`
+/// it answers `{pendingStock, pendingUnheld}`: whether mails of the queue of earlier versions, or
+/// open mails stored finished that miss a flag (`FLAGS_STOCK`), are left at all, and whether some of them no drone can hold, which the schedule `convertStock`
 /// turns. Never `more`.
 pub fn upgrade_sending(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     let any = |w: &str| -> Result<bool, String> {
         let page = host.query_as_system(MAIL, &json!({ "where": w, "limit": 1 }))?;
         Ok(!crate::import::items(&page).0.is_empty())
     };
-    Ok(json!({ "pendingStock": any(STOCK_ALL)?, "pendingUnheld": any(STOCK_UNHELD)? }))
+    // the flags phase of `upgradeStock` is stock work too
+    Ok(
+        json!({ "pendingStock": any(STOCK_ALL)? || any(FLAGS_STOCK)?, "pendingUnheld": any(STOCK_UNHELD)? }),
+    )
 }
 
 /// `convertStock` (schedule, every 10 minutes, as the carrier; nobody else may run it,
