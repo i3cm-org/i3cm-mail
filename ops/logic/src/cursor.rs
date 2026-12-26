@@ -29,7 +29,7 @@ const SEALED: &str = "s1.";
 /// Keys looked at when a cursor is opened (two calls may make one each at the very start).
 const KEYS_READ: usize = 10;
 /// The longest cursor taken.
-const MAX_CURSOR: usize = 2048;
+const MAX_CURSOR: usize = 4096;
 
 fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     // HMAC takes a key of any length
@@ -291,6 +291,35 @@ pub(crate) fn hand_out(
         Some(o) if host.get(o).is_err() => Ok(json!(seal_with(&key(host)?, op, param, r))),
         _ => Ok(json!(r)),
     }
+}
+
+/// `raw` sealed for the parameter `param` of the operation `op`, whatever it names: for a state the
+/// caller hands back but can neither read nor make (the move of a mailbox's mails).
+pub(crate) fn seal(host: &dyn Host, op: &str, param: &str, raw: &str) -> Result<String, String> {
+    Ok(seal_with(&key(host)?, op, param, raw))
+}
+
+/// A state sealed by `seal` for the parameter `param` of `op`; anything else is `mail.bad_params`.
+pub(crate) fn open_sealed(
+    host: &dyn Host,
+    op: &str,
+    param: &str,
+    given: &str,
+) -> Result<String, String> {
+    let bad = || {
+        error(
+            "mail.bad_params",
+            &format!("{param} is not a state of {op}"),
+            json!({ "param": param, "hint": "give the next of the previous answer as it is, or leave it out to start" }),
+        )
+    };
+    if given.len() > MAX_CURSOR || !given.starts_with(SEALED) {
+        return Err(bad());
+    }
+    keys(host)?
+        .iter()
+        .find_map(|k| open_with(k, op, param, given))
+        .ok_or_else(bad)
 }
 
 /// The object a cursor `<phase>:<id>` names.

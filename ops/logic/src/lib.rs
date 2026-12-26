@@ -59,6 +59,7 @@ pub mod order;
 pub mod original;
 pub mod recheck;
 pub mod release;
+pub mod relocate;
 pub mod rendered;
 pub mod reply;
 pub mod scope;

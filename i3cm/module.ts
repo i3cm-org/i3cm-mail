@@ -17,7 +17,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.19.1-alpha.1", minKernel: "0.13.0-beta.2", kernelFeatures: ["module-transactions", "failures", "weak-references"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.20.0-alpha.1", minKernel: "0.13.0-beta.2", kernelFeatures: ["module-transactions", "failures", "weak-references"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -548,7 +548,11 @@ export const filters: Record<string, FilterDef> = {
  *   earlier link; the room is checked as `system`: made with the mailbox (or by the carrier after
  *   it), no other mailbox in it or
  *   linked to it); `prepareStock` does the same for every mailbox without a room; the mailbox's
- *   channel is adopted again for the room unless its lists fit already;
+ *   channel is adopted again for the room unless its lists fit already; then the mails still in a
+ *   room the mailbox lay in before follow it (placed in its room and removed from the old one with
+ *   their followers' own placements, then `dms:alignRooms {id, from, room}` for each mail,
+ *   attachment and nested mail, `next` followed unchanged), within a time budget: `more` with a
+ *   sealed `next` to call again with (`linkMailboxRoom {id, next}`);
  * - `checkMailboxRoom` (hook, on the end state of every order that creates a mailbox, or links
  *   one at `room` or unlinks it there): as carrier `system`, the mailbox must lie in the room it
  *   points to and that room must pass the checks of `linkMailboxRoom`, otherwise the order is refused

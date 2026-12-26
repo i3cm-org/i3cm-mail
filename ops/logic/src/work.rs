@@ -250,7 +250,7 @@ pub fn may_create_at_mailbox(host: &dyn Host, mailbox: &str, art: &str) -> Resul
 }
 
 /// The room a mailbox points to, read as the carrier.
-fn mailbox_room(host: &dyn Host, mailbox: &str) -> Option<(String, bool)> {
+pub(crate) fn mailbox_room(host: &dyn Host, mailbox: &str) -> Option<(String, bool)> {
     let view = host.get_as_system(mailbox).ok()?;
     let room = refs(&view, "room").into_iter().next()?;
     Some((room, attr(&view, MAILBOX, "connection").is_some()))
@@ -324,7 +324,7 @@ pub fn place_work(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// mailbox (`private`) lies in `mail-private` as well and not in `mail`; any other mail leaves
 /// `mail` and `mail-private` for its mailbox's room. A nested mail lies where its carrier lies and
 /// is only placed. Attachments are parts of their mail and follow it.
-fn follow_ops(
+pub(crate) fn follow_ops(
     host: &dyn Host,
     mail: &str,
     view: &Value,
@@ -790,14 +790,14 @@ const PHASES: [(&str, &str, &str); 11] = [
 ];
 
 /// Whether a mail of the query (with its references) already lies where phase `rooms` would put
-/// it: in the room of its mailbox, not in the module room, in `mail-private` exactly when its
-/// mailbox is a connection's. A part (`carrier`) or a mail without the data is not judged here.
-/// The rooms of mailboxes are kept in `cache` (`[room, private]`, or null without a room).
+/// it: in the room of its mailbox, in `mail-private` exactly when its mailbox is a connection's,
+/// and in no other room but the work rooms (not in the module room, nor in a room its mailbox lay
+/// in before). A part (`carrier`) or a mail without the data is not judged here. The rooms of
+/// mailboxes are kept in `cache` (`[room, private]`, or null without a room).
 fn in_place(
     host: &dyn Host,
     item: &Value,
-    module_room: &str,
-    private_room: &str,
+    rooms: &crate::relocate::Rooms,
     cache: &mut Map<String, Value>,
 ) -> bool {
     if item.get("rooms").is_none() || item.get("references").is_none() {
@@ -818,7 +818,7 @@ fn in_place(
     let (Some(room), Some(private)) = (entry[0].as_str(), entry[1].as_bool()) else {
         return false;
     };
-    lies_in(item, room) && !lies_in(item, module_room) && lies_in(item, private_room) == private
+    rooms.in_place(item, room, private)
 }
 
 /// The mailbox an object of a phase belongs to (a mailbox itself, the mailbox of a mail, of the
@@ -852,7 +852,10 @@ fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
 /// those without a room are skipped and counted); mailboxes the depositing drone reaches
 /// into `mail-work/imap-proposal`; mails into the room of their mailbox (out of `mail`; those of
 /// mailbox connections into `mail-private` as well), at most 50 per call (the loose `dms`
-/// objects of their attachments are aligned with `dms:alignRooms`); mails in `reportable`, `needsArchivePdf` and TNEF attachments in `needsTnef` (of received
+/// objects of their attachments are aligned with `dms:alignRooms`), and out of the rooms their
+/// mailbox lay in before, with their followers and the parts and images of `dms` (`relocate`; a
+/// chain of `dms:alignRooms` the budget leaves half done goes on in the next call, its state in
+/// the sealed cursor `rooms:<id>|<state>`); mails in `reportable`, `needsArchivePdf` and TNEF attachments in `needsTnef` (of received
 /// or sent mails) into their work rooms; `way` on deposits from the `access` they were made for;
 /// queued deposits into the work room of their way. It handles up to `limit` objects (default 50,
 /// at most 200) of one phase per call and answers `{next, phase, done, skipped}`; call it again
@@ -907,6 +910,21 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             json!({ "param": "after", "hint": "give the next of the previous answer, or leave it out to start" }),
         ));
     };
+    // phase `rooms` hands out the move of a mail left half done after the mail (`<id>|<state>`,
+    // always sealed: the state names no object the caller could read)
+    let (after, pending) = match after.split_once('|') {
+        Some((a, p)) if phase == "rooms" => (
+            a,
+            Some(serde_json::from_str::<Value>(p).map_err(|_| {
+                error(
+                    "mail.bad_params",
+                    "after is not a cursor of prepareStock",
+                    json!({ "param": "after", "hint": "give the next of the previous answer, or leave it out to start" }),
+                )
+            })?),
+        ),
+        _ => (after, None),
+    };
     let (_, t, filter) = PHASES[n];
     let following = PHASES.get(n + 1).map(|(p, _, _)| *p);
     if phase == "letterheads" {
@@ -931,6 +949,20 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             BUDGET_MS
         },
     );
+    // phase `rooms`: mails that leave the rooms their mailbox lay in before (`relocate`)
+    let mut tally = crate::relocate::Tally::default();
+    let mut rooms = crate::relocate::Rooms::new(host)?;
+    if let Some(p) = pending
+        && let Some(left) = crate::relocate::resume(host, &p, &budget, &mut tally)?
+    {
+        return Ok(
+            json!({ "phase": phase, "done": 0, "skipped": 0, "passed": 0,
+            "next": format!("{phase}:{after}|{left}"), "mails": tally.answer(host) }),
+        );
+    }
+    // the state of a move the budget left half done, and the mails moved in this call
+    let mut half_done: Option<Value> = None;
+    let mut moves = 0;
     let mut q = json!({ "where": filter, "limit": limit });
     if !after.is_empty() {
         q["after"] = json!(after);
@@ -941,7 +973,6 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
         q["references"] = json!(true);
     }
     let (page, next) = items(&host.query_as_system(t, &q)?);
-    let private_room = room_id(host, PRIVATE_ROOM)?;
     let mut mailbox_rooms: Map<String, Value> = Map::new();
     // the last object handled, when the time budget ends the page early
     let mut last: Option<String> = None;
@@ -978,7 +1009,7 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             break;
         }
         let pass = match phase {
-            "rooms" => in_place(host, item, &module_room, &private_room, &mut mailbox_rooms),
+            "rooms" => in_place(host, item, &rooms, &mut mailbox_rooms),
             "folders" => {
                 item.get("parts").is_some()
                     && crate::freeze::mail_attr(item, "folder")
@@ -1185,34 +1216,34 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             "mailboxes" => place(WORK_DEPOSIT)?,
             "rooms" => match mailbox_room(host, &mb) {
                 Some((room, private)) => {
-                    ops.extend(follow_ops(host, id, &view, &room, private)?);
-                    // a taken-over connection mailbox's mails leave its earlier room. Only rooms
-                    // the module made (mailbox rooms, created by the carrier) are left: a room
-                    // another module placed the mail in stays. A mail with a `carrier` is a part
-                    // and follows its whole; a mail without one has no whole, so every placement
-                    // removed here is its own (no `placement.owned`)
-                    if private && refs(&view, "carrier").is_empty() {
-                        let private_room = room_id(host, PRIVATE_ROOM)?;
-                        let work = work_ids(host);
-                        for r in rooms_of(&view) {
-                            if r == room
-                                || r == private_room
-                                || r == module_room
-                                || work.contains(&r)
-                            {
-                                continue;
+                    match crate::relocate::plan(host, id, &view, &room, private, &mut rooms)? {
+                        // a mail in no room its mailbox lay in before: as `followMailbox` would
+                        None => {
+                            ops.extend(follow_ops(host, id, &view, &room, private)?);
+                            // every mail of the page, so a run again after a failed alignment
+                            // still aligns
+                            aligned.push(id.to_string());
+                        }
+                        // a mail left behind by a move of its mailbox: moved and aligned in an
+                        // order of its own. A further one is begun only while half the budget is
+                        // left, and a large one only as the first of a call, which it ends
+                        Some(plan) => {
+                            if moves > 0 && (plan.heavy || budget.half_spent(host)) {
+                                last = before;
+                                stopped = true;
+                                break;
                             }
-                            let made_by_module = match host.get_as_system(&r) {
-                                Ok(rv) => crate::mailbox::made_by_module(host, &rv)?,
-                                Err(_) => false,
-                            };
-                            if made_by_module {
-                                ops.push(json!({ "op": "remove", "id": id, "room": r }));
+                            moves += 1;
+                            let heavy = plan.heavy;
+                            half_done =
+                                crate::relocate::carry_out(host, plan, &budget, &mut tally)?;
+                            if half_done.is_some() || heavy {
+                                done += 1;
+                                stopped = true;
+                                break;
                             }
                         }
                     }
-                    // every mail of the page, so a run again after a failed alignment still aligns
-                    aligned.push(id.to_string());
                 }
                 None => {
                     skipped += 1;
@@ -1248,6 +1279,11 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
         align_rooms(host, &mail)?;
     }
     let next = match (stopped, last, next) {
+        // a move left half done goes on with the mail's state, after the mail
+        (true, Some(id), _) if half_done.is_some() => Some(format!(
+            "{phase}:{id}|{}",
+            half_done.take().unwrap_or_default()
+        )),
         (true, Some(id), _) | (false, _, Some(id)) => Some(format!("{phase}:{id}")),
         // stopped at the first object of the page: the next call begins where this one did
         (true, None, _) => Some(format!("{phase}:{after}")),
@@ -1264,6 +1300,9 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             }
             out["firstFailure"] = f;
         }
+    }
+    if !tally.is_empty() {
+        out["mails"] = tally.answer(host);
     }
     if phase == "channel" {
         out["moving"] = json!(moving);

@@ -873,10 +873,16 @@ pub(crate) fn check_own_room(
 /// that room, unless it is a channel with the right lists already and no move of it is under way.
 /// A channel moved to another room has its documents taken out of the old room by `dms`, a page
 /// per call: the call is repeated with the `next` `dms` answers (unchanged) and the documents it
-/// names in `align` are aligned (`dms:alignRooms`). Returns `{mailbox, room, rehomed, more?}`:
-/// `rehomed` tells whether `dms:adoptChannel` moved the channel's own room (`channelRoom`) to the
-/// mailbox's room in this call; `more: true` that the move needs further calls (call
-/// `linkMailboxRoom` again).
+/// names in `align` are aligned (`dms:alignRooms`). The channel's documents are only those `dms`
+/// linked to it: mails and attachments never are, so once the channel's move is through the mails
+/// of the mailbox follow it (`relocate`): each mail that still lies in a room the mailbox lay in
+/// before is placed in the mailbox's room and removed from the old one, with its followers, and
+/// `dms:alignRooms {id, from, room}` takes the parts and images of `dms` along, within a time
+/// budget. Returns `{mailbox, room, rehomed, mails?, more?, next?}`: `rehomed` tells whether
+/// `dms:adoptChannel` moved the channel's own room (`channelRoom`) to the mailbox's room in this
+/// call; `mails` what the moves came to (`moved`, and what was left: `left`, `skipped`,
+/// `skippedCount`); `more: true` that the move needs further calls: call `linkMailboxRoom` again,
+/// with `next` (sealed) when the answer has one, so that it goes on where this call stopped.
 pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let given = str_param(params, "id").ok_or_else(|| {
         error(
@@ -946,7 +952,7 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
     let rehomed = crate::channel::rehomed(adopted.as_ref());
     let mut out = json!({ "mailbox": id, "room": room, "rehomed": rehomed });
     // a move of the channel's documents out of the old room that needs further calls: the next
-    // `linkMailboxRoom` goes on with it
+    // `linkMailboxRoom` goes on with it, and the mails follow once it is through
     if let Some(a) = &adopted
         && a.get("more").and_then(Value::as_bool) == Some(true)
     {
@@ -955,8 +961,103 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
             out["alignLeft"] = l.clone();
             crate::cursor::align_left_for_caller(host, &mut out);
         }
+        return Ok(out);
     }
+    move_mails(host, &id, &room, params, &budget, &mut out)?;
     Ok(out)
+}
+
+/// The operation whose `next` carries the move of a mailbox's mails.
+const LINK_OP: &str = "linkMailboxRoom";
+
+/// The mails of mailbox `id` follow it into `room` (`relocate`), as many as `budget` allows,
+/// beginning where the `next` of the previous call (`params.next`) left off. Adds to `out` what the
+/// moves came to (`mails`), and `more: true` with `next` (sealed) when mails are left.
+fn move_mails(
+    host: &dyn Host,
+    id: &str,
+    room: &str,
+    params: &Value,
+    budget: &crate::work::Budget,
+    out: &mut Value,
+) -> Result<(), String> {
+    let bad = || {
+        error(
+            "mail.bad_params",
+            "next is not a state of linkMailboxRoom for this mailbox",
+            json!({ "param": "next", "hint": "give the next of the previous answer for the same mailbox, or leave it out to start" }),
+        )
+    };
+    let (mut at, mut half_done) = match params.get("next") {
+        None | Some(Value::Null) => (0, None),
+        Some(Value::String(g)) => {
+            let raw = crate::cursor::open_sealed(host, LINK_OP, "next", g)?;
+            let state: Value = serde_json::from_str(&raw).map_err(|_| bad())?;
+            if state.get("mailbox").and_then(Value::as_str) != Some(id) {
+                return Err(bad());
+            }
+            (
+                state.get("at").and_then(Value::as_u64).ok_or_else(bad)? as usize,
+                state.get("pending").filter(|p| p.is_object()).cloned(),
+            )
+        }
+        Some(_) => return Err(bad()),
+    };
+    let mut tally = crate::relocate::Tally::default();
+    if let Some(p) = half_done.take() {
+        half_done = crate::relocate::resume(host, &p, budget, &mut tally)?;
+    }
+    let mailbox = host.get_as_system(id)?;
+    let private = crate::channel::of_connection(&mailbox);
+    let mails = crate::freeze::refs(&mailbox, "mails");
+    let mut rooms = crate::relocate::Rooms::new(host)?;
+    let mut moves = 0;
+    let mut read = 0;
+    while half_done.is_none() && at < mails.len() {
+        // reading costs time too: a further mail only while the budget lasts
+        if read > 0 && budget.spent(host) {
+            break;
+        }
+        read += 1;
+        let Ok(view) = host.get_as_system(&mails[at]) else {
+            at += 1;
+            continue;
+        };
+        let Some(plan) = crate::relocate::plan(host, &mails[at], &view, room, private, &mut rooms)?
+        else {
+            at += 1;
+            continue;
+        };
+        // a further move only while half the budget is left; a large mail only as the first of a
+        // call, which it ends
+        if moves > 0 && (plan.heavy || budget.half_spent(host)) {
+            break;
+        }
+        moves += 1;
+        at += 1;
+        let heavy = plan.heavy;
+        half_done = crate::relocate::carry_out(host, plan, budget, &mut tally)?;
+        if heavy {
+            break;
+        }
+    }
+    if !tally.is_empty() {
+        out["mails"] = tally.answer(host);
+    }
+    if half_done.is_some() || at < mails.len() {
+        let mut state = json!({ "mailbox": id, "at": at });
+        if let Some(p) = half_done {
+            state["pending"] = p;
+        }
+        out["more"] = json!(true);
+        out["next"] = json!(crate::cursor::seal(
+            host,
+            LINK_OP,
+            "next",
+            &state.to_string()
+        )?);
+    }
+    Ok(())
 }
 
 /// The events of a hook call in phase `commit`: `triggers`, or the parameters themselves for one

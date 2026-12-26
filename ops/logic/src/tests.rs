@@ -15715,6 +15715,7 @@ const MODULE_SOURCES: &[(&str, &str)] = &[
     ("original", include_str!("original.rs")),
     ("recheck", include_str!("recheck.rs")),
     ("release", include_str!("release.rs")),
+    ("relocate", include_str!("relocate.rs")),
     ("dsn", include_str!("dsn.rs")),
     ("cursor", include_str!("cursor.rs")),
     ("rendered", include_str!("rendered.rs")),
@@ -24715,7 +24716,8 @@ fn strings_of(v: &Value, out: &mut Vec<String>) {
 fn names_none_of(out: &Value, ids: &[&str]) {
     let mut all = vec![];
     strings_of(out, &mut all);
-    for s in all {
+    // a sealed cursor is random text under the tenant's key: it may hold any short id by chance
+    for s in all.into_iter().filter(|s| !s.starts_with("s1.")) {
         for id in ids {
             assert!(!s.contains(id), "{id} named in {out}");
         }
@@ -26088,4 +26090,347 @@ fn deleting_a_tnef_attachment_unlinks_its_parts_past_the_commit_check() {
             json!({ "op": "unlink", "id": "p8", "end": "fromTnef", "reference": "mail:MailAttachment.fromTnef", "target": "t9" })
         ]
     );
+}
+
+// ---------------------------------------------------------------- mails follow their mailbox
+
+/// Mailbox `mb1` (a channel whose lists fit) in its new room `r1`; its mail `m1` still lies in the
+/// room `r-old` the mailbox lay in before (made by the carrier, linked to no mailbox now), with an
+/// attachment `a1` (a placement of its own there, two parts of `dms`), a nested mail `e1` (there
+/// through its whole only) and an archive PDF `p1` (a placement of its own there); `m2` lies in
+/// place.
+fn moving_host() -> Fake {
+    let mut h = admin_host();
+    h.offers = true;
+    as_channel(&h, Some("active"));
+    set_mails(&h, &["m1", "m2"]);
+    old_room(&h, "r-old", SYSTEM_ACCOUNT, "room-mail", &[]);
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "rooms": ["r-old"], "placements": [ { "room": "r-old", "origin": "own" } ],
+            "parts": [ { "type": MAIL, "attributes": {} } ],
+            "references": { "mailbox": ["mb1"], "attachments": ["a1"], "embedded": ["e1"], "archivePdf": ["p1"] } }),
+    );
+    add_view(
+        &h,
+        "a1",
+        json!({ "id": "a1", "rooms": ["r-old"], "placements": [ { "room": "r-old", "origin": "own" }, { "room": "r-old", "origin": "whole" } ],
+            "parts": [ { "type": ATTACHMENT, "attributes": {} } ], "references": { "mail": ["m1"], "parts": ["d1", "d2"] } }),
+    );
+    add_view(
+        &h,
+        "e1",
+        json!({ "id": "e1", "rooms": ["r-old"], "placements": [ { "room": "r-old", "origin": "whole" } ],
+            "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "carrier": ["m1"] } }),
+    );
+    add_view(
+        &h,
+        "p1",
+        json!({ "id": "p1", "rooms": ["r-old"], "placements": [ { "room": "r-old", "origin": "own" } ],
+            "parts": [ { "type": crate::ARCHIVE, "attributes": {} } ], "references": { "mail": ["m1"] } }),
+    );
+    add_view(
+        &h,
+        "m2",
+        json!({ "id": "m2", "rooms": ["r1"], "placements": [ { "room": "r1", "origin": "own" } ],
+            "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mb1"] } }),
+    );
+    h
+}
+
+fn set_mails(h: &Fake, mails: &[&str]) {
+    let mut views = h.views.borrow_mut();
+    let v = &mut views.iter_mut().find(|(i, _)| i == "mb1").unwrap().1;
+    v["references"]["mails"] = json!(mails);
+}
+
+fn old_room(h: &Fake, id: &str, by: &str, parent: &str, mailboxes: &[&str]) {
+    add_view(
+        h,
+        id,
+        json!({ "id": id, "created_by": by, "parts": [ { "type": ROOM, "attributes": { "name": id } } ],
+            "references": { "parent": [parent], "roomMailbox": mailboxes } }),
+    );
+}
+
+fn align_calls(h: &Fake) -> Vec<Value> {
+    h.calls
+        .borrow()
+        .iter()
+        .filter(|(op, _)| op == crate::work::ALIGN_ROOMS)
+        .map(|(_, p)| p.clone())
+        .collect()
+}
+
+/// The order that moved mail `id` (the first of the carrier's orders naming it).
+fn move_of(h: &Fake, id: &str) -> Option<Value> {
+    h.system_orders
+        .borrow()
+        .iter()
+        .find(|o| {
+            o.as_array()
+                .is_some_and(|a| a.iter().any(|x| x["id"] == id && x["op"] == "place"))
+        })
+        .cloned()
+}
+
+#[test]
+fn link_mailbox_room_moves_the_mails_left_in_the_old_room() {
+    let h = moving_host();
+    let next = json!({ "id": "m1", "from": ["r-old"], "room": "r1", "walk": [["a1", 0, 1]] });
+    h.answers.borrow_mut().extend([
+        Ok(
+            json!({ "placed": 1, "removed": 1, "followers": { "placed": 2, "removed": 2, "skipped": ["x9"], "skippedCount": 1 }, "more": true, "next": next }),
+        ),
+        Ok(json!({ "placed": 0, "removed": 0 })),
+        Ok(
+            json!({ "placed": 0, "removed": 0, "followers": { "skipped": ["x9", "x8"], "skippedCount": 2 } }),
+        ),
+        Ok(json!({})),
+    ]);
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    // the mail into the room of its mailbox and out of the old room, in one order; its followers
+    // lose their own placements there (the nested mail has none); the mail in place is untouched
+    assert_eq!(
+        move_of(&h, "m1").unwrap(),
+        json!([
+            { "op": "place", "id": "m1", "room": "r1" },
+            { "op": "remove", "id": "m1", "room": "r-old" },
+            { "op": "remove", "id": "a1", "room": "r-old" },
+            { "op": "remove", "id": "p1", "room": "r-old" },
+        ])
+    );
+    assert!(move_of(&h, "m2").is_none());
+    // the mail's chain followed with `next` unchanged, then each attachment and nested mail
+    assert_eq!(
+        align_calls(&h),
+        vec![
+            json!({ "id": "m1", "from": ["r-old"], "room": "r1" }),
+            next,
+            json!({ "id": "a1", "from": ["r-old"], "room": "r1" }),
+            json!({ "id": "e1", "from": ["r-old"], "room": "r1" }),
+        ]
+    );
+    // the followers `dms` left, collected over all answers (the caller reads none of them)
+    assert_eq!(out["mails"]["moved"], 1, "{out}");
+    assert_eq!(out["mails"]["skippedCount"], 3, "{out}");
+    assert_eq!(out["mails"]["skippedOthers"], 2, "{out}");
+    assert!(out.get("more").is_none(), "{out}");
+    assert!(out.get("next").is_none(), "{out}");
+    // the channel was not adopted again: its lists fit
+    assert!(adopt_calls(&h).is_empty());
+}
+
+#[test]
+fn link_mailbox_room_goes_on_with_a_chain_the_budget_left() {
+    let mut h = moving_host();
+    // every reading of the clock moves it on 5 s: after the first call the budget is spent
+    h.tick_ms = 5000;
+    let next = json!({ "id": "m1", "from": ["r-old"], "room": "r1", "walk": [["a1", 0, 1]] });
+    h.answers
+        .borrow_mut()
+        .push(Ok(json!({ "more": true, "next": next })));
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert!(out["next"].as_str().unwrap().starts_with("s1."), "{out}");
+    assert_eq!(align_calls(&h).len(), 1);
+    // the next call takes the chain up where it stopped, with `next` unchanged
+    h.next_operation();
+    let out2 = link_mailbox_room(&h, &json!({ "id": "mb1", "next": out["next"] })).unwrap();
+    let calls = align_calls(&h);
+    assert_eq!(calls[1], next);
+    // the mail is not moved again
+    let moves = h
+        .system_orders
+        .borrow()
+        .iter()
+        .filter(|o| {
+            o.as_array()
+                .is_some_and(|a| a.iter().any(|x| x["id"] == "m1" && x["op"] == "place"))
+        })
+        .count();
+    assert_eq!(moves, 1);
+    assert_eq!(out2["more"], true, "{out2}");
+}
+
+#[test]
+fn link_mailbox_room_takes_only_its_own_next() {
+    let h = moving_host();
+    for bad in [json!("plain"), json!(7)] {
+        assert_eq!(
+            err_id(&link_mailbox_room(&h, &json!({ "id": "mb1", "next": bad })).unwrap_err()),
+            "mail.bad_params"
+        );
+    }
+    // sealed for another operation, or for another mailbox
+    let other_op = crate::cursor::seal(&h, "prepareStock", "next", "{}").unwrap();
+    let other_mailbox = crate::cursor::seal(
+        &h,
+        "linkMailboxRoom",
+        "next",
+        &json!({ "mailbox": "mb9", "at": 0 }).to_string(),
+    )
+    .unwrap();
+    for bad in [other_op, other_mailbox] {
+        h.next_operation();
+        assert_eq!(
+            err_id(&link_mailbox_room(&h, &json!({ "id": "mb1", "next": bad })).unwrap_err()),
+            "mail.bad_params"
+        );
+    }
+}
+
+#[test]
+fn a_large_mail_is_moved_in_a_call_of_its_own() {
+    let h = moving_host();
+    set_mails(&h, &["m0", "m1"]);
+    add_view(
+        &h,
+        "m0",
+        json!({ "id": "m0", "rooms": ["r-old"], "placements": [ { "room": "r-old", "origin": "own" } ],
+            "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mb1"] } }),
+    );
+    // the attachment of m1 has more parts than a call takes along with other mails
+    let parts: Vec<String> = (0..=crate::relocate::LARGE)
+        .map(|i| format!("d{i}"))
+        .collect();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "a1")
+        .unwrap()
+        .1["references"]["parts"] = json!(parts);
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert!(move_of(&h, "m0").is_some());
+    assert!(move_of(&h, "m1").is_none(), "not after another mail");
+    assert_eq!(out["more"], true, "{out}");
+    // the next call begins with it, and it ends that call
+    h.next_operation();
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1", "next": out["next"] })).unwrap();
+    assert!(move_of(&h, "m1").is_some());
+    assert!(out.get("more").is_none(), "{out}");
+}
+
+#[test]
+fn only_rooms_the_module_made_and_no_mailbox_points_to_are_left() {
+    // a room someone else made
+    let h = moving_host();
+    old_room(&h, "r-old", "acct-person", "room-mail", &[]);
+    h.views
+        .borrow_mut()
+        .retain(|(i, v)| i != "r-old" || v["created_by"] == "acct-person");
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert!(move_of(&h, "m1").is_none(), "{out}");
+    assert!(align_calls(&h).is_empty());
+    // the room of another mailbox
+    let h = moving_host();
+    h.views.borrow_mut().retain(|(i, _)| i != "r-old");
+    old_room(&h, "r-old", SYSTEM_ACCOUNT, "room-mail", &["mb2"]);
+    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert!(move_of(&h, "m1").is_none());
+    // a placement through a whole or a rule is not the mail's own
+    let h = moving_host();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1["placements"] = json!([{ "room": "r-old", "origin": "rule" }]);
+    link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert!(move_of(&h, "m1").is_none());
+}
+
+#[test]
+fn a_mail_the_carrier_may_not_remove_is_left_and_named() {
+    let mut h = moving_host();
+    h.system_may = false;
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert!(move_of(&h, "m1").is_none());
+    assert!(align_calls(&h).is_empty());
+    assert_eq!(
+        out["mails"]["left"],
+        json!([{ "id": "m1", "reason": "not_removable" }]),
+        "{out}"
+    );
+    assert_eq!(out["mails"]["moved"], 0);
+}
+
+#[test]
+fn followers_outside_the_module_room_keep_their_placements() {
+    // the old room of a connection's mailbox lies below the connection's room, outside `mail`
+    let h = moving_host();
+    h.views.borrow_mut().retain(|(i, _)| i != "r-old");
+    old_room(&h, "r-old", SYSTEM_ACCOUNT, "room-conn", &[]);
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert_eq!(
+        move_of(&h, "m1").unwrap(),
+        json!([
+            { "op": "place", "id": "m1", "room": "r1" },
+            { "op": "remove", "id": "m1", "room": "r-old" },
+        ])
+    );
+    let left = out["mails"]["left"].as_array().unwrap();
+    assert_eq!(left.len(), 2, "{out}");
+    assert!(left.iter().all(|l| l["reason"] == "outside_module_room"));
+}
+
+#[test]
+fn prepare_stock_rooms_moves_mails_out_of_rooms_their_mailbox_lay_in() {
+    let mut h = rooms_host();
+    h.offers = true;
+    h.tick_ms = 5000;
+    old_room(&h, "r-old", SYSTEM_ACCOUNT, "room-mail", &[]);
+    let q1 = json!({ "id": "q1", "rooms": ["r-old"], "placements": [ { "room": "r-old", "origin": "own" } ],
+        "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mbA"] } });
+    add_view(&h, "q1", q1.clone());
+    h.found
+        .borrow_mut()
+        .push(("@inMailbox".into(), json!({ "items": [q1], "next": null })));
+    let next = json!({ "id": "q1", "from": ["r-old"], "room": "rA", "walk": [["q1", 0, 3]] });
+    h.answers
+        .borrow_mut()
+        .push(Ok(json!({ "followers": { "skipped": ["z1"], "skippedCount": 1 }, "more": true, "next": next })));
+    let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(
+        move_of(&h, "q1").unwrap(),
+        json!([
+            { "op": "place", "id": "q1", "room": "rA" },
+            { "op": "remove", "id": "q1", "room": "r-old" },
+        ])
+    );
+    assert_eq!(
+        align_calls(&h),
+        vec![json!({ "id": "q1", "from": ["r-old"], "room": "rA" })]
+    );
+    // the chain is left half done: the cursor carries it, sealed
+    assert_eq!(out["phase"], "rooms", "{out}");
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["mails"]["moved"], 1, "{out}");
+    assert_eq!(out["mails"]["skippedCount"], 1, "{out}");
+    let cursor = out["next"].as_str().unwrap().to_string();
+    assert!(cursor.starts_with("s1."), "{out}");
+    // the next call takes the chain up first, with `next` unchanged, then pages on after the mail
+    h.next_operation();
+    prepare_stock(&h, &json!({ "after": cursor })).unwrap();
+    assert_eq!(align_calls(&h)[1], next);
+    assert_eq!(h.queries.borrow().last().unwrap().1["after"], "q1");
+    // a plain cursor that would carry a state is refused
+    h.next_operation();
+    assert_eq!(
+        err_id(&prepare_stock(&h, &json!({ "after": "rooms:q1|{}" })).unwrap_err()),
+        "mail.bad_params"
+    );
+}
+
+#[test]
+fn a_mail_in_a_room_its_mailbox_lay_in_is_not_in_place() {
+    let h = rooms_host();
+    let rooms = crate::relocate::Rooms::new(&h).unwrap();
+    let mail = |rooms: Value| json!({ "id": "x", "rooms": rooms });
+    assert!(rooms.in_place(&mail(json!(["rA", ROOM_SMTP])), "rA", false));
+    assert!(!rooms.in_place(&mail(json!(["rA", "r-old"])), "rA", false));
+    assert!(!rooms.in_place(&mail(json!(["rA", "room-mail"])), "rA", false));
+    assert!(rooms.in_place(&mail(json!(["rP", ROOM_PRIVATE])), "rP", true));
+    assert!(!rooms.in_place(&mail(json!(["rP"])), "rP", true));
 }
