@@ -175,10 +175,12 @@ pub(crate) fn ensure_key(host: &dyn Host) -> Result<(), String> {
 /// order: for the lifecycle hook `setup`, whose order is the activation or upgrade itself. A
 /// transaction beside that order cannot make it: the sync writes the module's rooms in that order
 /// (and holds them), so a request naming the module room is refused (`tx.written_in_order`) or
-/// waits for the lock (`order.retry`), and the key never came. A refused create fails the hook
-/// and the activation with it (all or nothing; the kernel retries the sync); a create of the key in
-/// the module's own room is refused by nothing the module meets. A failed random source writes
-/// nothing (`mail.no_random`), which `setup` passes over.
+/// waits for the lock (`order.retry`), and the key never came. An `order` that fails in module
+/// code discards the whole order even when the error is caught, so the create is only sent after
+/// asking first what it needs: the module room known (`mail.no_room`) and the carrier allowed to
+/// create the key there (`may`, `mail.no_cursor_key` otherwise); a failed random source is
+/// `mail.no_random`. Each of these writes nothing, and `setup` passes it over: the first stock run
+/// that seals a cursor makes the key then (`key_with`).
 pub(crate) fn ensure_key_in_order_with(
     host: &dyn Host,
     random: impl Fn(&mut [u8]) -> Result<(), String>,
@@ -195,6 +197,13 @@ pub(crate) fn ensure_key_in_order_with(
         )
     })?;
     let room = crate::work::room_id(host, crate::work::MODULE_ROOM)?;
+    if !host.may_as_system(&room, &format!("create@{CURSOR_KEY}"))? {
+        return Err(error(
+            "mail.no_cursor_key",
+            "the module's carrier may not create the key of the sealed cursors in the module room",
+            json!({ "hint": "the first stock run that seals a cursor makes it" }),
+        ));
+    }
     host.order_as_system(
         &json!([{ "op": "create", "ref": "cursorKey", "room": room, "types": { CURSOR_KEY: { "key": hex(&k) } } }]),
     )?;

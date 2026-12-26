@@ -453,7 +453,10 @@ records whose failure hangs or that wait after a failed attempt; poll it as well
   of another module points at one of those parts (a task that concerns it), the restart is refused
   before anything is written with `mail.cut_blocked` (409, `params.blocked` the kinds of reference
   `[{type, field}]`, `params.count` the parts held; no ids; a reference whose holder the module's
-  carrier may not read counts in `count` without a kind); the cut record stays as it is: let the
+  carrier may not read counts in `count` without a kind, also beside a readable reference of the
+  module's own: the module assumes its own references are all readable to its carrier, so what
+  the kernel holds back, or a part held with no kind named, counts as another module's); the cut
+  record stays as it is: let the
   reference be released, then report the restart again. When the kernel cannot tell what points at
   a part, its error is answered as it is. `failed` and `retry`
   are `mail.report_to_kernel` (409): report a failed attempt to the kernel (`fail` on

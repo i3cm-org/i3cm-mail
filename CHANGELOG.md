@@ -127,9 +127,10 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   with a key of the tenant that only the module reads: new type `mail:CursorKey` in the module
   room, made by the lifecycle hook `setup` from the system's random source in the hook's own order (a
   transaction beside the activation could not write into the module room the sync writes there,
-  so the key was never made by `setup`; a refused write of the key now fails the activation;
-  only a failed random source is passed over with `cursorKey: {error}`, the first sealed cursor
-  makes it then, in a transaction of its own),
+  so the key was never made by `setup`; the hook asks first whether it can write the key, as a
+  failed order in it would discard the whole activation, and when it cannot it writes nothing
+  and answers `cursorKey: {error}`; the first sealed cursor makes it then, in a transaction of its
+  own),
   `checkModuleOnly`;
   new dependencies `hmac` and `getrandom`). A cursor given back is taken when sealed for the same
   run and parameter, or plain and naming no object or one the caller reads; any other is

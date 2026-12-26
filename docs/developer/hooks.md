@@ -53,7 +53,8 @@ is activated in a tenant or its version rises:
 | module | activate, upgrade | `setup` |
 | module | upgrade | `upgradeSending` |
 
-`placeWork`, `followMailbox`, `settleClone`, `onOrderDetached`, `releaseReferences` and `setup` run only as hooks and write as the
+`placeWork`, `followMailbox`, `settleClone`, `onOrderDetached`, `releaseReferences` and `setup` run
+only as hooks and write as the
 carrier. The schedules `convertStock` and `freezeReady` are described at the end.
 
 The module's own writes as its carrier `system` pass the hooks that guard module-only data.
@@ -66,7 +67,8 @@ Guards the queue, the send window and the mails that are not frozen yet.
   every explicit type of the object. Protected mails are kept in place by type rights: `drafter`
   places and removes only `mail:Mail` (with attachments and documents), so a mail carrying
   `mail:SendOrder`, `mail:SendLog` or `mail:Imported` is not moved by it; plain drafts stay movable.
-- **Module-only attributes.** `waitsFor`, `archive`, `sentCopy`, `campaign`, `campaignKey`, `campaignSlot`,
+- **Module-only attributes.** `waitsFor`, `archive`, `sentCopy`, `campaign`, `campaignKey`,
+  `campaignSlot`,
   `prerendered`, `inWindow`, `queueMailbox`, `queuedAt` and `retryAfter` are written only by the
   module (`mail.module_only`). A value written back unchanged passes. Only the module links a mail
   to its campaign or unlinks it (`campaignRef`).
@@ -107,7 +109,8 @@ Guards the queue, the send window and the mails that are not frozen yet.
   the module's carrier too, with `mail.not_clonable` (409, `params.reason`) when the source (or,
   for a nested mail, its top mail) is frozen (`frozen`), received (`received`), queued, sent,
   failed or cancelled or has a send log (`sent`), held for a drone (`held`), of a campaign
-  (`campaignRef` or `campaign`: `campaign`), has a deposit preview (`deposit`), a finished original (`prerendered` or content:
+  (`campaignRef` or `campaign`: `campaign`), has a deposit preview (`deposit`), a finished original
+  (`prerendered` or content:
   `original`), or built in an edition (`letterheadEdition`: `built`). A draft whose sending was
   withdrawn keeps its send log and is refused as well (`sent`). A source the carrier cannot
   read is left to the kernel when it is unknown (`object.not_found`) and refused otherwise
@@ -116,10 +119,13 @@ Guards the queue, the send window and the mails that are not frozen yet.
   `sendStatus` other than `draft`) that differs from the source's is `mail.module_only`, as at any
   create; for one the clone leaves out (marked `@noClone`) any value given is compared with none;
   the carrier is free. The `before` hook refuses rather than clean up; what a clone must not keep is
-  left out by the kernel's markers, and `settleClone` sets what a new draft needs afterwards; the kernel's
-  clone markers are set as well (`@noClone` on `campaignRef`, `letterheadEdition`, `replaces`, the original's
+  left out by the kernel's markers, and `settleClone` sets what a new draft needs afterwards; the
+  kernel's
+  clone markers are set as well (`@noClone` on `campaignRef`, `letterheadEdition`, `replaces`, the
+  original's
   `messageId`, `sentAt` and `dateAsWritten`, the send, queue and campaign values, `letterheadName`,
-  `mail:SendLog` and `mail:Imported`; not on the required `receivedAt`): a clone the hook lets through leaves them out. The order parts (`mail:SendOrder`,
+  `mail:SendLog` and `mail:Imported`; not on the required `receivedAt`): a clone the hook lets
+  through leaves them out. The order parts (`mail:SendOrder`,
   `mail:ArchiveOrder`, `mail:RecheckOrder`, `mail:CutRecord`, `mail:TnefOrder`) are `@noFreeze`
   and never cloned; sources, re-checks, deposits, archive PDFs, archive tasks and delivery events
   are objects of their own that hold the reference to the mail, so a clone does not take them.
@@ -146,7 +152,8 @@ read everything in its room.
   `mail.room_shared`). A mailbox outside the room tree cannot be checked and is refused.
 - Before every create: attaching `mail:Mailbox` to an existing object is refused (`mail.no_attach`).
 - Before every create and update: `connection` is written only by the module
-  (`mail.connection_fixed`), and so is `queueSeq` (`mail.module_only`); `sendRate` must be a whole number from 1 to 600
+  (`mail.connection_fixed`), and so is `queueSeq` (`mail.module_only`); `sendRate` must be a whole
+  number from 1 to 600
   (`mail.bad_send_rate`), `sendWindow` from 1 to 1000 (`mail.bad_send_window`), `bounceWait` from
   1 to 365 (`mail.bad_bounce_wait`), `sendFrom` an address (`mail.bad_params`).
 - In a tenant with more than 5000 mailboxes the check cannot finish (`mail.too_many_mailboxes`).
@@ -211,10 +218,13 @@ upgrade cannot lock a tenant over the stock. Its only write is the tenant's `mai
 there is none yet, written in the hook's own order (the activation or upgrade): a transaction
 beside that order cannot write into the module room, which the sync writes and holds in the same
 order (`tx.written_in_order`, or a wait ending in `order.retry`), so earlier versions never made the
-key there. A refused write of the key fails the hook and with it the
-activation or upgrade (the kernel retries the sync). Only when the random source fails is it passed
-over: the answer adds `cursorKey: {error}`, the error is logged, and the first stock run that seals
-a cursor makes it (in a transaction of its own). What earlier versions left is unfinished work found
+key there. A failed `order` in module code discards the whole lifecycle
+order even when the error is caught, so the hook asks first: the module room known (`mail.no_room`),
+the carrier allowed to create the key there (`may`, `mail.no_cursor_key`), the random source working
+(`mail.no_random`). When any of these fails nothing is written, the answer adds
+`cursorKey: {error}`, the error is logged, and the first stock run that seals a cursor makes the
+key (in a transaction of its own); the activation or upgrade never fails over the key. What earlier
+versions left is unfinished work found
 by named filters: mailboxes with a room that are no channel of `dms` yet (filter
 `channelToAdopt`) are adopted by the phase `channel` of `prepareStock`, which passes over and
 reports any that `dms:adoptChannel` would refuse (`mail.channel_not_adoptable`), and a mailbox
@@ -235,7 +245,8 @@ the free places in the window, as the carrier. See
 ## `checkLetterheadSeries`
 
 Before a mail is linked to a letterhead series (`letterheadSeries`), asks first whether the writer
-may read the series (`read@tpl:Template`) (the carrier itself, moving drafts in `prepareStock`, is not asked): if not,
+may read the series (`read@tpl:Template`) (the carrier itself, moving drafts in `prepareStock`, is
+not asked): if not,
 `mail.bad_letterhead` "cannot be read", the same for every series, so nothing is learned about one
 the writer cannot see. Then it reads the series as the carrier: it must be a `tpl:Template` of
 `kind` `letterhead` (`tpl` 0.5.0-alpha.3), or of `kind` `other` carrying `mail:LetterheadSeries`
@@ -256,9 +267,11 @@ the series).
 On `delete` of the mark: taking it off a series (`detach`) is the module's alone
 (`mail.module_only`; a letterhead ends with `tpl:retire`), and deleting an object that carries it
 needs `delete@tpl:Template` on it (`rights.denied`), so that a right on the mark alone never
-deletes a series. No profile of mail holds `delete` on the mark; on kernel 0.13.0-alpha.4 (deleting an object
+deletes a series. No profile of mail holds `delete` on the mark; on kernel 0.13.0-alpha.4 (deleting
+an object
 needed `delete` on each of its types) a marked series was therefore not deleted at all. From
-kernel 0.13.0-beta.1 (which this version requires) a right to delete one type deletes the whole object, so this hook is what
+kernel 0.13.0-beta.1 (which this version requires) a right to delete one type deletes the whole
+object, so this hook is what
 keeps a right on the mark from deleting a series; a series of kind `letterhead` carries no mark,
 and a letterhead series a draft or a mail not frozen yet is built in is protected by that
 reference (`letterheadSeries`, `letterheadEdition`) until it is released.
@@ -269,7 +282,8 @@ one of mail's types is the module's.
 
 ## `checkLetterhead`
 
-Kept for the stock: letterheads of earlier versions. Refuses a letterhead whose frame cannot be used (`mail.bad_letterhead`): no `name`, no
+Kept for the stock: letterheads of earlier versions. Refuses a letterhead whose frame cannot be used
+(`mail.bad_letterhead`): no `name`, no
 `{{ content }}` slot in `html` (or in `txt` when given), values other than `content`, a remote
 reference (image, stylesheet or CSS `url(…)` on the web), or an SVG image (also as an inline
 `data:image/svg+xml` URL). A letterhead file that is SVG (by name, media type or file name of its
@@ -312,7 +326,8 @@ Any create, update or delete of a `mail:ArchiveTask`, a `mail:Source`, a `mail:C
 `mail:ArchiveOrder`, a `mail:RecheckOrder` or a `mail:DeliveryEvent` (also linking it), any update
 or content of a `mail:ArchivePdf`, any create, update or delete of a `mail:Campaign` (also
 linking a mail to it at its end `mails`), any create of a `mail:OwnMailbox`, a `mail:SendRight`,
-a `mail:CampaignWrite` or a `mail:DeliveryReport`, and any link or unlink of a mail's `replaces` or `replacedBy`
+a `mail:CampaignWrite` or a `mail:DeliveryReport`, and any link or unlink of a mail's `replaces` or
+`replacedBy`
 (`checkMail`) (also attaching and detaching it) that is not the module's own write as its carrier
 is refused (`mail.module_only`). The orders of the inbox and the archive, `mail:CutRecord`, open
 archive PDFs and re-checks are processing types: a detach by the kernel (the nil account, when an
@@ -353,7 +368,8 @@ order, an uncut mail, a re-check order) is passed over; a mail whose archive PDF
 not made gets its `mail:ArchiveOrder` instead of the freeze. Answers `{frozen, archiveOrders,
 failed, firstFailure, more}`; each mail is written in a transaction of its own, and a mail the
 kernel refuses counts in `failed` (the first one in `firstFailure` `{mail, error, params?}`, with
-the kernel's error id and the parameters that name nothing the caller may not see, see `ops.md`, *Errors*); it is tried again next time. The module also writes a line to its standard
+the kernel's error id and the parameters that name nothing the caller may not see, see `ops.md`,
+*Errors*); it is tried again next time. The module also writes a line to its standard
 error, which the kernel need not collect: rely on the result fields.
 
 ## `onOrderDetached`
@@ -435,8 +451,10 @@ the way: `freezeStock` keeps such a deposit preview (`deposits.referenced`), the
 stock such an archive task (`referenced`); an object the kernel cannot answer for (`lock.held`,
 `blockers.unavailable`, …) is no reference: its mail or task is passed over as a failure. A dry
 run of `freezeStock` asks as well. `deleteCampaign` unlinks the mails still pointing at the
-campaign in calls of their own (where a call stopped is kept at the campaign) or in the delete's order before the delete (the hook then finds
-none left; an unlink after the delete would find no reference and fail the order). A restarted cut (`failCut`) asks first too and is refused with
+campaign in calls of their own (where a call stopped is kept at the campaign) or in the delete's
+order before the delete (the hook then finds
+none left; an unlink after the delete would find no reference and fail the order). A restarted cut
+(`failCut`) asks first too and is refused with
 `mail.cut_blocked` (the kinds of reference only) while another module points at a part it would
 delete. A new deposit preview and `send` delete parts of a mail that nothing of the module points
 at; a reference of another module to one of them refuses that call with the kernel's

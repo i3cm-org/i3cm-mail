@@ -10,7 +10,8 @@ The module is mandatory: it is active in every tenant from the start, together w
 `dms`. Activation creates the module rooms (`mail`, `mail-private` and the work rooms
 `mail-work/smtp`, `mail-work/imap-proposal`, and `mail-work/tnef` and `mail-work/archive`, which
 only earlier versions filled), the profiles
-below and the carrier `system`, and runs the lifecycle hook `setup`, which does no work over the stock (`prepareStock` gives
+below and the carrier `system`, and runs the lifecycle hook `setup`, which does no work over the
+stock (`prepareStock` gives
 mailboxes without a room one).
 
 ## Profiles
@@ -25,7 +26,8 @@ kernel's rule for assignments:
   that room. Assigned at the room of a mailbox, a profile reaches that mailbox and what lies in its
   room.
 - **Do not assign profiles of people with `room` set to the root room's id.** Every right would
-  then act at the root room and reach everything below it: `mail-private`, the work rooms, and the rooms of other
+  then act at the root room and reach everything below it: `mail-private`, the work rooms, and the
+  rooms of other
   modules.
 
 Create mailbox rooms below `mail` (`createMailbox` does).
@@ -59,7 +61,11 @@ A mailing module whose carrier changes or deletes unsent campaign mails holds `c
 marker `mail:CampaignWrite` at the rooms of those mails (its own profile names it); without it
 such a mail is written only by the module.
 
-`keeper` belongs to the module's carrier `system`, `ownerGrant` to its carrier `owner`; do not assign them. `owner` hands on only `mail:reader` and `mail:importer`, only below `mail-private` at the room of a person's own mailbox and only to that person, in `createOwnMailbox`, which only a person starts (not an agent or drone). Those assignments carry `origin` `module:mail`; ending one takes the person's access to that mailbox, and calling `createOwnMailbox` again gives it back.
+`keeper` belongs to the module's carrier `system`, `ownerGrant` to its carrier `owner`; do not
+assign them. `owner` hands on only `mail:reader` and `mail:importer`, only below `mail-private` at
+the room of a person's own mailbox and only to that person, in `createOwnMailbox`, which only a
+person starts (not an agent or drone). Those assignments carry `origin` `module:mail`; ending one
+takes the person's access to that mailbox, and calling `createOwnMailbox` again gives it back.
 
 **Readers of a mailbox.** A mailbox's `readers` are recorded only; they give no rights. To let an
 account or group read a mailbox, assign it `mail:reader` at the mailbox's room. `createMailbox`
@@ -76,7 +82,8 @@ assigns profiles itself; keep the assignments in step with the record.
 
 **`mail-private`.** The mailboxes of mailbox connections, and their mails, lie in `mail-private`
 as well as in the mailbox's own room below the connection's room. No profile of a person names
-`mail-private`, so `reader`, `importer`, `drafter` or `sender` assigned without a room (acting at `mail`) does
+`mail-private`, so `reader`, `importer`, `drafter` or `sender` assigned without a room (acting at
+`mail`) does
 not reach them; only drone and worker profiles do. Such a mailbox has no readers: who reaches it
 follows from the rights at the connection's room, which its room lies below. To give a person or
 an importer a connection mailbox, assign `mail:reader` or `mail:importer` at the mailbox's room.
@@ -130,7 +137,8 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 - Sending and depositing fields, `sendRate` and `sendWindow` are listed in the
   [operator guide](../operator/README.md#mailbox-fields).
 - A mailbox without a room (made before module 0.7) gets one automatically: the first phase of
-  `prepareStock` (`mailboxRooms`) links or creates rooms for them. `linkMailboxRoom {id}` remains for a single
+  `prepareStock` (`mailboxRooms`) links or creates rooms for them. `linkMailboxRoom {id}` remains
+  for a single
   mailbox.
 - A mailbox reached through a mailbox connection is created with `createConnectionMailbox` by an
   account that may read the connection and create a mailbox in the connection's room (its owner or
@@ -190,7 +198,8 @@ deleted objects do not count. What this means for mail:
 - **What stays protected:** a mailbox while live mails point to it (finish, send or delete them,
   or retire the mailbox instead); the room of a mailbox while the mailbox points to it; an account
   or group while it is named in `readers` of a mailbox: take it out of `readers` of every mailbox
-  first (a `mailboxAdmin` unlinks it), then delete it; a letterhead series while a draft or a mail not frozen yet
+  first (a `mailboxAdmin` unlinks it), then delete it; a letterhead series while a draft or a mail
+  not frozen yet
   is built in it (`letterheadSeries`, `letterheadEdition`): it becomes deletable once no draft
   points at it any more (send, delete or re-frame the drafts), and is usually retired instead.
 - **Runs over many objects** do not fail on one of them: `freezeStock` keeps a deposit preview
@@ -202,7 +211,8 @@ deleted objects do not count. What this means for mail:
 - **A restarted cut** (`failCut` of the cutting drone) deletes the parts stored so far. While a
   task or another object of another module points at one of them, the restart is refused with
   `mail.cut_blocked`, naming the kind of reference (`tasks:Task.concerns`, …) where the module may
-  read it, else only counting it; the mail waits as it was. Release that reference (end or unlink it in its module), then let the drone report the
+  read it, else only counting it; the mail waits as it was. Release that reference (end or unlink it
+  in its module), then let the drone report the
   restart again.
 - **`deleteCampaign` with many mails:** while it answers `more: true` call it again; where a call
   stopped is kept at the campaign, and the probe counts from there. It deletes the campaign only
@@ -243,7 +253,8 @@ does it take over the Message-ID, the date or the send and queue state of the or
 is a new message and gets its own Message-ID when it is built and sent. The clone lies in the room
 of its mailbox, with its attachments, and counts as received and dated at the time of the clone. A
 draft whose sending was withdrawn is not cloned either: it keeps its send log. Archive copies,
-delivery events, deposits, re-checks, archive tasks, sources and campaigns are never cloned. A clone of a channel that
+delivery events, deposits, re-checks, archive tasks, sources and campaigns are never cloned. A clone
+of a channel that
 is a mailbox is a plain channel: the mailbox stays with the original; make a new one with
 `createMailbox`. Likewise a clone of a template series marked as a letterhead
 (`mail:LetterheadSeries`) is a plain series without the mark; a series of kind `letterhead` is a
@@ -302,7 +313,8 @@ and mails whose sending failed never freeze; received mails freeze in every fold
   mails and are deleted, mails waiting for TNEF get orders, open received mails get
   `mail:Imported` (only `upgradeStock` does that). Since 0.16.2 uncut mails an earlier version
   gave up are reported to the kernel's failure list (`inbox.cutFailures`): retry them there;
-  `inbox.failedCuts` counts those whose report was refused, which `retryCut` opens again. Ask the operator to stop and update the archiving
+  `inbox.failedCuts` counts those whose report was refused, which `retryCut` opens again. Ask the
+  operator to stop and update the archiving
   worker, the TNEF worker and the cutting drone first.
 - `retryArchive` and `failTnef` are gone: a stuck archive PDF or TNEF attachment is a failure in
   the kernel's failure list (see Failures). Assign the cutting drone `mail:cutter` without a room.
@@ -320,7 +332,8 @@ Module 0.13 (kernel 0.12) replaces the profiles with conditions:
 - `mail:dispatcher` and `mail:depositor` are gone: the drones get `mail-smtp:dispatcher` and
   `mail-imap-proposal:depositor` from their way modules (`mail-smtp` is not yet packaged: the
   operator installs it from source and activates it before `mail-smtp:dispatcher` can be assigned,
-  see [Way modules from source](../operator/README.md#way-modules-from-source)); `archiver` and `tnefReader` keep their
+  see [Way modules from source](../operator/README.md#way-modules-from-source)); `archiver` and
+  `tnefReader` keep their
   names with new rights. Assign all of them without a room.
 - Call `prepareStock` until `next` is `null`, before `freezeStock`. It brings what earlier versions
   stored into the rooms, phase by phase: open received mails under a localized or prefixed drafts
@@ -380,10 +393,12 @@ with live mails cannot be deleted (frozen ones do not count from kernel 0.13.0-b
 `freezeStock` cannot be undone: a frozen mail is never unfrozen. Note before running it: mails in
 `Junk` freeze too and can then no longer be deleted (spam handling is planned); from kernel
 0.13.0-beta.1 a frozen mail's references (`concerns`, `duplicateOf`) no longer keep their targets
-from being deleted (the frozen mail shows them as they were), and `concerns` of a frozen mail can no longer be changed (tasks, projects and binders that
+from being deleted (the frozen mail shows them as they were), and `concerns` of a frozen mail can no
+longer be changed (tasks, projects and binders that
 should relate to a mail later must hold the reference on their side; binders of `dms` 0.5 hold
 their documents at the binder and take frozen mails); a sent mail still linked to its
-letterhead loses that link, so the letterhead stays deletable; `skipped` counts mails of mailboxes you may not write (another administrator who may write
+letterhead loses that link, so the letterhead stays deletable; `skipped` counts mails of mailboxes
+you may not write (another administrator who may write
 them must run it as well) and mails in rooms where the module may not freeze
 (`skippedFor` says which).
 
@@ -393,4 +408,5 @@ with `failTnef` by the TNEF worker's account; that operation is removed.
 
 ## Planned
 
-Not built yet: spam handling; showing in the views whether a mail is frozen. See [architecture.md](../architecture.md#planned).
+Not built yet: spam handling; showing in the views whether a mail is frozen. See
+[architecture.md](../architecture.md#planned).

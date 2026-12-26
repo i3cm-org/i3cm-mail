@@ -168,9 +168,9 @@ export class Campaign {
 /**
  * The key of the tenant the stock runs (`prepareStock`, `freezeStock`, `upgradeStock`) seal their
  * cursors with, so that a cursor naming an object the caller cannot read tells nothing about it.
- * Made by the lifecycle hook `setup` in its own order (a refused write fails the activation; when
- * the random source fails, the first sealed cursor makes it), in the module room `mail`; read and
- * written only by the module
+ * Made by the lifecycle hook `setup` in its own order after asking first whether it can (when it
+ * cannot, the activation goes on and the first sealed cursor makes it), in the module room `mail`;
+ * read and written only by the module
  * (`checkModuleOnly`), never frozen.
  */
 // never cloned (the tenant's key, one per tenant)
@@ -433,8 +433,8 @@ export class SendLog {
    * a delivery status notification imported, or the reporting module), the object reporting it
    * and the reporting account. With `source` `dsn` there is no `report` (the imported report is
    * the mail of the import's open order, which the event's transaction may not name); instead
-   * `reportMessageId`, the report's own `Message-ID`, traces it. After the freeze the events are
-   * objects of their own (`mail:DeliveryEvent`). */
+   * `reportMessageId`, the report's own `Message-ID`, traces it (none when the report has none).
+   * After the freeze the events are objects of their own (`mail:DeliveryEvent`). */
   events?: Struct<{ kind: Enum<"bounce" | "complaint">; at: DateTime; recipient?: string; source?: string; report?: string; reportMessageId?: string; reportedBy?: string }>[];
   /** How many bounces and complaints were reported while the mail was open (all, also those
    * `events` no longer keeps). */

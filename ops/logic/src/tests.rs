@@ -24858,7 +24858,7 @@ fn an_error_of_a_run_names_nothing_the_caller_cannot_read_anywhere_in_it() {
 }
 
 #[test]
-fn setup_makes_the_key_in_its_order_and_fails_when_that_is_refused() {
+fn setup_makes_the_key_in_its_order_and_passes_over_what_it_cannot() {
     // the lifecycle order wrote the module room (the sync makes its rooms there): a transaction
     // beside it is refused, so setup makes the key in that order itself
     let h = rooms_host();
@@ -24895,12 +24895,26 @@ fn setup_makes_the_key_in_its_order_and_fails_when_that_is_refused() {
         json!({ "error": "mail.no_random" }),
         "{out}"
     );
-    // the kernel refuses the create of the key in the open order: setup fails, and with it the
-    // activation (all or nothing), instead of answering as if nothing had happened
-    let mut r = rooms_host();
-    r.fail_system_order = Some(error("rights.denied", "refused", json!({})));
-    let e = setup(&r, &json!({})).unwrap_err();
-    assert_eq!(err_id(&e), "rights.denied");
+    // the carrier may not create the key in the module room: asked first, nothing is sent (a
+    // refused order would discard the whole activation), setup answers and names it
+    let r = rooms_host();
+    let room = crate::work::room_id(&r, crate::work::MODULE_ROOM).unwrap();
+    r.refuse_ids.borrow_mut().push(room);
+    let out = setup(&r, &json!({})).unwrap();
+    assert_eq!(
+        out["cursorKey"],
+        json!({ "error": "mail.no_cursor_key" }),
+        "{out}"
+    );
+    assert!(r.system_orders.borrow().is_empty());
+    // no module room known: the same, nothing sent
+    let r = Fake::new();
+    let out = setup(&r, &json!({})).unwrap();
+    assert_eq!(
+        out["cursorKey"],
+        json!({ "error": "mail.no_room" }),
+        "{out}"
+    );
     assert!(r.system_orders.borrow().is_empty());
     // a run that has to seal then makes it, or names why it cannot
     let e = crate::cursor::key_with(&h, |_| Err("no entropy".into())).unwrap_err();
