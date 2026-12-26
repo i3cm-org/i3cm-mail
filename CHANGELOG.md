@@ -2,7 +2,7 @@
 
 ## 0.18.0-alpha.1 (unreleased)
 
-Built against kernel commit ac43f37e of `i3cm-base`, a placeholder until the kernel tag 0.13.0-beta.1 (WIT
+Built against kernel 0.13.0-beta.1 of `i3cm-base` (WIT
 `i3cm:module@0.13.0` with `blockers` added). **Breaking: `minKernel` is 0.13.0-beta.1**: the
 component imports `blockers`, which earlier kernels do not offer, so it does not link there. It
 requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks against.
