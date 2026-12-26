@@ -149,7 +149,8 @@ export class LetterheadSeries {
  * `deleteCampaign` deletes it once no open mail of it is left. Written only by the module
  * (`checkModuleOnly`).
  */
-@ns("mail") @noFreeze
+// never cloned (a mailing runs once; a new one is made for a new mailing)
+@ns("mail") @noFreeze @notClonable
 export class Campaign {
   @indexed mailing!: string;
   @indexed queueMailbox!: string;

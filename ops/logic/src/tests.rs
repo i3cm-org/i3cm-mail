@@ -23496,13 +23496,12 @@ fn a_clone_is_made_only_of_an_ordinary_draft() {
         json!({ "parts": [ { "type": "mail:SendLog", "attributes": {} } ] }),
     );
     mail("q1", json!({ "sendStatus": "queued" }), json!({}));
-    // sending withdrawn before anything went out: cloned like a draft never placed
+    // sending withdrawn: the draft has a send log (and was built), so it is refused all the same
     mail(
         "w1",
         json!({ "sendStatus": "draft" }),
         json!({ "parts": [ { "type": "mail:SendLog", "attributes": { "outcome": "withdrawn", "entries": [ { "attempt": 1, "at": "2026-01-01T00:00:00Z", "result": "retry" } ] } } ] }),
     );
-    // withdrawn after an attempt that may have gone out: refused
     mail(
         "w2",
         json!({ "sendStatus": "draft" }),
@@ -23544,7 +23543,7 @@ fn a_clone_is_made_only_of_an_ordinary_draft() {
         json!({}),
         json!({ "references": { "carrier": ["s1"] } }),
     );
-    for ok in ["d1", "d2", "w1"] {
+    for ok in ["d1", "d2"] {
         assert!(
             check_mail(&h, &clone_hook(ok, MAIL, json!({ "subject": "hi" }))).is_ok(),
             "{ok}"
@@ -23556,6 +23555,7 @@ fn a_clone_is_made_only_of_an_ordinary_draft() {
         ("s1", "sent"),
         ("s2", "sent"),
         ("s3", "sent"),
+        ("w1", "sent"),
         ("w2", "sent"),
         ("w3", "sent"),
         ("q1", "sent"),
@@ -24981,6 +24981,7 @@ fn a_clone_leaves_out_what_belongs_to_the_original() {
         "Deposit",
         "ArchiveTask",
         "Source",
+        "Campaign",
     ] {
         let at = types
             .find(&format!("export class {class} "))
@@ -25040,17 +25041,19 @@ fn a_count_names_only_the_rooms_the_caller_sees() {
 
 #[test]
 fn a_clone_is_settled_in_the_room_of_its_mailbox_and_received_now() {
+    // the kernel makes the mail first and runs its hooks before its attachment exists
     let h = rooms_host();
     add_view(
         &h,
         "c1",
-        json!({ "id": "c1", "rooms": ["mail"], "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "receivedAt": "2020-01-01T00:00:00Z", "documentDate": "2020-01-01" } } ], "references": { "mailbox": ["mbA"] } }),
+        json!({ "id": "c1", "rooms": ["mail", "rC"], "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "receivedAt": "2020-01-01T00:00:00Z", "documentDate": "2020-01-01" } } ], "references": { "mailbox": ["mbA"] } }),
     );
     let hook = json!({ "on": "create", "phase": "after", "id": "c1", "clonedFrom": "d1" });
     let out = crate::settle_clone(&h, &hook).unwrap();
-    assert_eq!(out["mail"], "c1", "{out}");
+    assert_eq!(out["id"], "c1", "{out}");
     let ops = sys_ops(&h);
     let now = crate::archive::stamp(h.now());
+    // dated to the clone, also over values the clone operation gave
     assert!(
         ops.iter().any(|o| o["op"] == "update"
             && o["id"] == "c1"
@@ -25058,11 +25061,50 @@ fn a_clone_is_settled_in_the_room_of_its_mailbox_and_received_now() {
             && o["types"][MAIL]["documentDate"] == json!(crate::parse::day(h.now()))),
         "{ops:?}"
     );
+    // into the mailbox's room, out of the module room; the room the clone operation chose stays,
+    // as at a create
     assert!(
         ops.iter()
             .any(|o| o["op"] == "place" && o["id"] == "c1" && o["room"] == "rA"),
         "{ops:?}"
     );
+    assert!(
+        !ops.iter().any(|o| o["op"] == "remove" && o["room"] == "rC"),
+        "{ops:?}"
+    );
+    // then the attachment is made, in the rooms the clone had when it began: its hook puts it
+    // into the rooms of its mail as they are now
+    set_at(&h, "c1", "/rooms", json!(["rA", "rC"]));
+    add_view(
+        &h,
+        "a1",
+        json!({ "id": "a1", "rooms": ["mail", "rC"], "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "references": { "mail": ["c1"] } }),
+    );
+    let before = sys_ops(&h).len();
+    let out = crate::settle_clone(
+        &h,
+        &json!({ "on": "create", "phase": "after", "id": "a1", "clonedFrom": "a0" }),
+    )
+    .unwrap();
+    assert_eq!(out["placed"], 1, "{out}");
+    let ops = sys_ops(&h)[before..].to_vec();
+    assert_eq!(
+        ops,
+        vec![json!({ "op": "place", "id": "a1", "room": "rA" })],
+        "{ops:?}"
+    );
+    // in place already: nothing
+    set_at(&h, "a1", "/rooms", json!(["mail", "rA", "rC"]));
+    let n = h.system_orders.borrow().len();
+    assert_eq!(
+        crate::settle_clone(
+            &h,
+            &json!({ "on": "create", "phase": "after", "id": "a1", "clonedFrom": "a0" })
+        )
+        .unwrap(),
+        json!({})
+    );
+    assert_eq!(h.system_orders.borrow().len(), n);
     // not a clone: nothing
     let h = rooms_host();
     add_view(
@@ -25073,8 +25115,13 @@ fn a_clone_is_settled_in_the_room_of_its_mailbox_and_received_now() {
     let plain = json!({ "on": "create", "phase": "after", "id": "c1" });
     assert_eq!(crate::settle_clone(&h, &plain).unwrap(), json!({}));
     assert!(h.system_orders.borrow().is_empty());
-    // a nested mail of a clone gets the times only; it lies where its carrier lies
+    // a nested mail of a clone gets the times and the rooms of its carrier, and is only placed
     let h = rooms_host();
+    add_view(
+        &h,
+        "c1",
+        json!({ "id": "c1", "rooms": ["rA"], "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mbA"] } }),
+    );
     add_view(
         &h,
         "n1",
@@ -25086,7 +25133,59 @@ fn a_clone_is_settled_in_the_room_of_its_mailbox_and_received_now() {
     )
     .unwrap();
     let ops = sys_ops(&h);
-    assert!(ops.iter().all(|o| o["op"] == "update"), "{ops:?}");
+    assert!(
+        ops.iter().any(|o| o["op"] == "update" && o["id"] == "n1"),
+        "{ops:?}"
+    );
+    assert!(
+        ops.contains(&json!({ "op": "place", "id": "n1", "room": "rA" })),
+        "{ops:?}"
+    );
+    assert!(ops.iter().all(|o| o["op"] != "remove"), "{ops:?}");
+}
+
+#[test]
+fn a_clone_is_refused_for_mails_as_they_are_stored() {
+    let h = Fake::new();
+    let content = json!({ "sha256": "ab".repeat(32), "mediaType": "message/rfc822" });
+    // a received mail: its original and the import record
+    add_view(
+        &h,
+        "r1",
+        json!({ "id": "r1", "room": "r1", "content": content, "parts": [ { "type": MAIL, "attributes": { "subject": "in", "messageId": "a@example.com", "receivedAt": "2026-01-01T00:00:00Z" } }, { "type": crate::inbox::IMPORTED, "attributes": { "importedAt": "2026-01-01T00:00:00Z" } } ], "references": { "mailbox": ["mb1"] } }),
+    );
+    // a sent mail: the built message and its send log, sendStatus gone
+    add_view(
+        &h,
+        "s1",
+        json!({ "id": "s1", "room": "r1", "content": content, "parts": [ { "type": MAIL, "attributes": { "subject": "out", "messageId": "b@example.com" } }, { "type": "mail:SendLog", "attributes": { "outcome": "sent", "entries": [ { "attempt": 1, "at": "2026-01-01T00:00:00Z", "result": "sent" } ] } } ], "references": { "mailbox": ["mb1"], "letterheadEdition": ["ed1"] } }),
+    );
+    // a mail of a campaign, rendered elsewhere and queued
+    add_view(
+        &h,
+        "k1",
+        json!({ "id": "k1", "room": "r1", "content": content, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "prerendered": true, "campaign": "m1", "campaignKey": "row1", "campaignSlot": "m1|row1", "queueMailbox": "mb1" } } ], "references": { "mailbox": ["mb1"], "campaignRef": ["camp1"] } }),
+    );
+    // a finished original given to compose
+    add_view(
+        &h,
+        "o1",
+        json!({ "id": "o1", "room": "r1", "content": content, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft", "messageId": "c@example.com", "archive": true, "sentCopy": true } } ], "references": { "mailbox": ["mb1"] } }),
+    );
+    for (src, why) in [
+        ("r1", "received"),
+        ("s1", "sent"),
+        ("k1", "campaign"),
+        ("o1", "original"),
+    ] {
+        let e = check_mail(&h, &clone_hook(src, MAIL, json!({}))).unwrap_err();
+        let v: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(
+            (v["error_id"].clone(), v["params"]["reason"].clone()),
+            (json!("mail.not_clonable"), json!(why)),
+            "{src}: {e}"
+        );
+    }
 }
 
 #[test]

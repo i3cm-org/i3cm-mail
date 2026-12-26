@@ -18,7 +18,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:LetterheadSeries` | create (and attach), delete (and detach) | before | `checkLetterheadSeries` |
 | `mail:Mail` | link, unlink at `mailbox`, `carrier`, `concerns`, `duplicateOf`; delete | before | `checkMail` |
 | `mail:Mail` | link, unlink at `mailbox` | after | `followMailbox` |
-| `mail:Mail` | create (a clone only) | after | `settleClone` |
+| `mail:Mail`, `mail:MailAttachment` | create (a clone only) | after | `settleClone` |
 | `mail:Letterhead` | create, update | before | `checkLetterhead` |
 | `mail:LetterheadFile` | create, update, content | before | `checkLetterhead` |
 | `mail:MailAttachment` | update, delete, content, text; link, unlink at `mail`, `fromTnef`, `concerns`, `duplicateOf` | before | `checkAttachment` |
@@ -109,8 +109,7 @@ Guards the queue, the send window and the mails that are not frozen yet.
   failed or cancelled or has a send log (`sent`), held for a drone (`held`), of a campaign
   (`campaignRef` or `campaign`: `campaign`), has a deposit preview (`deposit`), a finished original (`prerendered` or content:
   `original`), or built in an edition (`letterheadEdition`: `built`). A draft whose sending was
-  withdrawn before any attempt was sent or unclear (send log `outcome` `withdrawn`) is cloned like
-  a draft never placed. A source the carrier cannot
+  withdrawn keeps its send log and is refused as well (`sent`). A source the carrier cannot
   read is left to the kernel when it is unknown (`object.not_found`) and refused otherwise
   (`unreadable`). A draft without these is cloned as a draft. A value the clone operation gives
   for an attribute only the module writes (the attributes `sendRendered` writes, and a
@@ -158,12 +157,22 @@ involved in `params`.
 
 ## `settleClone`
 
-After the create of a mail, as the carrier, for a clone only (`clonedFrom` set; any other create
-returns at once). The clone of a mail is a new draft: the hook puts it into the room of its
-mailbox as `followMailbox` would (the links a clone takes over run no link hooks) and sets
-`receivedAt` and `documentDate` to the time of the clone (`receivedAt` is required, so no marker
-leaves it out). A nested mail of the clone lies where its carrier lies and gets the times only. It
-writes nothing when everything is in place already.
+After the create of a mail or a mail attachment, as the carrier, for a clone only (`clonedFrom`
+set; any other create returns at once). The kernel makes the clone's top object first and its
+parts after it, each with its own hooks, so each object settles itself:
+
+- the cloned top mail is a new draft: it lies in the room of its mailbox as a draft created there
+  does after `followMailbox` (the links a clone takes over run no link hooks): placed there, taken
+  out of `mail` (and of `mail-private` unless its mailbox belongs to a mailbox connection); a room
+  the clone operation chose stays, as at a create. `receivedAt` and `documentDate` are always set
+  to the time of the clone, also when the clone operation gave values for them (`receivedAt` is
+  required, so no marker leaves it out);
+- a nested mail gets the times and is placed in the rooms of its carrier;
+- an attachment is placed in the rooms of its mail as they are by then, and the loose objects of
+  `dms` follow it (`dms:alignRooms`).
+
+Parts are only placed, never removed from a room. The hook writes nothing when everything is in
+place already.
 
 ## `followMailbox`
 

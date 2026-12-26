@@ -798,7 +798,7 @@ export const filters: Record<string, FilterDef> = {
  *   (`mail-imap-proposal:depositor`);
  * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
  *   `followMailbox` (hook) keeps a mail in the room of its mailbox, `settleClone` (hook) puts a
- *   cloned mail there and dates it to the clone; `setup` (lifecycle hooks)
+ *   cloned mail there, dates it to the clone and puts its cloned parts into its rooms; `setup` (lifecycle hooks)
  *   adopts nothing, calls no other module and does no work over the stock: it answers `{linked:
  *   0, created: 0, skipped: [], more: false, pendingMailboxRooms, pendingChannels}`, the two flags
  *   true while mailboxes are left for the phases `mailboxRooms` and `channel` of `prepareStock`;
@@ -966,8 +966,10 @@ export const hooks: HookDef[] = [
   // attributes only sendRendered writes; a letterhead only for drafts; a clone (clonedFrom) only
   // of an ordinary draft (mail.not_clonable)
   { type: "mail:Mail", on: "create", phase: "before", op: "checkMail" },
-  // a clone lies in the room of its mailbox and is received at the time of the clone
+  // a clone lies in the room of its mailbox and is received at the time of the clone; its parts
+  // (made after it) follow it into its rooms
   { type: "mail:Mail", on: "create", phase: "after", op: "settleClone" },
+  { type: "mail:MailAttachment", on: "create", phase: "after", op: "settleClone" },
   { type: "mail:Mail", on: "update", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "content", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "text", phase: "before", op: "checkMail" },

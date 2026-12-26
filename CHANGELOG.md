@@ -68,8 +68,7 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   frozen, received, sent, queued, failed, cancelled or held mails, mails of a campaign, finished
   originals (`prerendered`, content) and mails built in an edition are not cloned, for any
   caller; also a draft with a deposit (`deposit`), and one the carrier cannot read for another
-  reason than an unknown id (`unreadable`; for an attachment's source too). A draft whose sending
-  was withdrawn before any attempt was sent or unclear is cloned like a draft never placed. A value the clone operation gives for an attribute only
+  reason than an unknown id (`unreadable`; for an attachment's source too). A value the clone operation gives for an attribute only
   the module writes (`sendStatus`, `campaign`, `prerendered`, `queueMailbox`, …) other than the
   source's is `mail.module_only`, as at any create (for an attribute the clone leaves out, any
   value is). The clone markers of the kernel are set: `@noClone` on `campaignRef`, `letterheadEdition`,
@@ -79,11 +78,12 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   campaign item (`campaign`, `campaignKey`, `campaignSlot`), on `letterheadName` and on the facets
   `mail:SendLog` and `mail:Imported`, so a clone leaves them out (it gets its own Message-ID when it
   is built); `@notClonable` on `mail:DeliveryEvent`, `mail:Recheck`, `mail:ArchivePdf`,
-  `mail:Deposit`, `mail:ArchiveTask`, `mail:Source` and `mail:CursorKey`; `@noClone` on the facet
+  `mail:Deposit`, `mail:ArchiveTask`, `mail:Source`, `mail:Campaign` and `mail:CursorKey`; `@noClone` on the facet
   `mail:Mailbox`, so a clone of a channel is a plain channel. `checkMail` still refuses those
   clones, as a second safeguard beside the markers. The new hook `settleClone` (after the create of
-  a clone) puts the clone into the room of its mailbox and sets `receivedAt` and `documentDate` to
-  the time of the clone.
+  a cloned mail or attachment) puts the clone into the room of its mailbox, always sets
+  `receivedAt` and `documentDate` to the time of the clone, and puts the cloned parts, which the
+  kernel makes after the mail, into the mail's rooms.
 - **Bounces from delivery status notifications**: `import` into a mailbox reads a
   `multipart/report` of type `delivery-status` (RFC 3464, new reader `mail_read::dsn`) and records
   its bounces at the mail it reports on, as `recordDeliveryEvent` does (`source: "dsn"`, `report`

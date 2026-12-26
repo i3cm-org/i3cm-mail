@@ -402,13 +402,18 @@ pub fn follow_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     Ok(json!({ "mail": mail, "ops": ops.len() }))
 }
 
-/// `settleClone` (hook after the create of a mail, carrier): for a clone (`clonedFrom`) only. A
-/// clone is a new draft: it lies in the room of its mailbox as `followMailbox` would put it (the
-/// kernel links the mailbox it takes over without running link hooks, and places the clone where
-/// the clone operation asks), and it was received, as far as the module is concerned, now:
-/// `receivedAt` and `documentDate` are set to the time of the clone (both are required or always
-/// set, so a marker cannot leave them out). A nested mail of the clone lies where its carrier lies
-/// and gets the times only. Writes nothing when everything is in place already.
+/// `settleClone` (hook after the create of a mail or a mail attachment, carrier): for a clone
+/// (`clonedFrom`) only. The kernel makes the clone's top object first and its parts after it, each
+/// running its own hooks, so every object settles itself:
+/// - a cloned top mail is a new draft: it lies in the room of its mailbox as a draft created there
+///   does after `followMailbox` (placed there, out of `mail` and, unless of a mailbox connection,
+///   `mail-private`; a room the clone operation chose stays, as at a create), and was received
+///   now: `receivedAt` and `documentDate` are set to the time of the clone, also when the clone
+///   operation gave them (`receivedAt` is required, so no marker leaves it out);
+/// - a nested mail gets the times and lies in the rooms of its carrier;
+/// - an attachment lies in the rooms of its mail (the loose objects of `dms` follow it).
+///
+/// Writes nothing when everything is in place already.
 pub fn settle_clone(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let (Some(id), Some(_)) = (
         params.get("id").and_then(Value::as_str),
@@ -419,23 +424,32 @@ pub fn settle_clone(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let Ok(view) = host.get_as_system(id) else {
         return Ok(json!({}));
     };
-    let Some(attrs) = part(&view, MAIL) else {
-        return Ok(json!({}));
-    };
-    let now = host.now();
     let mut ops = vec![];
-    let (at, day) = (crate::archive::stamp(now), crate::parse::day(now));
-    if attrs.get("receivedAt").and_then(Value::as_str) != Some(at.as_str())
-        || attrs.get("documentDate").and_then(Value::as_str) != Some(day.as_str())
-    {
-        ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "receivedAt": at, "documentDate": day } } }));
-    }
     let mut placed = 0;
-    if refs(&view, "carrier").is_empty()
-        && let Some(mb) = refs(&view, "mailbox").into_iter().next()
-        && let Some((room, private)) = mailbox_room(host, &mb)
+    if let Some(attrs) = part(&view, MAIL) {
+        let now = host.now();
+        let (at, day) = (crate::archive::stamp(now), crate::parse::day(now));
+        if attrs.get("receivedAt").and_then(Value::as_str) != Some(at.as_str())
+            || attrs.get("documentDate").and_then(Value::as_str) != Some(day.as_str())
+        {
+            ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "receivedAt": at, "documentDate": day } } }));
+        }
+        let moves = match refs(&view, "carrier").into_iter().next() {
+            Some(carrier) => follow_whole(host, id, &view, &carrier)?,
+            None => match refs(&view, "mailbox").into_iter().next() {
+                Some(mb) => match mailbox_room(host, &mb) {
+                    Some((room, private)) => follow_ops(host, id, &view, &room, private)?,
+                    None => vec![],
+                },
+                None => vec![],
+            },
+        };
+        placed = moves.len();
+        ops.extend(moves);
+    } else if part(&view, crate::ATTACHMENT).is_some()
+        && let Some(mail) = refs(&view, "mail").into_iter().next()
     {
-        let moves = follow_ops(host, id, &view, &room, private)?;
+        let moves = follow_whole(host, id, &view, &mail)?;
         placed = moves.len();
         ops.extend(moves);
     }
@@ -444,9 +458,36 @@ pub fn settle_clone(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     host.order_as_system(&Value::Array(ops))?;
     if placed > 0 {
-        align_rooms(host, id)?;
+        if part(&view, MAIL).is_some() {
+            align_rooms(host, id)?;
+        } else {
+            align_ids(host, &[id.to_string()])?;
+        }
     }
-    Ok(json!({ "mail": id, "placed": placed }))
+    Ok(json!({ "id": id, "placed": placed }))
+}
+
+/// The operations that put a part of a clone (`id`, read as `view`) into the rooms of its whole
+/// (`whole`, read as the carrier): placed in each room of the whole it does not lie in (work rooms
+/// aside). It is only placed, as a nested mail is at `followMailbox`: the kernel's view does not
+/// show which placements are a part's own, and a wrong remove would abort the order.
+fn follow_whole(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+    whole: &str,
+) -> Result<Vec<Value>, String> {
+    let Ok(w) = host.get_as_system(whole) else {
+        return Ok(vec![]);
+    };
+    let work = work_ids(host);
+    let mut ops = vec![];
+    for r in rooms_of(&w) {
+        if !work.contains(&r) && !lies_in(view, &r) {
+            ops.push(json!({ "op": "place", "id": id, "room": r }));
+        }
+    }
+    Ok(ops)
 }
 
 /// The room alignment of `dms`: the loose objects of attachments (page images, unpacked parts)

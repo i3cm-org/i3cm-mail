@@ -285,7 +285,7 @@ pub(crate) fn clone_refusal(host: &dyn Host, src: &str) -> Option<&'static str> 
             Some("frozen")
         } else if crate::inbox::is_imported(v) {
             Some("received")
-        } else if part(v, crate::order::SEND_LOG).is_some_and(|l| !withdrawn_only(l))
+        } else if part(v, crate::order::SEND_LOG).is_some()
             || status.is_some()
             || crate::order::is_sent(v)
         {
@@ -309,24 +309,6 @@ pub(crate) fn clone_refusal(host: &dyn Host, src: &str) -> Option<&'static str> 
         }
     };
     reason(&own).or_else(|| top.as_ref().and_then(reason))
-}
-
-/// Whether a send log tells only of sending withdrawn before anything may have gone out: its last
-/// order was withdrawn and no attempt was sent or unclear. The draft is then cloned like one that
-/// was never placed (the clone leaves the log out).
-fn withdrawn_only(log: &serde_json::Map<String, Value>) -> bool {
-    log.get("outcome").and_then(Value::as_str) == Some("withdrawn")
-        && !log
-            .get("entries")
-            .and_then(Value::as_array)
-            .is_some_and(|es| {
-                es.iter().any(|e| {
-                    matches!(
-                        e.get("result").and_then(Value::as_str),
-                        Some("sent" | "unclear" | "resent")
-                    )
-                })
-            })
 }
 
 /// `mail.not_clonable` for the clone of `src`, `why` as `clone_refusal` tells it.
