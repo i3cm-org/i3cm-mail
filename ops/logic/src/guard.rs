@@ -161,29 +161,17 @@ pub(crate) fn is_failure_type(t: &str) -> bool {
 /// The marker of the mailing module's carrier at a mail of a campaign.
 pub const CAMPAIGN_WRITE: &str = "create@mail:CampaignWrite";
 
-/// Whether a mail holds a finished original that the module does not build: "has an original, do
-/// not build". It holds its message (content) and was stored finished: `compose` with `original`
-/// and `sendRendered` record the mailbox it is sent from (`queueMailbox`), which `send` clears at a
-/// draft it builds. A draft the module built from its Markdown also holds a message, but it is
-/// built again when it is sent again (it may have been edited after a failure). Mails of earlier
-/// versions marked `prerendered` count too (the attribute is no longer written, only read for
-/// them).
+/// Whether a mail holds a finished original that the module never builds: "has an original, do
+/// not build". The module marks such a mail when it stores it finished (`prerendered`: `compose`
+/// with `original`, `sendRendered`); only the module writes the mark. A draft the module built
+/// from its Markdown holds a message as well, but no mark: it is built again when it is sent again.
+/// Whether it gets an archive PDF and a sent copy is decided by `archive` and `sentCopy` alone.
 pub(crate) fn has_original(view: &Value) -> bool {
-    let Some(a) = part(view, MAIL) else {
-        return false;
-    };
-    if legacy_rendered(a) {
-        return true;
-    }
-    view.get("content").is_some_and(Value::is_object)
-        && a.get("queueMailbox")
-            .and_then(Value::as_str)
-            .is_some_and(|m| !m.is_empty())
+    part(view, MAIL).is_some_and(marked_finished)
 }
 
-/// A mail of an earlier version marked as rendered elsewhere (`prerendered`, deprecated: read only,
-/// never written since 0.18).
-pub(crate) fn legacy_rendered(attrs: &Map<String, Value>) -> bool {
+/// The mark of a mail stored finished (`prerendered`), on its attributes.
+pub(crate) fn marked_finished(attrs: &Map<String, Value>) -> bool {
     attrs.get("prerendered").and_then(Value::as_bool) == Some(true)
 }
 
@@ -324,7 +312,7 @@ pub(crate) fn clone_refusal(host: &dyn Host, src: &str) -> Option<&'static str> 
             Some("campaign")
         } else if !crate::freeze::refs(v, "deposit").is_empty() {
             Some("deposit")
-        } else if a.is_some_and(legacy_rendered) || v.get("content").is_some_and(|c| !c.is_null()) {
+        } else if has_original(v) || v.get("content").is_some_and(|c| !c.is_null()) {
             Some("original")
         } else if !crate::freeze::refs(v, "letterheadEdition").is_empty() {
             Some("built")

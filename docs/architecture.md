@@ -228,8 +228,9 @@ with the first mails, never frozen, the mailing named by its id only); each open
 (`campaignRef`) until it freezes. `pauseCampaign` and `resumeCampaign` change only the campaign;
 `deleteCampaign` releases its cancelled mails from the send window and deletes it once no open
 (neither frozen nor cancelled) mail of it is left.
-`cancelCampaign` marks the campaign cancelled and cancels its queued mails, 50 per call. Such mails are `prerendered`:
-never rebuilt, no copy in the IMAP sent folder, no archive PDF.
+`cancelCampaign` marks the campaign cancelled and cancels its queued mails, 50 per call. Such mails are `prerendered`
+(stored finished: never rebuilt); their `archive` and `sentCopy` `false` give them no copy in the
+IMAP sent folder and no archive PDF.
 
 ### Send window
 

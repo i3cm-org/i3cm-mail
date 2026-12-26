@@ -443,10 +443,9 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .and_then(Value::as_i64)
         .filter(|r| *r >= 1)
         .unwrap_or(crate::send::DEFAULT_SEND_RATE);
-    // `sentCopy` of the mail decides where it is set (a finished original given to `compose`, and
-    // the mails `upgradeStock` turned); missing at a mail of an earlier version marked rendered
-    // elsewhere: none
-    let rendered = crate::guard::legacy_rendered(&attrs);
+    // `sentCopy` of the mail decides where it is set; missing: as `archive`, none for a mail
+    // stored finished (`prerendered`) or of a mailing
+    let rendered = crate::guard::marked_finished(&attrs) || attr_str(&attrs, "campaign").is_some();
     let copy = attrs
         .get("sentCopy")
         .and_then(Value::as_bool)
@@ -1224,9 +1223,9 @@ pub const UPGRADE_MAX: usize = 100;
 /// carrier: a `queued` mail gets its order (`since` its `queuedAt`; counted attempts do not go
 /// along, the kernel counts anew), a `failed` one a send log with the outcome `failed` (`withdrawn`
 /// when it was taken back with `cancelSend`), a `cancelled` one `withdrawn`; each then counts as a
-/// draft again (`sendStatus` `draft`) and loses the fields of the queue. Open mails marked
-/// rendered elsewhere (`prerendered`, no longer written) get `archive` and `sentCopy` `false`,
-/// which stand for that mark from now on (`flags`, paged with `flagsAfter`). Repeatable: what it
+/// draft again (`sendStatus` `draft`) and loses the fields of the queue. Open mails stored
+/// finished (`prerendered`) get the flags `archive` and `sentCopy` they miss as `false`, what a
+/// missing flag meant there; a flag set stays (`flags`, paged with `flagsAfter`). Repeatable: what it
 /// finds tells what is left. Each mail is written in a transaction of its own: a mail the sending
 /// drone of an earlier version holds (`lock.held`), or one changed meanwhile, is passed over
 /// (`passed`) and stays for a later call; stop that drone first so that none is left. Returns
@@ -1487,15 +1486,15 @@ fn upgrade_page(
     })
 }
 
-/// Open mails of earlier versions marked rendered elsewhere (`prerendered`) whose flags do not yet
-/// say "no archive PDF, no copy in the sent folder".
+/// Open mails stored finished (`prerendered`) that miss a flag `archive` or `sentCopy`.
 const FLAGS_STOCK: &str =
-    "_frozen = false and prerendered = true and not(archive = false and sentCopy = false)";
+    "_frozen = false and prerendered = true and (archive.empty() or sentCopy.empty())";
 
-/// One page of `FLAGS_STOCK`: each mail gets `archive` and `sentCopy` `false`, which stand for
-/// `prerendered` from now on, in a transaction of its own that expects the version read, as in
-/// `upgrade_page` (same budget, `passed`, `busy` and `next`). Repeatable: a mail turned no longer
-/// matches the filter.
+/// One page of `FLAGS_STOCK`: each mail gets the flags it misses as `false` (what a missing flag
+/// meant at such a mail), a flag already set stays as it is, in a transaction of its own that
+/// expects the version read, as in `upgrade_page` (same budget, `passed`, `busy` and `next`).
+/// Repeatable: a mail turned no longer matches the filter. A budget spent before the first mail
+/// ends the page with `busy` and `next` where it began (the `after` of the call).
 fn upgrade_flags(
     host: &dyn Host,
     limit: usize,
@@ -1520,6 +1519,8 @@ fn upgrade_flags(
             continue;
         };
         if budget.spent(host) {
+            // spent before the first mail: nothing done, the next call begins here again
+            busy |= last.is_none();
             stopped = true;
             break;
         }
@@ -1529,15 +1530,20 @@ fn upgrade_flags(
             continue;
         };
         let a = part(&sv, MAIL).cloned().unwrap_or_default();
-        if crate::freeze::is_frozen(&sv) || !crate::guard::legacy_rendered(&a) {
+        if crate::freeze::is_frozen(&sv) || !crate::guard::marked_finished(&a) {
             passed += 1;
             continue;
         }
-        let off = |k: &str| a.get(k).and_then(Value::as_bool) == Some(false);
-        if off("archive") && off("sentCopy") {
+        let mut flags = Map::new();
+        for k in ["archive", "sentCopy"] {
+            if a.get(k).is_none_or(Value::is_null) {
+                flags.insert(k.into(), json!(false));
+            }
+        }
+        if flags.is_empty() {
             continue;
         }
-        let op = json!({ "op": "update", "id": id, "types": { MAIL: { "archive": false, "sentCopy": false } } });
+        let op = json!({ "op": "update", "id": id, "types": { MAIL: flags } });
         let order = match sv.get("_version").and_then(Value::as_i64) {
             Some(v) => json!({ "ops": [op], "expectVersions": { &id: v } }),
             None => json!([op]),

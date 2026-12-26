@@ -112,7 +112,7 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `campaignRef?` | `Ref<Campaign, "mails">` | the campaign of the mailing from the mail's mailbox; linked by `sendRendered`, ended when the mail freezes; only the module links and unlinks it (`checkMail`). Missing at mails queued before 0.16 |
 | `campaignKey?` | `string`, indexed | key of the `sendRendered` item; module only |
 | `campaignSlot?` | `string`, indexed | `<campaign>\|<key>`; queued once per mailbox; module only |
-| `prerendered?` | `boolean` | a finished message stored unchanged (`sendRendered`, `compose` with `original`), never rebuilt; protected like a mail of a campaign until sent; module only |
+| `prerendered?` | `boolean` | stored finished: the module never builds it (`sendRendered`, `compose` with `original`); protected like a mail of a campaign until sent; archive PDF and sent copy are decided by `archive` and `sentCopy` alone; module only |
 | `inWindow?` | `boolean` | a mail queued by an earlier version is in the send window; module only |
 | `queueMailbox?` | `string`, indexed | the mailbox a queued mail waits in; module only |
 

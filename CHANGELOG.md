@@ -7,18 +7,18 @@ Built against kernel commit ac43f37e of `i3cm-base`, a placeholder until the ker
 component imports `blockers`, which earlier kernels do not offer, so it does not link there. It
 requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks against.
 
-- **No special path for prerendered mails.** "Has an original, do not build" replaces the
-  attribute `prerendered`, which is no longer written and stays in the type, deprecated, read only
-  for mails of earlier versions: a mail with its message and `queueMailbox` (as `compose` with
-  `original` and `sendRendered` store it) is sent unchanged and protected like a mail of a
-  campaign until it is sent; a draft the module built is built again. Whether it gets an archive
-  PDF and a copy in the sent folder is decided by its flags `archive` and `sentCopy` alone (missing:
-  yes, but no for a mail of a mailing or one an earlier version marked `prerendered`).
-  `sendRendered` now writes `archive` and `sentCopy` `false` instead of `prerendered`, with the
-  same answers and errors, and is deprecated: use `compose` with `original`. `compose` with
-  `original` is unchanged but for the attribute it no longer writes. `upgradeStock` gives open
-  mails marked `prerendered` `archive` and `sentCopy` `false`, one transaction per mail, repeatable
-  (`flags: {done, passed, next}`, new parameter `flagsAfter`, a cursor sealed like the others).
+- **No special path for prerendered mails.** `prerendered` now means only "stored finished: the
+  module never builds it" ("has an original, do not build"), written by the module alone
+  (`compose` with `original`, `sendRendered`); such a mail is sent unchanged and protected like a
+  mail of a campaign until it is sent, while a draft the module built is built again. Whether a
+  mail gets an archive PDF and a copy in the sent folder is decided by its flags `archive` and
+  `sentCopy` alone; a missing flag means yes, but no for a mail stored finished or of a mailing
+  (now the same rule for both flags: `sentCopy` was missing that no for a mail of a mailing).
+  `sendRendered` also writes `sentCopy` `false`, with the same answers and errors, and is
+  deprecated: use `compose` with `original`. `compose` with `original` is unchanged.
+  `upgradeStock` gives open mails stored finished the flags they miss as `false` (a flag set stays),
+  one transaction per mail, repeatable (`flags: {done, passed, next}`, new parameter `flagsAfter`, a
+  cursor sealed like the others; a budget spent before the first mail answers `busy`).
 - **References protect their target.** From kernel 0.13.0-beta.1 a delete keeps the object's
   links, and an order that deletes what a live object outside it points at is refused at its end
   (409 `object.referenced`); frozen and deleted objects hold no reference that counts.

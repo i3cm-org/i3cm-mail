@@ -284,11 +284,10 @@ and mails whose sending failed never freeze; received mails freeze in every fold
 ## After an upgrade to module 0.18
 
 - Call `upgradeStock` again, with `flagsAfter: flags.next` while `flags.next` is set: open mails
-  an earlier version stored as rendered elsewhere (`prerendered`, no longer written) get `archive`
-  and `sentCopy` `false`, so they keep getting no archive PDF and no copy in the sent folder. The
-  module reads `prerendered` of such mails until then. A mail stored finished (`compose` with
-  `original`) is sent unchanged as before; `sendRendered` is deprecated, use `compose` with
-  `original`.
+  stored finished (`prerendered`) get the flags `archive` and `sentCopy` they miss as `false`, so
+  they keep getting no archive PDF and no copy in the sent folder; a flag already set stays. A
+  mail stored finished (`compose` with `original`) is sent unchanged as before; `sendRendered` is
+  deprecated, use `compose` with `original`.
 
 ## After an upgrade to module 0.16
 

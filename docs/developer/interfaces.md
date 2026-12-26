@@ -591,7 +591,7 @@ right to send from the mailing's dispatcher; anyone else stops the mails of a ca
 mailings on its upgrade. `pauseCampaign` and `resumeCampaign` stay with the dispatcher and the
 senders of the mailbox.
 
-Mails of a campaign, and finished messages stored unchanged (`prerendered`: `compose` with
+Mails of a campaign, and finished messages stored unchanged (`prerendered`, stored finished: `compose` with
 `original`, `sendRendered`), are protected from compose on until they are sent: only the module changes their header data,
 content, texts, attachments and links, except for the mailing module's carrier, which holds
 `create` on the marker `mail:CampaignWrite` at the mails' room and so may still change an unsent
