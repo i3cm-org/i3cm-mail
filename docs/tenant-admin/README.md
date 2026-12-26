@@ -192,9 +192,13 @@ deleted objects do not count. What this means for mail:
   TNEF attachment let go of it. `deleteCampaign` unlinks the mails still pointing at the
   campaign itself before it deletes it (50 per call; `more: true`: call again).
 - **References of other modules are released first.** A task that concerns a mail
-  (`tasks:Task.concerns`), a binder or another document that points at a mail or attachment keeps
-  it from being deleted; release those references (unlink them or end the referencing object in
-  its module), then delete. `GET /v1/objects/{id}/blockers` lists what stands in the way.
+  (`tasks:Task.concerns`), a binder that holds it (`dms:Binder.items`) and a document marked as
+  its duplicate (`dms:Document.duplicateOf`) keep a mail or attachment from being deleted; release
+  those references (unlink them or end the referencing object in its module), then delete.
+  `GET /v1/objects/{id}/blockers` lists what stands in the way. `concerns` of a document
+  (`dms:Document.concerns`) is a weak reference from `dms` 0.7.0-alpha.20 and keeps nothing: when
+  its target is deleted, a mail or attachment not frozen yet loses that link (a frozen one keeps
+  showing it).
 - **What stays protected:** a mailbox while live mails point to it (finish, send or delete them,
   or retire the mailbox instead); the room of a mailbox while the mailbox points to it; a
   letterhead series while a draft or a mail not frozen yet is built in it (`letterheadSeries`,

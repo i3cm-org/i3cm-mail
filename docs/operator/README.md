@@ -177,7 +177,9 @@ keeps of a document as held by their own module: from that `dms` version they ar
 references, which the kernel never names as blockers and ends itself when a document is deleted.
 With an earlier `dms` those records still count as references: every restart of a cut whose
 stored parts were rendered is refused for good with `mail.cut_blocked`, `hidden: true` and an
-empty `blocked`. That answer, for every such restart, means `dms` is too old: upgrade it. Nothing
+empty `blocked`. That answer, for every such restart, means `dms` is too old: upgrade it.
+`freezeStock` and `upgradeStock` likewise keep a deposit preview or archive task held only by a
+record of such a `dms`, until `dms` is upgraded. Nothing
 is to be run after the upgrade.
 
 ## Upgrading to module 0.19: readers of a mailbox are weak

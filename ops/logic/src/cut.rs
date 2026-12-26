@@ -1121,9 +1121,9 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut settings = false;
     for b in &held {
         // a visible reference of another module holds the restart back, and so does what the
-        // carrier may not read (`more_hidden`: a task of another module or a person's own setting): weak references
-        // (the records `dms` keeps of a document) are never named, and the module's own
-        // references are released by the delete's hook
+        // carrier may not read (`more_hidden`: a task of another module or a person's own
+        // setting): weak references (the records `dms` keeps of a document) are never named, and
+        // the module's own references are released by the delete's hook
         let foreign: Vec<&Value> = b["by"]
             .as_array()
             .into_iter()

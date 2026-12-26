@@ -1043,12 +1043,14 @@ freeze last, once their work is done:
   under `others`); deposits are not counted. It answers `{frozen, open, skipped, skippedFor, byRoom:
   {<rooms>: {frozen, open, skipped}}, next, dryRun: true, count: true}`.
 - Freezing cannot be undone: a frozen mail is never unfrozen. Mails in `Junk` freeze too and can
-  then no longer be deleted (spam handling is planned); objects that mails point to through
-  `concerns` or `duplicateOf` can no longer be deleted while a frozen mail points to them.
+  then no longer be deleted (spam handling is planned). From kernel 0.13.0-beta.1 a frozen mail's
+  references (`concerns`, `duplicateOf`) no longer keep their targets from being deleted (the
+  frozen mail shows them as they were).
 - **Links.** A frozen mail keeps the references it holds itself: `mailbox`, `carrier`,
   `duplicateOf` and `concerns` (of `dms:Document`), with those of its attachments. Linking or
-  unlinking them gives `object.frozen`, and so does deleting an object a frozen mail points to: the
-  mailbox and its room, the original of a duplicate (also in `Junk`), what `concerns` names. The
+  unlinking them gives `object.frozen`; deleting an object a frozen mail points to (the mailbox and
+  its room, the original of a duplicate, what `concerns` names) is not refused for the frozen mail,
+  which keeps showing the reference as it was. The
   module never writes `concerns` and offers no operation for it. A module that relates its objects
   to a mail (a task, a project) holds the reference on its own side, an attribute of its type that
   points to the mail: such a link needs write on its own object only, stays free at a frozen mail
