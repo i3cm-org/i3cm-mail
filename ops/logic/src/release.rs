@@ -53,8 +53,8 @@ pub const RELEASED_PARTS: [(&str, &str, Release); 1] =
 /// References `{type, field}` of another module to an object that their own module clears when
 /// the object is really deleted (in the open order of the delete), so that they protect nothing:
 /// the records `dms` keeps of its documents. `blockers` tries the delete without hooks and names
-/// them all the same. Once these ends are weak in `dms` (`@weak`), the kernel no longer names them
-/// and this list can go.
+/// them all the same. `dms` clears them only for a document with content; one without content
+/// the kernel refuses to delete at the end of the order, so nothing is lost.
 pub const RELEASED_BY_OWNER: &[(&str, &str)] = &[
     ("dms:RenderRecord", "document"),
     ("dms:UnpackRecord", "document"),
@@ -264,7 +264,8 @@ pub fn blocked(host: &dyn Host, ids: &[String]) -> Result<Vec<Value>, String> {
 
 /// The ids of `blocked` a live reference points at, and the first one the kernel could not
 /// answer for with its error. An id held only by kinds their own module releases on the delete
-/// ([`RELEASED_BY_OWNER`]), with nothing hidden, is not held.
+/// ([`RELEASED_BY_OWNER`]), with nothing hidden, is not held; anything hidden still counts as
+/// held (the callers, `freezeStock` and the upgrade of the stock, then keep the object).
 pub fn split(blocked: &[Value]) -> (Vec<String>, Option<(String, String)>) {
     let id = |b: &Value| {
         b.get("id")

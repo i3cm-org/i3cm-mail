@@ -51,16 +51,19 @@ requires `dms` 0.7.0-alpha.15 or later (its delete guard), which CI checks again
   `cannotFreeze`, its archive task counts in `inbox.failed`, both named in `firstFailure`. A dry
   run of `freezeStock` asks as well and answers as the run would.
 - `failCut` with `restart` asks the kernel first (`blockers`) about the parts it deletes: while a
-  live reference of another module points at one, it is refused with the new error
-  `mail.cut_blocked` (409, `params.blocked` the kinds of reference `[{type, field}]`,
-  `params.count`; no ids) and writes nothing, instead of the whole order failing at its end with
-  `object.referenced` the drone could not read. The module's own references are released by the
-  delete's hook as before; an error of `blockers` is answered as it is. A reference whose holder
-  the module's carrier may not read (the kernel answers only `more_hidden`) is no blocker: the
-  parts are deleted in the open order, and the kernel's `object.referenced` goes out should it
-  still refuse. Neither are the records `dms` clears on the delete of a document
-  (`dms:RenderRecord.document`, `dms:UnpackRecord.document`, `dms:Image.of`,
-  `dms:Document.containerOf`); `freezeStock` and `upgradeStock` do not count them as held either.
+  live reference of another module whose holder the module's carrier can read points at one, it
+  is refused with the new error `mail.cut_blocked` (409, `params.blocked` the kinds of reference
+  `[{type, field}]`, `params.count`; no ids) and writes nothing. The carrier reads no
+  `tasks:Task`, so a task of another module is hidden to it (the kernel answers only
+  `more_hidden`): then, as a rule, the parts are deleted in the open order and the kernel refuses
+  it at its end with its `object.referenced` (whole order discarded, nothing written); the drone
+  has the reference released and reports again. The module's own references are released by the
+  delete's hook as before; an error of `blockers` is answered as it is. The records `dms` keeps
+  of a document (`dms:RenderRecord.document`, `dms:UnpackRecord.document`, `dms:Image.of`,
+  `dms:Document.containerOf`) are no blocker: `dms` clears them when it deletes a document with
+  content, and one without content the kernel refuses to delete. `freezeStock` and
+  `upgradeStock` do not count these records as held either, but there anything hidden still
+  counts as held (the deposit or task is kept).
 - `releaseReferences` releases nothing for an object the carrier still reads alive; a read that
   fails otherwise than with `object.not_found`, and an error of `blockers`, fail the hook with
   that error, so the order fails with its cause.

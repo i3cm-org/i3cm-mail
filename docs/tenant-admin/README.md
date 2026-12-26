@@ -209,12 +209,12 @@ deleted objects do not count. What this means for mail:
   over as a failure (`cannotFreeze`, `failed`, named in `firstFailure`) and taken up by a later
   run; a dry run of `freezeStock` asks the same and answers as the run would.
 - **A restarted cut** (`failCut` of the cutting drone) deletes the parts stored so far. While a
-  task or another object of another module points at one of them, the restart is refused with
-  `mail.cut_blocked`, naming the kind of reference (`tasks:Task.concerns`, …); the mail waits as
-  it was. The records `dms` keeps of a document and clears itself do not count, nor what the
-  module may not see; should such a reference still hold a part, the restart fails with the
-  kernel's `object.referenced`. Release the reference (end or unlink it in its module), then let
-  the drone report the restart again.
+  task or another object of another module points at one of them, the restart fails and the mail
+  waits as it was. As a rule the module cannot see that task, and the restart ends with the
+  kernel's `object.referenced` (nothing written); only a reference the module can see is refused
+  beforehand with `mail.cut_blocked`, naming its kind. The records `dms` keeps of a document do
+  not count (`dms` clears them on the delete). Release the reference (end or unlink it in its
+  module), then let the drone report the restart again.
 - **`deleteCampaign` with many mails:** while it answers `more: true` call it again; where a call
   stopped is kept at the campaign, and the probe counts from there. It deletes the campaign only
   once no mail points at it.

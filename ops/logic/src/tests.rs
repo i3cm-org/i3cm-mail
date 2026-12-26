@@ -23358,18 +23358,6 @@ fn blocked_tells_which_objects_are_in_the_way() {
     assert!(crate::release::holds(
         &json!({ "type": "dms:Document", "field": "other" })
     ));
-    // the four ends `dms` clears itself; another field of the same type holds
-    for (t, f) in [
-        ("dms:RenderRecord", "document"),
-        ("dms:UnpackRecord", "document"),
-        ("dms:Image", "of"),
-        ("dms:Document", "containerOf"),
-    ] {
-        assert!(!crate::release::holds(&json!({ "type": t, "field": f })));
-    }
-    assert!(crate::release::holds(
-        &json!({ "type": "dms:Document", "field": "other" })
-    ));
 }
 
 #[test]
@@ -24012,6 +24000,26 @@ fn fail_cut_restart_names_a_reference_of_another_module_instead_of_failing_at_th
     h.hidden_holders = vec!["rr1".into()];
     crate::cut::fail_cut(&h, &restart).unwrap();
     assert!(sys_ops(&h).contains(&json!({ "op": "delete", "id": "a2" })));
+    // a real task of another module, hidden to the carrier (it reads no `tasks:Task`): no
+    // `mail.cut_blocked`; the delete is tried and the kernel refuses the order at its end with
+    // its own `object.referenced` (the whole order discarded, so no restart counted)
+    let mut h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("task1", "tasks:Task", "concerns", "a2");
+    h.hidden_holders = vec!["task1".into()];
+    crate::cut::fail_cut(&h, &restart).unwrap();
+    assert!(sys_ops(&h).contains(&json!({ "op": "delete", "id": "a2" })));
+    // refused at the order itself: the kernel's error goes out as it is, nothing written
+    let mut h = cut_host_with_parts(&["a1", "a2"]);
+    h.point("task1", "tasks:Task", "concerns", "a2");
+    h.hidden_holders = vec!["task1".into()];
+    let refused = error(
+        "object.referenced",
+        "live references point at what the order deletes",
+        json!({ "blockers": [], "total": 1, "more_hidden": true }),
+    );
+    h.fail_system_order = Some(refused.clone());
+    assert_eq!(crate::cut::fail_cut(&h, &restart).unwrap_err(), refused);
+    assert!(h.system_orders.borrow().is_empty());
     // a visible render record: released by `dms`, no blocker either
     let h = cut_host_with_parts(&["a1", "a2"]);
     h.point("rr1", "dms:RenderRecord", "document", "a2");
