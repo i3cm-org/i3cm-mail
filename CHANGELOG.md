@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.0-alpha.1 (unreleased)
+## 0.20.0-alpha.1 (2026-12-26)
 
 Built against kernel 0.13.0-beta.2 of `i3cm-base`, as 0.19.1-alpha.1. **Requires `dms`
 0.7.0-alpha.22 or later**: `dms:alignRooms` with `from` for the module whose subtype of
