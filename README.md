@@ -1022,8 +1022,10 @@ freeze last, once their work is done:
   ones become `failed`; a mail with work left counts in `waiting`; a mail whose archive PDF is
   wanted and not made gets its archive order (`archiveOrders`); a link to a letterhead or a
   campaign is ended; the mail freezes. Every folder freezes (`open` is always 0); mails of
-  mailboxes the caller may not write (or cannot read), and mails in rooms where the module's
-  carrier may not freeze, in `skipped` (by reason in `skippedFor`). The caller must be allowed to
+  mailboxes the caller may not write (a mail without a mailbox: one it may not read and write),
+  and mails in rooms where the module's carrier may not freeze, in `skipped` (by reason in
+  `skippedFor`). Reading the mails is not needed (`mailboxAdmin` reads none): the module freezes
+  as its carrier, also clears up their deposits, and names only mails the caller reads. The caller must be allowed to
   write a mailbox (`mailboxAdmin`; `rights.denied` otherwise). One call writes one order. It
   answers `{"frozen", "waiting", "archiveOrders", "open", "skipped", "skippedFor", "deposits": {"deleted",
   "failed"}, "next", "dryRun"}`; with `dryRun: true` it counts and writes nothing. When a call runs
@@ -1031,8 +1033,9 @@ freeze last, once their work is done:
   until `next` is `null`. With `count: true` (a dry run; not with `dryRun: false`) it only counts,
   from the query page alone, without reading a mail's references (`limit` default 200, at most
   500): mails are grouped by the set of rooms they lie in (work rooms and `mail-private` aside; in
-  none: `skipped`), and the caller's reading and writing and the carrier's freezing are asked once
-  per set; deposits are not counted. It answers `{frozen, open, skipped, skippedFor, byRoom:
+  none: `skipped`), and per set, after its first mail, the caller's reading (else the set counts
+  under `others`), whether it may write the mailbox (as in a run) and the carrier's freezing are
+  asked once; deposits are not counted. It answers `{frozen, open, skipped, skippedFor, byRoom:
   {<rooms>: {frozen, open, skipped}}, next, dryRun: true, count: true}`.
 - Freezing cannot be undone: a frozen mail is never unfrozen. Mails in `Junk` freeze too and can
   then no longer be deleted (spam handling is planned); objects that mails point to through

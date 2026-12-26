@@ -338,7 +338,8 @@ do it: count first, then call it until `next` is `null`. `count: true` counts a 
 without deposits); `dryRun: true` does each mail as a run would, without writing; mails with work
 left count in `waiting`. It freezes the mails of every mailbox you may write, also as
 `mail:mailboxAdmin` assigned at a mailbox's room, which reads no mails: the module freezes as its
-carrier, and the answer names only mails you can read (`firstFailure.mail` is `null` otherwise).
+carrier (also clearing up their deposits), and the answer names only mails you can read
+(`firstFailure.mail` is `null` otherwise).
 Mails of mailboxes you may not write count in `skippedFor.notWritable`.
 
 ```sh

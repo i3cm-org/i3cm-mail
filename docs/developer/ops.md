@@ -353,13 +353,16 @@ marker.
   made is never frozen: it gets its `mail:ArchiveOrder` instead and freezes once the PDF is
   stored.
 - `freezeStock` per mail also deletes deposits in `preview` or `confirmed` and makes `queued` ones
-  `failed`. One call writes one order (none with
+  `failed`, also at mails the caller cannot read (it may write their mailbox); the answer counts
+  them and names none. One call writes one order (none with
   `dryRun: true`). After the kernel's time limit, call again with the same `after` and a smaller
   `limit`. With `count: true` (a dry run; not with `dryRun: false`) it only counts, from the query page
   alone, without reading a mail's references (`limit` default 200, at most 500): mails are grouped
-  by the set of rooms they lie in (work rooms and `mail-private` aside; in none: `skipped`), and the
-  caller's reading and writing (at the mail, as the room of its mailbox gives it) and the carrier's
-  freezing are asked once per set; deposits are not counted. It answers `{frozen, open, skipped,
+  by the set of rooms they lie in (work rooms and `mail-private` aside; in none: `skipped`), and
+  per set, after its first mail (read once as the carrier for its mailbox), the caller's reading
+  (which decides whether the set is named or counted under `others`), whether it may write that
+  mailbox (as in a run; a mail without one: read and write the mail) and the carrier's freezing
+  are asked once; a first mail gone meanwhile counts as not writable; deposits are not counted. It answers `{frozen, open, skipped,
   skippedFor, byRoom: {<rooms>: {frozen, open, skipped}}, next, dryRun: true, count: true}`: an
   estimate for a whole stock in a few hundred calls.
 - `addSource` writes nothing when a source with the same origin, account and path is there

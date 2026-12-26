@@ -692,8 +692,9 @@ export const filters: Record<string, FilterDef> = {
  *   mail, also a frozen one, for a caller who may import into its room (`mail.not_importer`);
  * - `freezeReady` (schedule, every 10 minutes, carrier only) freezes a page of 50 mails of
  *   `readyToFreeze`, each in an order of its own (letterhead and campaign links end first);
- * - `freezeStock {limit?, after?, dryRun?}` does the same in pages for a caller who may write the
- *   mailboxes (`waiting` counts mails whose work still hangs); like `prepareStock` and
+ * - `freezeStock {limit?, after?, dryRun?, count?}` does the same in pages for a caller who may
+ *   write the mailboxes of the mails, without needing to read the mails (`waiting` counts mails
+ *   whose work still hangs; `count: true` counts per set of rooms, asked after its first mail); like `prepareStock` and
  *   `upgradeStock` it hands out a cursor naming a mail the caller cannot read sealed (`s1.…`, with
  *   the tenant's `mail:CursorKey`), and its answers name no object the caller cannot read;
  * - `recordDeliveryEvent {mail, kind, recipient?, at?, source?, report?}` records a bounce or

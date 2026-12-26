@@ -369,7 +369,7 @@ fn bad(param: &str, description: &str, hint: &str) -> String {
 
 /// Whether the caller may freeze the mail `id` (its view `view`) in a stock run: it may write the
 /// mailbox the mail belongs to (asked once per mailbox, kept in `writable`), or, for a mail
-/// without one, the mail itself.
+/// without one, read and write the mail itself.
 fn manages_mail(
     host: &dyn Host,
     id: &str,
@@ -385,7 +385,8 @@ fn manages_mail(
                 Ok(m)
             }
         },
-        None => host.may(id, &format!("write@{MAIL}")),
+        // a mail without a mailbox: the caller must read and write it
+        None => Ok(host.get(id).is_ok() && host.may(id, &format!("write@{MAIL}"))?),
     }
 }
 
@@ -558,8 +559,8 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let deposit_room = work::room_id(host, work::WORK_DEPOSIT)?;
     let mut writable: Map<String, Value> = Map::new();
     let (mut frozen, mut waiting, mut skipped, mut archive_orders) = (0, 0, 0, 0);
-    // why mails were skipped: not readable or their mailbox not writable by the caller, or in a
-    // room where the module's carrier may not freeze
+    // why mails were skipped: their mailbox not writable by the caller (a mail without one: the
+    // mail), their room not to be told, or in a room where the module's carrier may not freeze
     let (mut not_writable, mut cannot, mut uncut) = (0, 0, 0);
     let (mut deleted, mut failed) = (0, 0);
     // deposits not deleted because a live reference points at them (they freeze with their mail)
@@ -807,7 +808,8 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
             .collect();
         rooms.sort();
         let set = rooms.join(",");
-        // a set of rooms not met before costs three checks: only while the budget lasts
+        // a set of rooms not met before costs a read of its first mail and three checks: only
+        // while the budget lasts
         if last.is_some() && !rights.contains_key(&set) && budget.spent(host) {
             stopped = true;
             break;
@@ -831,7 +833,20 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
             // references)
             let may = match item.get("references") {
                 Some(_) => manages_mail(host, id, item, &mut writable)?,
-                None => manages_mail(host, id, &host.get_as_system(id)?, &mut writable)?,
+                None => match host.get_as_system(id) {
+                    Ok(v) => manages_mail(host, id, &v, &mut writable)?,
+                    // gone meanwhile: counted as not writable, and the set is asked at its next
+                    // mail
+                    Err(_) => {
+                        let entry = by_room
+                            .entry("others".to_string())
+                            .or_insert_with(|| json!({ "frozen": 0, "open": 0, "skipped": 0 }));
+                        skipped += 1;
+                        not_writable += 1;
+                        bump(entry, "skipped");
+                        continue;
+                    }
+                },
             };
             let freezes = host.may_as_system(id, FREEZE_MAIL)?;
             rights.insert(set.clone(), json!([may, freezes, reads]));

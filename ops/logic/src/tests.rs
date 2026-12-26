@@ -1284,6 +1284,10 @@ impl Host for Fake {
         if let Some((_, _, g)) = self.grants.iter().rfind(|(i, a, _)| i == id && a == art) {
             return Ok(*g);
         }
+        // as the kernel: an object the caller cannot read gives false for every art
+        if self.hidden.iter().any(|h| h == id) {
+            return Ok(false);
+        }
         // the marker of the mailing module's carrier only where a test grants it
         if art == crate::guard::CAMPAIGN_WRITE {
             return Ok(false);
@@ -24776,4 +24780,54 @@ fn freeze_ready_names_no_mail_its_carrier_cannot_read() {
     h.tx_refusals.borrow_mut().push("lock.held".into());
     let out = crate::inbox::freeze_ready(&h, &json!({})).unwrap();
     assert_eq!(out["firstFailure"]["mail"], "s1", "{out}");
+}
+
+#[test]
+fn freeze_stock_with_hidden_mails_in_every_case() {
+    // a hidden mail without a mailbox: the caller must read and write the mail itself
+    let mut h = stock_host();
+    set_at(&h, "s1", "/references/mailbox", json!([]));
+    h.hidden = vec!["s1".into()];
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["skippedFor"]["notWritable"], 3, "s1, s5, s7: {out}");
+    assert!(
+        !sys_ops(&h)
+            .iter()
+            .any(|o| o["op"] == "freeze" && o["id"] == "s1")
+    );
+    // a hidden mail with deposits: they are cleared up as for any mail, and none is named
+    let mut h = stock_host();
+    h.hidden = vec!["s4".into(), "d1".into(), "d2".into()];
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(
+        out["deposits"],
+        json!({ "deleted": 1, "failed": 1, "referenced": 0 }),
+        "{out}"
+    );
+    names_none_of(&out, &["s4", "d1", "d2"]);
+    // a dry run that would be refused at a hidden mail's deposit names neither
+    let mut h = stock_host();
+    h.hidden = vec!["s4".into(), "d1".into(), "d2".into()];
+    h.refuse_ids.borrow_mut().push("d1".into());
+    let out = freeze_stock(&h, &json!({ "dryRun": true })).unwrap();
+    assert_eq!(
+        out["firstFailure"],
+        json!({ "mail": null, "error": "mail.would_be_refused" }),
+        "{out}"
+    );
+    names_none_of(&out, &["s4", "d1", "d2"]);
+    assert!(h.system_orders.borrow().is_empty());
+    // a count names no room of hidden mails: they count under others, frozen all the same
+    let mut h = stock_host();
+    h.hidden = vec!["s1".into(), "s2".into()];
+    for id in ["s5", "s7"] {
+        set_at(&h, id, "/rooms", json!(["rX"]));
+    }
+    h.hidden.push("s5".into());
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    assert!(
+        out["byRoom"]["others"]["frozen"].as_u64().unwrap() > 0,
+        "{out}"
+    );
+    names_none_of(&out, &["rA", "rX", "s1", "s2", "s5"]);
 }
