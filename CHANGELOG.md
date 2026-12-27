@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.21.0-alpha.1 (2026-12-28)
+
+Built against kernel 0.13.0-beta.3 of `i3cm-base`; the module world `i3cm:module@0.13.0` is
+unchanged since 0.13.0-beta.2. **Requires kernel 0.13.0-beta.3 or later** (`minKernel`) and, as
+0.20.0-alpha.1, `dms` 0.7.0-alpha.22 or later.
+
+- **`minKernel` rises to 0.13.0-beta.3.** No change to code, types, rights or operations. That
+  kernel moves an object when the caller holds `place` and `remove` on one original type of it,
+  and every other type, facets included, goes along; the module moves only objects of its own
+  types, on which its carrier holds both, so the move of a mailbox's mails keeps working. The
+  module answers deleted objects as on 0.13.0-beta.2 and uses neither `@movesWithHost` nor
+  reserved grants.
+- The WIT copy names the kernel tag v0.13.0-beta.3 (same content); CI checks the types with the
+  typecat of that tag.
+
 ## 0.20.0-alpha.1 (2026-12-26)
 
 Built against kernel 0.13.0-beta.2 of `i3cm-base`, as 0.19.1-alpha.1. **Requires `dms`

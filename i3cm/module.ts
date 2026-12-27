@@ -5,11 +5,11 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * letterheads are template series of `tpl` of kind `letterhead` (0.5.0-alpha.3 or later), so it
  * requires that one too. It is
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
- * when it rises). Requires kernel 0.13.0-beta.2 (`minKernel`; a pre-release that kernel reads as
+ * when it rises). Requires kernel 0.13.0-beta.3 (`minKernel`; a pre-release that kernel reads as
  * SemVer) with the features `module-transactions`, `failures` and `weak-references`
  * (`kernelFeatures`; a weak reference does not keep its target from being deleted, and an older
  * kernel would ignore the mark): the
- * component is built against WIT `i3cm:module@0.13.0` as of 0.13.0-beta.2, whose explicit
+ * component is built against WIT `i3cm:module@0.13.0` as of 0.13.0-beta.3 (unchanged since 0.13.0-beta.2), whose explicit
  * transactions let a run over many mails write each one alone, whose `fail` reports work to
  * the kernel's failure list, and whose `blockers` tells what would stand in the way of a delete
  * (a component that imports it does not link on earlier kernels). Sending is an order on the mail (`mail:SendOrder`, a processing type
@@ -17,7 +17,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.20.0-alpha.1", minKernel: "0.13.0-beta.2", kernelFeatures: ["module-transactions", "failures", "weak-references"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.21.0-alpha.1", minKernel: "0.13.0-beta.3", kernelFeatures: ["module-transactions", "failures", "weak-references"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
