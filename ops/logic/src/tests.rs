@@ -616,6 +616,8 @@ impl Fake {
     /// the kernel asks for it only of an object lying in several rooms of its own, which a mailbox
     /// in a work room does), and, for the carrier (`keeper`), place and remove of a mailbox need
     /// the right on every explicit type of the object, `dms:Channel` included (`rights.denied`).
+    /// That is the rule of kernels before 0.13.0-beta.3, which ask for one original type only:
+    /// the Fake stays stricter, so the carrier's rights proven here hold on both.
     fn check_order(&self, ops: &Value, keeper: bool) -> Result<(), String> {
         let list = ops
             .get("ops")
@@ -643,8 +645,9 @@ impl Fake {
                     let Some(path) = room.as_str().and_then(module_room_path) else {
                         continue;
                     };
-                    // as the kernel: place and remove on every explicit type of the object (a
-                    // mailbox also carries its channel part; supertype parts are implied)
+                    // as kernels before 0.13.0-beta.3 (stricter than later ones): place and
+                    // remove on every explicit type of the object (a mailbox also carries its
+                    // channel part; supertype parts are implied)
                     let mut types: Vec<String> = self
                         .views
                         .borrow()
@@ -21270,7 +21273,8 @@ fn send_job_tells_whether_the_order_still_sends_again_at_once() {
 
 #[test]
 fn keeper_moves_mails_and_attachments_with_every_part() {
-    // the kernel checks place and remove on each explicit type of the object
+    // kernels before 0.13.0-beta.3 check place and remove on each explicit type of the object
+    // (later ones on one original type): the carrier holds the right on every one
     let mail_parts = [
         MAIL,
         crate::order::SEND_ORDER,
@@ -21329,11 +21333,22 @@ fn keeper_moves_mails_and_attachments_with_every_part() {
     ] {
         assert!(!moves(&[MAIL, t]), "a mail with {t}");
     }
-    // the block reaches no other profile than those that include `drafter`, and never the carrier
-    for name in ["reader", "importer", "fetcher", "keeper", "ownerGrant"] {
-        assert!(profile_blocks(name).is_empty(), "profile {name} blocks");
+    // no profile but `drafter` carries a block of its own (`sender` and `clerk` include it), and
+    // never the carrier
+    let src = include_str!("../../../i3cm/module.ts");
+    let start = src.find("export const profiles").unwrap();
+    let end = src[start..].find("export const carriers").unwrap() + start;
+    let mut names = 0;
+    for block in src[start..end].split("{ name: \"").skip(1) {
+        let name = &block[..block.find('"').unwrap()];
+        names += 1;
+        if name != "drafter" {
+            assert!(profile_blocks(name).is_empty(), "profile {name} blocks");
+        }
     }
-    // the Fake kernel refuses a placement short of one type, also one attached in the same order
+    assert!(names > 5);
+    // the Fake kernel (rule before 0.13.0-beta.3) refuses a placement short of one type, also one
+    // attached in the same order
     let mut h = ordered_host();
     h.system = true;
     let err = h

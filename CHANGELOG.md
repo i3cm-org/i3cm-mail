@@ -18,7 +18,7 @@ unchanged since 0.13.0-beta.2. **Requires kernel 0.13.0-beta.3 or later** (`minK
   profile now blocks `place` and `remove` on those types (and on `mail:SendOrderFailure`) in the
   module room. Plain drafts stay movable. The same gap exists for 0.20.0-alpha.1 run on kernel
   0.13.0-beta.3: upgrade the module together with the kernel.
-- `linkMailboxRoom` names a mail it may not take out of a room (for example because of a block)
+- `linkMailboxRoom` names a mail it may not take out of a room (for example because of a block or a lock)
   as `not_removable`; a mail carrying a type of another module stays `type_outside_module_room`,
   as before (documentation corrected).
 - The WIT copy names the kernel tag v0.13.0-beta.3 (same content); CI checks the types with the
