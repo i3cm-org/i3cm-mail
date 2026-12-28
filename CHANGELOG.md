@@ -47,10 +47,12 @@ exists; until then the CI checks and builds against the kernel commit that has t
   The carrier `system` holds `create` and `read` on `base:Room` and `base:Folder` at the root
   room (no `delete`).
 - **`createOwnMailbox` does not make a second mailbox for an address.** When an own mailbox of
-  an earlier version with the same address exists that the caller reads and whose seat `owner`
-  nobody holds yet (between the upgrade and the operator's seating), the call is refused with the
-  new error `mail.own_mailbox_unseated` (naming the mailbox and its room); the operator seats the
-  person on `owner`, then the call finds the mailbox.
+  an earlier version with the same address exists (its room below `mail-private`; a shared
+  mailbox below `mail` does not count) that the caller reads and whose seat `owner` nobody holds
+  yet (between the upgrade and the operator's seating), the call is refused with the
+  new error `mail.own_mailbox_unseated` (naming the mailbox and its room; the hint asks the operator to
+  seat the mailbox's owner); the operator seats the person on `owner`, then the call finds the
+  mailbox.
 - **`checkMailboxRoom` requires the kind.** A mailbox may point only to a room of the kind
   `mail:mailbox` (new error `mail.room_kind`, 422). `linkMailboxRoom` therefore refuses a room
   made before the kind that the upgrade did not give one; `prepareStock` gives such a mailbox a

@@ -190,7 +190,9 @@ and once per tenant:
 2. For each own mailbox (`server` `client`, below `mail-private`), seat its person on `owner`:
    `POST /v1/rooms/{room}/seats/owner/holders` with `{"holder": "<account>"}`. Until then
    `createOwnMailbox` refuses that person's address with `mail.own_mailbox_unseated` instead of
-   making a second mailbox.
+   making a second mailbox. A former owner who no longer reads their old own mailbox is not
+   refused and gets a new own mailbox from `createOwnMailbox`, so convert the owners by hand
+   before the users call it.
 3. For each assignment of `mail:reader`, `mail:drafter` or `mail:sender` at a mailbox room, seat
    its holder on the seat of the same name, then end the assignment.
 4. Names in the saved `readers` without a seat or an assignment: decide per name whether to seat

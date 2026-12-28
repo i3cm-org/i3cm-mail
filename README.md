@@ -358,7 +358,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `checkDeposit` | `id` (a deposit) | `{}`; runs as a hook before every create or update of a `mail:Deposit` (only the module writes deposits) and at the end of every order that links or unlinks a deposit at `mail` (`mail.deposit_fixed`) |
 | `draftsFolderFound` | `mailbox` (id), `name`, `uidValidity` | `{"mailbox", "draftsFolderName", "draftsUidValidity", "draftsResolvedAt"}` |
 | `createConnectionMailbox` | `connection` (id of a mailbox connection) | `{"mailbox", "room", "created", "adopted"?, "stockPending"?, "hint"?}` (see Deposit) |
-| `createOwnMailbox` | `account` (an address), `name`? (default `account`), `description`?; only a person starts it, holding `mailboxUser` (`create@mail:OwnMailbox` at `mail`, else `rights.denied`) | `{"mailbox", "room", "created", "seated"}`: the caller's own mailbox (`server` and `access` `client`, no credentials) in a room of the kind `mail:mailbox` below `mail-private` and in no other room, the caller seated on its seat `owner` by the module's carrier `owner`; called again for the same `account`, the existing one (found by the caller's own seat `owner`, not through a group) with `created: false`; while an own mailbox of an earlier version with that address, which the caller reads, has nobody on its seat `owner`, `mail.own_mailbox_unseated` (the operator seats the owner first) |
+| `createOwnMailbox` | `account` (an address), `name`? (default `account`), `description`?; only a person starts it, holding `mailboxUser` (`create@mail:OwnMailbox` at `mail`, else `rights.denied`) | `{"mailbox", "room", "created", "seated"}`: the caller's own mailbox (`server` and `access` `client`, no credentials) in a room of the kind `mail:mailbox` below `mail-private` and in no other room, the caller seated on its seat `owner` by the module's carrier `owner`; called again for the same `account`, the existing one (found by the caller's own seat `owner`, not through a group) with `created: false`; while an own mailbox of an earlier version with that address (below `mail-private`), which the caller reads, has nobody on its seat `owner`, `mail.own_mailbox_unseated` (the operator seats its owner first) |
 | `prepareStock` | `limit`? (1 to 200, default 50), `after`? (the `next` of the previous answer) | `{"phase", "done", "skipped", "next"}`: what earlier versions stored brought into the rooms, in batches; call again with `after` set to `next` until `next` is `null` (see Rooms) |
 | `freezeStock` | `limit`? (default 50, at most 100; with `count` 500), `after`?, `dryRun`?, `count`? | `{"frozen", "waiting", "open", "skipped", "skippedFor", "deposits": {"deleted", "failed"}, "next", "dryRun"}` (see Freezing) |
 | `freezeReady` | none (the schedule, every 10 minutes; only the carrier) | `{"frozen", "failed", "firstFailure"}`: a page of the mails ready to freeze frozen (see Freezing) |
@@ -1349,7 +1349,7 @@ update of the unpacking state by a caller who may not write the mail), `mail.att
 (`addTnefParts` with `partial` and no new part or body: report the attempt to the kernel), `mail.imported` (an order to send at a received mail),
 `mail.report_to_kernel` (`failCut` with `failed` or `retry`: report the attempt to the kernel), `mail.too_many_restarts` (`failCut` with `restart` after three restarts), `mail.cut_blocked` (`failCut` with `restart` while another module points at a part it would delete),
 `rights.denied` (the caller of `createConnectionMailbox` may not read the connection or create a mailbox in its room; the caller of `createOwnMailbox` lacks `mailboxUser`),
-`mail.own_mailbox_unseated` (`createOwnMailbox` for an address whose own mailbox of an earlier version has nobody on its seat `owner` yet),
+`mail.own_mailbox_unseated` (`createOwnMailbox` for an address whose own mailbox of an earlier version, below `mail-private`, has nobody on its seat `owner` yet),
 `mail.deposit_queued` (`send` of a draft queued for the drafts folder), `mail.no_smtp` (`send` from a mailbox without `smtpServer`),
 `mail.no_deposit_way` (`deposit` of a deposit no way module takes), `mail.bad_parent` (`createMailbox` with a `parent` outside `mail`),
 `mail.no_room` (a room of the module is not known: the module was not synced),
@@ -1448,9 +1448,10 @@ require, so no narrower room covers them), it holds the same on `dms:Channel`. I
 and moves only objects that carry `mail:Mailbox` (`mail.not_a_mailbox` otherwise), never a channel
 of `dms` alone, and only `dms:adoptChannel` changes a channel's own room (`channelRoom`). Every move it makes names the room the object
 leaves (`from`). It reads accounts and groups (`base:Carrier`) at the root room: `createMailbox` checks that each
-reader is an account or a group before seating it. It creates, reads and deletes rooms and folders
+reader is an account or a group before seating it. It creates and reads rooms and folders
 (`base:Room`, `base:Folder`) at the root room: rooms of the kind `mail:mailbox` are created with
-their folder part, and a deleted mailbox's room is deleted with it.
+their folder part. The room of a deleted mailbox stays and is listed by the phase `leftRooms` of
+`prepareStock`.
 
 ## Views
 

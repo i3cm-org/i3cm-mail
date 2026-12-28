@@ -434,12 +434,12 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
     }
     // an own mailbox of an earlier version, which nobody owns by a seat yet: a new one would be a
     // second mailbox for the same address
-    if let Some((mailbox, room)) = unseated_own_mailbox(host, &account)? {
+    if let Some((mailbox, room)) = unseated_own_mailbox(host, &account, &private_room)? {
         return Err(error(
             "mail.own_mailbox_unseated",
             "an own mailbox for this address exists, but nobody holds its seat owner yet",
             json!({ "mailbox": mailbox, "room": room, "account": account,
-                "hint": "ask the operator to seat you on the seat owner of the mailbox's room (upgrade to module 0.22), then call createOwnMailbox again" }),
+                "hint": "ask the operator to seat the mailbox's owner on the seat owner of its room (upgrade to module 0.22)" }),
         ));
     }
     let name = str_param(params, "name").unwrap_or_else(|| account.clone());
@@ -470,13 +470,16 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
     Ok(json!({ "mailbox": mailbox, "room": room, "created": true, "seated": [SEAT_OWNER] }))
 }
 
-/// A mailbox of a client (`server` `client`) with the address `account` that the caller reads and
-/// at whose room nobody holds the seat `owner` (read as the carrier; a room without seats, made
-/// before the room kind, counts as well): an own mailbox of an earlier version the operator has not
-/// given its owner yet. Returns `(mailbox, room)`.
+/// A mailbox of a client (`server` `client`) with the address `account` that the caller reads,
+/// whose room lies below `private` (`mail-private`, where own mailboxes lie; a shared mailbox
+/// below `mail` with the same address does not count) and at whose room nobody holds the seat
+/// `owner` (read as the carrier; a room without seats, made before the room kind, counts as well):
+/// an own mailbox of an earlier version the operator has not given its owner yet. Returns
+/// `(mailbox, room)`.
 fn unseated_own_mailbox(
     host: &dyn Host,
     account: &str,
+    private: &str,
 ) -> Result<Option<(String, String)>, String> {
     let found = host.query_as_system(
         MAILBOX,
@@ -496,6 +499,9 @@ fn unseated_own_mailbox(
         let Some(room) = link_ends(&view, "room").into_iter().next() else {
             continue;
         };
+        if !crate::work::within(host, &room, private)? {
+            continue;
+        }
         let held = host
             .seat_holders_as_system(&room, Some(SEAT_OWNER))
             .ok()

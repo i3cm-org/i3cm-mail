@@ -14281,9 +14281,10 @@ fn add_own_mailbox(h: &Fake, id: &str, room: &str) {
         id,
         json!({ "id": id, "room": room, "references": { "room": [room] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane", "server": "client", "account": "jane@example.org", "access": "client" } } ] }),
     );
-    h.views
-        .borrow_mut()
-        .push((room.into(), room_view(room, "2026-11-01T10:00:02Z", &[id])));
+    // own mailboxes lie below mail-private
+    let mut rv = room_view(room, "2026-11-01T10:00:02Z", &[id]);
+    rv["references"]["parent"] = json!([ROOM_PRIVATE]);
+    h.views.borrow_mut().push((room.into(), rv));
 }
 
 #[test]
@@ -14368,7 +14369,9 @@ fn create_own_mailbox_refuses_while_an_earlier_own_mailbox_has_no_owner_seat() {
     assert_eq!(v["status"], 409);
     assert_eq!(v["params"]["mailbox"], "old1");
     assert_eq!(v["params"]["room"], "r-old");
-    assert!(v["params"]["hint"].as_str().unwrap().contains("owner"));
+    let hint = v["params"]["hint"].as_str().unwrap();
+    assert!(hint.contains("seat the mailbox's owner"), "{hint}");
+    assert!(!hint.contains("seat you"), "{hint}");
     assert!(
         h.system_orders.borrow().is_empty() && h.owner_orders.borrow().is_empty(),
         "no second mailbox"
@@ -14399,6 +14402,28 @@ fn create_own_mailbox_refuses_while_an_earlier_own_mailbox_has_no_owner_seat() {
         .push(("old1".into(), "read@mail:Mailbox".into(), false));
     let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
     assert_eq!(out["created"], true);
+}
+
+#[test]
+fn create_own_mailbox_is_not_blocked_by_a_shared_mailbox_of_the_same_address() {
+    // a shared mailbox below `mail`, with server client and the caller's address, which the
+    // caller reads and whose seat owner nobody holds: not an own mailbox, so it does not block
+    let mut h = own_mailbox_host();
+    add_view(
+        &h,
+        "shared1",
+        json!({ "id": "shared1", "room": "r-shared", "references": { "room": ["r-shared"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Team", "server": "client", "account": "jane@example.org", "access": "client" } } ] }),
+    );
+    let mut rv = room_view("r-shared", "2026-11-01T10:00:02Z", &["shared1"]);
+    rv["references"]["parent"] = json!(["room-mail"]);
+    h.views.borrow_mut().push(("r-shared".into(), rv));
+    h.mailboxes =
+        vec![json!({ "id": "shared1", "server": "client", "account": "jane@example.org" })];
+    h.grants
+        .push(("shared1".into(), "read@mail:Mailbox".into(), true));
+    let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
+    assert_eq!(out["created"], true);
+    assert_eq!(out["seated"], json!(["owner"]));
 }
 
 #[test]
