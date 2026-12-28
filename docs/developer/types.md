@@ -31,8 +31,8 @@ reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 | `sendRate?` | `Int` | mails per minute the sending drone sends, 1 to 600, default 30 |
 | `sendWindow?` | `Int` | how many queued mails the drone sees at once, 1 to 1000, default 10 |
 | `bounceWait?` | `Int` | days a sent mail waits for bounces before it freezes, 1 to 365, default 30 (`mail.bad_bounce_wait` otherwise); read when the mail is reported sent |
-| `readers` | `Ref<base:Carrier>[]` (other end `readableMailboxes`), weak | accounts and groups meant to read the mailbox; weak from 0.19: it keeps no account or group from being deleted, the kernel ends the link and gives the mailbox a new version; a record only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room. Empty at a mailbox of a mailbox connection |
-| `room?` | `Ref<base:Room, "roomMailbox", "0..1">` | the room of the mailbox; set by the module |
+| `readers?` | `Ref<base:Carrier>[]` (other end `readableMailboxes`), weak, `@seat("mailbox", ["reader", "drafter", "sender", "owner"])` | the accounts and groups seated at the mailbox's room, on any of its four seats: derived by the kernel at every change of seating (from 0.22), written by nobody else (`attribute.derived`); weak: it keeps no account or group from being deleted. Empty at a mailbox of a mailbox connection |
+| `room?` | `Ref<base:Room, "roomMailbox", "0..1">` | the room of the mailbox, of the room kind `mail:mailbox`; set by the module |
 | `queueSeq?` | `Int` | counted up by `sendRendered` in every order that queues mails into the mailbox, so that calls into one mailbox are serialised; written only by the module (`checkMailboxRoom`, `mail.module_only`) |
 
 The sender address of a mailbox is `sendFrom`, else `smtpAccount`, else `account`; it must be an
@@ -48,6 +48,28 @@ names `name` and `description` read the mailbox's own (they hide the channel's; 
 `name.shadows_host`); the other channel attributes (`kind`, `state`, ...) can be named at the
 mailbox directly. Mailboxes of earlier versions carry no channel until `prepareStock` (phase
 `channel`) adopts them.
+
+### Room kind `mail:mailbox`
+
+The room of every mailbox is of the room kind `mailbox` (`roomKinds` in `module.ts`; kernel
+features `room-kinds` and `seats`): it serves `mail:Mailbox` over `room`, and is a folder that
+shows only mails (`folder: {types: ["mail:Mail"]}`). New rooms get the kind when they are created
+(with `base:Folder` in the same create); rooms of earlier versions get it from the lifecycle hook
+`setup`. Its seats:
+
+| Seat | Title | Profiles | `single` | `fill` |
+|---|---|---|---|---|
+| `reader` | Readers / Leser | `seatReader` | no | `grant` |
+| `drafter` | Drafters / Entwerfer | `seatDrafter` (includes `seatReader`) | no | `grant` |
+| `sender` | Senders / Sender | `seatSender` (includes `seatDrafter`) | no | `grant` |
+| `owner` | Owner / Inhaber | `seatOwner` (includes `seatReader`) | yes | `grant` |
+
+The seat profiles carry no room: they give the rights of `reader`, `drafter`, `sender` and
+`importer` at the room and below. `seatDrafter` keeps the block of `drafter` on moving mails placed
+for sending, sent, failed or received (until the kernel runs hooks on place and remove), and
+`seatSender` includes it. `owner` is seated by `createOwnMailbox` (as the carrier `owner`), the
+other seats by whoever may grant memberships at the room and holds the seat's rights there.
+`readers` of the mailbox is derived from all four seats.
 
 ## `mail:Mail` extends `dms:Document`
 
@@ -471,6 +493,8 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `readyToDeposit` | `mail:Deposit` | `needsDeposit` and no `retryAfter` ahead (poll) |
 | `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |
 | `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `prepareStock` |
+| `roomWithoutKind` | `mail:Mailbox` | mailboxes whose room has no room kind yet; the phase `roomKinds` of the lifecycle hook `setup` |
+| `leftMailboxRoom` | `base:Room` | rooms of the kind `mail:mailbox` no live mailbox points to (left by `dropMailboxRoom`); the phase `leftRooms` of `prepareStock` |
 | `roomToGive` | `mail:Mailbox` | mailboxes without a room and without a connection; `setup` asks whether one is left |
 | `withoutChannel` | `mail:Mailbox` | mailboxes not yet channels of `dms` (`kind.empty()`, an attribute of the host type), connection mailboxes adopted with more than one ingest room by earlier versions (`connection.exists() and ingestRooms.count() > 1`), and channels whose move to another room is not through yet (`formerRooms.exists()`, dms 0.7.0-alpha.6 and later); phase `channel` of `prepareStock` |
 | `channelToAdopt` | `mail:Mailbox` | mailboxes not yet channels, with a room; `setup` reports them (`pendingChannels`) |

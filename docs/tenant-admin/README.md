@@ -10,9 +10,9 @@ The module is mandatory: it is active in every tenant from the start, together w
 `dms`. Activation creates the module rooms (`mail`, `mail-private` and the work rooms
 `mail-work/smtp`, `mail-work/imap-proposal`, and `mail-work/tnef` and `mail-work/archive`, which
 only earlier versions filled), the profiles
-below and the carrier `system`, and runs the lifecycle hook `setup`, which does no work over the
-stock (`prepareStock` gives
-mailboxes without a room one).
+below, the carriers `system` and `owner`, and the room kind `mail:mailbox` (see Seats), and runs
+the lifecycle hook `setup`, which only gives rooms of mailboxes made before the room kind their
+kind (`prepareStock` gives mailboxes without a room one).
 
 ## Profiles
 
@@ -39,8 +39,8 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail:drafter` | people and agents who work with mail but do not send | `importer`, and writes, moves and deletes mails and attachments (drafts among them); deletes and moves archive PDFs; deletes deposits (cancels them); uses letterheads read with `tpl:user` (see Letterheads) (and archive tasks of earlier versions); may put drafts into the drafts folder, but not `send`. Received and sent mails it cannot change beyond folder and flags until they freeze, nor delete; it moves only plain drafts: a mail placed for sending, sent, failed or received carries parts (`mail:SendOrder`, `mail:SendLog`, `mail:Imported`) on which the profile blocks place and remove, and a block on any type of the object stops the move (the kernel runs no hook on place and remove); the block binds the person also where another profile gives place or remove on `mail:Mail`, so only a tenant administrator moves such mails by hand; frozen mails, attachments and archive PDFs it can no longer change or delete |
 | `mail:sender` | people and agents who send mail | `drafter`, and sends from the mailboxes below the room it is assigned at (`send`, `cancelSend`, `sendRendered` without a mailing): it may create the marker `mail:SendRight` there |
 | `mail:clerk` | existing assignments only (deprecated) | the same as `sender`; kept so that existing assignments keep working. Assign `drafter` or `sender` instead |
-| `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part; a mailbox with live mails is not deleted) and names their readers (and `bounceWait`, how long sent mails wait for bounces); reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
-| `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes (`compose`; letterheads with `tpl:user`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and then gets `mail:reader` and `mail:importer` at its room from the module |
+| `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part; a mailbox with live mails is not deleted; its room goes with it) and their settings (and `bounceWait`, how long sent mails wait for bounces); it does not seat readers, unless it may also grant at the mailbox's room; reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
+| `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes (`compose`; letterheads with `tpl:user`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and is then seated on its seat `owner` by the module |
 | `mail:letterheadEditor` | kept for series of kind `other` (a series of kind `letterhead` needs no mark and no right of this module) | attaches the mark `mail:LetterheadSeries` to template series of `tpl` of kind `other` or `letterhead` (in `tpl` and below; give it together with `tpl:user` or `tpl:author` at the series' room, else it cannot see the series); nobody takes it off, a letterhead ends with `tpl:retire`; writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
 | `mail:deliveryReporter` | a drone or module that reports bounces and complaints (included in its own profile) | reads mails and reports their bounces and complaints (`recordDeliveryEvent`, marker `mail:DeliveryReport`) |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
@@ -62,31 +62,53 @@ marker `mail:CampaignWrite` at the rooms of those mails (its own profile names i
 such a mail is written only by the module.
 
 `keeper` belongs to the module's carrier `system`, `ownerGrant` to its carrier `owner`; do not
-assign them. `owner` hands on only `mail:reader` and `mail:importer`, only below `mail-private` at
-the room of a person's own mailbox and only to that person, in `createOwnMailbox`, which only a
-person starts (not an agent or drone). Those assignments carry `origin` `module:mail`; ending one
-takes the person's access to that mailbox, and calling `createOwnMailbox` again gives it back.
+assign them. `owner` only seats a person on the seat `owner` of the room of their own mailbox,
+below `mail-private`, in `createOwnMailbox`, which only a person starts (not an agent or drone).
+The profiles `seatReader`, `seatDrafter`, `seatSender` and `seatOwner` are the profiles of the
+seats (below); they carry no room, and the kernel assigns them through the seats.
 
-**Readers of a mailbox.** A mailbox's `readers` are recorded only; they give no rights. To let an
-account or group read a mailbox, assign it `mail:reader` at the mailbox's room. `createMailbox`
-names the profile and the room in its answer (`readers`):
+## Seats
+
+The room of every mailbox is of the room kind `mail:mailbox` (a folder as well, which shows only
+the mails). It has four seats; holding a seat gives its profile at the mailbox's room and below:
+
+| Seat | Profile | Holders | Seated by |
+|---|---|---|---|
+| `reader` | `seatReader` (as `mail:reader`) | accounts and groups | whoever may grant memberships at the room and holds the seat's rights there (the tenant administrator); `createMailbox {readers}` in the caller's name |
+| `drafter` | `seatDrafter` (as `mail:drafter`, with the same block on moving protected mails) | accounts and groups | as `reader` |
+| `sender` | `seatSender` (as `mail:sender`) | accounts and groups | as `reader` |
+| `owner` | `seatOwner` (as `mail:importer`) | one account | `createOwnMailbox`, for the person whose own mailbox it is; by hand only when moving the stock onto seats |
+
+A mailbox's `readers` are derived from the four seats by the kernel; nobody writes them. Seat
+someone with
 
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-     -d '{"profile": "mail:reader", "carrier": "<account or group id>", "room": "<mailbox room id>"}' \
-     $SERVER/v1/assignments
+     -d '{"holder": "<account or group id>"}' \
+     $SERVER/v1/rooms/<mailbox room id>/seats/reader/holders
 ```
 
-Assigning needs the right to grant rights in that room. The module records `readers` but never
-assigns profiles itself; keep the assignments in step with the record.
+and take them off with `DELETE /v1/rooms/<mailbox room id>/seats/reader/holders/<id>` (every
+holder may leave a seat on their own). `GET /v1/rooms/<mailbox room id>/seats` lists the seats and
+their holders. Seating needs `grant` on group memberships at the room and the seat's rights there
+(the kernel refuses beyond them, `grant.beyond_own`). Agents a person invited hold no seats.
+
+**Drafters on a seat.** The kernel runs no hooks on placing and removing yet, so `seatDrafter`
+blocks moving a mail placed for sending, sent, failed or received, as `drafter` does, and
+`seatSender` includes that block. Plain drafts stay movable. This is interim, until the kernel
+runs hooks on place and remove.
+
+The profiles `mail:reader`, `mail:drafter` and `mail:sender` assigned at a mailbox's room keep
+working; seats are the way for new readers.
 
 **`mail-private`.** The mailboxes of mailbox connections, and their mails, lie in `mail-private`
 as well as in the mailbox's own room below the connection's room. No profile of a person names
 `mail-private`, so `reader`, `importer`, `drafter` or `sender` assigned without a room (acting at
 `mail`) does
 not reach them; only drone and worker profiles do. Such a mailbox has no readers: who reaches it
-follows from the rights at the connection's room, which its room lies below. To give a person or
-an importer a connection mailbox, assign `mail:reader` or `mail:importer` at the mailbox's room.
+follows from the rights at the connection's room, which its room lies below. To give a person a
+connection mailbox, seat them at the mailbox's room (or assign `mail:reader` or `mail:importer`
+there).
 
 Points to watch:
 
@@ -125,15 +147,18 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     "name": "Accounting inbox", "server": "imap.example.org", "account": "accounting@example.org",
     "credentialRef": "accounting-imap", "readers": ["<group id>"],
     "smtpServer": "smtp.example.org:465", "smtpSecurity": "tls", "appendSent": true }'
-# {"mailbox": "<id>", "room": "<id>", "readers": {"profile": "mail:reader", "room": "<id>", "hint": "..."}}
+# {"mailbox": "<id>", "room": "<id>", "seated": ["<group id>"],
+#  "readers": {"seat": "reader", "kind": "mail:mailbox", "room": "<id>", "notSeated": [], "hint": "..."}}
 ```
 
 - The caller needs `mailboxAdmin`. A mailbox with the same `server` and `account` is refused
   (`mail.mailbox_exists`). A `parent` outside `mail` is refused (`mail.bad_parent`).
-- `readers` are accounts or groups; the mailbox records them, but they read the mailbox, its
-  mails, attachments, archive PDFs and whatever else lies in its room only once you assign them
-  `mail:reader` at the mailbox's room. Change the record later by writing the mailbox; the
-  assignments are yours to keep in step.
+- `readers` are accounts or groups, seated on the seat `reader` of the new room in the caller's
+  name: only when the caller may grant memberships at the room and read mails there. Names that
+  could not be seated (no such account or group, a seat group, an agent a person invited, or a caller who may not grant there)
+  come back in `readers.notSeated` and are stored nowhere; seat them later as shown under Seats.
+  The kernel still checks that the caller holds the seat's rights and may refuse the whole call
+  (`grant.beyond_own`).
 - Sending and depositing fields, `sendRate` and `sendWindow` are listed in the
   [operator guide](../operator/README.md#mailbox-fields).
 - A mailbox without a room (made before module 0.7) gets one automatically: the first phase of
@@ -155,7 +180,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 - A mailbox reached through a mailbox connection is created with `createConnectionMailbox` by an
   account that may read the connection and create a mailbox in the connection's room (its owner or
   its drone). The mailbox lies in `mail-private` and in its own room below the connection's room.
-  Nobody is made its reader: assign `mail:reader` at its room to whoever should read it.
+  Nobody is seated: seat whoever should read it at its room (see Seats).
 
 ## Letterheads
 
@@ -212,17 +237,18 @@ deleted objects do not count. What this means for mail:
   its target is deleted, a mail or attachment not frozen yet loses that link (a frozen one keeps
   showing it).
 - **What stays protected:** a mailbox while live mails point to it (finish, send or delete them,
-  or retire the mailbox instead); the room of a mailbox while the mailbox points to it; a
+  or retire the mailbox instead); the room of a mailbox while the mailbox points to it (a deleted
+  mailbox takes its room along when nothing else lies only there; otherwise the room stays and
+  the last phase `leftRooms` of `prepareStock` lists it); a
   letterhead series while a draft or a mail not frozen yet is built in it (`letterheadSeries`,
   `letterheadEdition`): it becomes deletable once no draft points at it any more (send, delete or
   re-frame the drafts), and is usually retired instead.
-- **Readers do not hold an account or group.** From 0.19.0-alpha.1 `readers` of a mailbox is a weak
-  reference: an account or group named there can be deleted; the kernel ends the link and gives
-  the mailbox a new version. The rights of the deleted account (its `mail:reader` assignment) end
-  with it as before. Ending the link writes the mailbox: while a run holds it (a lock, an open
+- **Readers do not hold an account or group.** `readers` of a mailbox is a weak reference, derived
+  from the seats from 0.22: an account or group named there can be deleted; its seats end with it
+  and the kernel derives the field anew. The rights of the deleted account end with it as before. Ending the link writes the mailbox: while a run holds it (a lock, an open
   transaction), deleting the account fails for the moment with `lock.held` or `order.retry`;
   repeat it. A mailbox left without readers stays as it is, with its room and mails; name new
-  readers if it needs some. A person's own mailbox whose account was deleted is not handed to
+  readers if it needs some (seat them). A person's own mailbox whose account was deleted is not handed to
   anyone (a person who calls `createOwnMailbox` for the same address gets a new mailbox): it
   stays with its room and mails. Its room lies below `mail-private`, which the profiles of people
   assigned without a room do not reach; to clean it up, the tenant administrator assigns
@@ -230,8 +256,7 @@ deleted objects do not count. What this means for mail:
   first (drafts, failed or withdrawn ones; a sent mail waits for its bounces and freezes by
   itself), since a live mail keeps its mailbox from being deleted; frozen mails stay and do not
   hold the mailbox. Then the mailbox administrator deletes the mailbox. To keep the mailbox
-  instead, name readers and assign them `mail:reader` at its room: readers get rights only
-  through that profile.
+  instead, seat readers at its room (see Seats).
 - **Runs over many objects** do not fail on one of them: `freezeStock` keeps a deposit preview
   another module points at (it freezes with its mail, `deposits.referenced`), and the upgrade of
   the stock leaves such an archive task for a later run (`referenced`). When the kernel cannot

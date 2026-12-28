@@ -141,15 +141,16 @@ later sender may read.
 
 ## `checkMailboxRoom`
 
-Keeps a mailbox from opening a room its readers should not read, since the readers of a mailbox
-read everything in its room.
+Keeps a mailbox from opening a room its readers should not read, since the holders of the seats
+of a mailbox's room read everything in it.
 
 - At the end of every order that creates a mailbox or links or unlinks one at `room`, the module
   checks the end state as `system`: the mailbox must lie in the room it points to (besides, perhaps,
   a work room) and point to one room only; the room must
   have been made with the mailbox (within 10 seconds after it) or by the carrier `system` after
   it (the module giving an existing mailbox its room: `createConnectionMailbox`,
-  `prepareStock`), must not be the module room, must
+  `prepareStock`), must not be the module room, must be of the room kind `mail:mailbox`
+  (`mail.room_kind`), must
   not point to another mailbox, and no other mailbox may lie in it (`mail.no_room_of_its_own`,
   `mail.room_shared`). A mailbox outside the room tree cannot be checked and is refused.
 - Before every create: attaching `mail:Mailbox` to an existing object is refused (`mail.no_attach`).
@@ -212,11 +213,25 @@ its right to write the order's type. Objects earlier versions put into `mail-wor
 
 ## `setup`
 
-On activation and upgrade, as the carrier. It does no work over the stock and calls no other
-module: the kernel runs it as one order with a fixed time limit (10 s) and holds the module back
-in the tenant until it succeeds (every operation answers `module.upgrade_pending`), and a call of
-another module that fails aborts the whole order even when module code catches the error. So an
-upgrade cannot lock a tenant over the stock. Its only write is the tenant's `mail:CursorKey` when
+On activation and upgrade, as the carrier. It calls no other module: the kernel runs it in orders
+with a fixed time limit (10 s) and holds the module back in the tenant until it succeeds (every
+operation answers `module.upgrade_pending`), and a call of another module that fails aborts the
+whole order even when module code catches the error.
+
+**Phase `roomKinds`** (from 0.22), its only work over the stock: the room of each mailbox made
+before the room kind (filter `roomWithoutKind`) gets the kind `mail:mailbox`, by an `update` of
+`{"base:Room": {"kind": "mail:mailbox"}}` as the carrier. The kernel lets only the module's
+lifecycle hook give an existing room a kind; it makes the room a folder and keeps its id,
+placements, assignments and mails. Module rooms, rooms the carrier cannot read, rooms with a kind
+and rooms another mailbox points to as well are passed over. Nobody is seated and no assignment
+ends. A section takes at most 50 mailboxes and stops when its time budget is spent; while
+mailboxes are left it answers `more: true` with `state: {"roomKinds": <cursor>}`, and the kernel
+calls it again with that `state` and `section`. The cursor is the last mailbox the section looked
+at (or the end of the kernel's page), and the next section starts behind it: `more` comes only
+after progress, so the hook cannot loop. A section that writes nothing still moves the cursor;
+a refused update fails the upgrade (the kernel would discard the order anyway).
+
+Its only other write is the tenant's `mail:CursorKey` when
 there is none yet, written in the hook's own order (the activation or upgrade): a transaction
 beside that order cannot write into the module room, which the sync writes and holds in the same
 order (`tx.written_in_order`, or a wait ending in `order.retry`), so earlier versions never made the
@@ -231,12 +246,26 @@ by named filters: mailboxes with a room that are no channel of `dms` yet (filter
 `channelToAdopt`) are adopted by the phase `channel` of `prepareStock`, which passes over and
 reports any that `dms:adoptChannel` would refuse (`mail.channel_not_adoptable`), and a mailbox
 becomes a channel when it is created or moved. It answers `{linked: 0, created: 0, skipped: [],
-more: false, pendingMailboxRooms, pendingChannels}`: `pendingChannels` true when such a mailbox
+more, state?, roomKinds, pendingMailboxRooms, pendingChannels}` (`roomKinds`: the rooms given the
+kind in this section): `pendingChannels` true when such a mailbox
 is left; `pendingMailboxRooms` true when a mailbox without a `room` and without a connection is
 left; the phase `mailboxRooms` of `prepareStock` gives those
 their rooms, in pieces (a mailbox that still lies in the room `createMailbox` made with it is
-linked to it, as `linkMailboxRoom` does; any other gets a new room below `mail` and moves there;
-mailboxes of mailbox connections and mailboxes outside `mail` are left as they are).
+linked to it, as `linkMailboxRoom` does, if that room has the kind `mail:mailbox`; any other gets
+a new room of the kind below `mail` and moves there; mailboxes of mailbox connections and
+mailboxes outside `mail` are left as they are).
+
+## `dropMailboxRoom`
+
+After the delete of a mailbox, as the carrier (from 0.22). The deleted mailbox's link `room` stays
+(a delete keeps links), so the hook reads the room from it. The room goes with the mailbox, with
+its seats and their groups, when it has the kind `mail:mailbox`, no other live mailbox points to it
+and the kernel's trial (`blockers` on the room) finds nothing in the way. Otherwise it stays: the
+trial answers `room.not_empty` when something still lies only there, or names a live reference
+to it. A refused order would undo the mailbox's delete as well, so the hook writes the delete
+only after the trial. The last phase `leftRooms` of `prepareStock` lists the rooms left (filter
+`leftMailboxRoom`). Answers `{room, deleted, reason?}` (`reason`: `not_empty`, `referenced`,
+`refused`, `in_use`, `kind`, `unreadable`).
 
 ## `fillWindow`
 
@@ -449,8 +478,9 @@ Everything else stays and protects its target: `mail:Mail.mailbox` (a mailbox wi
 `mail:Mail.letterheadEdition` (a letterhead in use is retired, not deleted), and references of
 other modules (`tasks:Task.concerns`, `dms:Document.duplicateOf`, binders). A reference pending in
 another open transaction is that transaction's. The kernel's refusal names what is left.
-`mail:Mailbox.readers` is weak (from 0.19): it protects no account or group, and the kernel ends
-the link itself when one is deleted; no hook of the module runs for that, and none is needed.
+`mail:Mailbox.readers` is weak (from 0.19) and derived from the seats of the mailbox's room (from
+0.22): it protects no account or group, and the kernel ends the link itself when one is deleted;
+no hook of the module runs for that, and none is needed.
 Weak references of `dms` (from `dms` 0.7.0-alpha.20: its records of a document, `concerns`, the
 readers of a channel) protect nothing either: `blockers` never names them, so the module's runs
 neither count nor release them, and the kernel ends their links with the target. A mail or

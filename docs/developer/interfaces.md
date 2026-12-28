@@ -55,7 +55,8 @@ three; `dms` cuts `mdplain` from `md`), `title`, `documentDate`,
   paused or retired channel with the ids of `dms` (`dms.channel_paused`, `dms.channel_retired`).
   The list of a mail channel's documents is the list of its mails (`mailbox = <id>`); the module
   does not set `channel` on mails. The channel's readers stay empty; readers of a mailbox hold
-  `mail:reader` at its room.
+  a seat of its room (room kind `mail:mailbox`), and the mailbox's `readers` are derived from the
+  seats.
 
 Other modules import the types from `@i3cm/mail` (`i3cm/index.ts`).
 

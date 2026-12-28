@@ -9,9 +9,9 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 
 | Item | Requirement |
 |---|---|
-| Kernel | 0.13.0-beta.3 or later (`minKernel`, and the kernel features `module-transactions`, `failures` and `weak-references` in `kernelFeatures`): from mail 0.19 `readers` of a mailbox is a weak reference, which an earlier kernel would ignore (the reference would protect its target there); from mail 0.18 the component imports `blockers` (what would stand in the way of a delete), which earlier kernels do not offer, and relies on references protecting their target. A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit), and a kernel before 0.13.0-beta.3 refuses this version by its `minKernel`. Check a kept package before upgrading the kernel with `i3cm-server module check`. |
+| Kernel | 0.13.0-beta.3 or later (`minKernel`) with the kernel features `module-transactions`, `failures`, `weak-references`, `room-kinds` and `seats` (`kernelFeatures`): from mail 0.22 the rooms of mailboxes are of the room kind `mail:mailbox` with seats, `readers` is derived from the seats (`@seat`) and the component imports `seat-holders`, `seats-of` and `may-caller`, so mail 0.22 needs a kernel that has room kinds and seats (built from the kernel's branch with them until a release carries them); from mail 0.19 `readers` of a mailbox is a weak reference, which an earlier kernel would ignore (the reference would protect its target there); from mail 0.18 the component imports `blockers` (what would stand in the way of a delete), which earlier kernels do not offer, and relies on references protecting their target. A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit), and a kernel before 0.13.0-beta.3 refuses this version by its `minKernel`. Check a kept package before upgrading the kernel with `i3cm-server module check`. |
 | Modules | `base`, `tpl` 0.5.0-alpha.3 or later (from mail 0.17: letterheads are template series of `tpl`; from mail 0.18 of kind `letterhead`, which `tpl` has from 0.5.0-alpha.3; it needs kernel 0.13.0-alpha.3 and `tasks`), and `dms` 0.7.0-alpha.22 or later (from mail 0.20: `dms:alignRooms` with `from` for the module that owns a document's type, with which the mails follow their mailbox into another room; from mail 0.19.1 0.7.0-alpha.20 or later: its records of a document, its `concerns` and its channel readers are weak references, which protect no target, so the module no longer counts them as released by `dms`; from mail 0.18 0.7.0-alpha.15 or later: its delete guard asks for `dms:Document` or a type of the document's own module, so a right on a type another module attached to a mail does not delete it; from mail 0.16.2 0.7.0-alpha.9 or later: the filter `withoutChannel` reads `formerRooms` of a channel, and the documents of a channel move along when its mailbox changes room; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` fails on earlier versions with `object.not_found`). Upgrade `dms` right after the kernel and before `mail` |
-| Module world | the component is built against `i3cm:module@0.13.0` as of kernel 0.13.0-beta.3 (the same as of 0.13.0-beta.1 and 0.13.0-beta.2; explicit transactions, `fail` and `blockers` for module code; `minKernel` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
+| Module world | the component is built against `i3cm:module@0.13.0` with the seats of the kernel (`seat-holders`, `seats-of`, `may-caller`; besides explicit transactions, `fail` and `blockers` for module code; `minKernel` and `kernelFeatures` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
 | Mandatory | yes: the module is active in every tenant |
 | Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are modules of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts` and display texts; they require `base`, `dms` and `mail`. They are **not yet packaged** (see [Way modules from source](#way-modules-from-source)). The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
 
@@ -148,7 +148,7 @@ environment.
 | Freezing | `bounceWait?` (days a sent mail waits for bounces before it freezes, 1 to 365, default 30) |
 | Depositing drafts | `access?` (`imap-password` default, `imap-oauth`, `graph`, `davmail`), `draftsFolder?` (instead of the server's `\Drafts`); `draftsFolderName`, `draftsUidValidity`, `draftsResolvedAt` are recorded by the drone (clear `draftsFolderName` to let it look again) |
 | Connection | `connection` (set only by `createConnectionMailbox`) |
-| Readers | `readers` (accounts and groups meant to read the mailbox; recorded only: they read once the tenant administrator assigns them `mail:reader` at the mailbox's room; empty at a mailbox of a mailbox connection) |
+| Readers | `readers` (derived by the kernel from the seats `reader`, `drafter`, `sender` and `owner` of the mailbox's room; nobody writes it; empty at a mailbox of a mailbox connection, whose readers come from the connection's room) |
 | Queue | `queueSeq` (counted up by `sendRendered`, written only by the module) |
 
 The sender address is `sendFrom`, else `smtpAccount`, else `account`, and must be an address.
@@ -168,6 +168,31 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 | Attempts of an order to send (counted by the kernel) | 5 |
 | Mails frozen per run of `freezeReady` (every 10 minutes) | 50 |
 | Deposit reports | 8; confirmation valid 7 days |
+
+## Upgrading to module 0.22: a kernel with room kinds and seats first
+
+Install a kernel with the features `room-kinds` and `seats` first; a kernel without them refuses
+the module. The lifecycle hook `setup` then gives the room of every existing mailbox the room kind
+`mail:mailbox` (in sections of 50 mailboxes; the tenant waits with `module.upgrade_pending` until
+it is through). The room keeps its id, placements, assignments and mails and becomes a folder that
+shows the mails.
+
+The upgrade seats nobody and ends no assignment: assignments of `mail:reader`, `mail:importer`,
+`mail:drafter` and `mail:sender` at mailbox rooms keep working. To move them onto seats, by hand
+and once per tenant:
+
+1. Save `readers` of every mailbox first: the kernel derives the field from the seats from now on
+   and overwrites the stored names at the first change of seating.
+2. For each own mailbox (`server` `client`, below `mail-private`), seat its person on `owner`:
+   `POST /v1/rooms/{room}/seats/owner/holders` with `{"holder": "<account>"}`. Without it
+   `createOwnMailbox` no longer finds the mailbox as that person's and makes a new one.
+3. For each assignment of `mail:reader`, `mail:drafter` or `mail:sender` at a mailbox room, seat
+   its holder on the seat of the same name, then end the assignment.
+4. Names in the saved `readers` without a seat or an assignment: decide per name whether to seat
+   them.
+
+Rooms of mailboxes deleted from now on are deleted with the mailbox (`dropMailboxRoom`); one in
+which something still lies stays and is listed by the last phase `leftRooms` of `prepareStock`.
 
 ## Upgrading to module 0.21: kernel 0.13.0-beta.3 first
 

@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.22.0-alpha.1 (unreleased)
+
+Built against the kernel branch with room kinds and seats of `i3cm-base` (the WIT
+`i3cm:module@0.13.0` with `seat-holders`, `seats-of` and `may-caller`). `minKernel` stays
+0.13.0-beta.3, but **the module needs a kernel with the features `room-kinds` and `seats`**
+(named in `kernelFeatures`; a kernel without them refuses the module at load), and `dms`
+0.7.0-alpha.22 or later as before.
+
+- **Mailbox rooms are of the room kind `mail:mailbox`.** The module declares one room kind
+  (`roomKinds` in `module.ts`): it serves `mail:Mailbox` over `room`, is a folder that shows only
+  mails, and has four seats: `reader`, `drafter` and `sender` (filled by whoever may grant
+  memberships at the room and holds the seat's rights there) and `owner` (one account, the person
+  whose own mailbox it is). The seats give the new flat profiles `seatReader`, `seatDrafter`,
+  `seatSender` and `seatOwner`, the rights of `reader`, `drafter`, `sender` and `importer` at the
+  mailbox's room. `createMailbox`, `createOwnMailbox`, `createConnectionMailbox` and
+  `prepareStock` create every new mailbox room with the kind and `base:Folder`. The profiles
+  `reader`, `importer`, `drafter`, `sender` and `clerk` stay unchanged for direct assignments.
+- **`readers` is derived (interface break).** `mail:Mailbox.readers` is now
+  `@seat("mailbox", ["reader", "drafter", "sender", "owner"])`: the kernel writes it from the
+  holders of the four seats, and nobody else may write it (`attribute.derived`). `mailboxAdmin`
+  no longer reads `base:Carrier` for naming readers. Whoever wants a reader seats them
+  (`POST /v1/rooms/{room}/seats/reader/holders`). The stored names of earlier versions are
+  overwritten when the kernel first derives the field; save them before the upgrade if they are
+  still needed.
+- **`createMailbox {readers}` seats the readers in the caller's name** on the seat `reader`, when
+  the caller may grant memberships at the new room and read mails there; only accounts and groups
+  (no seat groups, no agents a person invited) are seated. The others come back in `readers.notSeated` (with
+  `seat`, `kind`, `room` and a hint) and are stored nowhere; the answer adds `seated`. The kernel
+  still checks the limits of granting on the seat's profile and may refuse the whole call
+  (`grant.beyond_own`).
+- **`createOwnMailbox` seats the owner.** The carrier `owner` seats the calling person on `owner`
+  of the new room (`ownerGrant` now grants `base:GroupMembership` at `mail-private`, not
+  `base:Assignment`); no assignments of `mail:reader` and `mail:importer` are made any more. The
+  person's own mailbox is the one at whose room the person itself holds `owner` (`seats-of`, not
+  through a group): a mere reader of someone's own mailbox no longer finds it as theirs. The answer
+  names `seated` instead of `assigned`.
+- **A deleted mailbox takes its room along.** New hook `dropMailboxRoom` (after `delete` of
+  `mail:Mailbox`): the room, with its seats, is deleted as the carrier when the kernel's trial
+  (`blockers`) finds nothing in the way; a room in which something still lies stays, and the new
+  last phase `leftRooms` of `prepareStock` lists such rooms. The carrier `system` holds `delete`
+  (and `create`, `read`) on `base:Room` and `base:Folder` at the root room.
+- **`checkMailboxRoom` requires the kind.** A mailbox may point only to a room of the kind
+  `mail:mailbox` (new error `mail.room_kind`, 422). `linkMailboxRoom` therefore refuses a room
+  made before the kind that the upgrade did not give one; `prepareStock` gives such a mailbox a
+  new room instead of linking the old one.
+- **The upgrade gives existing mailbox rooms the kind.** The lifecycle hook `setup` works through
+  the mailboxes whose room has no kind (filter `roomWithoutKind`), at most 50 per section, and
+  sets `{"base:Room": {"kind": "mail:mailbox"}}` on each room (the kernel lets only a lifecycle
+  hook do that; it makes the room a folder and keeps its id, placements, assignments and mails).
+  It answers `more: true` with `state` only after progress, so the upgrade cannot loop. Nobody is
+  seated and no assignment ends: existing assignments of `mail:reader`, `mail:drafter` and
+  `mail:sender` keep working; moving them onto seats is a manual step (see the operator guide).
+- **Drafters on a seat cannot move protected mails either.** The kernel runs no hooks on `place`
+  and `remove` yet, so `seatDrafter` carries the same block as `drafter` (and `seatSender`
+  includes it, as `sender` includes `drafter`); this is interim until the kernel has such hooks.
+- The WIT copy names the kernel branch commit it was taken from; CI checks the types with the
+  typecat of that commit.
+
 ## 0.21.0-alpha.1 (2026-12-28)
 
 Built against kernel 0.13.0-beta.3 of `i3cm-base`; the module world `i3cm:module@0.13.0` is
