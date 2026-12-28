@@ -74,9 +74,12 @@ export const profiles: ProfileDef[] = [
     // later ones for one; the right is on the module's types only, so it deletes nothing but mails;
     // `checkMail` keeps sent and held mails, `checkModuleOnly` lets only a whole delete through)
     { sign: "+", art: ["delete"], types: ["mail:SendLog"], room: "mail" },
-    // only a plain draft moves: the kernel checks place and remove on each explicit type of the
-    // object and runs no hook on them, so a mail placed for sending (`mail:SendOrder`), sent or
-    // failed (`mail:SendLog`) or received (`mail:Imported`) stays where it is for a drafter
+    // only a plain draft moves: from kernel 0.13.0-beta.3 the right on one original type of an
+    // object moves it with every other type, and the kernel runs no hook on place and remove, so
+    // a block keeps a mail placed for sending (`mail:SendOrder`, its failure type), sent or failed
+    // (`mail:SendLog`) or received (`mail:Imported`) where it is for a drafter; the module's own
+    // moves run as its carrier, which holds no such block
+    { sign: "block", art: ["place", "remove"], types: ["mail:SendOrder", "mail:SendOrderFailure", "mail:SendLog", "mail:Imported"], room: "mail" },
     // the archive PDF comes from the worker: a drafter has no right of its own to create or write it,
     // only to delete it and to move it with its mail (the write right on a mail still reaches its
     // archive PDF through @inheritsRights)
@@ -303,8 +306,9 @@ export const profiles: ProfileDef[] = [
     // placements, per room only the types placed there: a mailbox moves into its room and a mail
     // follows its mailbox (imported attachments and nested mails leave the room they were made in
     // and follow their mail); objects with work lie in a work room too. A mailbox carries its
-    // `dms:Channel` part, and the kernel checks place and remove on every explicit type of the
-    // object: a mailbox carries `dms:Channel`, a mail its orders, send log and the parts of other
+    // `dms:Channel` part, and kernels before 0.13.0-beta.3 checked place and remove on every
+    // explicit type of the object (from beta.3 one original type suffices and the rest goes
+    // along): a mailbox carries `dms:Channel`, a mail its orders, send log and the parts of other
     // modules, an attachment its TNEF order. In the module's rooms of mails and attachments the
     // right is on every type (`*` is intended: parts of other modules a mail carries cannot be
     // listed beforehand); the module places and removes only its own objects there
@@ -334,8 +338,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" },
     // the rooms of connections' mailboxes lie below the connections' rooms, outside the module's
     // rooms: a mailbox is placed there (and leaves an earlier one when taken over), and its mails
-    // follow it. The kernel checks place and remove on every type of the object, and a mailbox is
-    // also a `dms:Channel` (its required host), so `dms:Channel` stands beside `mail:Mailbox` here:
+    // follow it. Kernels before 0.13.0-beta.3 checked place and remove on every type of the object
+    // (from beta.3 one original type suffices), and a mailbox is also a `dms:Channel` (its
+    // required host), so `dms:Channel` stands beside `mail:Mailbox` here:
     // a profile can name no room of a module the module does not require (the connection's
     // module), so the root room is the narrowest scope. The module places, removes and moves only
     // objects that carry `mail:Mailbox` (`only_mailbox`), never a channel of `dms` alone; the

@@ -172,10 +172,14 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 ## Upgrading to module 0.21: kernel 0.13.0-beta.3 first
 
 Upgrade the kernel to 0.13.0-beta.3 or later first; this version does not install on earlier
-kernels. The module's code and types are those of 0.20.0-alpha.1; only the kernel it requires has
-risen. Nothing is to be run after the upgrade. From that kernel, moving a mailbox and its mails to
-another room needs `place` and `remove` on one original type of each object (the module's carrier
-holds them on its own types), and every other type of the object goes along.
+kernels. Code and types are those of 0.20.0-alpha.1; the profile `drafter` gains a block. From
+that kernel, moving an object needs `place` and `remove` on one original type of it, and every
+other type goes along. The module's carrier holds those rights on its own types, so the move of
+a mailbox's mails keeps working. A drafter, however, would now move a mail placed for sending,
+sent or received by its right on `mail:Mail`; the profile therefore blocks `place` and `remove`
+on `mail:SendOrder`, `mail:SendOrderFailure`, `mail:SendLog` and `mail:Imported` in the module
+room. Upgrade kernel and module together: 0.20.0-alpha.1 on kernel 0.13.0-beta.3 lacks the block.
+Nothing is to be run after the upgrade.
 
 ## Upgrading to module 0.20: `dms` 0.7.0-alpha.22 first, then `prepareStock`
 

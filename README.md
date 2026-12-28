@@ -1426,8 +1426,8 @@ types placed there: mailboxes, mails and attachments in `mail` and `mail-private
 `mail-work/smtp`, archive tasks in `mail-work/archive` and attachments in `mail-work/tnef` (to take
 out what earlier versions put there), mailboxes and deposits in `mail-work/imap-proposal`, and mailboxes, mails and what follows a
 mail (attachments, archive PDFs, deposits, sources, delivery events, re-checks) at the root room
-(for the rooms of connection mailboxes and the rooms a mailbox lay in before). A mailbox carries its `dms:Channel` part, and the kernel checks placing and
-removing on every type of the object: wherever it places or removes mailboxes in the module's rooms
+(for the rooms of connection mailboxes and the rooms a mailbox lay in before). A mailbox carries its `dms:Channel` part, and kernels before 0.13.0-beta.3 checked placing
+and removing on every type of the object (from 0.13.0-beta.3 one original type suffices): wherever it places or removes mailboxes in the module's rooms
 (`mail`, `mail-private`, `mail-work/imap-proposal`), and at the root room (for the rooms of connection mailboxes, which lie in a module `mail` does not
 require, so no narrower room covers them), it holds the same on `dms:Channel`. It places, removes
 and moves only objects that carry `mail:Mailbox` (`mail.not_a_mailbox` otherwise), never a channel

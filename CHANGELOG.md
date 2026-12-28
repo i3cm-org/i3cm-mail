@@ -6,12 +6,21 @@ Built against kernel 0.13.0-beta.3 of `i3cm-base`; the module world `i3cm:module
 unchanged since 0.13.0-beta.2. **Requires kernel 0.13.0-beta.3 or later** (`minKernel`) and, as
 0.20.0-alpha.1, `dms` 0.7.0-alpha.22 or later.
 
-- **`minKernel` rises to 0.13.0-beta.3.** No change to code, types, rights or operations. That
-  kernel moves an object when the caller holds `place` and `remove` on one original type of it,
-  and every other type, facets included, goes along; the module moves only objects of its own
-  types, on which its carrier holds both, so the move of a mailbox's mails keeps working. The
-  module answers deleted objects as on 0.13.0-beta.2 and uses neither `@movesWithHost` nor
-  reserved grants.
+- **`minKernel` rises to 0.13.0-beta.3.** That kernel moves an object when the caller holds
+  `place` and `remove` on one original type of it, and every other type, facets included, goes
+  along. The module's own moves run as its carrier, which holds both on its own types, so the
+  move of a mailbox's mails keeps working. The module reads objects its order deleted as on
+  0.13.0-beta.2 and uses neither `@movesWithHost` nor reserved grants.
+- **`drafter` blocks moving protected mails.** Up to now a drafter could not move a mail placed
+  for sending, sent, failed or received, because it held no `place` or `remove` on
+  `mail:SendOrder`, `mail:SendLog` or `mail:Imported` and earlier kernels asked for the right on
+  every type. On 0.13.0-beta.3 the right on `mail:Mail` alone would move such a mail, so the
+  profile now blocks `place` and `remove` on those types (and on `mail:SendOrderFailure`) in the
+  module room. Plain drafts stay movable. The same gap exists for 0.20.0-alpha.1 run on kernel
+  0.13.0-beta.3: upgrade the module together with the kernel.
+- `linkMailboxRoom` names a mail it may not take out of a room (for example because of a block)
+  as `not_removable`; a mail carrying a type of another module stays `type_outside_module_room`,
+  as before (documentation corrected).
 - The WIT copy names the kernel tag v0.13.0-beta.3 (same content); CI checks the types with the
   typecat of that tag.
 

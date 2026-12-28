@@ -78,6 +78,38 @@ fn profile_rights(name: &str) -> Vec<(Vec<String>, Vec<String>, String)> {
         .collect()
 }
 
+/// The blocks of one profile in `module.ts`: `(arts, types, room)` per block.
+fn profile_blocks(name: &str) -> Vec<(Vec<String>, Vec<String>, String)> {
+    let src = include_str!("../../../i3cm/module.ts");
+    let start = src.find("export const profiles").unwrap();
+    let end = src[start..].find("export const carriers").unwrap() + start;
+    let head = format!("{{ name: \"{name}\"");
+    let Some(at) = src[start..end].find(&head).map(|i| i + start) else {
+        return vec![];
+    };
+    let stop = src[at + 1..end]
+        .find("{ name: \"")
+        .map_or(end, |i| i + at + 1);
+    let list = |line: &str, key: &str| -> Vec<String> {
+        let from = line.find(key).unwrap() + key.len();
+        let to = line[from..].find(']').unwrap() + from;
+        line[from..to]
+            .split(',')
+            .map(|x| x.trim().trim_matches('"').to_string())
+            .filter(|x| !x.is_empty())
+            .collect()
+    };
+    src[at..stop]
+        .lines()
+        .filter(|l| l.contains("sign: \"block\""))
+        .map(|l| {
+            let from = l.find("room: \"").unwrap() + 7;
+            let room = l[from..from + l[from..].find('"').unwrap()].to_string();
+            (list(l, "art: ["), list(l, "types: ["), room)
+        })
+        .collect()
+}
+
 /// Whether `keeper` holds `art` on type `t` at the module room `path` (a right at the root room
 /// reaches every room).
 fn keeper_holds(art: &str, t: &str, path: &str) -> bool {
@@ -21265,10 +21297,20 @@ fn keeper_moves_mails_and_attachments_with_every_part() {
         }
     }
     // a drafter moves a plain draft in the module room, but no mail with a part of sending or of
-    // its import: the kernel checks place and remove on every explicit type and runs no hook
+    // its import: from kernel 0.13.0-beta.3 the right on one original type (`mail:Mail`) moves the
+    // object with all its other types, and the kernel runs no hook on place and remove, so the
+    // profile blocks place and remove on those parts (a block on any type stops the move)
     let drafter = profile_rights("drafter");
+    let blocks = profile_blocks("drafter");
+    let blocked = |t: &str| {
+        ["place", "remove"].iter().all(|a| {
+            blocks.iter().any(|(arts, types, room)| {
+                room == "mail" && arts.iter().any(|x| x == a) && types.iter().any(|x| x == t)
+            })
+        })
+    };
     let moves = |parts: &[&str]| {
-        parts.iter().all(|t| {
+        parts.iter().any(|t| {
             ["place", "remove"].iter().all(|a| {
                 drafter.iter().any(|(arts, types, room)| {
                     room == "mail"
@@ -21276,7 +21318,7 @@ fn keeper_moves_mails_and_attachments_with_every_part() {
                         && types.iter().any(|x| x == t || x == "*")
                 })
             })
-        })
+        }) && !parts.iter().any(|t| blocked(t))
     };
     assert!(moves(&[MAIL]), "a plain draft");
     for t in [
@@ -21286,6 +21328,10 @@ fn keeper_moves_mails_and_attachments_with_every_part() {
         "mail:Imported",
     ] {
         assert!(!moves(&[MAIL, t]), "a mail with {t}");
+    }
+    // the block reaches no other profile than those that include `drafter`, and never the carrier
+    for name in ["reader", "importer", "fetcher", "keeper", "ownerGrant"] {
+        assert!(profile_blocks(name).is_empty(), "profile {name} blocks");
     }
     // the Fake kernel refuses a placement short of one type, also one attached in the same order
     let mut h = ordered_host();

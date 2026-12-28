@@ -36,7 +36,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 |---|---|---|
 | `mail:reader` | people and agents who read mail; the readers of a mailbox (at its room) | reads mailboxes, mails, attachments (with their loose `dms` documents and images), deposits, archive PDFs, the origins of mails (`mail:Source`, `mail:Imported`), the orders to send, unpack, archive, cut and re-check with their send logs and failures, and delivery events |
 | `mail:importer` | importers that also read | `reader`, and creates mails and attachments; changes nothing |
-| `mail:drafter` | people and agents who work with mail but do not send | `importer`, and writes, moves and deletes mails and attachments (drafts among them); deletes and moves archive PDFs; deletes deposits (cancels them); uses letterheads read with `tpl:user` (see Letterheads) (and archive tasks of earlier versions); may put drafts into the drafts folder, but not `send`. Received and sent mails it cannot change beyond folder and flags until they freeze, nor delete; it moves only plain drafts: a mail placed for sending, sent, failed or received carries parts (`mail:SendOrder`, `mail:SendLog`, `mail:Imported`) it has no place or remove right on, and the kernel checks those rights on every type of the object (it runs no hook on place and remove); frozen mails, attachments and archive PDFs it can no longer change or delete |
+| `mail:drafter` | people and agents who work with mail but do not send | `importer`, and writes, moves and deletes mails and attachments (drafts among them); deletes and moves archive PDFs; deletes deposits (cancels them); uses letterheads read with `tpl:user` (see Letterheads) (and archive tasks of earlier versions); may put drafts into the drafts folder, but not `send`. Received and sent mails it cannot change beyond folder and flags until they freeze, nor delete; it moves only plain drafts: a mail placed for sending, sent, failed or received carries parts (`mail:SendOrder`, `mail:SendLog`, `mail:Imported`) on which the profile blocks place and remove, and a block on any type of the object stops the move (the kernel runs no hook on place and remove); frozen mails, attachments and archive PDFs it can no longer change or delete |
 | `mail:sender` | people and agents who send mail | `drafter`, and sends from the mailboxes below the room it is assigned at (`send`, `cancelSend`, `sendRendered` without a mailing): it may create the marker `mail:SendRight` there |
 | `mail:clerk` | existing assignments only (deprecated) | the same as `sender`; kept so that existing assignments keep working. Assign `drafter` or `sender` instead |
 | `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part; a mailbox with live mails is not deleted) and names their readers (and `bounceWait`, how long sent mails wait for bounces); reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
@@ -144,8 +144,10 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   the rooms the mailbox lay in (`movedFrom`), and each mail still in one of them moves into the new
   room with its attachments, parts and images, its sources, delivery events and re-check; mails
   placed elsewhere on purpose stay. Call it again with the `next` of its
-  answer until the answer has no `more`. `mails.left` names mails that stay (`not_removable`: a
-  type of another module at the mail keeps the module from moving it outside `mail`), and
+  answer until the answer has no `more`. `mails.left` names mails that stay (`type_outside_module_room`: a
+  type of another module at the mail keeps the module from moving it outside `mail`;
+  `not_removable`: the module may not take the mail out of a room it lies in, for example because
+  of a block), and
   `mails.skippedCount` what `dms` passed over. If a `next` got lost, call `linkMailboxRoom {id}`
   again: while `movedFrom` is set, the pass aligns every mail of the mailbox again. Mails earlier
   versions left behind are moved by `prepareStock` (phase `rooms`; mailboxes with `movedFrom` in the phase `movedMailboxes`, as `linkMailboxRoom` does): there a room counts as one the

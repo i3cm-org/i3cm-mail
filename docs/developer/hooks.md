@@ -63,10 +63,12 @@ The module's own writes as its carrier `system` pass the hooks that guard module
 
 Guards the queue, the send window and the mails that are not frozen yet.
 
-- **Moves.** The kernel runs no hook on `place`, `remove` and `move`; it checks those rights on
-  every explicit type of the object. Protected mails are kept in place by type rights: `drafter`
-  places and removes only `mail:Mail` (with attachments and documents), so a mail carrying
-  `mail:SendOrder`, `mail:SendLog` or `mail:Imported` is not moved by it; plain drafts stay movable.
+- **Moves.** The kernel runs no hook on `place`, `remove` and `move`. From kernel 0.13.0-beta.3
+  the right on one original type of the object moves it, and every other type goes along, so
+  type rights alone no longer keep a mail in place. `drafter` therefore blocks `place` and
+  `remove` on `mail:SendOrder` (and its failure type), `mail:SendLog` and `mail:Imported`: a
+  block on any type of the object stops the move, so a mail placed for sending, sent, failed or
+  received is not moved by a drafter; plain drafts stay movable.
 - **Module-only attributes.** `waitsFor`, `archive`, `sentCopy`, `campaign`, `campaignKey`,
   `campaignSlot`,
   `prerendered`, `inWindow`, `queueMailbox`, `queuedAt` and `retryAfter` are written only by the
