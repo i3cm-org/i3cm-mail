@@ -884,6 +884,64 @@ impl Fake {
 
 /// As the kernel: a query of module code follows no reference (`query.path_not_allowed`), unless its
 /// `where` is one named filter alone, which the catalog declares.
+/// The kernel's rules for the keys of a query and for named filters, applied by the fake host as
+/// the kernel does: the keys `where`, `after`, `limit` and `references` page through a filter
+/// expression, `equals` (or a map of attributes alone) is equality without paging, and the forms do
+/// not mix (`query.bad_filter`); a named filter without namespace (`@name`) means one of the module
+/// of the queried type, so on a type of another module only `@mail:name` reaches the module's own
+/// (`filter.unknown`).
+fn kernel_query_rules(type_: &str, filter: &Value) -> Result<(), String> {
+    const PAGED: [&str; 4] = ["where", "after", "limit", "references"];
+    let Some(f) = filter.as_object() else {
+        return Ok(());
+    };
+    let paged = f.keys().any(|k| PAGED.contains(&k.as_str()));
+    let unknown: Vec<&String> = f
+        .keys()
+        .filter(|k| !PAGED.contains(&k.as_str()) && k.as_str() != "equals")
+        .collect();
+    if f.contains_key("equals") && (paged || !unknown.is_empty()) {
+        return Err(error(
+            "query.bad_filter",
+            "equals takes no other keys (no limit, after, where or references)",
+            json!({ "keys": f.keys().collect::<Vec<_>>() }),
+        ));
+    }
+    if paged && !unknown.is_empty() {
+        return Err(error(
+            "query.bad_filter",
+            "unknown key in a query",
+            json!({ "keys": unknown }),
+        ));
+    }
+    let w = f.get("where").and_then(Value::as_str).unwrap_or_default();
+    let module = type_.split(':').next().unwrap_or_default();
+    let (mut quoted, mut chars) = (false, w.chars().peekable());
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if c == '@' && !quoted {
+            let mut name = String::new();
+            while let Some(&n) = chars.peek() {
+                if n.is_ascii_alphanumeric() || n == ':' || n == '_' {
+                    name.push(n);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if !name.contains(':') && module != "mail" {
+                return Err(error(
+                    "filter.unknown",
+                    "no named filter with this name",
+                    json!({ "filter": name, "expr": w }),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn no_reference_path(filter: &Value) {
     // the Struct attributes of the module's types, which the kernel's filters do not reach
     const STRUCTS: [&str; 4] = ["started", "begun", "entries", "events"];
@@ -1038,6 +1096,7 @@ impl Host for Fake {
     }
 
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        kernel_query_rules(type_, filter)?;
         no_reference_path(filter);
         self.queries
             .borrow_mut()
@@ -1123,6 +1182,7 @@ impl Host for Fake {
     }
 
     fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        kernel_query_rules(type_, filter)?;
         no_reference_path(filter);
         self.queries
             .borrow_mut()
@@ -1182,6 +1242,17 @@ impl Host for Fake {
         }
         if type_ != MAILBOX {
             return Ok(json!({ "items": [], "next": null }));
+        }
+        // equality over attributes: no paging, at most 200, a list as the kernel answers it
+        if let Some(eq) = filter.get("equals").and_then(Value::as_object) {
+            let picked: Vec<Value> = self
+                .mailboxes
+                .iter()
+                .filter(|m| eq.iter().all(|(k, v)| m.get(k) == Some(v)))
+                .take(200)
+                .cloned()
+                .collect();
+            return Ok(Value::Array(picked));
         }
         // mailboxes in pages of `limit`, `after` the id of the last one of the page before
         let limit = filter["limit"].as_u64().unwrap_or(100) as usize;
@@ -13140,6 +13211,49 @@ fn the_module_registers_no_hook_at_ends_of_other_types() {
 }
 
 #[test]
+fn queries_of_module_code_follow_the_kernels_key_and_filter_rules() {
+    let id = |r: Result<(), String>| r.map_err(|e| err_id(&e));
+    // attribute keys and paging keys do not mix, nor does `equals` with anything else
+    for f in [
+        json!({ "server": "client", "account": "a@example.org", "limit": 10 }),
+        json!({ "account": "a@example.org", "after": "x" }),
+        json!({ "equals": { "account": "a@example.org" }, "limit": 10 }),
+        json!({ "equals": { "account": "a@example.org" }, "server": "client" }),
+    ] {
+        assert_eq!(
+            id(kernel_query_rules(MAILBOX, &f)),
+            Err("query.bad_filter".to_string()),
+            "{f}"
+        );
+    }
+    for f in [
+        json!({ "equals": { "server": "client", "account": "a@example.org" } }),
+        json!({ "server": "client", "account": "a@example.org" }),
+        json!({ "where": "@withoutRoom", "limit": 1, "after": "x", "references": true }),
+    ] {
+        assert_eq!(id(kernel_query_rules(MAILBOX, &f)), Ok(()), "{f}");
+    }
+    // a named filter without namespace is one of the queried type's module
+    let w = |w: &str| json!({ "where": w, "limit": 1 });
+    assert_eq!(
+        id(kernel_query_rules(ROOM, &w("@leftMailboxRoom"))),
+        Err("filter.unknown".to_string())
+    );
+    assert_eq!(
+        id(kernel_query_rules(ROOM, &w("@mail:leftMailboxRoom"))),
+        Ok(())
+    );
+    assert_eq!(id(kernel_query_rules(ROOM, &w("name = '@x'"))), Ok(()));
+    assert_eq!(
+        id(kernel_query_rules(MAILBOX, &w("@roomWithoutKind"))),
+        Ok(())
+    );
+    // so every phase of `prepareStock` on a type of another module names its filter in full
+    let src = include_str!("work.rs");
+    assert!(src.contains("(\"leftRooms\", crate::ROOM, \"@mail:leftMailboxRoom\")"));
+}
+
+#[test]
 fn queries_of_module_code_follow_no_reference() {
     // the fake host refuses as the kernel does: a reference only through a named filter alone
     no_reference_path(&json!({ "where": "@withoutRoom" }));
@@ -14381,8 +14495,8 @@ fn create_own_mailbox_refuses_while_an_earlier_own_mailbox_has_no_owner_seat() {
             .borrow()
             .iter()
             .any(|(t, f)| t == "system:mail:Mailbox"
-                && f["server"] == "client"
-                && f["account"] == "jane@example.org")
+                && f["equals"]["server"] == "client"
+                && f["equals"]["account"] == "jane@example.org")
     );
     // once someone holds its seat owner it is no longer in the way: the caller's own is made
     h.next_operation();
@@ -14457,7 +14571,7 @@ fn deleting_an_own_mailbox_keeps_its_room_with_the_seats() {
     let mut h = h;
     h.may = true;
     h.found.borrow_mut().push((
-        "@leftMailboxRoom".into(),
+        "@mail:leftMailboxRoom".into(),
         json!({ "items": [ { "id": room } ], "next": null }),
     ));
     add_view(
@@ -27967,7 +28081,7 @@ fn prepare_stock_lists_the_rooms_deleted_mailboxes_left() {
     let mut h = Fake::with_uploads(&[]);
     h.may = true;
     h.found.borrow_mut().push((
-        "@leftMailboxRoom".into(),
+        "@mail:leftMailboxRoom".into(),
         json!({ "items": [ { "id": "rL1" }, { "id": "rL2" } ], "next": null }),
     ));
     for r in ["rL1", "rL2"] {

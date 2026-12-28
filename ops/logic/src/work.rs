@@ -805,7 +805,7 @@ fn left_rooms_page(
     limit: usize,
     next_phase: Option<&str>,
 ) -> Result<Value, String> {
-    let mut q = json!({ "where": "@leftMailboxRoom", "limit": limit });
+    let mut q = json!({ "where": "@mail:leftMailboxRoom", "limit": limit });
     if !after.is_empty() {
         q["after"] = json!(after);
     }
@@ -939,8 +939,9 @@ const PHASES: [(&str, &str, &str); 13] = [
     // then the drafts that point to them point to the series (`letterhead::move_drafts`)
     ("letterheads", crate::LETTERHEAD, "@stockLetterhead"),
     ("letterheadDrafts", MAIL, "@onOldLetterhead"),
-    // rooms of the kind `mail:mailbox` whose mailbox is deleted (they stay for now): listed only
-    ("leftRooms", crate::ROOM, "@leftMailboxRoom"),
+    // rooms of the kind `mail:mailbox` whose mailbox is deleted (they stay for now): listed only;
+    // a named filter without namespace means one of the queried type's module, `base` here
+    ("leftRooms", crate::ROOM, "@mail:leftMailboxRoom"),
 ];
 
 /// Whether a mail of the query (with its references) already lies where phase `rooms` would put

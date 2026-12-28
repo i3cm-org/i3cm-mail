@@ -481,9 +481,11 @@ fn unseated_own_mailbox(
     account: &str,
     private: &str,
 ) -> Result<Option<(String, String)>, String> {
+    // equality over attributes takes no paging keys (the kernel refuses the mix); it finds at most
+    // 200, far more than the mailboxes of one address
     let found = host.query_as_system(
         MAILBOX,
-        &json!({ "server": SERVER_CLIENT, "account": account, "limit": PAGE }),
+        &json!({ "equals": { "server": SERVER_CLIENT, "account": account } }),
     )?;
     let (page, _) = items(&found);
     for item in page {
