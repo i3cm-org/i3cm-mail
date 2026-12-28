@@ -91,7 +91,7 @@ pub use inbox::{freeze_ready, on_order_detached, record_delivery_event};
 pub use letterhead::{check_letterhead, check_letterhead_series};
 pub use mailbox::{
     check_mailbox_room, create_connection_mailbox, create_mailbox, create_own_mailbox,
-    drop_mailbox_room, link_mailbox_room,
+    link_mailbox_room,
 };
 pub use order::{
     begin_attempt, check_sending, convert_stock, on_send_order_detached, place_send_order,
@@ -424,12 +424,6 @@ pub trait Host {
             json!({ "hint": "run the module on a kernel with the feature seats" }),
         ))
     }
-    /// `may` for the person whose request started the operation (kernel feature `seats`,
-    /// `may-caller`), asked of objects the handle's identity reads; false in a frame no person's
-    /// request started.
-    fn may_caller(&self, _id: &str, _art: &str) -> Result<bool, String> {
-        Ok(false)
-    }
 }
 
 /// Kernels from 0.12 call an upload's pickup ticket `ticket`: wherever an operation takes `upload`
@@ -467,6 +461,7 @@ pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate"
         | "mail.mailbox_exists"
+        | "mail.own_mailbox_unseated"
         | "mail.not_a_draft"
         | "mail.not_queued"
         | "mail.not_waiting"

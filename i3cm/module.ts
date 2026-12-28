@@ -322,9 +322,9 @@ export const profiles: ProfileDef[] = [
     // rooms of mailboxes: below `mail`, and below the room of a mailbox connection, wherever that
     // lies (createConnectionMailbox, after its own checks at the connection). A mailbox room is of
     // the room kind `mail:mailbox` and so a folder as well (created with `base:Folder`); `create`
-    // on `base:Room` also gives a room made before the kind its kind (`setup`). The room of a
-    // deleted mailbox is deleted with it when nothing else lies only there (`dropMailboxRoom`)
-    { sign: "+", art: ["read", "create", "delete"], types: ["base:Room", "base:Folder"], room: "root" },
+    // on `base:Room` also gives a room made before the kind its kind (`setup`). No delete: the
+    // room of a deleted mailbox stays (its seat groups would need a grant right to end)
+    { sign: "+", art: ["read", "create"], types: ["base:Room", "base:Folder"], room: "root" },
     // named for the module rooms as well: a carrier's view lists only the rooms it may read as
     // `base:Room`, and the room checks of `dms:adoptChannel` rely on that view
     { sign: "+", art: ["read"], types: ["base:Room"], room: "mail" },
@@ -550,7 +550,7 @@ export const filters: Record<string, FilterDef> = {
    * and has no kind yet. */
   roomWithoutKind: { type: "mail:Mailbox", where: "room.exists() and room.kind.empty()" },
   /** For the phase `leftRooms` of `prepareStock`: rooms of the kind `mail:mailbox` no live mailbox
-   * points to (`dropMailboxRoom` left them when their mailbox was deleted). */
+   * points to (the rooms of deleted mailboxes, which stay for now). */
   leftMailboxRoom: { type: "base:Room", where: "kind = 'mail:mailbox' and roomMailbox.empty()" },
   /**
    * Mailboxes not yet channels of `dms` (no `dms:Channel`, so no `kind`, an attribute of the
@@ -921,12 +921,8 @@ export const filters: Record<string, FilterDef> = {
  *   published counts in `failed` (`firstFailure`: `{letterhead, error, reason?}`) and stays; then
  *   `letterheadDrafts`: the drafts that point to a letterhead brought over point to its series
  *   instead (`letterheadSeries`); other mails keep their letterhead; and last `leftRooms`, which
- *   changes nothing and lists the rooms of deleted mailboxes `dropMailboxRoom` left standing
- *   (`rooms` those the caller reads, `roomsOthers` the rest).
- * - `dropMailboxRoom` (hook, phase `after` of `delete` on mailboxes): the room of the deleted
- *   mailbox (kind `mail:mailbox`, no other live mailbox linked to it) is deleted with it as the
- *   carrier, with its seats, when the kernel's trial (`blockers`) finds nothing in the way;
- *   otherwise (`room.not_empty`, a live reference) it stays and `prepareStock` lists it.
+ *   changes nothing and lists the rooms of deleted mailboxes, which stay for now (`rooms` those
+ *   the caller reads, with `reason`; `roomsOthers` the rest).
  * - `releaseReferences` (hook, phase `after` of `delete` on mails, attachments, campaigns and
  *   letterheads of earlier versions): a delete keeps the object's links, and a live reference
  *   from outside refuses the order at its end (`object.referenced`, kernel 0.13.0-beta.1). The hook
@@ -1053,8 +1049,6 @@ export const operations: OperationDef[] = [
   { name: "addSource", impersonates: ["system"] },
   // the module's own references to a deleted object let go of it (kernel 0.13.0-beta.1)
   { name: "releaseReferences", impersonates: ["system"], hookOnly: true },
-  // the room of a deleted mailbox goes with it when nothing else lies only there
-  { name: "dropMailboxRoom", impersonates: ["system"], hookOnly: true },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -1242,9 +1236,9 @@ export const hooks: HookDef[] = [
   { type: "mail:MailAttachment", on: "delete", phase: "after", op: "releaseReferences" },
   { type: "mail:Campaign", on: "delete", phase: "after", op: "releaseReferences" },
   { type: "mail:Letterhead", on: "delete", phase: "after", op: "releaseReferences" },
-  // a deleted mailbox takes its room along, with the room's seats, unless something else lies
-  // only there
-  { type: "mail:Mailbox", on: "delete", phase: "after", op: "dropMailboxRoom" },
+  // no hook takes the room of a deleted mailbox along (for now): deleting the room would end its
+  // seat groups and their memberships, which only a grant right allows; the room stays and
+  // `prepareStock` lists it (phase `leftRooms`) until the kernel ends seat groups with their room
 ];
 
 /** Every 10 minutes, as the carrier: what earlier versions left (their send queue outside its

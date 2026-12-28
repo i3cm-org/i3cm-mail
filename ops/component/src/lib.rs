@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 67] = [
+const OPERATIONS: [&str; 66] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -76,7 +76,6 @@ const OPERATIONS: [&str; 67] = [
     "upgradeSending",
     "convertStock",
     "releaseReferences",
-    "dropMailboxRoom",
 ];
 
 struct Mail;
@@ -300,10 +299,6 @@ impl mail_logic::Host for Kernel<'_> {
                 .seat_holders(room, seat)?,
         )
     }
-
-    fn may_caller(&self, id: &str, art: &str) -> Result<bool, String> {
-        self.0.may_caller(id, art)
-    }
 }
 
 impl Guest for Mail {
@@ -411,9 +406,6 @@ impl Guest for Mail {
             "addSource" => mail_logic::add_source(&host, &params).map(|v| v.to_string()),
             "releaseReferences" => {
                 mail_logic::release_references(&host, &params).map(|v| v.to_string())
-            }
-            "dropMailboxRoom" => {
-                mail_logic::drop_mailbox_room(&host, &params).map(|v| v.to_string())
             }
             other => Err(mail_logic::error(
                 "mail.unknown_operation",

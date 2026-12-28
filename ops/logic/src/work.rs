@@ -789,10 +789,16 @@ pub(crate) fn setup_with(
     Ok(out)
 }
 
+/// Why the phase `leftRooms` lists a room (interim, until the kernel ends the seat groups of a
+/// room with the room).
+pub const LEFT_ROOM_REASON: &str = "the room of a deleted mailbox stays: deleting it ends its seat groups and their memberships, which needs the right to grant memberships there; whoever holds it ends the seats, clears the room and deletes it";
+
 /// The phase `leftRooms` of `prepareStock`: the rooms of the kind `mail:mailbox` no live mailbox
-/// points to, which `dropMailboxRoom` left standing when their mailbox was deleted (something still
-/// lay only there, or a live reference pointed to it). It changes nothing: `rooms` names those the
-/// caller reads, `roomsOthers` counts the rest; whoever may delete them clears and deletes them.
+/// points to, the rooms of deleted mailboxes. For now the module deletes no such room (interim:
+/// the delete would end the room's seat groups, memberships and assignments, which only a grant
+/// right allows, and a refused order in a hook would abort the delete of the mailbox). It changes
+/// nothing: `rooms` names those the caller reads, `reason` says why they stay, `roomsOthers` counts
+/// the rest; whoever may grant and delete there ends the seats and deletes them.
 fn left_rooms_page(
     host: &dyn Host,
     after: &str,
@@ -816,7 +822,7 @@ fn left_rooms_page(
     };
     Ok(
         json!({ "phase": "leftRooms", "done": 0, "skipped": 0, "passed": ids.len(),
-        "rooms": rooms, "roomsOthers": others, "next": next }),
+        "rooms": rooms, "reason": LEFT_ROOM_REASON, "roomsOthers": others, "next": next }),
     )
 }
 
@@ -881,8 +887,11 @@ fn room_kinds_section(
         let Ok(rv) = host.get_as_system(&room) else {
             continue;
         };
+        // shared with another live mailbox (a deleted one keeps its links, but no longer counts)
         if crate::mailbox::kind_of(&rv).is_some()
-            || refs(&rv, "roomMailbox").iter().any(|m| m != id)
+            || refs(&rv, "roomMailbox")
+                .iter()
+                .any(|m| m != id && live(host, m))
         {
             continue;
         }
@@ -890,6 +899,8 @@ fn room_kinds_section(
         kinded.push(room);
         given += 1;
     }
+    // one order for the section: a room the kernel refuses holds back the whole section (and the
+    // upgrade), so the checks above pass over what the kernel would refuse
     if !ops.is_empty() {
         host.order_as_system(&Value::Array(ops))?;
     }
@@ -898,6 +909,12 @@ fn room_kinds_section(
     // (stopped by the budget: behind the last mailbox looked at; else where the kernel's page ends)
     let cursor = if stopped { last } else { next }.filter(|c| after != Some(c.as_str()));
     Ok((given, cursor))
+}
+
+/// Whether the carrier reads `id` as a live object (a deleted mailbox keeps its links).
+fn live(host: &dyn Host, id: &str) -> bool {
+    host.get_as_system(id)
+        .is_ok_and(|v| v.get("deleted").and_then(Value::as_bool) != Some(true))
 }
 
 /// Most mails the phase `rooms` of `prepareStock` moves per call.
@@ -922,8 +939,7 @@ const PHASES: [(&str, &str, &str); 13] = [
     // then the drafts that point to them point to the series (`letterhead::move_drafts`)
     ("letterheads", crate::LETTERHEAD, "@stockLetterhead"),
     ("letterheadDrafts", MAIL, "@onOldLetterhead"),
-    // rooms of the kind `mail:mailbox` whose mailbox is deleted and that `dropMailboxRoom` left
-    // standing (something still lay there): listed only
+    // rooms of the kind `mail:mailbox` whose mailbox is deleted (they stay for now): listed only
     ("leftRooms", crate::ROOM, "@leftMailboxRoom"),
 ];
 
