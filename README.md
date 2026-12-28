@@ -1447,8 +1447,12 @@ and removing on every type of the object (from 0.13.0-beta.3 one original type s
 require, so no narrower room covers them), it holds the same on `dms:Channel`. It places, removes
 and moves only objects that carry `mail:Mailbox` (`mail.not_a_mailbox` otherwise), never a channel
 of `dms` alone, and only `dms:adoptChannel` changes a channel's own room (`channelRoom`). Every move it makes names the room the object
-leaves (`from`). It reads accounts and groups (`base:Carrier`) at the root room: `createMailbox` checks that each
-reader is an account or a group before seating it. It creates and reads rooms and folders
+leaves (`from`). It reads accounts and groups (`base:Carrier`, an
+abstract type without attributes) at the root room; `createMailbox` judges its readers in the
+caller's view, in whose name they are seated. The carrier `owner` (profile `ownerGrant`) grants
+memberships and holds the rights of `seatOwner` at `mail-private`, and also reads accounts and
+groups (`base:Carrier`) at the root room: the kernel seats no holder the seating identity cannot
+read, and the calling person's account may lie in any room. It creates and reads rooms and folders
 (`base:Room`, `base:Folder`) at the root room: rooms of the kind `mail:mailbox` are created with
 their folder part. The room of a deleted mailbox stays and is listed by the phase `leftRooms` of
 `prepareStock`.

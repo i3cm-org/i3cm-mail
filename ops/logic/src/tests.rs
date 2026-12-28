@@ -133,6 +133,75 @@ fn keeper_holds(art: &str, t: &str, path: &str) -> bool {
     })
 }
 
+/// Whether the carrier holding profile `profile` reads type `t` at the root room, where the fake's
+/// accounts and groups lie.
+fn carrier_reads_at_root(profile: &str, t: &str) -> bool {
+    profile_rights(profile).iter().any(|(arts, types, room)| {
+        arts.iter().any(|a| a == "read")
+            && types.iter().any(|x| x == t || x == "*")
+            && room == "root"
+    })
+}
+
+/// The types of an account or group as the kernel's rights see them: its parts and their
+/// supertypes (`base:Account`, and `base:Carrier` for all); `None` for an object that is neither.
+fn carrier_types(v: &Value) -> Option<Vec<String>> {
+    let mut types: Vec<String> = v["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["type"].as_str().map(String::from))
+        .collect();
+    let account = types
+        .iter()
+        .any(|t| t.starts_with("base:") && t.ends_with("Account"));
+    let group = types.iter().any(|t| t == "base:Group");
+    if !account && !group && !types.iter().any(|t| t == "base:Carrier") {
+        return None;
+    }
+    for (needed, t) in [(account, "base:Account"), (true, "base:Carrier")] {
+        if needed && !types.iter().any(|x| x == t) {
+            types.push(t.into());
+        }
+    }
+    Some(types)
+}
+
+/// As the kernel shows an account or group to a carrier holding `profile`: a view has only the
+/// parts its reader may read (`base:Carrier`, which has no attributes, as an empty part), and an
+/// object of which it reads no type does not exist for it (`object.not_found`). Other objects
+/// are left as they are.
+fn carrier_view(profile: &str, id: &str, mut v: Value) -> Result<Value, String> {
+    let Some(types) = carrier_types(&v) else {
+        return Ok(v);
+    };
+    let readable: Vec<String> = types
+        .into_iter()
+        .filter(|t| carrier_reads_at_root(profile, t))
+        .collect();
+    if readable.is_empty() {
+        return Err(error(
+            "object.not_found",
+            "no such object",
+            json!({ "id": id }),
+        ));
+    }
+    let mut parts: Vec<Value> = v["parts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| readable.iter().any(|t| p["type"] == t.as_str()))
+        .collect();
+    for t in &readable {
+        if !parts.iter().any(|p| p["type"] == t.as_str()) {
+            parts.push(json!({ "type": t, "attributes": {} }));
+        }
+    }
+    v["parts"] = json!(parts);
+    Ok(v)
+}
+
 #[test]
 fn the_carrier_may_freeze_every_type_a_finished_mail_carries() {
     // the kernel asks `freeze` on every type of the mail: its markers and logs stay with it, the
@@ -423,6 +492,58 @@ impl Fake {
                 _ => {}
             }
         }
+    }
+
+    /// An account or group as the kernel stores it (every part): its view, or the caller's own
+    /// account, which a test need not name.
+    fn carrier_object(&self, id: &str) -> Option<Value> {
+        if let Some((_, v)) = self.views.borrow().iter().find(|(i, _)| i == id) {
+            return Some(v.clone());
+        }
+        (id == self.me).then(|| {
+            json!({ "id": id, "parts": [ { "type": "base:PersonAccount", "attributes": { "login": id } } ] })
+        })
+    }
+
+    /// As the kernel checks the `seat` and `unseat` operations of an order before anything else
+    /// (`check_visible`): a holder the identity of the order cannot read (`reads`) does not exist
+    /// for it, `object.not_found` on the holder, also when it may grant at the room. And, as the
+    /// kernel's check of a new holder: an account or a group (`seat.holder_invalid`).
+    fn check_seat_holders(&self, ops: &Value, reads: impl Fn(&str) -> bool) -> Result<(), String> {
+        let list = ops
+            .get("ops")
+            .unwrap_or(ops)
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for op in &list {
+            let kind = op["op"].as_str().unwrap_or_default();
+            if kind != "seat" && kind != "unseat" {
+                continue;
+            }
+            let holder = op["holder"].as_str().unwrap_or_default();
+            // a holder takes itself off a seat without a read right
+            if !(kind == "unseat" && holder == self.me) && !reads(holder) {
+                return Err(error(
+                    "object.not_found",
+                    "object not found",
+                    json!({ "id": holder }),
+                ));
+            }
+            if kind == "seat"
+                && self
+                    .carrier_object(holder)
+                    .and_then(|v| carrier_types(&v))
+                    .is_none()
+            {
+                return Err(error(
+                    "seat.holder_invalid",
+                    "only an account or a group holds a seat",
+                    json!({ "holder": holder, "reason": "carrier" }),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// A live reference of `holder` (field `field` declared by `type_`) to `target`.
@@ -1114,6 +1235,8 @@ impl Host for Fake {
             // uploads belong to who made them: the caller cannot assign one of the carrier
             uploads_owned(ops, "sys-")?;
             self.check_order(ops, false)?;
+            // the caller's own account needs no read right
+            self.check_seat_holders(ops, |h| h == self.me || self.get(h).is_ok())?;
             self.orders.borrow_mut().push(ops.clone());
             self.apply_seats(ops);
             Ok(result_for(ops))
@@ -1178,7 +1301,8 @@ impl Host for Fake {
         if v.get("_version").is_none() && crate::import::part(&v, MAILBOX).is_some() {
             v["_version"] = json!(1);
         }
-        Ok(v)
+        // an account or group shows only with the parts the carrier reads
+        carrier_view("keeper", id, v)
     }
 
     fn query_as_system(&self, type_: &str, filter: &Value) -> Result<Value, String> {
@@ -1287,6 +1411,11 @@ impl Host for Fake {
     fn order_as_owner(&self, ops: &Value) -> Result<Value, String> {
         self.aborting(|| {
             self.check_order(ops, false)?;
+            // the carrier `owner` reads a holder only as its profile `ownerGrant` lets it
+            self.check_seat_holders(ops, |h| {
+                self.carrier_object(h)
+                    .is_some_and(|v| carrier_view("ownerGrant", h, v).is_ok())
+            })?;
             self.owner_orders.borrow_mut().push(ops.clone());
             self.apply_seats(ops);
             Ok(result_for(ops))
@@ -3416,6 +3545,80 @@ fn create_mailbox_names_the_readers_the_caller_may_not_seat() {
             .iter()
             .all(|o| o["op"] == "seat" && o["seat"] == "reader" && o["room"] == "id-room-id-mb")
     );
+}
+
+#[test]
+fn create_mailbox_judges_readers_in_the_callers_view_not_the_carriers() {
+    // the carrier `system` reads accounts and groups only as `base:Carrier`: its view of a person
+    // shows no account, so a judgement in its view would seat nobody
+    let mut h = admin(Fake::new());
+    may_seat(&mut h);
+    add_view(
+        &h,
+        "u2",
+        json!({ "id": "u2", "parts": [ { "type": "base:PersonAccount", "attributes": { "login": "u2" } } ] }),
+    );
+    add_view(
+        &h,
+        "g1",
+        json!({ "id": "g1", "parts": [ { "type": "base:Group", "attributes": { "name": "G" } } ] }),
+    );
+    let sys = h.get_as_system("u2").unwrap();
+    assert_eq!(
+        sys["parts"],
+        json!([ { "type": "base:Carrier", "attributes": {} } ]),
+        "the carrier's partial view"
+    );
+    let params = json!({ "name": "n", "server": "s", "account": "a", "readers": ["u2", "g1"], "parent": "room-mail" });
+    let out = create_mailbox(&h, &params).unwrap();
+    assert_eq!(out["seated"], json!(["u2", "g1"]));
+    assert_eq!(out["readers"]["notSeated"], json!([]));
+    assert_eq!(
+        h.seats
+            .borrow()
+            .iter()
+            .filter(|(r, s, _, _)| r == "id-room-id-mb" && s == "reader")
+            .count(),
+        2
+    );
+    // a caller who reads the person only as `base:Carrier` cannot tell an account: not seated,
+    // the call succeeds and orders nothing in the caller's name
+    let mut h = admin(Fake::new());
+    may_seat(&mut h);
+    h.hidden_parts = vec!["base:PersonAccount"];
+    add_view(
+        &h,
+        "u2",
+        json!({ "id": "u2", "parts": [ { "type": "base:Carrier", "attributes": {} }, { "type": "base:PersonAccount", "attributes": { "login": "u2" } } ] }),
+    );
+    let out = create_mailbox(&h, &params).unwrap();
+    assert_eq!(out["seated"], json!([]));
+    assert_eq!(out["readers"]["notSeated"], json!(["u2", "g1"]));
+    assert!(h.orders.borrow().is_empty());
+    // a holder the caller cannot read: the kernel would answer `object.not_found` on it and abort
+    // the call, so it is not asked
+    let mut h = admin(Fake::new());
+    may_seat(&mut h);
+    add_view(
+        &h,
+        "u2",
+        json!({ "id": "u2", "parts": [ { "type": "base:PersonAccount", "attributes": { "login": "u2" } } ] }),
+    );
+    h.hidden = vec!["u2".into()];
+    let e = h
+        .order(
+            &json!([ { "op": "seat", "room": "id-room-id-mb", "seat": "reader", "holder": "u2" } ]),
+        )
+        .unwrap_err();
+    assert_eq!(err_id(&e), "object.not_found");
+    h.next_operation();
+    let out = create_mailbox(
+        &h,
+        &json!({ "name": "n", "server": "s", "account": "a", "readers": ["u2"], "parent": "room-mail" }),
+    )
+    .unwrap();
+    assert_eq!(out["readers"]["notSeated"], json!(["u2"]));
+    assert!(h.orders.borrow().is_empty());
 }
 
 #[test]
@@ -14374,6 +14577,39 @@ fn create_own_mailbox_makes_mailbox_room_and_seats_the_owner() {
 }
 
 #[test]
+fn the_carrier_owner_reads_the_person_it_seats() {
+    // the kernel seats no holder the seating identity cannot read: `object.not_found` on the
+    // holder. The carrier `owner` reads the calling person as `base:Carrier` (`ownerGrant`)
+    let person = json!({ "id": "acct-person", "parts": [ { "type": "base:PersonAccount", "attributes": { "login": "jane" } } ] });
+    let seen = carrier_view("ownerGrant", "acct-person", person.clone()).unwrap();
+    assert_eq!(
+        seen["parts"],
+        json!([ { "type": "base:Carrier", "attributes": {} } ]),
+        "nothing of the account but that it exists"
+    );
+    // a profile without that read (as `ownerGrant` was) does not see the person at all
+    let e = carrier_view("seatOwner", "acct-person", person).unwrap_err();
+    assert_eq!(err_id(&e), "object.not_found");
+    // the fake kernel asks it of every seat of the carrier: an unknown holder is not found
+    let h = own_mailbox_host();
+    let e = h
+        .order_as_owner(
+            &json!([ { "op": "seat", "room": "r-own", "seat": "owner", "holder": "nobody" } ]),
+        )
+        .unwrap_err();
+    assert_eq!(err_id(&e), "object.not_found");
+    assert_eq!(
+        serde_json::from_str::<Value>(&e).unwrap()["params"]["id"],
+        "nobody"
+    );
+    // and the whole of createOwnMailbox seats the caller
+    let h = own_mailbox_host();
+    let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
+    assert_eq!(out["seated"], json!(["owner"]));
+    assert_eq!(h.seats.borrow().len(), 1);
+}
+
+#[test]
 fn create_own_mailbox_only_for_a_mailbox_user_and_an_address() {
     let mut h = Fake::with_uploads(&[]);
     let e = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap_err();
@@ -14734,10 +14970,14 @@ fn own_mailboxes_below_the_private_room_are_reached_by_whom_they_should() {
     // own room from the carrier `owner`, which holds both profiles' rights there and grants nothing
     // elsewhere
     let owner = catalog_rights("ownerGrant");
+    // beyond `mail-private` it only reads accounts and groups (`base:Carrier`, no attributes) at
+    // the root room: the kernel seats no holder the seating identity cannot read
     assert!(
-        owner.iter().all(|(_, _, r)| r == "mail-private"),
+        owner.iter().all(|(a, t, r)| r == "mail-private"
+            || (r == "root" && a == "\"read\"" && t == "\"base:Carrier\"")),
         "{owner:?}"
     );
+    assert!(holds(&owner, "read", "base:Carrier", "root"));
     // it seats the person on `owner`: grant on memberships, and the rights of the seat's profiles
     assert!(holds(
         &owner,

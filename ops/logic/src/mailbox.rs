@@ -92,10 +92,10 @@ fn first_id(found: &Value) -> Option<String> {
 /// by `dms` once it lies in its room (`ingestRooms`: that room). Then each of `readers` is seated
 /// on the seat `reader` of the room, in an order of the caller (the kernel checks the caller's
 /// right to grant there): only when the caller may grant memberships at the room and read the new
-/// mailbox, and only accounts and groups (`seatable`); the others are not stored anywhere and come
-/// back in `readers.notSeated`. The kernel still checks the limits of granting on the seat's
-/// profile and may refuse the whole call (`grant.beyond_own`). Returns `{mailbox, room, seated,
-/// readers}`.
+/// mailbox, and only accounts and groups the caller reads as such (`seatable`); the others are not
+/// stored anywhere and come back in `readers.notSeated`. The kernel still checks the limits of
+/// granting on the seat's profile and may refuse the whole call (`grant.beyond_own`). Returns
+/// `{mailbox, room, seated, readers}`.
 pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let name = required(params, "name", "give a display name for the mailbox")?;
     let server = required(
@@ -273,17 +273,21 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
 }
 
 /// Whether `holder` may hold a seat of many, as the kernel checks it: a live account or a group,
-/// read as the carrier, but no seat group of the kernel (`base:Group.seat`) and no agent a person
-/// invited (an agent account with a `delegation`). A refused seat would abort the whole call, so
-/// the module asks first.
+/// but no seat group of the kernel (`base:Group.seat`) and no agent a person invited (an agent
+/// account with a `delegation`). A refused seat would abort the whole call, so the module asks
+/// first. It asks in the caller's view, the identity the seat order runs in: the kernel seats no
+/// holder the caller cannot read (`object.not_found`), and a view shows only the parts its reader
+/// may read, so the carrier's view (which reads accounts and groups only as `base:Carrier`) never
+/// shows an account. A holder whose account or group part the caller does not read is not
+/// seated either: it comes back in `notSeated`, and whoever reads it seats it.
 fn seatable(host: &dyn Host, holder: &str) -> bool {
-    let Ok(view) = host.get_as_system(holder) else {
+    let Ok(view) = host.get(holder) else {
         return false;
     };
-    let types: Vec<&str> = view
-        .get("parts")
-        .and_then(Value::as_array)
-        .into_iter()
+    // the parts the caller reads, and the types the view names (implied ones included)
+    let types: Vec<&str> = ["parts", "types"]
+        .iter()
+        .filter_map(|k| view.get(*k).and_then(Value::as_array))
         .flatten()
         .filter_map(|p| p.get("type").and_then(Value::as_str))
         .collect();
@@ -301,7 +305,7 @@ fn seatable(host: &dyn Host, holder: &str) -> bool {
 
 /// How the readers of a mailbox get their rights: on the seat `reader` of its room. `notSeated`
 /// names the readers `createMailbox` could not seat (the caller may not grant there, or the name
-/// is no account or group); whoever may grant at the room seats them.
+/// is no account or group the caller reads as one); whoever may grant at the room seats them.
 fn readers_hint(room: &str, not_seated: &[String]) -> Value {
     json!({ "seat": SEAT_READER, "kind": ROOM_KIND, "room": room, "notSeated": not_seated,
         "hint": "readers read the mailbox once they hold its seat reader: whoever may grant memberships at its room seats them (POST /v1/rooms/{room}/seats/reader/holders)" })

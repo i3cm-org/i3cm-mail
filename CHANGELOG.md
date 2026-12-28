@@ -28,13 +28,15 @@ exists; until then the CI checks and builds against the kernel commit that has t
   still needed.
 - **`createMailbox {readers}` seats the readers in the caller's name** on the seat `reader`, when
   the caller may grant memberships at the new room and read the new mailbox; only accounts and groups
-  (no seat groups, no agents a person invited) are seated. The others come back in `readers.notSeated` (with
+  the caller reads as such (no seat groups, no agents a person invited) are seated: the module
+  judges them in the caller's view, in whose name the seats are ordered. The others come back in `readers.notSeated` (with
   `seat`, `kind`, `room` and a hint) and are stored nowhere; the answer adds `seated`. The kernel
   still checks the limits of granting on the seat's profile and may refuse the whole call
   (`grant.beyond_own`).
 - **`createOwnMailbox` seats the owner.** The carrier `owner` seats the calling person on `owner`
   of the new room (`ownerGrant` now grants `base:GroupMembership` at `mail-private`, not
-  `base:Assignment`); no assignments of `mail:reader` and `mail:importer` are made any more. The
+  `base:Assignment`, and reads accounts and groups, `base:Carrier`, at the root room: the kernel
+  seats no holder the seating identity cannot read); no assignments of `mail:reader` and `mail:importer` are made any more. The
   person's own mailbox is the one at whose room the person itself holds `owner` (`seats-of`, not
   through a group): a mere reader of someone's own mailbox no longer finds it as theirs. The answer
   names `seated` instead of `assigned`.

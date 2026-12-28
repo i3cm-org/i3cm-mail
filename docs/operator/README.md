@@ -54,7 +54,11 @@ rights reach the root room, so activation reports them `red`: it reads rooms, ma
 accounts and groups (`base:Carrier`) there, creates (but never writes) rooms, places and removes
 `mail:Mailbox`, `dms:Channel` and `mail:Mail`, and places `mail:Recheck` there, because the rooms
 of connection mailboxes lie below the connections' rooms, outside the module's rooms. In
-the module's rooms it places and removes only the types placed there.
+the module's rooms it places and removes only the types placed there. The carrier `owner`
+(profile `ownerGrant`) also reaches the root room, with one right: it reads accounts and groups
+(`base:Carrier`, which has no attributes) there, because the kernel seats no holder the seating
+identity cannot read, and `createOwnMailbox` seats the calling person, whose account may lie in
+any room. Its other rights stay at `mail-private`.
 
 Updates reach existing tenants at the next start; profiles of the module are set to the module's
 definition by the kernel's module sync, and the lifecycle hook `setup` runs again when the module's

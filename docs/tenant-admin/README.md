@@ -64,6 +64,8 @@ such a mail is written only by the module.
 `keeper` belongs to the module's carrier `system`, `ownerGrant` to its carrier `owner`; do not
 assign them. `owner` only seats a person on the seat `owner` of the room of their own mailbox,
 below `mail-private`, in `createOwnMailbox`, which only a person starts (not an agent or drone).
+For that it reads accounts and groups (`base:Carrier`, no attributes) at the root room: the kernel
+seats no one the seating identity cannot read.
 The profiles `seatReader`, `seatDrafter`, `seatSender` and `seatOwner` are the profiles of the
 seats (below); they carry no room, and the kernel assigns them through the seats.
 

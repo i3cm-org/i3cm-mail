@@ -403,12 +403,17 @@ export const profiles: ProfileDef[] = [
    * Only for the carrier `owner`: seats a person on the seat `owner` of the room of their own
    * mailbox (`createOwnMailbox`, an operation only a person starts), a membership in the seat's
    * group. Own mailboxes lie in rooms below `mail-private`, so it holds there `grant` on
-   * memberships and the rights of `seatOwner`, since nobody hands on more than they hold, and
-   * nothing else; `system` holds no `grant`.
+   * memberships and the rights of `seatOwner`, since nobody hands on more than they hold; `system`
+   * holds no `grant`. Beyond that it reads accounts and groups (`base:Carrier`, which carries no
+   * attributes) at the root room: the kernel seats no holder the seating identity cannot read
+   * (`object.not_found` on the holder), and a person's account may lie in any room. No narrower
+   * room covers every account, and the seat's holder is always the calling person.
    */
   { name: "ownerGrant",
     selfService: "only the carrier owner holds this profile; createOwnMailbox seats the caller on the seat owner of the caller's own mailbox", rights: [
     { sign: "+", art: ["grant"], types: ["base:GroupMembership"], room: "mail-private" },
+    // the caller, seated on `owner`, must be readable to the carrier (see above)
+    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure", "mail:Imported", "mail:TnefOrder", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:DeliveryEvent", "mail:TnefOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:ArchivePdfFailure", "mail:RecheckFailure", "dms:Image"], room: "mail-private" },
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" } ] },
 ];

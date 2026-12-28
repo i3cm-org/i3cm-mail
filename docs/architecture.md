@@ -125,8 +125,12 @@ rooms (never writes them), reads mailboxes, places and removes `mail:Mailbox`, `
 `mail:Recheck` and reads `base:Carrier`, because the rooms of connection mailboxes lie below the
 connections' rooms, outside the module's rooms. It also reads rooms in `mail` and `mail-private`
 (named there as well: a carrier's view lists only the rooms it may read, which the room checks of
-`dms:adoptChannel` rely on); the read on accounts and groups (`base:Carrier`) at the root room
-serves to link a mailbox to its readers.
+`dms:adoptChannel` rely on); it reads accounts and groups (`base:Carrier`) at the root room.
+`createMailbox` judges which readers it can seat in the caller's view, since the seats are
+ordered in the caller's name and a view shows only the parts its reader may read (the carrier's
+view of a person shows no account). The carrier `owner` reads accounts and groups
+(`base:Carrier`) at the root room as well: the kernel seats no holder the seating identity cannot
+read (`object.not_found` on the holder), and the person it seats may lie in any room.
 
 ## How a mail is stored
 
