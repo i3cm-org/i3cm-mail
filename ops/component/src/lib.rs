@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 66] = [
+const OPERATIONS: [&str; 67] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -76,6 +76,7 @@ const OPERATIONS: [&str; 66] = [
     "upgradeSending",
     "convertStock",
     "releaseReferences",
+    "dropMailboxRoom",
 ];
 
 struct Mail;
@@ -286,6 +287,23 @@ impl mail_logic::Host for Kernel<'_> {
     fn blockers_as_system(&self, ids: &[String]) -> Result<Value, String> {
         parse(self.0.impersonate("mail:system")?.blockers(ids)?)
     }
+
+    // seats (kernel feature `seats`)
+    fn seats_of_as_system(&self, carrier: &str) -> Result<Value, String> {
+        parse(self.0.impersonate("mail:system")?.seats_of(carrier)?)
+    }
+
+    fn seat_holders_as_system(&self, room: &str, seat: Option<&str>) -> Result<Value, String> {
+        parse(
+            self.0
+                .impersonate("mail:system")?
+                .seat_holders(room, seat)?,
+        )
+    }
+
+    fn may_caller(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.0.may_caller(id, art)
+    }
 }
 
 impl Guest for Mail {
@@ -393,6 +411,9 @@ impl Guest for Mail {
             "addSource" => mail_logic::add_source(&host, &params).map(|v| v.to_string()),
             "releaseReferences" => {
                 mail_logic::release_references(&host, &params).map(|v| v.to_string())
+            }
+            "dropMailboxRoom" => {
+                mail_logic::drop_mailbox_room(&host, &params).map(|v| v.to_string())
             }
             other => Err(mail_logic::error(
                 "mail.unknown_operation",

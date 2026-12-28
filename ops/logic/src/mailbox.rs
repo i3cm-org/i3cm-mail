@@ -4,21 +4,42 @@
 //! created by the module's carrier `system` (callers usually may not create rooms, and only a
 //! module carrier may create a channel of the kind `mailbox`), which then moves the mailbox into
 //! the room and lets `dms` adopt the channel (`dms:adoptChannel`). A mailbox with the same server and account that the caller can read is
-//! refused with `mail.mailbox_exists`. The mailbox points to its room (`room`), and readers of the
-//! mailbox read what lies in that room. `linkMailboxRoom` sets that link for a mailbox created
-//! before it existed.
+//! refused with `mail.mailbox_exists`. The mailbox points to its room (`room`), a room of the
+//! room kind `mail:mailbox` (and a folder showing mails): whoever holds one of its seats
+//! (`reader`, `drafter`, `sender`, `owner`) has that seat's rights there, and the mailbox's
+//! `readers` are derived from the seats by the kernel. `linkMailboxRoom` sets that link for a
+//! mailbox created before it existed.
 
 use serde_json::{Map, Value, json};
 
 use crate::channel::CHANNEL;
 use crate::import::{MAX_PAGES, PAGE, items, part};
-use crate::{
-    ASSIGNMENT, Host, LINK_HOLDER, LINK_MAILBOX_ROOM, LINK_PARENT, LINK_READERS, MAILBOX, ROOM,
-    clean, error,
-};
+use crate::{FOLDER, Host, LINK_MAILBOX_ROOM, LINK_PARENT, MAILBOX, ROOM, ROOM_KIND, clean, error};
 
 /// Most readers named when a mailbox is created.
 pub const MAX_READERS: usize = 200;
+/// The seat `createMailbox` seats its `readers` on, and the seat of the owner of an own mailbox.
+pub const SEAT_READER: &str = "reader";
+pub const SEAT_OWNER: &str = "owner";
+/// What a caller needs at a mailbox's room to seat someone on `reader`: grant memberships there
+/// (the seat is a group of the kernel), and hold the rights of the seat's profile (`seatReader`,
+/// asked by its read on mails).
+const MAY_SEAT: [&str; 2] = ["grant@base:GroupMembership", "read@mail:Mail"];
+
+/// The types a new mailbox room is created with: a room of the kind `mail:mailbox` (fixed from
+/// then on), which is a folder as well (`base:Folder` in the same create).
+pub(crate) fn room_types(name: &str) -> Value {
+    json!({ ROOM: { "name": name, "kind": ROOM_KIND }, FOLDER: {} })
+}
+
+/// The kind of a room as the carrier reads it (`base:Room.kind`), if it has one.
+pub(crate) fn kind_of(room_view: &Value) -> Option<String> {
+    part(room_view, ROOM)
+        .and_then(|a| a.get("kind"))
+        .and_then(Value::as_str)
+        .filter(|k| !k.is_empty())
+        .map(String::from)
+}
 /// The `server` of a mailbox reached through a mailbox connection.
 pub const SERVER_CONNECTION: &str = "postzugang";
 /// What `may` is asked before a mailbox is made: one object carrying `mail:Mailbox` and its host
@@ -61,11 +82,17 @@ fn first_id(found: &Value) -> Option<String> {
 
 /// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
 /// smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}`; without
-/// `parent` the room goes below the module room `mail`. The room gets the name of the mailbox;
-/// readers named twice count once. The caller must be allowed to create a mailbox in `parent`
-/// (`rights.denied` otherwise); the mailbox is created by the carrier with its channel part
-/// (`dms:Channel` with the same name, kind `mailbox`, `active`) and adopted by `dms` once it lies
-/// in its room (`ingestRooms`: that room). Returns `{mailbox, room}`.
+/// `parent` the room goes below the module room `mail`. The room gets the name of the mailbox and
+/// the room kind `mail:mailbox`; readers named twice count once. The caller must be allowed to
+/// create a mailbox in `parent` (`rights.denied` otherwise); the mailbox is created by the carrier
+/// with its channel part (`dms:Channel` with the same name, kind `mailbox`, `active`) and adopted
+/// by `dms` once it lies in its room (`ingestRooms`: that room). Then each of `readers` is seated
+/// on the seat `reader` of the room, in an order of the caller (the kernel checks the caller's
+/// right to grant there): only when the caller may grant memberships at the room and read mails
+/// there, and only accounts and groups (`seatable`); the others are not stored anywhere and come
+/// back in `readers.notSeated`. The kernel still checks the limits of granting on the seat's
+/// profile and may refuse the whole call (`grant.beyond_own`). Returns `{mailbox, room, seated,
+/// readers}`.
 pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let name = required(params, "name", "give a display name for the mailbox")?;
     let server = required(
@@ -209,24 +236,75 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     {
         attrs.insert("description".into(), json!(d));
     }
-    let mut ops = vec![
+    let ops = vec![
         json!({ "op": "create", "ref": "mb", "room": parent, "types": { MAILBOX: attrs, CHANNEL: crate::channel::new_part(&name) } }),
     ];
-    for r in &readers {
-        ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": r }));
-    }
     let mailbox = created_mailbox(&host.order_as_system(&Value::Array(ops))?)?;
     // created in `parent`, it moves out of it (it may lie in a work room as well)
     let room = room_for(host, &mailbox, &name, &parent, &parent)?;
     crate::channel::adopt(host, &mailbox, &name, &room, false)?;
-    Ok(json!({ "mailbox": mailbox, "room": room, "readers": readers_hint(&room) }))
+    // the readers, seated in the caller's name: a refused order would abort the whole call, so
+    // only what the caller may grant is asked of the kernel
+    let mut seated: Vec<String> = vec![];
+    let mut not_seated: Vec<String> = vec![];
+    if !readers.is_empty() {
+        let mut may_seat = true;
+        for art in MAY_SEAT {
+            may_seat = may_seat && host.may(&room, art)?;
+        }
+        for r in readers {
+            if may_seat && seatable(host, &r) {
+                seated.push(r);
+            } else {
+                not_seated.push(r);
+            }
+        }
+        if !seated.is_empty() {
+            let ops: Vec<Value> = seated
+                .iter()
+                .map(|r| json!({ "op": "seat", "room": room, "seat": SEAT_READER, "holder": r }))
+                .collect();
+            host.order(&Value::Array(ops))?;
+        }
+    }
+    Ok(
+        json!({ "mailbox": mailbox, "room": room, "seated": seated, "readers": readers_hint(&room, &not_seated) }),
+    )
 }
 
-/// How the readers of a mailbox get their rights: `readers` names them, but rights come only from
-/// assignments, which module code cannot make; the tenant administrator assigns `mail:reader` at
-/// the mailbox's room to each of them.
-fn readers_hint(room: &str) -> Value {
-    json!({ "profile": "mail:reader", "room": room, "hint": "readers read the mailbox once the tenant administrator assigns them the profile mail:reader at its room" })
+/// Whether `holder` may hold a seat of many, as the kernel checks it: a live account or a group,
+/// read as the carrier, but no seat group of the kernel (`base:Group.seat`) and no agent a person
+/// invited (an agent account with a `delegation`). A refused seat would abort the whole call, so
+/// the module asks first.
+fn seatable(host: &dyn Host, holder: &str) -> bool {
+    let Ok(view) = host.get_as_system(holder) else {
+        return false;
+    };
+    let types: Vec<&str> = view
+        .get("parts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.get("type").and_then(Value::as_str))
+        .collect();
+    if types.contains(&"base:Group") {
+        // a seat group (`seat` set) acts nowhere else
+        return part(&view, "base:Group")
+            .and_then(|g| g.get("seat"))
+            .is_none_or(|s| s.is_null() || s.as_str() == Some(""));
+    }
+    let account = types
+        .iter()
+        .any(|t| t.starts_with("base:") && t.ends_with("Account"));
+    account && link_ends(&view, "delegation").is_empty()
+}
+
+/// How the readers of a mailbox get their rights: on the seat `reader` of its room. `notSeated`
+/// names the readers `createMailbox` could not seat (the caller may not grant there, or the name
+/// is no account or group); whoever may grant at the room seats them.
+fn readers_hint(room: &str, not_seated: &[String]) -> Value {
+    json!({ "seat": SEAT_READER, "kind": ROOM_KIND, "room": room, "notSeated": not_seated,
+        "hint": "readers read the mailbox once they hold its seat reader: whoever may grant memberships at its room seats them (POST /v1/rooms/{room}/seats/reader/holders)" })
 }
 
 fn created_mailbox(result: &Value) -> Result<String, String> {
@@ -282,7 +360,7 @@ pub(crate) fn room_for(
     // giving several mailboxes their rooms (`prepareStock`) names each room once
     let r = format!("room-{mailbox}");
     let room_ops = json!([
-        { "op": "create", "ref": r, "room": parent, "types": { ROOM: { "name": name } } },
+        { "op": "create", "ref": r, "room": parent, "types": room_types(name) },
         { "op": "link", "reference": LINK_PARENT, "from": r, "to": parent },
         { "op": "move", "id": mailbox, "room": r, "from": from },
         { "op": "link", "reference": LINK_MAILBOX_ROOM, "from": mailbox, "to": r },
@@ -306,29 +384,23 @@ pub const SERVER_CLIENT: &str = "client";
 /// The marker type whose `create` right at the module room `mail` lets a person make an own
 /// mailbox (profile `mailboxUser`); nobody creates objects of it.
 pub const OWN_MAILBOX: &str = "mail:OwnMailbox";
-/// The profiles a person gets at the room of an own mailbox, each with the right `createOwnMailbox`
-/// asks for to see whether the person already holds it there.
-const OWN_PROFILES: [(&str, &str); 2] = [
-    ("mail:reader", "read"),
-    ("mail:importer", "create@mail:Mail"),
-];
 
 /// `createOwnMailbox {account, name?, description?}`: a mailbox of the calling person, without a
 /// connection or stored credentials (`server` and `access` `client`), whose mails a client on the
 /// person's computer brings in with `import`. The caller must hold `create@mail:OwnMailbox` at the
-/// module room `mail` (profile `mailboxUser`), else `rights.denied`. As carrier `system`: the mailbox
-/// (`name` defaults to `account`, the caller its reader) and its room below `mail-private`, the
-/// mailbox in that room only; then as carrier `owner`, each in an order of its own, the assignments
-/// of `mail:reader` and `mail:importer` at that room to the caller. The room lies below
+/// module room `mail` (profile `mailboxUser`), else `rights.denied`. An own mailbox is the one at
+/// whose room the caller itself (not through a group) holds the seat `owner` (`seats-of`, read as
+/// the carrier): one of the same `account` is returned with `created: false` and nothing is
+/// changed. Holding `seatOwner` directly, or another seat of someone's own mailbox, makes no
+/// mailbox the caller's. Else, as carrier `system`: the mailbox (`name` defaults to `account`)
+/// and its room of the kind `mail:mailbox` below `mail-private`, the mailbox in that room only;
+/// then as carrier `owner` the caller is seated on `owner` there. The room lies below
 /// `mail-private`, which no profile of a person names, so a drafter of `mail` does not read it; the
-/// caller's `importer` at its room is enough to import into it (`import` asks at the mailbox's
-/// room, not beside the mailbox), while drones
-/// and workers, which hold their rights at `mail-private`, reach it. A person's own mailbox of the same `account` is returned with
-/// `created: false`, and gets the assignments the caller does not hold there yet (a call that
-/// failed after the mailbox was made). Returns `{mailbox, room, created, assigned}` (`assigned`:
-/// the profiles assigned by this call). The mailbox is created with its channel part and adopted by
-/// `dms` (`ingestRooms`: its room); an existing one is adopted only if it is not a channel with
-/// those lists yet.
+/// seat's `seatOwner` at the room is enough to import into it (`import` asks at the mailbox's
+/// room), while drones and workers, which hold their rights at `mail-private`, reach it. Returns
+/// `{mailbox, room, created, seated}` (`seated`: the seats this call gave the caller). The mailbox
+/// is created with its channel part and adopted by `dms` (`ingestRooms`: its room); an existing
+/// one is adopted only if it is not a channel with those lists yet.
 pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let account = required(
         params,
@@ -353,90 +425,82 @@ pub fn create_own_mailbox(host: &dyn Host, params: &Value) -> Result<Value, Stri
         ));
     }
     let me = host.me()?;
-    // as the carrier: an own mailbox of the caller that the caller can no longer read still counts
-    let mut existing: Option<(String, Option<String>)> = None;
-    let (found, _) = items(&host.query_as_system(
-        MAILBOX,
-        &json!({ "server": SERVER_CLIENT, "account": account }),
-    )?);
-    for f in found {
-        let Some(id) = f.get("id").and_then(Value::as_str) else {
+    if let Some((mailbox, room)) = own_mailbox_of(host, &me, &account)? {
+        crate::channel::ensure(host, &mailbox, &room)?;
+        return Ok(json!({ "mailbox": mailbox, "room": room, "created": false, "seated": [] }));
+    }
+    let name = str_param(params, "name").unwrap_or_else(|| account.clone());
+    let mut attrs = Map::new();
+    attrs.insert("name".into(), json!(name));
+    attrs.insert("server".into(), json!(SERVER_CLIENT));
+    attrs.insert("account".into(), json!(account));
+    attrs.insert("access".into(), json!(SERVER_CLIENT));
+    if let Some(d) = params
+        .get("description")
+        .and_then(Value::as_str)
+        .map(clean::text)
+        .filter(|s| !s.trim().is_empty())
+    {
+        attrs.insert("description".into(), json!(d));
+    }
+    let ops = json!([
+        { "op": "create", "ref": "mb", "room": private_room, "types": { MAILBOX: attrs, CHANNEL: crate::channel::new_part(&name) } },
+    ]);
+    let mailbox = created_mailbox(&host.order_as_system(&ops)?)?;
+    // `room_for` moves it: afterwards it lies in its room only
+    let room = room_for(host, &mailbox, &name, &private_room, &private_room)?;
+    crate::channel::adopt(host, &mailbox, &name, &room, false)?;
+    // the seat makes the mailbox the caller's: the kernel derives `readers` from it
+    host.order_as_owner(&json!([
+        { "op": "seat", "room": room, "seat": SEAT_OWNER, "holder": me }
+    ]))?;
+    Ok(json!({ "mailbox": mailbox, "room": room, "created": true, "seated": [SEAT_OWNER] }))
+}
+
+/// The own mailbox of `me` with the address `account`: a mailbox of a client (`server` `client`)
+/// whose room is of the kind `mail:mailbox` and at which `me` itself holds the seat `owner` (not
+/// through a group: `via` unset). Read as the carrier, so a mailbox the caller can no longer read
+/// still counts. Returns `(mailbox, room)`.
+fn own_mailbox_of(
+    host: &dyn Host,
+    me: &str,
+    account: &str,
+) -> Result<Option<(String, String)>, String> {
+    let seats = host.seats_of_as_system(me)?;
+    let rooms: Vec<String> = seats
+        .get("seats")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|s| {
+            s.get("seat").and_then(Value::as_str) == Some(SEAT_OWNER)
+                && s.get("kind").and_then(Value::as_str) == Some(ROOM_KIND)
+                && s.get("via").is_none_or(Value::is_null)
+        })
+        .filter_map(|s| s.get("room").and_then(Value::as_str).map(String::from))
+        .collect();
+    for room in rooms {
+        let Ok(rv) = host.get_as_system(&room) else {
             continue;
         };
-        let view = host.get_as_system(id)?;
-        if crate::freeze::refs(&view, "readers").contains(&me) {
-            let room = crate::freeze::refs(&view, "room").into_iter().next();
-            existing = Some((id.to_string(), room));
-            break;
-        }
-    }
-    let created = existing.is_none();
-    let (mailbox, room) = match existing {
-        Some((mb, Some(room))) => {
-            crate::channel::ensure(host, &mb, &room)?;
-            (mb, room)
-        }
-        Some((mb, None)) => {
-            let view = host.get_as_system(&mb)?;
-            let name = part(&view, MAILBOX)
-                .and_then(|a| a.get("name").and_then(Value::as_str).map(String::from))
-                .unwrap_or_else(|| account.clone());
-            // it leaves the room it lies in apart from the work rooms (`mail-private`)
-            let from = crate::work::home_room(host, &view).unwrap_or_else(|| private_room.clone());
-            let room = room_for(host, &mb, &name, &private_room, &from)?;
-            crate::channel::ensure(host, &mb, &room)?;
-            (mb, room)
-        }
-        None => {
-            let name = str_param(params, "name").unwrap_or_else(|| account.clone());
-            let mut attrs = Map::new();
-            attrs.insert("name".into(), json!(name));
-            attrs.insert("server".into(), json!(SERVER_CLIENT));
-            attrs.insert("account".into(), json!(account));
-            attrs.insert("access".into(), json!(SERVER_CLIENT));
-            if let Some(d) = params
-                .get("description")
-                .and_then(Value::as_str)
-                .map(clean::text)
-                .filter(|s| !s.trim().is_empty())
-            {
-                attrs.insert("description".into(), json!(d));
+        for mb in link_ends(&rv, "roomMailbox") {
+            let Ok(view) = host.get_as_system(&mb) else {
+                continue;
+            };
+            let Some(a) = part(&view, MAILBOX) else {
+                continue;
+            };
+            let ours = a.get("server").and_then(Value::as_str) == Some(SERVER_CLIENT)
+                && a.get("account")
+                    .and_then(Value::as_str)
+                    .is_some_and(|x| x.to_lowercase() == account)
+                && link_ends(&view, "room").contains(&room);
+            if ours {
+                return Ok(Some((mb, room)));
             }
-            let ops = json!([
-                { "op": "create", "ref": "mb", "room": private_room, "types": { MAILBOX: attrs, CHANNEL: crate::channel::new_part(&name) } },
-                { "op": "link", "reference": LINK_READERS, "from": "mb", "to": me },
-            ]);
-            let mb = created_mailbox(&host.order_as_system(&ops)?)?;
-            // `room_for` moves it: afterwards it lies in its room only
-            let room = room_for(host, &mb, &name, &private_room, &private_room)?;
-            crate::channel::adopt(host, &mb, &name, &room, false)?;
-            (mb, room)
         }
-    };
-    let mut assigned = Vec::new();
-    for (i, (profile, art)) in OWN_PROFILES.into_iter().enumerate() {
-        // a create right is asked at the room: asked beside the mailbox it would mean every room
-        // the mailbox lies in
-        let held = if art.starts_with("create@") {
-            host.may(&room, art)?
-        } else {
-            host.may(&mailbox, art)?
-        };
-        if !created && held {
-            continue;
-        }
-        // an assignment carries no other type; the kernel marks it as made by the module. Each
-        // order names its assignment apart: the kernel keeps local names for the whole open order,
-        // across the orders of the operation
-        let a = format!("assignment{i}");
-        let ops = json!([
-            { "op": "create", "ref": a, "room": room, "types": { ASSIGNMENT: { "profile": profile } } },
-            { "op": "link", "reference": LINK_HOLDER, "from": a, "to": me },
-        ]);
-        host.order_as_owner(&ops)?;
-        assigned.push(profile);
     }
-    Ok(json!({ "mailbox": mailbox, "room": room, "created": created, "assigned": assigned }))
+    Ok(None)
 }
 
 /// `createConnectionMailbox {connection}`: the mailbox of a mailbox connection (`postzugang:Connection`,
@@ -642,7 +706,7 @@ fn connection_room_ops(
     old: Option<&str>,
 ) -> Vec<Value> {
     let mut ops = vec![
-        json!({ "op": "create", "ref": "r", "room": conn_room, "types": { ROOM: { "name": name } } }),
+        json!({ "op": "create", "ref": "r", "room": conn_room, "types": room_types(name) }),
         json!({ "op": "link", "reference": LINK_PARENT, "from": "r", "to": conn_room }),
         json!({ "op": "place", "id": mailbox, "room": "r" }),
     ];
@@ -767,7 +831,7 @@ pub(crate) fn failure_entry(host: &dyn Host, key: &str, id: &str, e: &str) -> Va
 }
 
 /// The checks of a mailbox's own room, read as carrier `system` so they do not depend on what the
-/// caller can read: not the module room, made with the mailbox (at most `ROOM_WINDOW_SECS` after
+/// caller can read: not the module room, of the room kind `mail:mailbox` (`mail.room_kind`), made with the mailbox (at most `ROOM_WINDOW_SECS` after
 /// it) or made by the carrier `system` after it (the module gives an existing mailbox its room),
 /// linked to no other mailbox (`mail.no_room_of_its_own`), and no other mailbox lies in it
 /// (`mail.room_shared`). Returns the mailboxes linked to the room. `system` reads every mailbox and
@@ -803,6 +867,14 @@ pub(crate) fn check_own_room(
         return Err(not_its_own("the mailbox lies in the module room"));
     }
     let room_view = host.get_as_system(room)?;
+    // the room of a mailbox is of the room kind `mail:mailbox`: its seats give the rights there
+    if kind_of(&room_view).as_deref() != Some(ROOM_KIND) {
+        return Err(error(
+            "mail.room_kind",
+            "the room is not of the room kind mail:mailbox",
+            json!({ "id": id, "room": room, "kind": kind_of(&room_view), "hint": "rooms of mailboxes are made by the module with their kind; let prepareStock give a mailbox without one a new room" }),
+        ));
+    }
     let made_with = match (created_at(view), created_at(&room_view)) {
         (Some(m), Some(r)) if r >= m => {
             // made with the mailbox, or made for it later by the module itself (a room the
@@ -1614,4 +1686,72 @@ fn check_rooms_of(host: &dyn Host, params: &Value, id: &str, view: &Value) -> Re
         "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms",
     )
     .map(|_| ())
+}
+
+/// `dropMailboxRoom` (hook, phase `after` of `delete` on `mail:Mailbox`): the room of a deleted
+/// mailbox goes with it, as the carrier, with the room's seats and their groups. The room is read
+/// from the deleted mailbox's link `room` (the kernel keeps the links of a deleted object). Only a
+/// room of the kind `mail:mailbox` linked to no other live mailbox is deleted, and only when the
+/// kernel's trial (`blockers`) finds nothing in the way: a room in which something still lies
+/// (`room.not_empty`) or to which a live reference points stays as it is, and `prepareStock` lists
+/// it (phase `leftRooms`). A refused order would abort the delete of the mailbox, so the delete is
+/// only written after the trial. Answers `{room, deleted, reason?}`.
+pub fn drop_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let Some(id) = str_param(params, "id") else {
+        return Ok(json!({ "room": null, "deleted": false }));
+    };
+    // a hook on a delete only: an `after` hook on other events names another op
+    if params
+        .get("op")
+        .and_then(|o| o.get("op"))
+        .and_then(Value::as_str)
+        .is_some_and(|o| o != "delete")
+    {
+        return Ok(json!({ "room": null, "deleted": false }));
+    }
+    let Some(room) = host
+        .ends_as_system(&id, "room", 0, 1)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+    else {
+        return Ok(json!({ "room": null, "deleted": false }));
+    };
+    let left = |reason: &str| json!({ "room": room, "deleted": false, "reason": reason });
+    let Ok(rv) = host.get_as_system(&room) else {
+        return Ok(left("unreadable"));
+    };
+    if kind_of(&rv).as_deref() != Some(ROOM_KIND) {
+        return Ok(left("kind"));
+    }
+    // another live mailbox linked to the room (made before rooms were checked) keeps it
+    let others: Vec<String> = link_ends(&rv, "roomMailbox")
+        .into_iter()
+        .filter(|m| *m != id && host.get_as_system(m).is_ok())
+        .collect();
+    if !others.is_empty() {
+        return Ok(left("in_use"));
+    }
+    match host.blockers_as_system(std::slice::from_ref(&room)) {
+        Ok(a) => {
+            let blocked = a
+                .get("blockers")
+                .and_then(Value::as_array)
+                .is_some_and(|b| !b.is_empty())
+                || a.get("more_hidden").and_then(Value::as_bool) == Some(true)
+                || a.get("total").and_then(Value::as_u64).unwrap_or(0) > 0;
+            if blocked {
+                return Ok(left("referenced"));
+            }
+        }
+        Err(e) => {
+            return Ok(left(if error_id(&e).as_deref() == Some("room.not_empty") {
+                "not_empty"
+            } else {
+                "refused"
+            }));
+        }
+    }
+    host.order_as_system(&json!([{ "op": "delete", "id": room }]))?;
+    Ok(json!({ "room": room, "deleted": true }))
 }

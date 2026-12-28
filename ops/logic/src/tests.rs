@@ -10,8 +10,15 @@ use crate::parse::{MAX_EMBEDDED, MAX_OBJECTS, parse};
 use crate::send::File;
 use crate::*;
 
+/// The link from a mailbox to its readers: from 0.22 derived by the kernel from the seats of the
+/// mailbox's room, so the module never writes it.
+const LINK_READERS: &str = "mail:Mailbox.readers";
+
 /// Upload handles and their bytes.
 type Store = RefCell<Vec<(String, Vec<u8>)>>;
+
+/// A seat held at a room: `(room, seat, holder, via)`.
+type Seat = (String, String, String, Option<String>);
 
 /// A document known to the fake kernel's `query` on `dms:Document`.
 #[derive(Clone)]
@@ -71,8 +78,11 @@ fn profile_rights(name: &str) -> Vec<(Vec<String>, Vec<String>, String)> {
         .lines()
         .filter(|l| l.contains("sign: \"+\""))
         .map(|l| {
-            let from = l.find("room: \"").unwrap() + 7;
-            let room = l[from..from + l[from..].find('"').unwrap()].to_string();
+            // a right without a room (the seat profiles) acts where the profile is: ""
+            let room = l.find("room: \"").map_or(String::new(), |at| {
+                let from = at + 7;
+                l[from..from + l[from..].find('"').unwrap()].to_string()
+            });
             (list(l, "art: ["), list(l, "types: ["), room)
         })
         .collect()
@@ -103,8 +113,11 @@ fn profile_blocks(name: &str) -> Vec<(Vec<String>, Vec<String>, String)> {
         .lines()
         .filter(|l| l.contains("sign: \"block\""))
         .map(|l| {
-            let from = l.find("room: \"").unwrap() + 7;
-            let room = l[from..from + l[from..].find('"').unwrap()].to_string();
+            // a right without a room (the seat profiles) acts where the profile is: ""
+            let room = l.find("room: \"").map_or(String::new(), |at| {
+                let from = at + 7;
+                l[from..from + l[from..].find('"').unwrap()].to_string()
+            });
             (list(l, "art: ["), list(l, "types: ["), room)
         })
         .collect()
@@ -275,6 +288,9 @@ struct Fake {
     /// reference ends `(id, end, ids)` in full, as the kernel's `ends` reads them (`get` names at
     /// most 100 per end and the rest in `referencesTruncated`)
     ends_store: Vec<(String, String, Vec<String>)>,
+    /// the seats of rooms of the kind `mail:mailbox`: `(room, seat, holder, via)`, `via` the group
+    /// of the holder's own it holds the seat through; `seat` and `unseat` in the orders change them
+    seats: RefCell<Vec<Seat>>,
 }
 
 /// The account of the module's carrier `system` in the fake kernel.
@@ -377,6 +393,35 @@ impl Fake {
             cursor_keys_unreadable: false,
             hook_released: RefCell::new(vec![]),
             ends_store: vec![],
+            seats: RefCell::new(vec![]),
+        }
+    }
+
+    /// As the kernel: the `seat` and `unseat` operations of an order change the seats.
+    fn apply_seats(&self, ops: &Value) {
+        let list = ops
+            .get("ops")
+            .unwrap_or(ops)
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut seats = self.seats.borrow_mut();
+        for op in list {
+            let (Some(room), Some(seat), Some(holder)) = (
+                op["room"].as_str(),
+                op["seat"].as_str(),
+                op["holder"].as_str(),
+            ) else {
+                continue;
+            };
+            let same = |x: &Seat| x.0 == room && x.1 == seat && x.2 == holder && x.3.is_none();
+            match op["op"].as_str() {
+                Some("seat") if !seats.iter().any(same) => {
+                    seats.push((room.into(), seat.into(), holder.into(), None));
+                }
+                Some("unseat") => seats.retain(|x| !same(x)),
+                _ => {}
+            }
         }
     }
 
@@ -985,6 +1030,7 @@ impl Host for Fake {
             uploads_owned(ops, "sys-")?;
             self.check_order(ops, false)?;
             self.orders.borrow_mut().push(ops.clone());
+            self.apply_seats(ops);
             Ok(result_for(ops))
         })
     }
@@ -1145,8 +1191,53 @@ impl Host for Fake {
         self.aborting(|| {
             self.check_order(ops, false)?;
             self.owner_orders.borrow_mut().push(ops.clone());
+            self.apply_seats(ops);
             Ok(result_for(ops))
         })
+    }
+
+    fn seats_of_as_system(&self, carrier: &str) -> Result<Value, String> {
+        let seats: Vec<Value> = self
+            .seats
+            .borrow()
+            .iter()
+            .filter(|(_, _, h, _)| h == carrier)
+            .map(|(r, s, _, via)| {
+                let mut e = json!({ "room": r, "seat": s, "kind": ROOM_KIND });
+                if let Some(v) = via {
+                    e["via"] = json!(v);
+                }
+                e
+            })
+            .collect();
+        Ok(json!({ "seats": seats }))
+    }
+
+    fn seat_holders_as_system(&self, room: &str, seat: Option<&str>) -> Result<Value, String> {
+        let mut names: Vec<String> = vec![];
+        for (r, s, _, _) in self.seats.borrow().iter() {
+            if r == room && seat.is_none_or(|x| x == s) && !names.contains(s) {
+                names.push(s.clone());
+            }
+        }
+        let seats: Vec<Value> = names
+            .iter()
+            .map(|n| {
+                let holders: Vec<Value> = self
+                    .seats
+                    .borrow()
+                    .iter()
+                    .filter(|(r, s, _, via)| r == room && s == n && via.is_none())
+                    .map(|(_, _, h, _)| json!({ "id": h, "type": "account" }))
+                    .collect();
+                json!({ "name": n, "holders": holders })
+            })
+            .collect();
+        Ok(json!({ "seats": seats }))
+    }
+
+    fn may_caller(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.may(id, art)
     }
 
     fn order_as_system(&self, ops: &Value) -> Result<Value, String> {
@@ -2999,15 +3090,45 @@ fn creating_a_mailbox_asks_for_the_mailbox_with_its_channel_part() {
 
 #[test]
 fn create_mailbox_makes_room_and_mailbox_in_one_call() {
-    let host = admin(Fake::new());
+    let mut host = admin(Fake::new());
+    // the caller may grant memberships at the new room and read mails there
+    for art in ["grant@base:GroupMembership", "read@mail:Mail"] {
+        host.grants.push(("id-room-id-mb".into(), art.into(), true));
+    }
+    add_view(
+        &host,
+        "g1",
+        json!({ "id": "g1", "parts": [ { "type": "base:Group", "attributes": { "name": "Accounting" } } ] }),
+    );
+    add_view(
+        &host,
+        "u2",
+        json!({ "id": "u2", "parts": [ { "type": "base:PersonAccount", "attributes": { "login": "u2" } } ] }),
+    );
     let out = create_mailbox(&host, &json!({ "name": "Accounting inbox", "server": "imap.example.org:993", "account": "acc", "credentialRef": "secret-1", "readers": ["g1", "u2", "g1"], "parent": "room-mail" })).unwrap();
     assert_eq!(out["mailbox"], "id-mb");
     assert_eq!(out["room"], "id-room-id-mb");
-    // readers are recorded; who reads is up to the tenant administrator, at the mailbox's room
-    assert_eq!(out["readers"]["profile"], "mail:reader");
+    // the readers are seated on `reader` of the mailbox's room, in the caller's name, once each
+    assert_eq!(out["seated"], json!(["g1", "u2"]));
+    assert_eq!(out["readers"]["seat"], "reader");
+    assert_eq!(out["readers"]["kind"], ROOM_KIND);
     assert_eq!(out["readers"]["room"], "id-room-id-mb");
-    // first the mailbox as the carrier, in the parent room, with its channel part and its readers
-    assert!(host.orders.borrow().is_empty());
+    assert_eq!(out["readers"]["notSeated"], json!([]));
+    assert_eq!(
+        host.orders.borrow().as_slice(),
+        &[json!([
+            { "op": "seat", "room": "id-room-id-mb", "seat": "reader", "holder": "g1" },
+            { "op": "seat", "room": "id-room-id-mb", "seat": "reader", "holder": "u2" },
+        ])],
+        "one order of the caller"
+    );
+    // first the mailbox as the carrier, in the parent room, with its channel part
+    let ops = host.ops();
+    assert!(
+        !ops.iter().any(|o| o["reference"] == LINK_READERS),
+        "readers are derived: nobody links them"
+    );
+    host.orders.borrow_mut().clear();
     let ops = host.ops();
     let mb = create(&ops, "mb");
     assert_eq!(mb["room"], "room-mail");
@@ -3016,13 +3137,6 @@ fn create_mailbox_makes_room_and_mailbox_in_one_call() {
         mb["types"][crate::channel::CHANNEL],
         json!({ "name": "Accounting inbox", "kind": "mailbox", "state": "active" }),
         "only name, kind and state: no lists, no room, no readers"
-    );
-    assert_eq!(
-        ops.iter()
-            .filter(|o| o["reference"] == LINK_READERS)
-            .count(),
-        2,
-        "readers without duplicates"
     );
     assert!(
         !ops.iter()
@@ -3033,7 +3147,11 @@ fn create_mailbox_makes_room_and_mailbox_in_one_call() {
     let sys = host.system_orders.borrow();
     assert_eq!(sys.len(), 2);
     let room_ops = sys[1].as_array().unwrap();
-    assert_eq!(room_ops[0]["types"][ROOM]["name"], "Accounting inbox");
+    // a room of the kind, made a folder in the same create
+    assert_eq!(
+        room_ops[0]["types"],
+        json!({ ROOM: { "name": "Accounting inbox", "kind": ROOM_KIND }, FOLDER: {} })
+    );
     assert_eq!(room_ops[1]["reference"], LINK_PARENT);
     assert_eq!(room_ops[1]["to"], "room-mail");
     // out of the room it was created in, by name: it may lie in a work room as well
@@ -3045,6 +3163,88 @@ fn create_mailbox_makes_room_and_mailbox_in_one_call() {
     assert_eq!(
         room_ops[3],
         json!({ "op": "link", "reference": LINK_MAILBOX_ROOM, "from": "id-mb", "to": "room-id-mb" })
+    );
+}
+
+#[test]
+fn create_mailbox_names_the_readers_the_caller_may_not_seat() {
+    let params = json!({ "name": "n", "server": "s", "account": "a", "readers": ["g1", "u2"], "parent": "room-mail" });
+    let views = |h: &Fake| {
+        add_view(
+            h,
+            "g1",
+            json!({ "id": "g1", "parts": [ { "type": "base:Group", "attributes": { "name": "G" } } ] }),
+        );
+        add_view(
+            h,
+            "u2",
+            json!({ "id": "u2", "parts": [ { "type": "base:PersonAccount", "attributes": { "login": "u2" } } ] }),
+        );
+    };
+    // a mailbox administrator who may not grant at the room: nobody is seated, nothing stored
+    let h = admin(Fake::new());
+    views(&h);
+    let out = create_mailbox(&h, &params).unwrap();
+    assert_eq!(out["seated"], json!([]));
+    assert_eq!(out["readers"]["notSeated"], json!(["g1", "u2"]));
+    assert_eq!(out["readers"]["seat"], "reader");
+    assert!(
+        out["readers"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("seats/reader")
+    );
+    assert!(h.orders.borrow().is_empty(), "no order of the caller");
+    assert!(!h.ops().iter().any(|o| o["reference"] == LINK_READERS));
+    // who may grant but not read mails there may not give the seat's profile either
+    let mut h = admin(Fake::new());
+    views(&h);
+    h.grants.push((
+        "id-room-id-mb".into(),
+        "grant@base:GroupMembership".into(),
+        true,
+    ));
+    let out = create_mailbox(&h, &params).unwrap();
+    assert_eq!(out["readers"]["notSeated"], json!(["g1", "u2"]));
+    assert!(h.orders.borrow().is_empty());
+    // who may: the account and group are seated; a seat group, an invited agent and an unknown id
+    // are not (the kernel would refuse the whole order)
+    let mut h = admin(Fake::new());
+    views(&h);
+    for art in ["grant@base:GroupMembership", "read@mail:Mail"] {
+        h.grants.push(("id-room-id-mb".into(), art.into(), true));
+    }
+    add_view(
+        &h,
+        "sg",
+        json!({ "id": "sg", "parts": [ { "type": "base:Group", "attributes": { "name": "seat:r:reader", "seat": "mail:mailbox/reader" } } ] }),
+    );
+    add_view(
+        &h,
+        "ag",
+        json!({ "id": "ag", "parts": [ { "type": "base:AgentAccount", "attributes": { "login": "ag" } } ], "references": { "delegation": ["d1"] } }),
+    );
+    add_view(
+        &h,
+        "drone",
+        json!({ "id": "drone", "parts": [ { "type": "base:DroneAccount", "attributes": { "login": "d" } } ] }),
+    );
+    let out = create_mailbox(
+        &h,
+        &json!({ "name": "n", "server": "s", "account": "a", "readers": ["g1", "sg", "ag", "nobody", "drone"], "parent": "room-mail" }),
+    )
+    .unwrap();
+    assert_eq!(out["seated"], json!(["g1", "drone"]));
+    assert_eq!(out["readers"]["notSeated"], json!(["sg", "ag", "nobody"]));
+    let orders = h.orders.borrow();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].as_array().unwrap().len(), 2);
+    assert!(
+        orders[0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|o| o["op"] == "seat" && o["seat"] == "reader" && o["room"] == "id-room-id-mb")
     );
 }
 
@@ -3109,8 +3309,9 @@ fn mailbox_view(room: &str) -> Value {
     json!({ "id": "mb1", "room": room, "created_at": "2026-11-01T10:00:00Z", "parts": [ { "type": MAILBOX, "attributes": { "name": "n", "server": "s", "account": "a" } } ] })
 }
 
+/// A room of the kind `mail:mailbox`, as every room the module makes for a mailbox is.
 fn room_view(id: &str, created: &str, mailboxes: &[&str]) -> Value {
-    json!({ "id": id, "room": "room-mail", "created_at": created, "parts": [ { "type": ROOM, "attributes": { "name": "n" } } ], "references": { "roomMailbox": mailboxes } })
+    json!({ "id": id, "room": "room-mail", "created_at": created, "parts": [ { "type": ROOM, "attributes": { "name": "n", "kind": ROOM_KIND } } ], "references": { "roomMailbox": mailboxes } })
 }
 
 /// a kernel that names the module rooms, a caller who may write, mailbox `mb1` in room `r1`, which
@@ -11026,7 +11227,8 @@ fn create_mailbox_keeps_below_the_module_room() {
         &json!({ "name": "n", "server": "s", "account": "a", "parent": "pY" }),
     )
     .unwrap();
-    assert_eq!(out["readers"]["profile"], "mail:reader");
+    assert_eq!(out["readers"]["seat"], "reader");
+    assert_eq!(out["seated"], json!([]));
 }
 
 #[test]
@@ -11161,7 +11363,7 @@ fn prepare_stock_works_in_phases_and_batches() {
     let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
     assert_eq!(out["next"], "letterheadDrafts:");
     let out = prepare_stock(&h, &json!({ "after": "letterheadDrafts:" })).unwrap();
-    assert_eq!(out["next"], Value::Null);
+    assert_eq!(out["next"], "leftRooms:");
     // nothing touches readers
     assert!(!sys_ops(&h).iter().any(|o| o["reference"] == LINK_READERS));
     for bad in [
@@ -11802,7 +12004,7 @@ fn setup_does_no_work_over_the_stock() {
     let out = setup(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms": true, "pendingChannels": true })
+        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "roomKinds": 0, "pendingMailboxRooms": true, "pendingChannels": true })
     );
     assert_only_the_cursor_key(&h);
     h.mailboxes = vec![];
@@ -13896,7 +14098,7 @@ fn own_mailbox_host() -> Fake {
 }
 
 #[test]
-fn create_own_mailbox_makes_mailbox_room_and_two_assignments() {
+fn create_own_mailbox_makes_mailbox_room_and_seats_the_owner() {
     let h = own_mailbox_host();
     let out = create_own_mailbox(
         &h,
@@ -13905,7 +14107,7 @@ fn create_own_mailbox_makes_mailbox_room_and_two_assignments() {
     .unwrap();
     assert_eq!(
         out,
-        json!({ "mailbox": "id-mb", "room": "id-room-id-mb", "created": true, "assigned": ["mail:reader", "mail:importer"] })
+        json!({ "mailbox": "id-mb", "room": "id-room-id-mb", "created": true, "seated": ["owner"] })
     );
     assert!(
         h.orders.borrow().is_empty(),
@@ -13918,15 +14120,19 @@ fn create_own_mailbox_makes_mailbox_room_and_two_assignments() {
         sys[0][0]["types"][MAILBOX],
         json!({ "name": "jane@example.org", "server": "client", "account": "jane@example.org", "access": "client", "description": "From the laptop" })
     );
-    assert_eq!(
-        sys[0][1],
-        json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": "acct-person" })
+    assert!(
+        !sys.iter()
+            .flat_map(|o| o.as_array().cloned().unwrap_or_default())
+            .any(|o| o["reference"] == LINK_READERS),
+        "readers are derived from the seats"
     );
-    // the room below mail-private, and the mailbox moved into it: it lies there only
+    // the room below mail-private, of the kind, and the mailbox moved into it: it lies there only
     assert_eq!(
         sys[1][0]["room"], ROOM_PRIVATE,
         "the room below mail-private"
     );
+    assert_eq!(sys[1][0]["types"][ROOM]["kind"], ROOM_KIND);
+    assert_eq!(sys[1][0]["types"][FOLDER], json!({}));
     assert_eq!(
         sys[1][1],
         json!({ "op": "link", "reference": LINK_PARENT, "from": "room-id-mb", "to": ROOM_PRIVATE })
@@ -13935,19 +14141,23 @@ fn create_own_mailbox_makes_mailbox_room_and_two_assignments() {
         sys[1][2],
         json!({ "op": "move", "id": "id-mb", "room": "room-id-mb", "from": ROOM_PRIVATE })
     );
+    // the carrier owner seats the caller on `owner`: no assignment of its own
     let own = h.owner_orders.borrow();
-    assert_eq!(own.len(), 2, "each assignment in an order of its own");
-    // each with a local name of its own: the kernel keeps them for the whole open order
-    for (i, (o, profile)) in own.iter().zip(["mail:reader", "mail:importer"]).enumerate() {
-        let a = format!("assignment{i}");
-        assert_eq!(
-            o,
-            &json!([
-                { "op": "create", "ref": a, "room": "id-room-id-mb", "types": { "base:Assignment": { "profile": profile } } },
-                { "op": "link", "reference": "base:Assignment.holder", "from": a, "to": "acct-person" },
-            ])
-        );
-    }
+    assert_eq!(
+        own.as_slice(),
+        &[json!([
+            { "op": "seat", "room": "id-room-id-mb", "seat": "owner", "holder": "acct-person" }
+        ])]
+    );
+    assert_eq!(
+        h.seats.borrow().as_slice(),
+        &[(
+            "id-room-id-mb".to_string(),
+            "owner".to_string(),
+            "acct-person".to_string(),
+            None
+        )]
+    );
 }
 
 #[test]
@@ -13965,61 +14175,83 @@ fn create_own_mailbox_only_for_a_mailbox_user_and_an_address() {
     assert!(h.owner_orders.borrow().is_empty());
 }
 
+/// An own mailbox `id` of the address `jane@example.org` in its room `room` (of the kind).
+fn add_own_mailbox(h: &Fake, id: &str, room: &str) {
+    add_view(
+        h,
+        id,
+        json!({ "id": id, "room": room, "references": { "room": [room] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane", "server": "client", "account": "jane@example.org", "access": "client" } } ] }),
+    );
+    h.views
+        .borrow_mut()
+        .push((room.into(), room_view(room, "2026-11-01T10:00:02Z", &[id])));
+}
+
 #[test]
-fn create_own_mailbox_again_gives_the_callers_mailbox_and_what_is_missing() {
-    let mut h = own_mailbox_host();
-    // someone else's own mailbox of the same address comes first and is not taken
-    h.mailboxes = vec![
-        json!({ "id": "other1", "server": "client", "account": "jane@example.org" }),
-        json!({ "id": "own1", "server": "client", "account": "jane@example.org" }),
-    ];
-    h.views.borrow_mut().push((
-        "other1".into(),
-        json!({ "id": "other1", "room": "r-other", "references": { "readers": ["acct-other"], "room": ["r-other"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
-    ));
-    h.views.borrow_mut().push((
-        "own1".into(),
-        json!({ "id": "own1", "room": "r-own", "references": { "readers": ["acct-person"], "room": ["r-own"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
-    ));
-    // the reader assignment was made, the importer one failed
-    h.grants.push(("own1".into(), "read".into(), true));
-    h.grants
-        .push(("r-own".into(), "create@mail:Mail".into(), false));
-    let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
+fn create_own_mailbox_again_finds_the_callers_mailbox_by_its_owner_seat() {
+    let h = own_mailbox_host();
+    add_own_mailbox(&h, "other1", "r-other");
+    add_own_mailbox(&h, "own1", "r-own");
+    // someone else's own mailbox of the same address, at which the caller only reads, is not
+    // taken; neither is one the caller holds `owner` of through a group
+    h.seats.borrow_mut().extend([
+        (
+            "r-other".to_string(),
+            "reader".to_string(),
+            "acct-person".to_string(),
+            None,
+        ),
+        (
+            "r-other".to_string(),
+            "owner".to_string(),
+            "acct-person".to_string(),
+            Some("g1".to_string()),
+        ),
+        (
+            "r-own".to_string(),
+            "owner".to_string(),
+            "acct-person".to_string(),
+            None,
+        ),
+    ]);
+    let out = create_own_mailbox(&h, &json!({ "account": "Jane@example.org" })).unwrap();
     assert_eq!(
         out,
-        json!({ "mailbox": "own1", "room": "r-own", "created": false, "assigned": ["mail:importer"] })
+        json!({ "mailbox": "own1", "room": "r-own", "created": false, "seated": [] })
     );
-    assert!(h.system_orders.borrow().is_empty());
-    let own = h.owner_orders.borrow();
-    assert_eq!(own.len(), 1);
-    assert_eq!(own[0][0]["room"], "r-own");
-    assert_eq!(
-        own[0][0]["types"]["base:Assignment"]["profile"],
-        "mail:importer"
+    assert!(h.owner_orders.borrow().is_empty(), "nothing to seat");
+    assert!(
+        !sys_ops(&h)
+            .iter()
+            .any(|o| o["op"] == "create" && o["types"].get(MAILBOX).is_some())
     );
 }
 
 #[test]
-fn create_own_mailbox_gives_a_room_to_the_callers_mailbox_without_one() {
-    let mut h = own_mailbox_host();
-    h.mailboxes = vec![json!({ "id": "own1", "server": "client", "account": "jane@example.org" })];
-    h.views.borrow_mut().push((
-        "own1".into(),
-        json!({ "id": "own1", "room": ROOM_PRIVATE, "references": { "readers": ["acct-person"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
+fn create_own_mailbox_is_not_found_by_a_mere_reader() {
+    let h = own_mailbox_host();
+    add_own_mailbox(&h, "other1", "r-other");
+    h.seats.borrow_mut().push((
+        "r-other".to_string(),
+        "reader".to_string(),
+        "acct-person".to_string(),
+        None,
     ));
     let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
-    assert_eq!(out["room"], "id-room-own1");
-    assert_eq!(out["created"], false);
-    let sys = h.system_orders.borrow();
-    assert_eq!(sys.len(), 1, "only the room");
-    assert_eq!(sys[0][0]["types"][ROOM]["name"], "Jane");
-    assert_eq!(sys[0][0]["room"], ROOM_PRIVATE);
-    assert_eq!(
-        out["assigned"],
-        json!(["mail:reader", "mail:importer"]),
-        "the caller held nothing there"
-    );
+    assert_eq!(out["created"], true);
+    assert_eq!(out["mailbox"], "id-mb");
+    assert_eq!(out["seated"], json!(["owner"]));
+    // another address of the caller's own is not this one either
+    let h = own_mailbox_host();
+    add_own_mailbox(&h, "own1", "r-own");
+    h.seats.borrow_mut().push((
+        "r-own".to_string(),
+        "owner".to_string(),
+        "acct-person".to_string(),
+        None,
+    ));
+    let out = create_own_mailbox(&h, &json!({ "account": "john@example.org" })).unwrap();
+    assert_eq!(out["created"], true);
 }
 
 #[test]
@@ -14174,7 +14406,13 @@ fn own_mailboxes_below_the_private_room_are_reached_by_whom_they_should() {
         owner.iter().all(|(_, _, r)| r == "mail-private"),
         "{owner:?}"
     );
-    assert!(holds(&owner, "grant", "base:Assignment", "mail-private"));
+    // it seats the person on `owner`: grant on memberships, and the rights of the seat's profiles
+    assert!(holds(
+        &owner,
+        "grant",
+        "base:GroupMembership",
+        "mail-private"
+    ));
     for p in ["reader", "importer"] {
         for (arts, types, _) in catalog_rights(p) {
             for art in arts.split(", ").map(|a| a.trim_matches('"')) {
@@ -18229,7 +18467,7 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
     let m = include_str!("../../../i3cm/module.ts");
     let t = include_str!("../../../i3cm/types/mail.ts");
     assert!(m.contains(
-        "minKernel: \"0.13.0-beta.3\", kernelFeatures: [\"module-transactions\", \"failures\", \"weak-references\"]"
+        "minKernel: \"0.13.0-beta.3\", kernelFeatures: [\"module-transactions\", \"failures\", \"weak-references\", \"room-kinds\", \"seats\"]"
     ));
     assert!(t.contains("@ns(\"mail\") @requires(Mail) @noFreeze @retries(5) @failureContext(\"send\")\nexport class SendOrder"));
     assert!(t.contains("export class SendLog"));
@@ -21333,8 +21571,8 @@ fn keeper_moves_mails_and_attachments_with_every_part() {
     ] {
         assert!(!moves(&[MAIL, t]), "a mail with {t}");
     }
-    // no profile but `drafter` carries a block of its own (`sender` and `clerk` include it), and
-    // never the carrier
+    // no profile but `drafter` and `seatDrafter` carries a block of its own (`sender`, `clerk` and
+    // `seatSender` include them), and never the carrier
     let src = include_str!("../../../i3cm/module.ts");
     let start = src.find("export const profiles").unwrap();
     let end = src[start..].find("export const carriers").unwrap() + start;
@@ -21342,7 +21580,7 @@ fn keeper_moves_mails_and_attachments_with_every_part() {
     for block in src[start..end].split("{ name: \"").skip(1) {
         let name = &block[..block.find('"').unwrap()];
         names += 1;
-        if name != "drafter" {
+        if name != "drafter" && name != "seatDrafter" {
             assert!(profile_blocks(name).is_empty(), "profile {name} blocks");
         }
     }
@@ -22692,7 +22930,7 @@ fn prepare_stock_moves_drafts_to_the_series_of_their_letterhead() {
         (&json!(1), &json!(1), &json!(1)),
         "a queued mail keeps its frame, a draft whose letterhead has no series waits: {out}"
     );
-    assert_eq!(out["next"], Value::Null);
+    assert_eq!(out["next"], "leftRooms:");
     assert_eq!(
         last_sys(&h),
         json!([
@@ -26076,41 +26314,31 @@ fn the_component_reads_every_get_through_gone() {
 #[test]
 fn the_readers_of_a_mailbox_protect_no_account_or_group() {
     let t = include_str!("../../../i3cm/types/mail.ts");
-    assert!(t.contains("  @weak readers!: Ref<Carrier, \"readableMailboxes\">[];"));
+    assert!(t.contains(
+        "  @weak @seat(\"mailbox\", [\"reader\", \"drafter\", \"sender\", \"owner\"]) readers?: Ref<Carrier, \"readableMailboxes\">[];"
+    ));
     // the only weak reference: the others protect their target on purpose (a mailbox's room, the
     // letterhead series and edition a mail is built in) or are the module's own
     assert_eq!(t.matches("@weak ").count(), 1);
     let m = include_str!("../../../i3cm/module.ts");
-    assert!(m.contains("\"weak-references\"]"));
+    assert!(m.contains("\"weak-references\", \"room-kinds\", \"seats\"]"));
 }
 
 #[test]
-fn an_own_mailbox_whose_reader_was_deleted_is_not_taken_by_another_person() {
+fn an_own_mailbox_whose_owner_was_deleted_is_not_taken_by_another_person() {
     let h = own_mailbox_host();
-    // the kernel ended the weak link of the deleted account: the mailbox names no reader any more
-    {
-        let mut h = h;
-        h.mailboxes =
-            vec![json!({ "id": "old1", "server": "client", "account": "jane@example.org" })];
-        h.views.borrow_mut().push((
-            "old1".into(),
-            json!({ "id": "old1", "room": "r-old", "references": { "readers": [], "room": ["r-old"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "Jane" } } ] }),
-        ));
-        let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
-        assert_eq!(out["created"], true, "{out}");
-        assert_eq!(out["mailbox"], "id-mb");
-        let sys = h.system_orders.borrow();
-        assert_eq!(
-            sys[0][1],
-            json!({ "op": "link", "reference": LINK_READERS, "from": "mb", "to": "acct-person" })
-        );
-        // the old mailbox is left as it is
-        assert!(
-            !sys.iter()
-                .flat_map(|o| o.as_array().cloned().unwrap_or_default())
-                .any(|op| op.to_string().contains("old1"))
-        );
-    }
+    // the kernel ended the seat of the deleted account with it: nobody holds `owner` there
+    add_own_mailbox(&h, "old1", "r-old");
+    let out = create_own_mailbox(&h, &json!({ "account": "jane@example.org" })).unwrap();
+    assert_eq!(out["created"], true, "{out}");
+    assert_eq!(out["mailbox"], "id-mb");
+    // the old mailbox is left as it is
+    let sys = h.system_orders.borrow();
+    assert!(
+        !sys.iter()
+            .flat_map(|o| o.as_array().cloned().unwrap_or_default())
+            .any(|op| op.to_string().contains("old1"))
+    );
 }
 
 /// The fake read as the component's host reads the kernel: every `get` through `gone`.
@@ -27170,4 +27398,479 @@ fn a_chain_whose_last_document_is_gone_aligns_its_group_again() {
     assert!(left.is_none());
     let ids: Vec<Value> = align_calls(&h).iter().map(|c| c["id"].clone()).collect();
     assert_eq!(ids, vec![json!("m1"), json!("a1"), json!("e1")]);
+}
+
+// ---------------------------------------------------------------- room kind `mail:mailbox` and seats
+
+/// The rights of a seat profile with its included profiles (`mail:<name>`), as the kernel adds
+/// them up.
+fn seat_rights(name: &str) -> Vec<(Vec<String>, Vec<String>, String)> {
+    let src = include_str!("../../../i3cm/module.ts");
+    let head = format!("{{ name: \"{name}\", includes: [\"mail:");
+    let mut all = profile_rights(name);
+    if let Some(at) = src.find(&head) {
+        let from = at + head.len();
+        let inc = &src[from..from + src[from..].find('"').unwrap()];
+        all.extend(seat_rights(inc));
+    }
+    all
+}
+
+#[test]
+fn the_module_declares_the_room_kind_mailbox_with_four_seats() {
+    let m = include_str!("../../../i3cm/module.ts");
+    let start = m.find("export const roomKinds: RoomKindDef[] = [").unwrap();
+    let decl = &m[start..start + m[start..].find("\n];").unwrap()];
+    assert!(decl.contains("{ name: \"mailbox\""));
+    assert!(decl.contains("serves: { type: \"mail:Mailbox\", via: \"room\" }"));
+    assert!(decl.contains("folder: { types: [\"mail:Mail\"] }"));
+    for (seat, profile) in [
+        ("reader", "seatReader"),
+        ("drafter", "seatDrafter"),
+        ("sender", "seatSender"),
+        ("owner", "seatOwner"),
+    ] {
+        let line = decl
+            .lines()
+            .find(|l| l.contains(&format!("{{ name: \"{seat}\"")))
+            .unwrap_or_else(|| panic!("no seat {seat}"));
+        assert!(
+            line.contains(&format!("profiles: [\"{profile}\"]")),
+            "{line}"
+        );
+        assert!(line.contains("fill: \"grant\""), "{line}");
+        assert_eq!(line.contains("single: true"), seat == "owner", "{line}");
+    }
+    assert!(m.contains("\"room-kinds\", \"seats\"]"));
+    assert_eq!(crate::ROOM_KIND, "mail:mailbox");
+    // the seat profiles name no room: they act at the room of the seat
+    for p in ["seatReader", "seatDrafter", "seatSender", "seatOwner"] {
+        let rights = profile_rights(p);
+        assert!(!rights.is_empty() || p == "seatReader", "{p}");
+        assert!(rights.iter().all(|(_, _, room)| room.is_empty()), "{p}");
+        assert!(
+            profile_blocks(p).iter().all(|(_, _, room)| room.is_empty()),
+            "{p}"
+        );
+    }
+    // the old profiles stay as they were: they name the module room
+    for p in ["reader", "importer", "drafter", "sender", "clerk"] {
+        assert!(
+            profile_rights(p)
+                .iter()
+                .all(|(_, _, room)| !room.is_empty()),
+            "{p}"
+        );
+    }
+    // the chain of the seats mirrors the old profiles: sender includes drafter, which reads
+    assert!(m.contains("{ name: \"seatDrafter\", includes: [\"mail:seatReader\"]"));
+    assert!(m.contains("{ name: \"seatSender\", includes: [\"mail:seatDrafter\"]"));
+    assert!(m.contains("{ name: \"seatOwner\", includes: [\"mail:seatReader\"]"));
+}
+
+#[test]
+fn seat_profiles_give_what_the_old_profiles_give_at_a_mailbox() {
+    let holds = |rights: &[(Vec<String>, Vec<String>, String)], art: &str, t: &str| {
+        rights
+            .iter()
+            .any(|(arts, types, _)| arts.iter().any(|a| a == art) && types.iter().any(|x| x == t))
+    };
+    let reader = seat_rights("seatReader");
+    for t in [MAILBOX, MAIL, "mail:MailAttachment", "mail:ArchivePdf"] {
+        assert!(holds(&reader, "read", t), "{t}");
+    }
+    assert!(!holds(&reader, "create", MAIL));
+    let owner = seat_rights("seatOwner");
+    assert!(holds(&owner, "read", MAIL) && holds(&owner, "create", MAIL));
+    assert!(
+        !holds(&owner, "write", MAIL),
+        "the owner imports, as importer"
+    );
+    let drafter = seat_rights("seatDrafter");
+    for a in ["create", "write", "delete", "place", "remove"] {
+        assert!(holds(&drafter, a, MAIL), "{a}");
+    }
+    assert!(
+        !holds(&drafter, "create", "mail:SendRight"),
+        "a drafter does not send"
+    );
+    let sender = seat_rights("seatSender");
+    assert!(holds(&sender, "create", "mail:SendRight"));
+    assert!(holds(&sender, "place", MAIL));
+    // nothing beyond the old profiles: the rights of each seat profile are rights of its model
+    for (seat, old) in [
+        ("seatReader", "reader"),
+        ("seatOwner", "importer"),
+        ("seatDrafter", "drafter"),
+        ("seatSender", "sender"),
+    ] {
+        let mut model = profile_rights(old);
+        for inc in ["reader", "importer", "drafter"] {
+            model.extend(profile_rights(inc));
+        }
+        for (arts, types, _) in seat_rights(seat) {
+            for a in &arts {
+                for t in &types {
+                    assert!(
+                        model
+                            .iter()
+                            .any(|(ma, mt, _)| ma.contains(a) && mt.contains(t)),
+                        "{seat}: {a} {t} is not in {old}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_drafter_on_a_seat_moves_its_draft_but_no_received_mail() {
+    // the same rule as for `drafter`: the right on `mail:Mail` would move the whole object, so the
+    // seat profile blocks place and remove on the parts of sending and of the import (no hooks on
+    // place and remove yet)
+    for seat in ["seatDrafter", "seatSender"] {
+        let rights = seat_rights(seat);
+        let mut blocks = profile_blocks(seat);
+        blocks.extend(profile_blocks("seatDrafter"));
+        let blocked = |t: &str| {
+            ["place", "remove"].iter().all(|a| {
+                blocks.iter().any(|(arts, types, _)| {
+                    arts.iter().any(|x| x == a) && types.iter().any(|x| x == t)
+                })
+            })
+        };
+        let moves = |parts: &[&str]| {
+            parts.iter().any(|t| {
+                ["place", "remove"].iter().all(|a| {
+                    rights.iter().any(|(arts, types, _)| {
+                        arts.iter().any(|x| x == a) && types.iter().any(|x| x == t || x == "*")
+                    })
+                })
+            }) && !parts.iter().any(|t| blocked(t))
+        };
+        assert!(moves(&[MAIL]), "{seat}: an own draft");
+        for t in [
+            crate::order::SEND_ORDER,
+            crate::order::SEND_LOG,
+            "mail:SendOrderFailure",
+            "mail:Imported",
+        ] {
+            assert!(!moves(&[MAIL, t]), "{seat}: a mail with {t}");
+        }
+    }
+    // the reader and the owner move nothing at all
+    for seat in ["seatReader", "seatOwner"] {
+        assert!(
+            !seat_rights(seat)
+                .iter()
+                .any(|(arts, _, _)| arts.iter().any(|a| a == "place" || a == "remove")),
+            "{seat}"
+        );
+    }
+}
+
+#[test]
+fn the_carriers_hold_what_rooms_of_the_kind_and_seats_need() {
+    // the keeper creates rooms with their folder part and deletes them with their mailbox
+    for art in ["read", "create", "delete"] {
+        for t in [ROOM, FOLDER] {
+            assert!(keeper_holds(art, t, "root"), "{art} {t}");
+        }
+    }
+    // the carrier owner seats: grant on memberships at mail-private, beyond which it gives nothing
+    let owner = profile_rights("ownerGrant");
+    assert!(
+        owner
+            .iter()
+            .any(|(arts, types, room)| arts.contains(&"grant".to_string())
+                && types.contains(&"base:GroupMembership".to_string())
+                && room == "mail-private")
+    );
+    assert!(
+        !owner
+            .iter()
+            .any(|(_, types, _)| types.contains(&"base:Assignment".to_string())),
+        "no assignments of its own any more"
+    );
+    // the mailbox administrator no longer reads carriers to name readers
+    assert!(
+        !profile_rights("mailboxAdmin")
+            .iter()
+            .any(|(_, types, _)| types.contains(&"base:Carrier".to_string()))
+    );
+    let m = include_str!("../../../i3cm/module.ts");
+    assert!(m.contains(
+        "{ type: \"mail:Mailbox\", on: \"delete\", phase: \"after\", op: \"dropMailboxRoom\" }"
+    ));
+    assert!(
+        m.contains("{ name: \"dropMailboxRoom\", impersonates: [\"system\"], hookOnly: true }")
+    );
+}
+
+#[test]
+fn check_mailbox_room_refuses_a_room_without_the_kind() {
+    let h = hook_host(&["r1"]);
+    // a room made before the kind, which the upgrade did not give one
+    h.views.borrow_mut()[1].1 = json!({ "id": "r1", "room": "room-mail", "created_at": "2026-11-01T10:00:02Z", "parts": [ { "type": ROOM, "attributes": { "name": "n" } } ], "references": { "roomMailbox": ["mb1"] } });
+    let link = json!({ "phase": "commit", "on": "link", "reference": "mail:Mailbox.room", "id": "mb1", "end": "room", "other": "r1" });
+    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &link).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.room_kind");
+    assert_eq!(e["status"], 422);
+    // another module's kind is refused alike
+    h.views.borrow_mut()[1].1["parts"][0]["attributes"]["kind"] = json!("dms:binder");
+    let e: Value = serde_json::from_str(&check_mailbox_room(&h, &link).unwrap_err()).unwrap();
+    assert_eq!(e["error_id"], "mail.room_kind");
+    // the kind passes
+    h.views.borrow_mut()[1].1["parts"][0]["attributes"]["kind"] = json!(ROOM_KIND);
+    check_mailbox_room(&h, &link).unwrap();
+}
+
+/// A mailbox `mbD` deleted from room `rD` (of the kind unless `kind` is `None`).
+fn dropped_host(kind: Option<&str>) -> Fake {
+    let h = Fake::with_uploads(&[]);
+    let mut attrs = json!({ "name": "D" });
+    if let Some(k) = kind {
+        attrs["kind"] = json!(k);
+    }
+    add_view(
+        &h,
+        "mbD",
+        json!({ "id": "mbD", "room": "rD", "deleted": true, "references": { "room": ["rD"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "D" } } ] }),
+    );
+    add_view(
+        &h,
+        "rD",
+        json!({ "id": "rD", "room": "room-mail", "parts": [ { "type": ROOM, "attributes": attrs } ], "references": { "roomMailbox": ["mbD"] } }),
+    );
+    h
+}
+
+#[test]
+fn deleting_a_mailbox_deletes_its_room() {
+    let h = dropped_host(Some(ROOM_KIND));
+    let out = drop_mailbox_room(
+        &h,
+        &json!({ "phase": "after", "on": "delete", "id": "mbD" }),
+    )
+    .unwrap();
+    assert_eq!(out, json!({ "room": "rD", "deleted": true }));
+    assert_eq!(
+        h.system_orders.borrow().as_slice(),
+        &[json!([{ "op": "delete", "id": "rD" }])],
+        "as the carrier, after the trial"
+    );
+    assert!(h.orders.borrow().is_empty());
+}
+
+#[test]
+fn a_mailbox_room_that_is_not_empty_stays() {
+    // the kernel's trial: something still lies only in the room
+    let mut h = dropped_host(Some(ROOM_KIND));
+    h.blockers_refuse
+        .push(("rD".into(), "room.not_empty".into()));
+    let out = drop_mailbox_room(
+        &h,
+        &json!({ "phase": "after", "on": "delete", "id": "mbD" }),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "room": "rD", "deleted": false, "reason": "not_empty" })
+    );
+    assert!(
+        h.system_orders.borrow().is_empty(),
+        "no order: a refusal would undo the delete"
+    );
+    // a live reference to the room
+    let h = dropped_host(Some(ROOM_KIND));
+    h.pointers.borrow_mut().push((
+        "x1".into(),
+        "other:Thing".into(),
+        "where".into(),
+        "rD".into(),
+    ));
+    let out = drop_mailbox_room(
+        &h,
+        &json!({ "phase": "after", "on": "delete", "id": "mbD" }),
+    )
+    .unwrap();
+    assert_eq!(out["reason"], "referenced");
+    assert!(h.system_orders.borrow().is_empty());
+    // a room without the kind is none the module made for a mailbox of 0.22: it stays
+    let h = dropped_host(None);
+    let out = drop_mailbox_room(
+        &h,
+        &json!({ "phase": "after", "on": "delete", "id": "mbD" }),
+    )
+    .unwrap();
+    assert_eq!(out["reason"], "kind");
+    // another live mailbox points to the room as well
+    let h = dropped_host(Some(ROOM_KIND));
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "rD")
+        .unwrap()
+        .1["references"]["roomMailbox"] = json!(["mbD", "mbL"]);
+    add_view(
+        &h,
+        "mbL",
+        json!({ "id": "mbL", "references": { "room": ["rD"] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "L" } } ] }),
+    );
+    let out = drop_mailbox_room(
+        &h,
+        &json!({ "phase": "after", "on": "delete", "id": "mbD" }),
+    )
+    .unwrap();
+    assert_eq!(out["reason"], "in_use");
+    assert!(h.system_orders.borrow().is_empty());
+    // a mailbox without a room: nothing to do
+    let h = Fake::with_uploads(&[]);
+    add_view(
+        &h,
+        "mbN",
+        json!({ "id": "mbN", "deleted": true, "parts": [ { "type": MAILBOX, "attributes": { "name": "N" } } ] }),
+    );
+    let out = drop_mailbox_room(
+        &h,
+        &json!({ "phase": "after", "on": "delete", "id": "mbN" }),
+    )
+    .unwrap();
+    assert_eq!(out, json!({ "room": null, "deleted": false }));
+}
+
+/// Mailboxes `mb0`..`mb<n>` in rooms `r0`..`r<n>` made before the room kind.
+fn kindless_host(n: usize) -> Fake {
+    let mut h = Fake::with_uploads(&[]);
+    for i in 0..n {
+        add_view(
+            &h,
+            &format!("kmb{i}"),
+            json!({ "id": format!("kmb{i}"), "references": { "room": [format!("kr{i}")] }, "parts": [ { "type": MAILBOX, "attributes": { "name": "n" } } ] }),
+        );
+        add_view(
+            &h,
+            &format!("kr{i}"),
+            json!({ "id": format!("kr{i}"), "parts": [ { "type": ROOM, "attributes": { "name": "n" } } ], "references": { "roomMailbox": [format!("kmb{i}")] } }),
+        );
+    }
+    h.mailboxes = (0..n).map(|i| json!({ "id": format!("kmb{i}") })).collect();
+    h
+}
+
+fn kind_updates(h: &Fake) -> Vec<String> {
+    sys_ops(h)
+        .iter()
+        .filter(|o| o["op"] == "update" && o["types"][ROOM]["kind"] == ROOM_KIND)
+        .map(|o| o["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn setup_gives_existing_mailbox_rooms_the_kind_in_sections() {
+    let n = crate::work::KINDS_MAX + 7;
+    let h = kindless_host(n);
+    let first = setup(&h, &json!({})).unwrap();
+    assert_eq!(first["roomKinds"], crate::work::KINDS_MAX);
+    assert_eq!(first["more"], true);
+    let cursor = first["state"]["roomKinds"].clone();
+    assert_eq!(cursor, json!(format!("kmb{}", crate::work::KINDS_MAX - 1)));
+    // only the kind: nobody seated, no assignment ended, nothing else written
+    assert!(sys_ops(&h).iter().all(|o| o["op"] == "update"
+        && o["types"].as_object().unwrap().len() == 1
+        && o["types"][ROOM].as_object().unwrap().len() == 1
+        || o["types"].get(crate::cursor::CURSOR_KEY).is_some()));
+    assert!(h.orders.borrow().is_empty() && h.owner_orders.borrow().is_empty());
+    assert!(
+        h.queries
+            .borrow()
+            .iter()
+            .any(|(t, f)| t == "system:mail:Mailbox" && f["where"] == "@roomWithoutKind")
+    );
+    // the kernel calls again with the state: the rest, and then no more
+    let second = setup(&h, &json!({ "state": first["state"], "section": 1 })).unwrap();
+    assert_eq!(second["roomKinds"], 7);
+    assert_eq!(second["more"], false);
+    assert!(second.get("state").is_none_or(Value::is_null));
+    let given = kind_updates(&h);
+    assert_eq!(given.len(), n, "each room once");
+    // the cursor key only in the first section
+    let keys = sys_ops(&h)
+        .iter()
+        .filter(|o| o["types"].get(crate::cursor::CURSOR_KEY).is_some())
+        .count();
+    assert!(keys <= 1);
+}
+
+#[test]
+fn setup_room_kinds_are_idempotent_and_pass_over_what_is_not_a_mailbox_room() {
+    let h = kindless_host(4);
+    // r1 has the kind already, r2 is the module room, r3 is shared with another mailbox
+    h.views.borrow_mut().iter_mut().for_each(|(i, v)| {
+        if i == "kr1" {
+            v["parts"][0]["attributes"]["kind"] = json!(ROOM_KIND);
+        }
+        if i == "kr3" {
+            v["references"]["roomMailbox"] = json!(["kmb3", "mbX"]);
+        }
+        if i == "kmb2" {
+            v["references"]["room"] = json!(["room-mail"]);
+        }
+    });
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["roomKinds"], 1);
+    assert_eq!(out["more"], false);
+    assert_eq!(kind_updates(&h), vec!["kr0".to_string()]);
+    // a page whose cursor does not move ends the phase: never more without progress
+    let h = kindless_host(1);
+    h.found.borrow_mut().push((
+        "@roomWithoutKind".into(),
+        json!({ "items": [], "next": "kmb0" }),
+    ));
+    let out = setup(
+        &h,
+        &json!({ "state": { "roomKinds": "kmb0" }, "section": 3 }),
+    )
+    .unwrap();
+    assert_eq!(out["more"], false);
+    assert!(kind_updates(&h).is_empty());
+}
+
+#[test]
+fn prepare_stock_lists_the_rooms_deleted_mailboxes_left() {
+    let mut h = Fake::with_uploads(&[]);
+    h.may = true;
+    h.found.borrow_mut().push((
+        "@leftMailboxRoom".into(),
+        json!({ "items": [ { "id": "rL1" }, { "id": "rL2" } ], "next": null }),
+    ));
+    for r in ["rL1", "rL2"] {
+        add_view(
+            &h,
+            r,
+            json!({ "id": r, "parts": [ { "type": ROOM, "attributes": { "name": "L", "kind": ROOM_KIND } } ] }),
+        );
+    }
+    h.hidden.push("rL2".into());
+    let out = prepare_stock(&h, &json!({ "after": "leftRooms:" })).unwrap();
+    assert_eq!(out["phase"], "leftRooms");
+    assert_eq!(out["rooms"], json!(["rL1"]));
+    assert_eq!(out["roomsOthers"], 1);
+    assert_eq!(out["next"], Value::Null, "the last phase");
+    assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty());
+}
+
+#[test]
+fn every_mailbox_room_is_made_with_its_kind_and_folder() {
+    let src = include_str!("mailbox.rs");
+    // every create of a room goes through `room_types`
+    assert_eq!(
+        crate::mailbox::room_types("x"),
+        json!({ ROOM: { "name": "x", "kind": ROOM_KIND }, FOLDER: {} })
+    );
+    assert_eq!(
+        src.matches("ROOM: { \"name\"").count(),
+        1,
+        "a room created without the kind"
+    );
 }

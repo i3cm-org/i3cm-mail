@@ -720,14 +720,19 @@ fn give_room(
     }
 }
 
-/// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): the kernel runs it as one
-/// order with a fixed time limit and holds the module back in the tenant until it succeeds, so it
-/// does no work over the stock and calls no other module: an upgrade must never lock a tenant.
+/// `setup` (lifecycle hooks `activate` and `upgrade`, as the carrier): the kernel runs it in orders
+/// with a fixed time limit and holds the module back in the tenant until it succeeds, so it calls
+/// no other module and its only work over the stock is the phase `roomKinds`: the rooms of
+/// mailboxes made before the room kind get the kind `mail:mailbox`, in sections of at most
+/// `KINDS_MAX` mailboxes (`room_kinds_section`). While mailboxes are left it answers `more: true`
+/// with `state: {roomKinds: <cursor>}` (the kernel calls it again with that `state`), only after
+/// progress: each section starts behind the last mailbox the one before looked at.
 /// What earlier versions left is unfinished work found by named filters and done by
 /// `prepareStock` (mailboxes without a `room`: filter `roomToGive`, phase `mailboxRooms`;
 /// mailboxes that are no channel of `dms` yet: filter `channelToAdopt`, phase `channel`), and a
 /// mailbox becomes a channel too when it is created or moved to another room. Answers `{linked:
-/// 0, created: 0, skipped: [], more: false, pendingMailboxRooms, pendingChannels}`:
+/// 0, created: 0, skipped: [], more, state?, roomKinds, pendingMailboxRooms, pendingChannels}`
+/// (`roomKinds`: the rooms given their kind in this section):
 /// `pendingMailboxRooms` is true when a mailbox without a `room` and without a connection is left
 /// for `prepareStock` (one outside the module room, which `prepareStock` leaves, counts too);
 /// `pendingChannels` when a mailbox with a room is no channel yet. The only write: the tenant's
@@ -743,29 +748,156 @@ pub fn setup(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// `setup`, the key made by `ensure_key`.
 pub(crate) fn setup_with(
     host: &dyn Host,
-    _params: &Value,
+    params: &Value,
     ensure_key: impl Fn(&dyn Host) -> Result<(), String>,
 ) -> Result<Value, String> {
+    // a later section of the hook goes on with the phase `roomKinds` where the one before stopped
+    let after = params
+        .get("state")
+        .and_then(|s| s.get("roomKinds"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    let first = params.get("state").is_none_or(Value::is_null);
     // the key the stock runs seal their cursors with, once per tenant, so that no run writes it;
     // passed over when it cannot be made (asked first, so nothing was written): the runs have the
     // fallback of making it with the first sealed cursor
-    let key_error = ensure_key(host).err().map(|e| {
-        let id = crate::mailbox::error_id(&e).unwrap_or_default();
-        eprintln!("mail: setup did not make the key of the sealed cursors ({id})");
-        id
-    });
+    let key_error = if first {
+        ensure_key(host).err().map(|e| {
+            let id = crate::mailbox::error_id(&e).unwrap_or_default();
+            eprintln!("mail: setup did not make the key of the sealed cursors ({id})");
+            id
+        })
+    } else {
+        None
+    };
+    let (given, cursor) = room_kinds_section(host, after.as_deref())?;
     // a reference in a query of module code only through a named filter alone
     let pending = |filter: &str| -> Result<bool, String> {
         let (page, _) =
             items(&host.query_as_system(MAILBOX, &json!({ "where": filter, "limit": 1 }))?);
         Ok(!page.is_empty())
     };
-    let mut out = json!({ "linked": 0, "created": 0, "skipped": [], "more": false,
+    let mut out = json!({ "linked": 0, "created": 0, "skipped": [], "more": cursor.is_some(),
+        "roomKinds": given,
         "pendingMailboxRooms": pending("@roomToGive")?, "pendingChannels": pending("@channelToAdopt")? });
+    if let Some(c) = cursor {
+        out["state"] = json!({ "roomKinds": c });
+    }
     if let Some(id) = key_error {
         out["cursorKey"] = json!({ "error": id });
     }
     Ok(out)
+}
+
+/// The phase `leftRooms` of `prepareStock`: the rooms of the kind `mail:mailbox` no live mailbox
+/// points to, which `dropMailboxRoom` left standing when their mailbox was deleted (something still
+/// lay only there, or a live reference pointed to it). It changes nothing: `rooms` names those the
+/// caller reads, `roomsOthers` counts the rest; whoever may delete them clears and deletes them.
+fn left_rooms_page(
+    host: &dyn Host,
+    after: &str,
+    limit: usize,
+    next_phase: Option<&str>,
+) -> Result<Value, String> {
+    let mut q = json!({ "where": "@leftMailboxRoom", "limit": limit });
+    if !after.is_empty() {
+        q["after"] = json!(after);
+    }
+    let (page, next) = items(&host.query_as_system(crate::ROOM, &q)?);
+    let ids: Vec<Value> = page
+        .iter()
+        .filter_map(|r| r.get("id").cloned())
+        .filter(Value::is_string)
+        .collect();
+    let (rooms, others) = crate::cursor::readable_ids(host, &ids);
+    let next = match next {
+        Some(id) => Some(format!("leftRooms:{id}")),
+        None => next_phase.map(|p| format!("{p}:")),
+    };
+    Ok(
+        json!({ "phase": "leftRooms", "done": 0, "skipped": 0, "passed": ids.len(),
+        "rooms": rooms, "roomsOthers": others, "next": next }),
+    )
+}
+
+/// Most mailboxes one section of the lifecycle hook `setup` gives the room kind (phase
+/// `roomKinds`).
+pub const KINDS_MAX: usize = 50;
+
+/// One section of the phase `roomKinds` of `setup`: the rooms of mailboxes made before the room
+/// kind `mail:mailbox` get it, as the carrier, by an `update` of `{"base:Room": {"kind"}}` (the
+/// kernel lets only the module's lifecycle hook give an existing room its kind; it makes the room a
+/// folder as well and keeps its id, its placements, its assignments and its mails). Nothing else
+/// changes: nobody is seated and no assignment ends. Pages through `@roomWithoutKind` after the
+/// mailbox `after`, at most `KINDS_MAX` mailboxes and within the time budget. A room that is a
+/// module room, that the carrier cannot read, that has a kind already or that another mailbox
+/// points to as well is passed over. Returns `(given, cursor)`: the rooms given their kind, and the
+/// last mailbox looked at when more are left (`None` when the phase is through). The cursor moves
+/// on with every call that returns one, so a section never asks for another without progress.
+fn room_kinds_section(
+    host: &dyn Host,
+    after: Option<&str>,
+) -> Result<(usize, Option<String>), String> {
+    let mut q = json!({ "where": "@roomWithoutKind", "limit": KINDS_MAX });
+    if let Some(a) = after {
+        q["after"] = json!(a);
+    }
+    let (page, next) = items(&host.query_as_system(MAILBOX, &q)?);
+    let module_rooms: Vec<String> = host
+        .rooms()
+        .ok()
+        .and_then(|r| r.as_object().cloned())
+        .map(|o| {
+            o.values()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let budget = Budget::start(host);
+    let mut given = 0;
+    let mut last: Option<String> = None;
+    let mut stopped = false;
+    let mut ops: Vec<Value> = vec![];
+    let mut kinded: Vec<String> = vec![];
+    for item in &page {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if last.is_some() && budget.spent(host) {
+            stopped = true;
+            break;
+        }
+        last = Some(id.to_string());
+        let Ok(view) = host.get_as_system(id) else {
+            continue;
+        };
+        let Some(room) = refs(&view, "room").into_iter().next() else {
+            continue;
+        };
+        if module_rooms.contains(&room) || kinded.contains(&room) {
+            continue;
+        }
+        let Ok(rv) = host.get_as_system(&room) else {
+            continue;
+        };
+        if crate::mailbox::kind_of(&rv).is_some()
+            || refs(&rv, "roomMailbox").iter().any(|m| m != id)
+        {
+            continue;
+        }
+        ops.push(json!({ "op": "update", "id": room, "types": { crate::ROOM: { "kind": crate::ROOM_KIND } } }));
+        kinded.push(room);
+        given += 1;
+    }
+    if !ops.is_empty() {
+        host.order_as_system(&Value::Array(ops))?;
+    }
+    // more only after progress: the cursor names a mailbox of this page, and the next call starts
+    // behind it
+    // (stopped by the budget: behind the last mailbox looked at; else where the kernel's page ends)
+    let cursor = if stopped { last } else { next }.filter(|c| after != Some(c.as_str()));
+    Ok((given, cursor))
 }
 
 /// Most mails the phase `rooms` of `prepareStock` moves per call.
@@ -773,7 +905,7 @@ const ROOMS_MAX: usize = 50;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 12] = [
+const PHASES: [(&str, &str, &str); 13] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("channel", MAILBOX, "@withoutChannel"),
@@ -790,6 +922,9 @@ const PHASES: [(&str, &str, &str); 12] = [
     // then the drafts that point to them point to the series (`letterhead::move_drafts`)
     ("letterheads", crate::LETTERHEAD, "@stockLetterhead"),
     ("letterheadDrafts", MAIL, "@onOldLetterhead"),
+    // rooms of the kind `mail:mailbox` whose mailbox is deleted and that `dropMailboxRoom` left
+    // standing (something still lay there): listed only
+    ("leftRooms", crate::ROOM, "@leftMailboxRoom"),
 ];
 
 /// Whether a mail of the query (with its references) already lies where phase `rooms` would put
@@ -938,6 +1073,9 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     }
     if phase == "letterheadDrafts" {
         return crate::letterhead::move_drafts(host, after, limit, following);
+    }
+    if phase == "leftRooms" {
+        return left_rooms_page(host, after, limit, following);
     }
     let limit = if phase == "rooms" {
         limit.min(ROOMS_MAX)

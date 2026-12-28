@@ -6,6 +6,8 @@
 //!   one stored in another room becomes the original the new mail points to.
 //! * `createMailbox` creates a room for a mailbox and the mailbox in it. Every mailbox is an
 //!   inbound channel of `dms` (`channel`): created with its `dms:Channel` part and adopted by `dms`.
+//!   The room is of the room kind `mail:mailbox`: its seats give the rights at the mailbox, and
+//!   `readers` is derived from them by the kernel.
 //! * `reply` returns a reply draft for a mail; it reads only. `forward` stores a draft forwarding a
 //!   mail, with its attachments (or the mail itself) referenced, not copied.
 //! * `compose` builds a finished message without storing it. Every message the module writes is
@@ -89,7 +91,7 @@ pub use inbox::{freeze_ready, on_order_detached, record_delivery_event};
 pub use letterhead::{check_letterhead, check_letterhead_series};
 pub use mailbox::{
     check_mailbox_room, create_connection_mailbox, create_mailbox, create_own_mailbox,
-    link_mailbox_room,
+    drop_mailbox_room, link_mailbox_room,
 };
 pub use order::{
     begin_attempt, check_sending, convert_stock, on_send_order_detached, place_send_order,
@@ -110,6 +112,12 @@ pub const ATTACHMENT: &str = "mail:MailAttachment";
 pub const MAILBOX: &str = "mail:Mailbox";
 pub const DOCUMENT: &str = "dms:Document";
 pub const ROOM: &str = "base:Room";
+/// The folder part of a coincident structure: a room of a room kind with `folder` is created with
+/// it in the same create.
+pub const FOLDER: &str = "base:Folder";
+/// The room kind of the room of every mailbox (`roomKinds` in `module.ts`), with the seats
+/// `reader`, `drafter`, `sender` and `owner`.
+pub const ROOM_KIND: &str = "mail:mailbox";
 pub const ASSIGNMENT: &str = "base:Assignment";
 pub const ARCHIVE: &str = "mail:ArchivePdf";
 pub const ARCHIVE_TASK: &str = "mail:ArchiveTask";
@@ -134,7 +142,6 @@ pub const TPL_RETIRED: &str = "tpl:Retired";
 pub const LINK_ATTACHMENT: &str = "mail:MailAttachment.mail";
 pub const LINK_CARRIER: &str = "mail:Mail.carrier";
 pub const LINK_MAILBOX: &str = "mail:Mail.mailbox";
-pub const LINK_READERS: &str = "mail:Mailbox.readers";
 pub const LINK_MAILBOX_ROOM: &str = "mail:Mailbox.room";
 pub const LINK_DUPLICATE: &str = "dms:Document.duplicateOf";
 pub const LINK_PARENT: &str = "base:Room.parent";
@@ -397,6 +404,32 @@ pub trait Host {
     fn blockers_as_system(&self, _ids: &[String]) -> Result<Value, String> {
         Ok(json!({ "blockers": [], "total": 0, "more_hidden": false }))
     }
+    /// The seats carrier `carrier` (an account or a group) holds, itself or through its groups
+    /// (`via`, the group of its own it holds the seat through), in the rooms the carrier `system`
+    /// reads (kernel feature `seats`, `seats-of`): `{seats: [{room, seat, kind, via?}]}`.
+    fn seats_of_as_system(&self, _carrier: &str) -> Result<Value, String> {
+        Err(error(
+            "mail.bad_params",
+            "this host does not know seats",
+            json!({ "hint": "run the module on a kernel with the feature seats" }),
+        ))
+    }
+    /// The seats of room `room` (only `seat` when given) with their direct holders, read as the
+    /// carrier `system` (kernel feature `seats`, `seat-holders`): `{seats: [{name, holders: [{id,
+    /// type}]}]}`; a room without a kind has none.
+    fn seat_holders_as_system(&self, _room: &str, _seat: Option<&str>) -> Result<Value, String> {
+        Err(error(
+            "mail.bad_params",
+            "this host does not know seats",
+            json!({ "hint": "run the module on a kernel with the feature seats" }),
+        ))
+    }
+    /// `may` for the person whose request started the operation (kernel feature `seats`,
+    /// `may-caller`), asked of objects the handle's identity reads; false in a frame no person's
+    /// request started.
+    fn may_caller(&self, _id: &str, _art: &str) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// Kernels from 0.12 call an upload's pickup ticket `ticket`: wherever an operation takes `upload`
@@ -516,7 +549,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.cut_incomplete"
         | "mail.cut_too_large"
         | "mail.part_mismatch"
-        | "mail.send_log_missing" => 422,
+        | "mail.send_log_missing"
+        | "mail.room_kind" => 422,
         // the key of the sealed cursors cannot be made or read now: call again later
         "mail.no_random" | "mail.no_cursor_key" => 503,
         _ => 400,

@@ -1,13 +1,13 @@
-import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, noClone, notClonable, retries, failureContext, iconWeight, weak, Ref, DateTime, Enum, Int, Struct, AnyObject } from "@i3cm/lib";
+import { ns, requires, hasContent, partOf, inheritsRights, indexed, unique, noFreeze, noClone, notClonable, retries, failureContext, iconWeight, weak, seat, Ref, DateTime, Enum, Int, Struct, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 import { Channel, Document } from "@i3cm/dms";
 import { Template } from "@i3cm/tpl";
 
 /**
  * A mailbox (one IMAP account). It lives in a room of its own and points to it through `room`; the
- * mails of the mailbox live in the same room and point to it through `mailbox`. `readers` are the
- * accounts and groups that read what lies in that room (mails, attachments, archive PDFs, and what
- * other modules put there) through the profile `mailboxReader`. `credentialRef` names the importer's credentials; it
+ * mails of the mailbox live in the same room and point to it through `mailbox`. The room is of the
+ * room kind `mail:mailbox`, with the seats `reader`, `drafter`, `sender` and `owner`; `readers` are
+ * the accounts and groups seated there, derived by the kernel. `credentialRef` names the importer's credentials; it
  * never holds a secret. For sending, `smtpServer` (`host:port`) and `smtpSecurity` name the outgoing
  * server; `smtpAccount` and `smtpCredentialRef` default to `account` and `credentialRef`, and
  * the address mails are sent from is `sendFrom`, else `smtpAccount`, else `account` (it must be an
@@ -39,7 +39,7 @@ import { Template } from "@i3cm/tpl";
  * mailbox connection). The channel's `state` decides whether `import` takes mails (`paused`,
  * `retired` refused) and whether mails are sent (`retired` refused). The mailbox keeps its own ends
  * `room` and `readers`; the channel's are `channelRoom` and `channelReaders`, which the module
- * leaves empty (`channelReaders` names no one: who reads the mailbox comes from `mail:reader`). The
+ * leaves empty (`channelReaders` names no one: who reads the mailbox comes from the seats). The
  * mailbox's `name` and `description` hide the channel's of the same name in paths at a mailbox
  * (they read the mailbox's own); `createMailbox` writes the same name to both.
  */
@@ -75,12 +75,11 @@ export class Mailbox {
   /** Counted up by `sendRendered` in every order that queues mails into the mailbox, so that two
    * calls at the same moment cannot both queue the same key. Written only by the module. */
   queueSeq?: Int;
-  /** The accounts and groups named as readers (rights come from `mail:reader` at the mailbox's
-   * room). Weak: an account or group named here can still be deleted; the kernel then ends the
-   * link and gives the mailbox a new version. A mailbox left without readers stays as it is: its
-   * readers are only names, nothing of the module depends on there being one (a person whose own
-   * mailbox lost its reader gets a new one from `createOwnMailbox`). */
-  @weak readers!: Ref<Carrier, "readableMailboxes">[];
+  /** The accounts and groups seated at the mailbox's room, on any of its seats `reader`,
+   * `drafter`, `sender` and `owner`: derived by the kernel at every change of seating, written by
+   * no one else (`attribute.derived`); the rights come with the seats. Weak: an account or group
+   * named here can still be deleted. A frozen mailbox keeps its value. */
+  @weak @seat("mailbox", ["reader", "drafter", "sender", "owner"]) readers?: Ref<Carrier, "readableMailboxes">[];
   /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;
   /** The ids of the rooms the mailbox lay in before `linkMailboxRoom` linked it to `room`, while

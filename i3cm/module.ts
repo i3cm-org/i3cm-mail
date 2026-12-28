@@ -1,4 +1,4 @@
-import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, ScheduleDef } from "@i3cm/lib";
+import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, RoomKindDef, ScheduleDef } from "@i3cm/lib";
 
 /**
  * The mail module. Mails and attachments are documents of `dms`, so it requires that module;
@@ -6,10 +6,12 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * requires that one too. It is
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises). Requires kernel 0.13.0-beta.3 (`minKernel`; a pre-release that kernel reads as
- * SemVer) with the features `module-transactions`, `failures` and `weak-references`
- * (`kernelFeatures`; a weak reference does not keep its target from being deleted, and an older
- * kernel would ignore the mark): the
- * component is built against WIT `i3cm:module@0.13.0` as of 0.13.0-beta.3 (unchanged since 0.13.0-beta.2), whose explicit
+ * SemVer) with the features `module-transactions`, `failures`, `weak-references`, `room-kinds`
+ * and `seats` (`kernelFeatures`; a weak reference does not keep its target from being deleted, and
+ * an older kernel would ignore the mark; the rooms of mailboxes are of the room kind `mail:mailbox`
+ * with seats, which a kernel without the two features refuses): the
+ * component is built against WIT `i3cm:module@0.13.0` with `seat-holders`, `seats-of` and
+ * `may-caller` (kernel feature `seats`), whose explicit
  * transactions let a run over many mails write each one alone, whose `fail` reports work to
  * the kernel's failure list, and whose `blockers` tells what would stand in the way of a delete
  * (a component that imports it does not link on earlier kernels). Sending is an order on the mail (`mail:SendOrder`, a processing type
@@ -17,14 +19,15 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, Schedule
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.21.0-alpha.1", minKernel: "0.13.0-beta.3", kernelFeatures: ["module-transactions", "failures", "weak-references"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.22.0-alpha.1", minKernel: "0.13.0-beta.3", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
  * `mail` holds the mailbox rooms (one per mailbox below it) and every mail, attachment, deposit and
  * archive PDF of the mailboxes below it. `mail-private` holds the mailboxes of mailbox connections and
- * their mails: no profile of a person names it, so a drafter or reader of `mail` does not read them; the tenant administrator
- * assigns `mail:reader` at the room of such a mailbox to its owner. The work rooms lie beside them:
+ * their mails: no profile of a person names it, so a drafter or reader of `mail` does not read them; who reads
+ * such a mailbox holds a seat of its room (an own mailbox: its owner, seated by
+ * `createOwnMailbox`). The work rooms lie beside them:
  * an object lies there in addition, while a drone or worker has work on it. Module rooms lie
  * directly below the root room; the `/` is part of the name. `mail-work/tnef` and `mail-work/archive`
  * are no longer used (the orders of the inbox and the archive need no work room) and stay for
@@ -104,11 +107,48 @@ export const profiles: ProfileDef[] = [
   /** Kept so that existing assignments keep working: the rights of `sender`, none of its own.
    * Assign `drafter` or `sender` instead. */
   { name: "clerk", includes: ["mail:sender"], rights: [] },
-  /** Manages mailboxes and names their readers; may call `createMailbox`, `linkMailboxRoom`,
-   * `retryCut`, `freezeStock` and `upgradeStock`. It reads no mails: `freezeStock` freezes the
-   * mails of the mailboxes it may write all the same (the module freezes as its carrier). */
+  /**
+   * The profiles of the seats of a mailbox room (room kind `mailbox`, below): flat, without a room,
+   * so that each acts where the seat is, at the room of one mailbox and below it. Same arts and
+   * types as `reader`, `drafter`, `sender` and, for the owner, `importer`; the kernel gives them to
+   * the holders of a seat through the seat's group. Whoever may grant memberships at the room and
+   * holds these rights there seats people on `reader`, `drafter` and `sender`; `owner` is seated
+   * by `createOwnMailbox` for the person who makes an own mailbox.
+   */
+  { name: "seatReader", rights: [
+    { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure", "mail:Imported", "mail:TnefOrder", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:DeliveryEvent", "mail:TnefOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:ArchivePdfFailure", "mail:RecheckFailure"] },
+    { sign: "+", art: ["read"], types: ["dms:Image"] } ] },
+  /** The seat `drafter`: what `drafter` (with `importer`) gives, at the mailbox's room. */
+  { name: "seatDrafter", includes: ["mail:seatReader"],
+    selfService: "drafters read every mail of the mailbox anyway; relinking a mail or attachment opens nothing to themselves", rights: [
+    { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"] },
+    { sign: "+", art: ["write", "delete", "place", "remove"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"] },
+    { sign: "+", art: ["delete"], types: ["mail:SendLog"] },
+    // interim, until the kernel runs hooks on place and remove: as in `drafter`, a block keeps a
+    // mail placed for sending, sent or failed, or received where it is for a drafter (the right on
+    // one original type moves an object with all its types); the module's own moves run as its
+    // carrier, which holds no such block. `seatSender` includes this profile and so the block, as
+    // `sender` includes `drafter`
+    { sign: "block", art: ["place", "remove"], types: ["mail:SendOrder", "mail:SendOrderFailure", "mail:SendLog", "mail:Imported"] },
+    { sign: "+", art: ["delete", "place", "remove"], types: ["mail:ArchivePdf"] },
+    { sign: "+", art: ["delete"], types: ["mail:Deposit"] },
+    { sign: "+", art: ["read"], types: ["mail:Letterhead", "mail:LetterheadFile"] },
+    { sign: "+", art: ["read"], types: ["mail:ArchiveTask"] } ] },
+  /** The seat `sender`: what `sender` gives, at the mailbox's room. */
+  { name: "seatSender", includes: ["mail:seatDrafter"], rights: [
+    { sign: "+", art: ["create"], types: ["mail:SendRight"] },
+    { sign: "+", art: ["create"], types: ["mail:SendOrder"] } ] },
+  /** The seat `owner` of an own mailbox: what `importer` gives (read, and store mails), at the
+   * mailbox's room. mail neither assigns it directly nor includes it in another profile. */
+  { name: "seatOwner", includes: ["mail:seatReader"], rights: [
+    { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"] } ] },
+  /** Manages mailboxes; may call `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`
+   * and `upgradeStock`. It reads no mails: `freezeStock` freezes the mails of the mailboxes it may
+   * write all the same (the module freezes as its carrier). It does not name readers: `readers` of
+   * a mailbox is derived from the seats of its room, and whoever may grant there seats people
+   * (`createMailbox {readers}` seats them in the caller's name). */
   { name: "mailboxAdmin",
-    selfService: "naming the readers of a mailbox is the task of this administering profile", rights: [
+    selfService: "writing mailboxes (their servers, accounts and sending settings) is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
     // a mailbox is created with its `dms:Channel` part: `createMailbox` asks whether the caller may
     // create both at once (`create@mail:Mailbox+dms:Channel`)
@@ -117,8 +157,7 @@ export const profiles: ProfileDef[] = [
     // only rooms the caller may read
     { sign: "+", art: ["read"], types: ["base:Room"], room: "mail" },
     // archive tasks of earlier versions, until upgradeStock turned them into archive PDFs
-    { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" } ] },
   /**
    * For modules that only build messages from a mailbox (`compose`): reads mailboxes and letterheads.
    * A person holding it may also make a mailbox of their own (`createOwnMailbox`, by the marker
@@ -281,14 +320,17 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail" },
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "mail-private" },
     // rooms of mailboxes: below `mail`, and below the room of a mailbox connection, wherever that
-    // lies (createConnectionMailbox, after its own checks at the connection)
-    { sign: "+", art: ["read", "create"], types: ["base:Room"], room: "root" },
+    // lies (createConnectionMailbox, after its own checks at the connection). A mailbox room is of
+    // the room kind `mail:mailbox` and so a folder as well (created with `base:Folder`); `create`
+    // on `base:Room` also gives a room made before the kind its kind (`setup`). The room of a
+    // deleted mailbox is deleted with it when nothing else lies only there (`dropMailboxRoom`)
+    { sign: "+", art: ["read", "create", "delete"], types: ["base:Room", "base:Folder"], room: "root" },
     // named for the module rooms as well: a carrier's view lists only the rooms it may read as
     // `base:Room`, and the room checks of `dms:adoptChannel` rely on that view
     { sign: "+", art: ["read"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "mail-private" },
-    // linking a mailbox to its readers (createMailbox, createOwnMailbox) is a lookup on the
-    // accounts and groups linked: read on `base:Carrier`, as `mailboxAdmin` holds it
+    // the readers `createMailbox` is to seat: only accounts and groups are seated, the others come
+    // back in its answer
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" },
     // create: the mailbox of a mailbox connection (createConnectionMailbox)
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mailbox"], room: "mail" },
@@ -358,20 +400,40 @@ export const profiles: ProfileDef[] = [
     // carries only types of this list before it moves it outside `mail`
     { sign: "+", art: ["place", "remove"], types: ["mail:Mailbox", "dms:Channel", "mail:Mail", "mail:SendOrder", "mail:SendLog", "mail:Imported", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:CutRecord", "mail:SendOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:MailAttachment", "mail:TnefOrder", "mail:TnefOrderFailure", "mail:ArchivePdf", "mail:ArchivePdfFailure", "mail:Deposit", "mail:Source", "mail:DeliveryEvent", "mail:Recheck", "mail:RecheckFailure"], room: "root" } ] },
   /**
-   * Only for the carrier `owner`: hands on `mail:reader` and `mail:importer` at the room of a
-   * person's own mailbox to that person (`createOwnMailbox`, an operation only a person starts).
-   * Own mailboxes lie in rooms below `mail-private`, so it holds there the rights of the two
-   * profiles, since nobody hands on more than they hold, and nothing else; `system` holds no
-   * `grant`.
+   * Only for the carrier `owner`: seats a person on the seat `owner` of the room of their own
+   * mailbox (`createOwnMailbox`, an operation only a person starts), a membership in the seat's
+   * group. Own mailboxes lie in rooms below `mail-private`, so it holds there `grant` on
+   * memberships and the rights of `seatOwner`, since nobody hands on more than they hold, and
+   * nothing else; `system` holds no `grant`.
    */
   { name: "ownerGrant",
-    selfService: "only the carrier owner holds this profile; createOwnMailbox hands on reader and importer at the room of the caller's own mailbox, to the caller", rights: [
-    { sign: "+", art: ["grant"], types: ["base:Assignment"], room: "mail-private" },
+    selfService: "only the carrier owner holds this profile; createOwnMailbox seats the caller on the seat owner of the caller's own mailbox", rights: [
+    { sign: "+", art: ["grant"], types: ["base:GroupMembership"], room: "mail-private" },
     { sign: "+", art: ["read"], types: ["mail:Mailbox", "mail:Mail", "mail:MailAttachment", "dms:Document", "mail:Deposit", "mail:ArchivePdf", "mail:Source", "mail:CutRecord", "mail:Recheck", "mail:Campaign", "mail:SendOrder", "mail:SendLog", "mail:SendOrderFailure", "mail:Imported", "mail:TnefOrder", "mail:ArchiveOrder", "mail:RecheckOrder", "mail:DeliveryEvent", "mail:TnefOrderFailure", "mail:ArchiveOrderFailure", "mail:RecheckOrderFailure", "mail:CutRecordFailure", "mail:ArchivePdfFailure", "mail:RecheckFailure", "dms:Image"], room: "mail-private" },
     { sign: "+", art: ["create"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail-private" } ] },
 ];
 
 export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] }, { name: "owner", profiles: ["ownerGrant"] } ];
+
+/**
+ * The room of every mailbox is of the kind `mailbox` (`mail:mailbox`): created with it by
+ * `createMailbox`, `createOwnMailbox`, `createConnectionMailbox` and `prepareStock`, given to the
+ * rooms of earlier versions by the lifecycle hook `setup`. Such a room is a folder as well, which
+ * shows only mails. Its seats: `reader`, `drafter` and `sender`, seated by whoever may grant
+ * memberships at the room and holds the seat's rights there (the tenant administrator, or
+ * `createMailbox {readers}` in the caller's name), and `owner`, one person, seated by
+ * `createOwnMailbox` for an own mailbox. `readers` of the mailbox is derived from all four.
+ */
+export const roomKinds: RoomKindDef[] = [
+  { name: "mailbox", title: { de: "Postfach", en: "Mailbox" },
+    serves: { type: "mail:Mailbox", via: "room" },
+    folder: { types: ["mail:Mail"] },
+    seats: [
+      { name: "reader", title: { de: "Leser", en: "Readers" }, profiles: ["seatReader"], fill: "grant" },
+      { name: "drafter", title: { de: "Entwerfer", en: "Drafters" }, profiles: ["seatDrafter"], fill: "grant" },
+      { name: "sender", title: { de: "Sender", en: "Senders" }, profiles: ["seatSender"], fill: "grant" },
+      { name: "owner", title: { de: "Inhaber", en: "Owner" }, profiles: ["seatOwner"], single: true, fill: "grant" } ] },
+];
 
 /**
  * The work list of the sending drone, on the orders to send (`mail:SendOrder`, a processing type:
@@ -484,6 +546,12 @@ export const filters: Record<string, FilterDef> = {
    * lower case, capitalized and upper case (prefix `INBOX`, `Inbox` or `inbox`, with `.` or `/`).
    */
   withoutRoom: { type: "mail:Mailbox", where: "room.empty()" },
+  /** For the lifecycle hook `setup`: mailboxes whose room was made before the room kind `mailbox`
+   * and has no kind yet. */
+  roomWithoutKind: { type: "mail:Mailbox", where: "room.exists() and room.kind.empty()" },
+  /** For the phase `leftRooms` of `prepareStock`: rooms of the kind `mail:mailbox` no live mailbox
+   * points to (`dropMailboxRoom` left them when their mailbox was deleted). */
+  leftMailboxRoom: { type: "base:Room", where: "kind = 'mail:mailbox' and roomMailbox.empty()" },
   /**
    * Mailboxes not yet channels of `dms` (no `dms:Channel`, so no `kind`, an attribute of the
    * required host type), and mailboxes of mailbox connections adopted by earlier versions with two
@@ -551,11 +619,15 @@ export const filters: Record<string, FilterDef> = {
  *   for a caller who may create a mailbox with its channel part in `parent`
  *   (`create@mail:Mailbox+dms:Channel`, `rights.denied` otherwise), as carrier
  *   `system`, the mailbox with its channel part (`dms:Channel`: the same `name`, `kind`
- *   `mailbox`, `active`) and its room below `parent` or the module room `mail`, and
+ *   `mailbox`, `active`) and its room below `parent` or the module room `mail` (room kind
+ *   `mail:mailbox`, created with `base:Folder`), and
  *   points the mailbox to that room; then `dms:adoptChannel` (as the carrier) links the channel's
- *   room and its ingest lists (mails and attachments, in the mailbox's room); a `parent` outside `mail` is refused (`mail.bad_parent`); the
- *   answer's `readers` says that readers read once the tenant administrator assigns them
- *   `mail:reader` at the mailbox's room;
+ *   room and its ingest lists (mails and attachments, in the mailbox's room); a `parent` outside `mail` is refused (`mail.bad_parent`);
+ *   then each of `readers` (accounts and groups; no seat group, no agent a person invited) is seated on the seat `reader` of the
+ *   room in an order of the caller, when the caller may grant memberships at the room and read
+ *   mails there (`seated`); the others come back in `readers.notSeated` with the seat, the room
+ *   and a hint, and are stored nowhere (the kernel still checks the limits of granting on
+ *   `seatReader` and may refuse the call, `grant.beyond_own`);
  * - `linkMailboxRoom {id}` points a mailbox created before 0.7 to the room `createMailbox` made
  *   with it (as carrier `system` after checking that the caller may write the mailbox, ending an
  *   earlier link; the room is checked as `system`: made with the mailbox (or by the carrier after
@@ -569,7 +641,7 @@ export const filters: Record<string, FilterDef> = {
  * - `checkMailboxRoom` (hook, on the end state of every order that creates a mailbox, or links
  *   one at `room` or unlinks it there): as carrier `system`, the mailbox must lie in the room it
  *   points to and that room must pass the checks of `linkMailboxRoom`, otherwise the order is refused
- *   (`mail.no_room_of_its_own`, `mail.room_shared`), however the link was made; a mailbox outside
+ *   (`mail.no_room_of_its_own`, `mail.room_shared`; a room not of the kind `mail:mailbox`: `mail.room_kind`), however the link was made; a mailbox outside
  *   the room tree (where `system` cannot read it) may not be linked at all, nor may a mailbox be
  *   linked to a room whose room object `system` cannot read; attaching
  *   `mail:Mailbox` to an existing object is refused (`mail.no_attach`); before a mailbox is
@@ -789,8 +861,9 @@ export const filters: Record<string, FilterDef> = {
  *   mailbox with its channel part in the connection's room, `create@mail:Mailbox+dms:Channel`,
  *   `rights.denied` otherwise): the connection must be
  *   `verbunden` and have an address; as carrier `system` the mailbox (`access` `davmail`, `server`
- *   `postzugang`, `account` the address, `connection`) in `mail-private`, its room below the
- *   connection's room with the mailbox placed there too, in one order; nobody is made a reader;
+ *   `postzugang`, `account` the address, `connection`) in `mail-private`, its room (kind
+ *   `mail:mailbox`) below the connection's room with the mailbox placed there too, in one order;
+ *   nobody is seated (who reads it comes from the rights at the connection's room);
  *   at most one per connection (`{mailbox, room, created: false}` for an existing one, which gets
  *   its room if it has none); a mailbox of the same address whose connection the caller no longer
  *   reads is taken over with a new room below the new connection's room (`adopted: true`,
@@ -801,11 +874,12 @@ export const filters: Record<string, FilterDef> = {
  * - `createOwnMailbox {account, name?, description?}` makes a mailbox of the calling person (only a
  *   person starts it) without a connection or credentials (`server` and `access` `client`): the
  *   caller needs `create@mail:OwnMailbox` at `mail` (profile `mailboxUser`, `rights.denied`
- *   otherwise); as carrier `system` the mailbox (the caller its reader) and its room below
+ *   otherwise); as carrier `system` the mailbox and its room (kind `mail:mailbox`) below
  *   `mail-private` (private: no profile of a person names it), the mailbox in that room only;
- *   as carrier `owner` the assignments of `mail:reader` and `mail:importer` at that room to the
- *   caller; an own mailbox of the caller with the same `account` is returned with `created: false`
- *   and gets the assignments the caller lacks there (`assigned`); the mailbox is created with its
+ *   as carrier `owner` the caller is seated on the seat `owner` of that room (`seated`); the
+ *   caller's own mailbox is the one at whose room the caller itself holds `owner` (`seats-of`, not
+ *   through a group): one with the same `account` is returned with `created: false` and nothing
+ *   changes; the mailbox is created with its
  *   channel part and adopted with its room as the ingest room (an existing one only if needed);
  * - `send` refuses a draft whose mailbox has no `smtpServer` (`mail.no_smtp`) and one queued for
  *   the drafts folder (`mail.deposit_queued`); `cancelSend {id}` takes a queued mail out of the
@@ -819,9 +893,13 @@ export const filters: Record<string, FilterDef> = {
  * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
  *   `followMailbox` (hook) keeps a mail in the room of its mailbox, `settleClone` (hook) puts a
  *   cloned mail there, dates it to the clone and puts its cloned parts into its rooms; `setup` (lifecycle hooks)
- *   adopts nothing, calls no other module and does no work over the stock: it answers `{linked:
- *   0, created: 0, skipped: [], more: false, pendingMailboxRooms, pendingChannels}`, the two flags
- *   true while mailboxes are left for the phases `mailboxRooms` and `channel` of `prepareStock`;
+ *   adopts nothing and calls no other module; its only work over the stock is the phase
+ *   `roomKinds`: the room of each mailbox made before the room kind gets the kind
+ *   `mail:mailbox` (an `update` as the carrier; the kernel lets only a lifecycle hook do that),
+ *   at most 50 mailboxes per section, answering `more: true` with `state` while some are left and
+ *   only after progress; nobody is seated and no assignment ends; it answers `{linked: 0,
+ *   created: 0, skipped: [], more, state?, roomKinds, pendingMailboxRooms, pendingChannels}`, the
+ *   two flags true while mailboxes are left for the phases `mailboxRooms` and `channel` of `prepareStock`;
  *   `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
  *   batches and phases (`mailboxRooms` for mailboxes without a room, except those of connections,
  *   `channel` for mailboxes not yet channels of `dms` (those without a room skipped and counted), then mailboxes, mails (at
@@ -840,9 +918,15 @@ export const filters: Record<string, FilterDef> = {
  *   no mark; the letterhead records it in `convertedTo`, so it is never brought over twice),
  *   its frame the content of a draft edition, its text frame the asset `letterhead.txt`, its files
  *   assets by their names, and `tpl:publish` makes that edition 1, in force; one that cannot be
- *   published counts in `failed` (`firstFailure`: `{letterhead, error, reason?}`) and stays; and
- *   last `letterheadDrafts`: the drafts that point to a letterhead brought over point to its series
- *   instead (`letterheadSeries`); other mails keep their letterhead.
+ *   published counts in `failed` (`firstFailure`: `{letterhead, error, reason?}`) and stays; then
+ *   `letterheadDrafts`: the drafts that point to a letterhead brought over point to its series
+ *   instead (`letterheadSeries`); other mails keep their letterhead; and last `leftRooms`, which
+ *   changes nothing and lists the rooms of deleted mailboxes `dropMailboxRoom` left standing
+ *   (`rooms` those the caller reads, `roomsOthers` the rest).
+ * - `dropMailboxRoom` (hook, phase `after` of `delete` on mailboxes): the room of the deleted
+ *   mailbox (kind `mail:mailbox`, no other live mailbox linked to it) is deleted with it as the
+ *   carrier, with its seats, when the kernel's trial (`blockers`) finds nothing in the way;
+ *   otherwise (`room.not_empty`, a live reference) it stays and `prepareStock` lists it.
  * - `releaseReferences` (hook, phase `after` of `delete` on mails, attachments, campaigns and
  *   letterheads of earlier versions): a delete keeps the object's links, and a live reference
  *   from outside refuses the order at its end (`object.referenced`, kernel 0.13.0-beta.1). The hook
@@ -969,6 +1053,8 @@ export const operations: OperationDef[] = [
   { name: "addSource", impersonates: ["system"] },
   // the module's own references to a deleted object let go of it (kernel 0.13.0-beta.1)
   { name: "releaseReferences", impersonates: ["system"], hookOnly: true },
+  // the room of a deleted mailbox goes with it when nothing else lies only there
+  { name: "dropMailboxRoom", impersonates: ["system"], hookOnly: true },
 ];
 
 /** Whoever writes a mailbox could link it to any room they read; its readers would then read that room. */
@@ -1156,6 +1242,9 @@ export const hooks: HookDef[] = [
   { type: "mail:MailAttachment", on: "delete", phase: "after", op: "releaseReferences" },
   { type: "mail:Campaign", on: "delete", phase: "after", op: "releaseReferences" },
   { type: "mail:Letterhead", on: "delete", phase: "after", op: "releaseReferences" },
+  // a deleted mailbox takes its room along, with the room's seats, unless something else lies
+  // only there
+  { type: "mail:Mailbox", on: "delete", phase: "after", op: "dropMailboxRoom" },
 ];
 
 /** Every 10 minutes, as the carrier: what earlier versions left (their send queue outside its
