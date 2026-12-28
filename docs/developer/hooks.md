@@ -222,9 +222,12 @@ whole order even when module code catches the error.
 before the room kind (filter `roomWithoutKind`) gets the kind `mail:mailbox`, by an `update` of
 `{"base:Room": {"kind": "mail:mailbox"}}` as the carrier. The kernel lets only the module's
 lifecycle hook give an existing room a kind; it makes the room a folder and keeps its id,
-placements, assignments and mails. Module rooms, rooms the carrier cannot read, rooms with a kind
-and rooms another mailbox points to as well are passed over. Nobody is seated and no assignment
-ends. A section takes at most 50 mailboxes and stops when its time budget is spent; while
+placements, assignments and mails. Setting the kind also empties the mailbox's `readers`: the
+kernel derives them from the room's seats at once, and the room has none yet (operators back up
+`readers` before the upgrade). Module rooms, rooms the carrier cannot read, rooms with a kind
+and rooms another live mailbox points to as well are passed over (a deleted mailbox keeps its link
+but does not count). Nobody is seated and no assignment ends. All updates of a section go in one
+order, so a room the kernel refuses holds back the whole section. A section takes at most 50 mailboxes and stops when its time budget is spent; while
 mailboxes are left it answers `more: true` with `state: {"roomKinds": <cursor>}`, and the kernel
 calls it again with that `state` and `section`. The cursor is the last mailbox the section looked
 at (or the end of the kernel's page), and the next section starts behind it: `more` comes only
@@ -255,17 +258,15 @@ linked to it, as `linkMailboxRoom` does, if that room has the kind `mail:mailbox
 a new room of the kind below `mail` and moves there; mailboxes of mailbox connections and
 mailboxes outside `mail` are left as they are).
 
-## `dropMailboxRoom`
+## The room of a deleted mailbox
 
-After the delete of a mailbox, as the carrier (from 0.22). The deleted mailbox's link `room` stays
-(a delete keeps links), so the hook reads the room from it. The room goes with the mailbox, with
-its seats and their groups, when it has the kind `mail:mailbox`, no other live mailbox points to it
-and the kernel's trial (`blockers` on the room) finds nothing in the way. Otherwise it stays: the
-trial answers `room.not_empty` when something still lies only there, or names a live reference
-to it. A refused order would undo the mailbox's delete as well, so the hook writes the delete
-only after the trial. The last phase `leftRooms` of `prepareStock` lists the rooms left (filter
-`leftMailboxRoom`). Answers `{room, deleted, reason?}` (`reason`: `not_empty`, `referenced`,
-`refused`, `in_use`, `kind`, `unreadable`).
+No hook runs after the delete of a mailbox (from 0.22, for now). Deleting its room would end the
+room's seat groups, their memberships and assignments, which the kernel allows only with the right
+to grant them there; the module's carriers hold none, and a refused order in a hook would abort the
+delete of the mailbox as well. The room stays, with its seats; the last phase `leftRooms` of
+`prepareStock` lists such rooms (filter `leftMailboxRoom`) with the reason, and whoever may grant
+there ends the seats and deletes the room. A later version deletes the room with the mailbox once
+the kernel ends the seat groups of a room with the room.
 
 ## `fillWindow`
 

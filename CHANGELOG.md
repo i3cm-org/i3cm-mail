@@ -3,10 +3,12 @@
 ## 0.22.0-alpha.1 (unreleased)
 
 Built against the kernel branch with room kinds and seats of `i3cm-base` (the WIT
-`i3cm:module@0.13.0` with `seat-holders`, `seats-of` and `may-caller`). `minKernel` stays
-0.13.0-beta.3, but **the module needs a kernel with the features `room-kinds` and `seats`**
-(named in `kernelFeatures`; a kernel without them refuses the module at load), and `dms`
-0.7.0-alpha.22 or later as before.
+`i3cm:module@0.13.0` with `seat-holders`, `seats-of` and `may-caller`; the component imports
+`seat-holders` and `seats-of`). `minKernel` stays 0.13.0-beta.3 for now, but **the module needs a
+kernel with the features `room-kinds` and `seats`** (named in `kernelFeatures`; a kernel without
+them refuses the module at load), and `dms` 0.7.0-alpha.22 or later as before. **`minKernel` will
+be raised to the first kernel release that brings room kinds and seats** once that release
+exists; until then the CI checks and builds against the kernel commit that has them.
 
 - **Mailbox rooms are of the room kind `mail:mailbox`.** The module declares one room kind
   (`roomKinds` in `module.ts`): it serves `mail:Mailbox` over `room`, is a folder that shows only
@@ -25,7 +27,7 @@ Built against the kernel branch with room kinds and seats of `i3cm-base` (the WI
   overwritten when the kernel first derives the field; save them before the upgrade if they are
   still needed.
 - **`createMailbox {readers}` seats the readers in the caller's name** on the seat `reader`, when
-  the caller may grant memberships at the new room and read mails there; only accounts and groups
+  the caller may grant memberships at the new room and read the new mailbox; only accounts and groups
   (no seat groups, no agents a person invited) are seated. The others come back in `readers.notSeated` (with
   `seat`, `kind`, `room` and a hint) and are stored nowhere; the answer adds `seated`. The kernel
   still checks the limits of granting on the seat's profile and may refuse the whole call
@@ -36,11 +38,19 @@ Built against the kernel branch with room kinds and seats of `i3cm-base` (the WI
   person's own mailbox is the one at whose room the person itself holds `owner` (`seats-of`, not
   through a group): a mere reader of someone's own mailbox no longer finds it as theirs. The answer
   names `seated` instead of `assigned`.
-- **A deleted mailbox takes its room along.** New hook `dropMailboxRoom` (after `delete` of
-  `mail:Mailbox`): the room, with its seats, is deleted as the carrier when the kernel's trial
-  (`blockers`) finds nothing in the way; a room in which something still lies stays, and the new
-  last phase `leftRooms` of `prepareStock` lists such rooms. The carrier `system` holds `delete`
-  (and `create`, `read`) on `base:Room` and `base:Folder` at the root room.
+- **The room of a deleted mailbox stays (for now).** Deleting the room would end its seat groups
+  and their memberships, which needs the right to grant memberships there; the module's carriers
+  hold none, and a refused order in a hook would abort the delete of the mailbox. So no hook
+  deletes the room: the new last phase `leftRooms` of `prepareStock` lists the rooms of deleted
+  mailboxes (`rooms`, `reason`, `roomsOthers`), and whoever may grant there ends the seats and
+  deletes the room. This lasts until the kernel ends the seat groups of a room with the room.
+  The carrier `system` holds `create` and `read` on `base:Room` and `base:Folder` at the root
+  room (no `delete`).
+- **`createOwnMailbox` does not make a second mailbox for an address.** When an own mailbox of
+  an earlier version with the same address exists that the caller reads and whose seat `owner`
+  nobody holds yet (between the upgrade and the operator's seating), the call is refused with the
+  new error `mail.own_mailbox_unseated` (naming the mailbox and its room); the operator seats the
+  person on `owner`, then the call finds the mailbox.
 - **`checkMailboxRoom` requires the kind.** A mailbox may point only to a room of the kind
   `mail:mailbox` (new error `mail.room_kind`, 422). `linkMailboxRoom` therefore refuses a room
   made before the kind that the upgrade did not give one; `prepareStock` gives such a mailbox a

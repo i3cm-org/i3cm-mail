@@ -154,7 +154,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 - The caller needs `mailboxAdmin`. A mailbox with the same `server` and `account` is refused
   (`mail.mailbox_exists`). A `parent` outside `mail` is refused (`mail.bad_parent`).
 - `readers` are accounts or groups, seated on the seat `reader` of the new room in the caller's
-  name: only when the caller may grant memberships at the room and read mails there. Names that
+  name: only when the caller may grant memberships at the room and read the new mailbox. Names that
   could not be seated (no such account or group, a seat group, an agent a person invited, or a caller who may not grant there)
   come back in `readers.notSeated` and are stored nowhere; seat them later as shown under Seats.
   The kernel still checks that the caller holds the seat's rights and may refuse the whole call
@@ -237,9 +237,9 @@ deleted objects do not count. What this means for mail:
   its target is deleted, a mail or attachment not frozen yet loses that link (a frozen one keeps
   showing it).
 - **What stays protected:** a mailbox while live mails point to it (finish, send or delete them,
-  or retire the mailbox instead); the room of a mailbox while the mailbox points to it (a deleted
-  mailbox takes its room along when nothing else lies only there; otherwise the room stays and
-  the last phase `leftRooms` of `prepareStock` lists it); a
+  or retire the mailbox instead); the room of a mailbox while the mailbox points to it (for now the
+  room of a deleted mailbox stays, with its seats, and the last phase `leftRooms` of
+  `prepareStock` lists it: whoever may grant memberships there ends the seats and deletes it); a
   letterhead series while a draft or a mail not frozen yet is built in it (`letterheadSeries`,
   `letterheadEdition`): it becomes deletable once no draft points at it any more (send, delete or
   re-frame the drafts), and is usually retired instead.
