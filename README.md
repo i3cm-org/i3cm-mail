@@ -34,10 +34,9 @@ queue and reports back. Received and sent mails are frozen: they can no longer b
 deleted. An archiving worker (also a separate program) makes a PDF/A copy of each frozen mail,
 which the module stores beside the mail. The module does not fetch or send mail itself.
 
-From 0.22 it needs a kernel with room kinds and seats (the kernel features `room-kinds` and
-`seats`, besides `module-transactions`, `failures` and `weak-references`; `minKernel` stays
-0.13.0-beta.3 for now, so a kernel of that version without the two features refuses the module by
-its features, and will be raised to the first kernel release that brings room kinds and seats): the room of every mailbox is of the room kind `mail:mailbox`, with the seats `reader`,
+From 0.22 it needs kernel 0.13.0-beta.5 (`minKernel`) with room kinds and seats (the kernel
+features `room-kinds` and `seats`, besides `module-transactions`, `failures` and
+`weak-references`): the room of every mailbox is of the room kind `mail:mailbox`, with the seats `reader`,
 `drafter`, `sender` and `owner`, and a mailbox's `readers` are derived from them. From 0.21 it
 needs kernel 0.13.0-beta.3 (`minKernel`; from 0.19 0.13.0-beta.2, from 0.18
 0.13.0-beta.1, from 0.16.2
@@ -63,7 +62,8 @@ Markdown text becomes a text and an HTML part, optionally framed by a letterhead
 (`mail:Letterhead` up to 0.16; from 0.17 a template series of `tpl`, see Letterheads). `sendRendered` queues mails rendered elsewhere (a mailing) for the sending
 drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 
-**Upgrading to 0.22:** install a kernel with the features `room-kinds` and `seats` first. The
+**Upgrading to 0.22:** install kernel 0.13.0-beta.5 or later first (it has the features
+`room-kinds` and `seats`). The
 upgrade gives the rooms of existing mailboxes the room kind; it seats nobody and ends no
 assignment. Save the `readers` of the mailboxes before (the kernel derives them from the seats from
 now on), and seat the owners of own mailboxes on `owner` (see the operator guide, Upgrading to

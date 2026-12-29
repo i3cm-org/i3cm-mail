@@ -19266,7 +19266,7 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
     let m = include_str!("../../../i3cm/module.ts");
     let t = include_str!("../../../i3cm/types/mail.ts");
     assert!(m.contains(
-        "minKernel: \"0.13.0-beta.3\", kernelFeatures: [\"module-transactions\", \"failures\", \"weak-references\", \"room-kinds\", \"seats\"]"
+        "minKernel: \"0.13.0-beta.5\", kernelFeatures: [\"module-transactions\", \"failures\", \"weak-references\", \"room-kinds\", \"seats\"]"
     ));
     assert!(t.contains("@ns(\"mail\") @requires(Mail) @noFreeze @retries(5) @failureContext(\"send\")\nexport class SendOrder"));
     assert!(t.contains("export class SendLog"));

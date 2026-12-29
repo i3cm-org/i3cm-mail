@@ -2,13 +2,18 @@
 
 ## 0.22.0-alpha.1 (unreleased)
 
-Built against the kernel branch with room kinds and seats of `i3cm-base` (the WIT
-`i3cm:module@0.13.0` with `seat-holders`, `seats-of` and `may-caller`; the component imports
-`seat-holders` and `seats-of`). `minKernel` stays 0.13.0-beta.3 for now, but **the module needs a
-kernel with the features `room-kinds` and `seats`** (named in `kernelFeatures`; a kernel without
-them refuses the module at load), and `dms` 0.7.0-alpha.22 or later as before. **`minKernel` will
-be raised to the first kernel release that brings room kinds and seats** once that release
-exists; until then the CI checks and builds against the kernel commit that has them.
+Built against kernel 0.13.0-beta.5 of `i3cm-base` (the WIT `i3cm:module@0.13.0` with
+`seat-holders`, `seats-of` and `may-caller`; the component imports `seat-holders` and
+`seats-of`). **Requires kernel 0.13.0-beta.5 or later** (`minKernel`) with the features
+`room-kinds` and `seats` (named in `kernelFeatures`; a kernel without them refuses the module at
+load), and `dms` 0.7.0-alpha.22 or later as before.
+
+- **`minKernel` rises to 0.13.0-beta.5**, the first kernel release with room kinds and seats. The
+  module's hooks rely on what it brings beyond them: the hook parameters `new` (links the kernel
+  makes for a new object) and `deletedWith` (parts deleted with a whole of another module), seat
+  groups that end with their room, and the end of a reference with a maximum checked at each
+  link. CI checks the types with the typecat of that kernel (its release commit until the tag
+  exists). No new kernel feature is named: these come with the version, not with a feature.
 
 - **Mailbox rooms are of the room kind `mail:mailbox`.** The module declares one room kind
   (`roomKinds` in `module.ts`): it serves `mail:Mailbox` over `room`, is a folder that shows only
@@ -69,8 +74,8 @@ exists; until then the CI checks and builds against the kernel commit that has t
 - **Drafters on a seat cannot move protected mails either.** The kernel runs no hooks on `place`
   and `remove` yet, so `seatDrafter` carries the same block as `drafter` (and `seatSender`
   includes it, as `sender` includes `drafter`); this is interim until the kernel has such hooks.
-- The WIT copy names the kernel branch commit it was taken from; CI checks the types with the
-  typecat of that commit.
+- The WIT copy names the kernel branch commit it was taken from; its content is that of
+  0.13.0-beta.5 except `get-with`, which the module does not import.
 
 - **One target where an end holds one, also in the middle of an order.** The kernel checks the
   number of targets of an end only when an order ends, so within an order (or a transaction) an
