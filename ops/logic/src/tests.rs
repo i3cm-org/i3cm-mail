@@ -28608,3 +28608,157 @@ fn check_campaign_wants_exactly_one_mailbox_on_the_mailing() {
         "mail.campaign_not_released"
     );
 }
+
+#[test]
+fn a_new_attachment_is_guarded_by_the_mail_it_is_linked_to() {
+    // kernel 0.13.0-beta.5: a `create` with `sameWholeAs` (or a clone) fires the link hooks
+    // before the new object exists; `id` names it, `other` is the mail
+    let mut h = tnef_host(true);
+    add_view(
+        &h,
+        "rcv",
+        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": {} } ] }),
+    );
+    add_view(
+        &h,
+        "m2",
+        json!({ "id": "m2", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Draft", "sendStatus": "draft" } } ] }),
+    );
+    let link = |id: &str, end: &str, other: &str| json!({ "phase": "before", "on": "link", "end": end, "id": id, "other": other, "reference": LINK_ATTACHMENT, "op": { "op": "create", "sameWholeAs": "t9" } });
+    // (a) at a received mail: refused
+    let e = check_attachment(&h, &link("new-1", "mail", "rcv")).unwrap_err();
+    assert_eq!(err_id(&e), "mail.module_only");
+    // (b) at a draft: passes
+    assert!(check_attachment(&h, &link("new-1", "mail", "m2")).is_ok());
+    // (c) the attachment of a cloned draft, linked to the clone of the mail (made before it)
+    assert!(check_attachment(&h, &link("clone-a", "mail", "m2")).is_ok());
+    assert!(check_attachment(&h, &link("clone-a", "concerns", "rcv")).is_ok());
+    // a mail the caller does not read: nothing is told
+    h.hidden.push("rcv".into());
+    assert!(check_attachment(&h, &link("new-1", "mail", "rcv")).is_ok());
+    h.hidden.clear();
+    // the module itself may
+    h.system = true;
+    assert!(check_attachment(&h, &link("new-1", "mail", "rcv")).is_ok());
+}
+
+#[test]
+fn a_new_nested_mail_and_the_links_of_a_cloned_draft() {
+    let h = tnef_host(true);
+    add_view(
+        &h,
+        "rcv",
+        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": {} } ] }),
+    );
+    add_view(
+        &h,
+        "m2",
+        json!({ "id": "m2", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Draft", "sendStatus": "draft" } } ] }),
+    );
+    let link = |id: &str, end: &str, other: &str| json!({ "phase": "before", "on": "link", "end": end, "id": id, "other": other, "op": { "op": "create" } });
+    // (d) a new mail nested into a received one: refused
+    assert_eq!(
+        err_id(&check_mail(&h, &link("new-e", "carrier", "rcv")).unwrap_err()),
+        "mail.module_only"
+    );
+    // into a draft, and the links a clone of a draft takes over: pass
+    assert!(check_mail(&h, &link("new-e", "carrier", "m2")).is_ok());
+    assert!(check_mail(&h, &link("clone-m", "mailbox", "mb1")).is_ok());
+    assert!(check_mail(&h, &link("clone-m", "concerns", "rcv")).is_ok());
+}
+
+#[test]
+fn nothing_the_module_keeps_becomes_a_part_of_another_whole() {
+    let mut h = tnef_host(true);
+    add_view(
+        &h,
+        "rcv",
+        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": {} } ] }),
+    );
+    add_view(
+        &h,
+        "m2",
+        json!({ "id": "m2", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Draft", "sendStatus": "draft" } } ] }),
+    );
+    // an attachment of a received mail that was given the type of a mail, to nest it into a draft
+    add_view(
+        &h,
+        "ra",
+        json!({ "id": "ra", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } }, { "type": MAIL, "attributes": {} } ], "references": { "mail": ["rcv"] } }),
+    );
+    // a record of the module
+    add_view(
+        &h,
+        "src",
+        json!({ "id": "src", "room": "r1", "parts": [ { "type": "mail:Source", "attributes": {} }, { "type": ATTACHMENT, "attributes": { "inline": false } }, { "type": "mail:LetterheadFile", "attributes": { "name": "x.png" } } ] }),
+    );
+    // a plain draft and a plain file
+    add_view(
+        &h,
+        "d3",
+        json!({ "id": "d3", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft" } } ] }),
+    );
+    add_view(
+        &h,
+        "f1",
+        json!({ "id": "f1", "room": "r1", "parts": [ { "type": "mail:LetterheadFile", "attributes": { "name": "logo.png" } } ] }),
+    );
+    let link = |id: &str, end: &str| json!({ "phase": "before", "on": "link", "end": end, "id": id, "other": "m2", "op": { "op": "link" } });
+    // Mail.carrier
+    assert_eq!(
+        err_id(&check_mail(&h, &link("ra", "carrier")).unwrap_err()),
+        "mail.module_only"
+    );
+    assert_eq!(
+        err_id(&check_mail(&h, &link("rcv", "carrier")).unwrap_err()),
+        "mail.module_only"
+    );
+    assert!(check_mail(&h, &link("d3", "carrier")).is_ok());
+    // MailAttachment.mail: a received mail given the type of an attachment, a record of the module
+    assert_eq!(
+        err_id(&check_attachment(&h, &link("rcv", "mail")).unwrap_err()),
+        "mail.module_only"
+    );
+    assert_eq!(
+        err_id(&check_attachment(&h, &link("src", "mail")).unwrap_err()),
+        "mail.module_only"
+    );
+    // LetterheadFile.letterhead
+    let lh = |id: &str| json!({ "phase": "before", "on": "link", "end": "letterhead", "id": id, "other": "lh1", "op": { "op": "link" } });
+    assert_eq!(
+        err_id(&check_letterhead(&h, &lh("src")).unwrap_err()),
+        "mail.module_only"
+    );
+    assert_eq!(
+        err_id(&check_letterhead(&h, &lh("ra")).unwrap_err()),
+        "mail.module_only"
+    );
+    assert!(check_letterhead(&h, &lh("f1")).is_ok());
+    assert!(check_letterhead(&h, &lh("new-f")).is_ok());
+    // Deposit.mail and ArchivePdf.mail: the module alone
+    let p = json!({ "phase": "before", "on": "link", "end": "mail", "id": "dp1", "other": "m2", "type": "mail:Deposit" });
+    assert_eq!(
+        err_id(&check_deposit(&h, &p).unwrap_err()),
+        "mail.deposit_fixed"
+    );
+    let p = json!({ "phase": "before", "on": "link", "end": "mail", "id": "ap1", "other": "m2", "type": "mail:ArchivePdf", "op": { "op": "link" } });
+    assert_eq!(
+        err_id(&check_module_only(&h, &p).unwrap_err()),
+        "mail.module_only"
+    );
+    let m = include_str!("../../../i3cm/module.ts");
+    for hook in [
+        r#"{ type: "mail:LetterheadFile", on: "link", end: "letterhead", phase: "before", op: "checkLetterhead" }"#,
+        r#"{ type: "mail:Deposit", on: "link", end: "mail", phase: "before", op: "checkDeposit" }"#,
+        r#"{ type: "mail:ArchivePdf", on: "link", end: "mail", phase: "before", op: "checkModuleOnly" }"#,
+        r#"{ type: "mail:Mail", on: "link", end: "carrier", phase: "before", op: "checkMail" }"#,
+        r#"{ type: "mail:MailAttachment", on: "link", end: "mail", phase: "before", op: "checkAttachment" }"#,
+    ] {
+        assert!(m.contains(hook), "{hook}");
+    }
+    // the module itself may
+    h.system = true;
+    assert!(check_mail(&h, &link("ra", "carrier")).is_ok());
+    assert!(check_attachment(&h, &link("rcv", "mail")).is_ok());
+    assert!(check_letterhead(&h, &lh("src")).is_ok());
+}

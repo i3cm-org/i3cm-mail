@@ -1130,6 +1130,10 @@ export const hooks: HookDef[] = [
   { type: "mail:LetterheadFile", on: "create", phase: "before", op: "checkLetterhead" },
   { type: "mail:LetterheadFile", on: "update", phase: "before", op: "checkLetterhead" },
   { type: "mail:LetterheadFile", on: "content", phase: "before", op: "checkLetterhead" },
+  // the kernel deletes the parts of a deleted whole without their own delete hooks: an object the
+  // module keeps (a protected mail, its attachments, the module's records) becomes no part over a
+  // reference of the module
+  { type: "mail:LetterheadFile", on: "link", end: "letterhead", phase: "before", op: "checkLetterhead" },
   // a clone of an attachment (clonedFrom) only of one of an ordinary draft; other creates pass
   { type: "mail:MailAttachment", on: "create", phase: "before", op: "checkAttachment" },
   { type: "mail:MailAttachment", on: "update", phase: "before", op: "checkAttachment" },
@@ -1152,6 +1156,7 @@ export const hooks: HookDef[] = [
   // only the module writes deposits, and a deposit stays with the mail it was made for
   { type: "mail:Deposit", on: "create", phase: "before", op: "checkDeposit" },
   { type: "mail:Deposit", on: "update", phase: "before", op: "checkDeposit" },
+  { type: "mail:Deposit", on: "link", end: "mail", phase: "before", op: "checkDeposit" },
   { type: "mail:Deposit", on: "link", end: "mail", phase: "commit", op: "checkDeposit" },
   { type: "mail:Deposit", on: "unlink", end: "mail", phase: "commit", op: "checkDeposit" },
   // orders to send: attached by the module (or by a sender, then filled in), written and detached
@@ -1238,6 +1243,8 @@ export const hooks: HookDef[] = [
   { type: "mail:ArchivePdf", on: "create", phase: "commit", op: "checkArchivePdf" },
   { type: "mail:ArchivePdf", on: "link", end: "source", phase: "commit", op: "checkArchivePdf" },
   { type: "mail:ArchivePdf", on: "link", end: "mail", phase: "commit", op: "checkArchivePdf" },
+  // an archive PDF becomes a part of a mail only by the module (stored by earlier versions)
+  { type: "mail:ArchivePdf", on: "link", end: "mail", phase: "before", op: "checkModuleOnly" },
   // a delete keeps the links: the module's own objects that point at what was deleted let go of
   // it in the same order, else the kernel refuses the order at its end (object.referenced)
   { type: "mail:Mail", on: "delete", phase: "after", op: "releaseReferences" },

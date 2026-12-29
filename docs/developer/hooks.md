@@ -20,10 +20,10 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Mail` | link, unlink at `mailbox` | after | `followMailbox` |
 | `mail:Mail`, `mail:MailAttachment` | create (a clone only) | after | `settleClone` |
 | `mail:Letterhead` | create, update | before | `checkLetterhead` |
-| `mail:LetterheadFile` | create, update, content | before | `checkLetterhead` |
+| `mail:LetterheadFile` | create, update, content; link at `letterhead` | before | `checkLetterhead` |
 | `mail:MailAttachment` | update, delete, content, text; link, unlink at `mail`, `fromTnef`, `concerns`, `duplicateOf` | before | `checkAttachment` |
 | `mail:MailAttachment` | unlink at `mail`; link, unlink at `fromTnef` | commit | `checkAttachment` |
-| `mail:Deposit` | create, update | before | `checkDeposit` |
+| `mail:Deposit` | create, update; link at `mail` | before | `checkDeposit` |
 | `mail:Deposit` | link, unlink at `mail` | commit | `checkDeposit` |
 | `mail:ArchiveTask`, `mail:Source`, `mail:CutRecord`, `mail:Recheck` | create, update, delete | before | `checkModuleOnly` |
 | `mail:OwnMailbox`, `mail:SendRight` | create | before | `checkModuleOnly` |
@@ -36,7 +36,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Mail` | link, unlink at `campaignRef` | before | `checkMail` |
 | `mail:Recheck` | link, unlink at `mail`, `replacement` | before | `checkModuleOnly` |
 | `mail:Mail` | link, unlink at `replaces`, `replacedBy` | before | `checkMail` |
-| `mail:ArchivePdf` | update, content | before | `checkModuleOnly` |
+| `mail:ArchivePdf` | update, content; link at `mail` | before | `checkModuleOnly` |
 | `mail:ArchivePdf` | create; link at `source`, `mail` | commit | `checkArchivePdf` |
 | `mail:Imported`, `mail:TnefOrder`, `mail:ArchiveOrder`, `mail:RecheckOrder`, `mail:DeliveryEvent` | create (also attach), update, delete (also detach) | before | `checkModuleOnly` |
 | `mail:DeliveryEvent` | link, unlink at `mail` | before | `checkModuleOnly` |
@@ -103,6 +103,18 @@ Guards the queue, the send window and the mails that are not frozen yet.
   does the same for the attachments of a frozen mail and for a new attachment linked to one. Links
   whose reference is held by an object of another type (an archive PDF or a delivery event pointing
   to the mail) run no hook of the module.
+- **Links the kernel makes for a new object.** From kernel 0.13.0-beta.5 on, the links of a
+  `create` with `sameWholeAs` and those of a clone fire the link hooks; in phase `before` the new
+  object does not exist yet, so `checkAttachment` guards the mail it is linked to (`other`, if the
+  caller reads it): a new attachment of a protected mail is refused (`mail.module_only`), one of a
+  draft passes, and so do the links of a cloned draft and its parts.
+- **Nothing the module keeps becomes a part.** Deleting a whole deletes its parts without their own
+  delete hooks, so before a link over one of the module's part references (`mail:Mail.carrier`,
+  `mail:MailAttachment.mail`, `mail:LetterheadFile.letterhead`) an existing object is refused
+  (`mail.module_only`) for anyone but the module when it is a protected mail (also a nested one),
+  points to one at `mail` or `source` (an attachment, a deposit, an archive PDF), or carries a type
+  only the module writes; this also covers such an object given one of the module's types to be
+  linked. `mail:Deposit.mail` and `mail:ArchivePdf.mail` are linked by the module alone.
 - **Letterheads only at drafts.** At the end of an order that links a letterhead (a series at
   `letterheadSeries`, or one of an earlier version at `letterhead`) to a mail, the mail must be a
   draft (`mail.not_a_draft`).

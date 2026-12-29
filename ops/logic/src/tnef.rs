@@ -751,7 +751,22 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
     let on = params.get("on").and_then(Value::as_str);
     // only about objects the caller reads (as a hook the caller always does; called directly it
     // must not tell what exists or how it is linked)
+    let link_at_mail = phase == Some("before")
+        && on == Some("link")
+        && params.get("end").and_then(Value::as_str) == Some("mail");
     if host.get(&id).is_err() {
+        // a new attachment hanging at the wholes of a model object (`create` with `sameWholeAs`)
+        // or the attachment of a clone: the kernel asks before it exists, so the mail it is
+        // linked to (`other`, which the caller reads) is guarded as for an explicit link
+        let other = params.get("other").and_then(Value::as_str);
+        if link_at_mail
+            && let Some(m) = other
+            && host.get(m).is_ok()
+            && !host.is_system()?
+            && crate::guard::guard_of(host, m) != crate::guard::Guard::None
+        {
+            return Err(crate::guard::fixed(&json!(id), "link"));
+        }
         return Ok(json!({}));
     }
     // an attachment of a protected mail (received or sent and not frozen yet, of a campaign,
@@ -809,6 +824,12 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
                 json!({ "id": id, "end": "mail", "hint": "create a new attachment at the other mail" }),
             ));
         }
+    }
+    // an object the module keeps (a protected mail, or a record of the module, given the type of
+    // an attachment) does not become a part of another mail: deleting that mail would delete it
+    // without its own delete hooks
+    if link_at_mail && !host.is_system()? && crate::guard::kept_part(host, &id) {
+        return Err(crate::guard::kept_part_error(&id, "mail"));
     }
     match (phase, on) {
         (Some("before"), Some("update")) => {

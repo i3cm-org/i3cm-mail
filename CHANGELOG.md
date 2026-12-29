@@ -86,6 +86,15 @@ exists; until then the CI checks and builds against the kernel commit that has t
   (`mail.no_room_of_its_own`); the module's own moves unlink first and act as its carrier. The
   approval of a mailing counts only when the mailing points to exactly one mailbox, the one sent
   from (`mail.campaign_not_released`).
+- **Guards for the links the kernel makes, and for part links.** With kernel 0.13.0-beta.5 the
+  links of `create` with `sameWholeAs` and of clones fire link hooks before the new object exists:
+  `checkAttachment` now guards the mail such a new attachment is linked to (`other`), so a new
+  attachment of a protected mail is refused (`mail.module_only`); drafts and their clones pass.
+  Because deleting a whole deletes its parts without their delete hooks, an existing object the
+  module keeps (a protected mail, an object pointing to one, or one carrying a module-only type) is
+  no longer linked as a part over `mail:Mail.carrier`, `mail:MailAttachment.mail` or
+  `mail:LetterheadFile.letterhead` by anyone but the module, and `mail:Deposit.mail` and
+  `mail:ArchivePdf.mail` get `before` link hooks that only the module passes.
 
 ## 0.21.0-alpha.1 (2026-12-28)
 

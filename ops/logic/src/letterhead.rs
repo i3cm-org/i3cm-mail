@@ -269,8 +269,21 @@ fn probe(mut body: Body) -> Result<(), String> {
 /// `checkLetterhead`: hook before every create and update of a `mail:Letterhead`. It needs a
 /// non-empty `name`, and the frame as it will be after the operation (written values over the
 /// stored ones) must pass `check_frame` (no remote references among them), else
-/// `mail.bad_letterhead`.
+/// `mail.bad_letterhead`. Before a link of `mail:LetterheadFile.letterhead` (a part link) it
+/// refuses an object the module keeps (`guard::kept_part`, `mail.module_only`) for anyone but the
+/// module: deleting the letterhead would delete it without its own delete hooks.
 pub fn check_letterhead(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    if params.get("on").and_then(Value::as_str) == Some("link") {
+        if params.get("phase").and_then(Value::as_str) == Some("before")
+            && params.get("end").and_then(Value::as_str) == Some("letterhead")
+            && let Some(id) = params.get("id").and_then(Value::as_str)
+            && !host.is_system()?
+            && crate::guard::kept_part(host, id)
+        {
+            return Err(crate::guard::kept_part_error(id, "letterhead"));
+        }
+        return Ok(json!({}));
+    }
     // a file of a letterhead: no SVG image, by its name (written, else stored) or by the media type
     // of its content (hook on content; the stored one is checked again when a mail is built)
     let op = params.get("op");

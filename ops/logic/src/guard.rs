@@ -218,6 +218,61 @@ pub(crate) fn protected_mail(host: &dyn Host, id: &str) -> bool {
     guard_of(host, id) != Guard::None
 }
 
+/// The types whose objects only the module writes and deletes (a send log goes with its mail,
+/// which may be deleted then: not listed).
+pub const MODULE_ONLY_TYPES: [&str; 14] = [
+    "mail:SendOrder",
+    "mail:ArchiveTask",
+    "mail:Source",
+    "mail:CursorKey",
+    "mail:Campaign",
+    "mail:CutRecord",
+    "mail:Recheck",
+    "mail:Imported",
+    "mail:TnefOrder",
+    "mail:ArchiveOrder",
+    "mail:RecheckOrder",
+    "mail:DeliveryEvent",
+    "mail:Deposit",
+    "mail:ArchivePdf",
+];
+
+/// Whether an existing object (`id`, read as the carrier) must not become a part of another
+/// whole over a part reference of the module (`@partOf`): the kernel deletes the parts of a
+/// deleted whole without their own delete hooks, so an object the module keeps from being deleted
+/// would go with a whole made to be deleted. Such an object is a protected mail (also a nested
+/// one, through its top mail), an object that points to a protected mail at its end `mail` or
+/// `source` (an attachment, a deposit, an archive PDF), or one carrying a type only the module
+/// writes. An object the carrier cannot read (not made yet: the new object of a `create` with
+/// `sameWholeAs` or of a clone) is none. A frozen object is left to the kernel, which links no
+/// frozen part.
+pub(crate) fn kept_part(host: &dyn Host, id: &str) -> bool {
+    let Ok(view) = host.get_as_system(id) else {
+        return false;
+    };
+    if part(&view, MAIL).is_some() && protected_mail(host, id) {
+        return true;
+    }
+    if ["mail", "source"]
+        .iter()
+        .flat_map(|e| crate::freeze::refs(&view, e))
+        .any(|m| protected_mail(host, &m))
+    {
+        return true;
+    }
+    MODULE_ONLY_TYPES.iter().any(|t| part(&view, t).is_some())
+}
+
+/// The refusal of linking `id` as a part over the module's reference at end `end` (see
+/// `kept_part`).
+pub(crate) fn kept_part_error(id: &str, end: &str) -> String {
+    error(
+        "mail.module_only",
+        "this object is kept by the module and does not become a part of another whole",
+        json!({ "id": id, "attribute": end, "hint": "a received, sent, queued or held mail, its attachments, and the module's own records stay where the module put them; copy the content into a new object instead" }),
+    )
+}
+
 /// Attributes of a received or sent mail that stay free until it freezes: where it lies on the
 /// server.
 pub const FREE: [&str; 2] = ["folder", "flags"];
@@ -419,6 +474,16 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 }
                 if id.as_str().is_some_and(|i| protected_mail(host, i)) {
                     return Err(fixed(&id, end));
+                }
+                // the part a link at `carrier` makes goes when its carrier is deleted (without
+                // its own delete hooks): no object the module keeps becomes one (also an
+                // attachment or a record of the module that was given the type of a mail)
+                if end == "carrier"
+                    && on == Some("link")
+                    && let Some(i) = id.as_str()
+                    && kept_part(host, i)
+                {
+                    return Err(kept_part_error(i, end));
                 }
                 // a mail nested into a protected mail would become its part: the would-be carrier
                 // is guarded as well (as `checkAttachment` guards the mail of a new attachment)
