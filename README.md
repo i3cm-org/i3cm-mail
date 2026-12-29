@@ -830,8 +830,9 @@ is moved into that room and points to it (`room`). The room is of the room kind 
 (from 0.22): who holds one of its seats `reader`, `drafter`, `sender` or `owner` reads what lies
 in it, and the mailbox's `readers` are derived from the seats. `readers` given to `createMailbox`
 are seated on `reader` in the caller's name where the caller may; the answer's `readers` names the
-others (`notSeated`). For now the room of a deleted mailbox stays (its seat groups end only with
-the right to grant there); `prepareStock` lists it (phase `leftRooms`). A mailbox the caller can
+others (`notSeated`). The room of a deleted mailbox goes with it (the kernel ends its seats); it
+stays when another group or assignment lies there or it lies outside `mail` and `mail-private`,
+and `prepareStock` lists it (phase `leftRooms`). A mailbox the caller can
 read with the same `server` and `account` is refused with `mail.mailbox_exists` (`params.existing`
 names it). `readers` are ids of accounts or groups; an id named twice counts once.
 A mailbox created before 0.7 does not point to its room yet; the
@@ -1457,8 +1458,11 @@ memberships and holds the rights of `seatOwner` at `mail-private`, and also read
 groups (`base:Carrier`) at the root room: the kernel seats no holder the seating identity cannot
 read, and the calling person's account may lie in any room. It creates and reads rooms and folders
 (`base:Room`, `base:Folder`) at the root room: rooms of the kind `mail:mailbox` are created with
-their folder part. The room of a deleted mailbox stays and is listed by the phase `leftRooms` of
-`prepareStock`.
+their folder part. It deletes the room of a deleted mailbox (`dropMailboxRoom`; `delete` on
+`base:Room` and `base:Folder` at `mail` and `mail-private`), after reading the groups and
+assignments placed there (`read` on `base:Group` and `base:Assignment` at `mail` and
+`mail-private`, filter key `room` of `query`): a room with another group or assignment, or one it
+cannot see into, stays and is listed by the phase `leftRooms` of `prepareStock`.
 
 ## Views
 

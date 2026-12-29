@@ -91,7 +91,7 @@ pub use inbox::{freeze_ready, on_order_detached, record_delivery_event};
 pub use letterhead::{check_letterhead, check_letterhead_series};
 pub use mailbox::{
     check_mailbox_room, create_connection_mailbox, create_mailbox, create_own_mailbox,
-    link_mailbox_room,
+    drop_mailbox_room, link_mailbox_room,
 };
 pub use order::{
     begin_attempt, check_sending, convert_stock, on_send_order_detached, place_send_order,

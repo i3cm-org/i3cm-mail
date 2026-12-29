@@ -494,7 +494,7 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |
 | `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `prepareStock` |
 | `roomWithoutKind` | `mail:Mailbox` | mailboxes whose room has no room kind yet; the phase `roomKinds` of the lifecycle hook `setup` |
-| `leftMailboxRoom` | `base:Room` | rooms of the kind `mail:mailbox` no live mailbox points to (the rooms of deleted mailboxes, which stay for now); the phase `leftRooms` of `prepareStock` |
+| `leftMailboxRoom` | `base:Room` | rooms of the kind `mail:mailbox` no live mailbox points to (the rooms of deleted mailboxes `dropMailboxRoom` left standing); the phase `leftRooms` of `prepareStock` |
 | `roomToGive` | `mail:Mailbox` | mailboxes without a room and without a connection; `setup` asks whether one is left |
 | `withoutChannel` | `mail:Mailbox` | mailboxes not yet channels of `dms` (`kind.empty()`, an attribute of the host type), connection mailboxes adopted with more than one ingest room by earlier versions (`connection.exists() and ingestRooms.count() > 1`), and channels whose move to another room is not through yet (`formerRooms.exists()`, dms 0.7.0-alpha.6 and later); phase `channel` of `prepareStock` |
 | `channelToAdopt` | `mail:Mailbox` | mailboxes not yet channels, with a room; `setup` reports them (`pendingChannels`) |

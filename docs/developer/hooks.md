@@ -10,6 +10,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Mailbox` | create | before, commit | `checkMailboxRoom` |
 | `mail:Mailbox` | update | before | `checkMailboxRoom` |
 | `mail:Mailbox` | update | after | `fillWindow` |
+| `mail:Mailbox` | delete | after | `dropMailboxRoom` |
 | `mail:Mailbox` | link, unlink at `room` | commit | `checkMailboxRoom` |
 | `mail:Mail` | create, update | before | `checkForwarded`, `checkMail` |
 | `mail:Mail` | content, text | before | `checkMail` |
@@ -53,7 +54,8 @@ is activated in a tenant or its version rises:
 | module | activate, upgrade | `setup` |
 | module | upgrade | `upgradeSending` |
 
-`placeWork`, `followMailbox`, `settleClone`, `onOrderDetached`, `releaseReferences` and `setup` run
+`placeWork`, `followMailbox`, `settleClone`, `onOrderDetached`, `releaseReferences`,
+`dropMailboxRoom` and `setup` run
 only as hooks and write as the
 carrier. The schedules `convertStock` and `freezeReady` are described at the end.
 
@@ -315,13 +317,27 @@ mailboxes outside `mail` are left as they are).
 
 ## The room of a deleted mailbox
 
-No hook runs after the delete of a mailbox (from 0.22, for now). Deleting its room would end the
-room's seat groups, their memberships and assignments, which the kernel allows only with the right
-to grant them there; the module's carriers hold none, and a refused order in a hook would abort the
-delete of the mailbox as well. The room stays, with its seats; the last phase `leftRooms` of
-`prepareStock` lists such rooms (filter `leftMailboxRoom`) with the reason, and whoever may grant
-there ends the seats and deletes the room. A later version deletes the room with the mailbox once
-the kernel ends the seat groups of a room with the room.
+`dropMailboxRoom` runs after the delete of a mailbox (also of one deleted with a whole of another
+module), as the carrier. From kernel 0.13.0-beta.5 deleting a room ends its seat groups, their
+memberships and assignments as the kernel: the right to delete the room is enough. Any other group
+or assignment lying in the room still ends only with the right to grant it, which the module's
+carriers do not hold, and the kernel's trial (`blockers`) does not tell: it deletes on trial as
+the guardian role, and the rights count only at the real delete, whose refusal would abort the
+delete of the mailbox. So the hook deletes the room only when
+
+- it is of the kind `mail:mailbox` and no other live mailbox points to it (else `kind`,
+  `in_use`);
+- the carrier may read groups and assignments there (`read` on `base:Group` and `base:Assignment`
+  at `mail` and `mail-private`; else `grants_unknown`, which keeps every room outside the module
+  rooms, such as a connection's mailbox room) and the groups and assignments placed in the room
+  (`query` with the filter key `room`, kernel feature `query-room`) are only seat groups of the
+  room and their assignments (else `grants`);
+- the kernel's trial finds nothing in the way (`not_empty`, `referenced`, or the trial's error id).
+
+Otherwise the room stays, the hook answers `{room, deleted: false, reason}`, and the delete of the
+mailbox goes through. The last phase `leftRooms` of `prepareStock` lists such rooms (filter
+`leftMailboxRoom`) with the reason, and whoever may grant there ends what is in the way and
+deletes the room. Detaching the mailbox type leaves the room.
 
 ## `fillWindow`
 

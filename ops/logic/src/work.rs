@@ -825,16 +825,15 @@ pub(crate) fn setup_with(
     Ok(out)
 }
 
-/// Why the phase `leftRooms` lists a room (interim, until the kernel ends the seat groups of a
-/// room with the room).
-pub const LEFT_ROOM_REASON: &str = "the room of a deleted mailbox stays: deleting it ends its seat groups and their memberships, which needs the right to grant memberships there; whoever holds it ends the seats, clears the room and deletes it";
+/// Why the phase `leftRooms` lists a room: `dropMailboxRoom` left it standing.
+pub const LEFT_ROOM_REASON: &str = "the room of a deleted mailbox stayed: another group or assignment lies there (its end needs the right to grant it), the module cannot see groups and assignments there (a room outside mail and mail-private), or something else still lies there or points to it; whoever may grant and delete there ends those and deletes the room";
 
 /// The phase `leftRooms` of `prepareStock`: the rooms of the kind `mail:mailbox` no live mailbox
-/// points to, the rooms of deleted mailboxes. For now the module deletes no such room (interim:
-/// the delete would end the room's seat groups, memberships and assignments, which only a grant
-/// right allows, and a refused order in a hook would abort the delete of the mailbox). It changes
-/// nothing: `rooms` names those the caller reads, `reason` says why they stay, `roomsOthers` counts
-/// the rest; whoever may grant and delete there ends the seats and deletes them.
+/// points to, the rooms of deleted mailboxes that `dropMailboxRoom` left standing (another group
+/// or assignment lies there, whose end needs a grant right; a room outside the module rooms; or
+/// something else in the way). It changes nothing: `rooms` names those the caller reads, `reason`
+/// says why they stay, `roomsOthers` counts the rest; whoever may grant and delete there ends what
+/// is in the way and deletes them.
 fn left_rooms_page(
     host: &dyn Host,
     after: &str,

@@ -45,14 +45,20 @@ load), and `dms` 0.7.0-alpha.22 or later as before.
   person's own mailbox is the one at whose room the person itself holds `owner` (`seats-of`, not
   through a group): a mere reader of someone's own mailbox no longer finds it as theirs. The answer
   names `seated` instead of `assigned`.
-- **The room of a deleted mailbox stays (for now).** Deleting the room would end its seat groups
-  and their memberships, which needs the right to grant memberships there; the module's carriers
-  hold none, and a refused order in a hook would abort the delete of the mailbox. So no hook
-  deletes the room: the new last phase `leftRooms` of `prepareStock` lists the rooms of deleted
-  mailboxes (`rooms`, `reason`, `roomsOthers`), and whoever may grant there ends the seats and
-  deletes the room. This lasts until the kernel ends the seat groups of a room with the room.
-  The carrier `system` holds `create` and `read` on `base:Room` and `base:Folder` at the root
-  room (no `delete`).
+- **The room of a deleted mailbox goes with it.** Kernel 0.13.0-beta.5 ends a room's seat groups,
+  their memberships and assignments with the room, so the hook `dropMailboxRoom` (after the delete
+  of a mailbox) deletes the room as the carrier again. Any other group or assignment lying in the
+  room still needs the right to grant it, which the kernel's trial (`blockers`) does not ask and
+  the carrier does not hold, and a refused order would abort the delete of the mailbox: so the
+  hook first reads the groups and assignments placed in the room (`query` with the filter key
+  `room`, kernel feature `query-room`, now in `kernelFeatures`) and leaves the room standing when
+  one is no seat group of the room or its assignment (`grants`), when it may not read them there
+  (`grants_unknown`: rooms outside `mail` and `mail-private`), when the trial finds something in
+  the way, or when another live mailbox points to it. The new last phase `leftRooms` of
+  `prepareStock` lists such rooms (`rooms`, `reason`, `roomsOthers`), and whoever may grant there
+  ends what is in the way and deletes the room. The carrier `system` holds `create` and `read` on
+  `base:Room` and `base:Folder` at the root room, `delete` on them only at `mail` and
+  `mail-private`, and reads `base:Group` and `base:Assignment` there.
 - **`createOwnMailbox` does not make a second mailbox for an address.** When an own mailbox of
   an earlier version with the same address exists (its room below `mail-private`; a shared
   mailbox below `mail` does not count) that the caller reads and whose seat `owner` nobody holds

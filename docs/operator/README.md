@@ -203,11 +203,15 @@ and once per tenant:
 4. Names in the saved `readers` without a seat or an assignment: decide per name whether to seat
    them.
 
-For now the room of a deleted mailbox stays: deleting it ends its seat groups and their
-memberships, which needs the right to grant memberships there. The last phase `leftRooms` of
-`prepareStock` lists such rooms with the reason; whoever may grant there ends the seats, clears
-the room and deletes it. A later version deletes the room with the mailbox once the kernel ends
-the seat groups of a room with the room.
+The room of a deleted mailbox goes with it: the hook `dropMailboxRoom` deletes it as the module's
+carrier, and kernel 0.13.0-beta.5 ends the room's seat groups and their memberships with it. A
+room in which another group or assignment lies (a direct assignment of `mail:reader` not yet moved
+onto a seat, say) stays, because ending those needs the right to grant them, which the carrier
+does not hold; so does a room outside `mail` and `mail-private` (a connection's mailbox) and one
+something else still lies in or points to. The delete of the mailbox goes through either way. The
+last phase `leftRooms` of `prepareStock` lists such rooms with the reason; whoever may grant
+there ends what is in the way and deletes the room. Finish step 3 above before deleting mailboxes,
+so that their rooms go with them.
 
 ## Upgrading to module 0.21: kernel 0.13.0-beta.3 first
 
