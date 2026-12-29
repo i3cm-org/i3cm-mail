@@ -935,7 +935,8 @@ export const filters: Record<string, FilterDef> = {
  *   `letterheadDrafts`: the drafts that point to a letterhead brought over point to its series
  *   instead (`letterheadSeries`); other mails keep their letterhead; and last `leftRooms`, which
  *   changes nothing and lists the rooms of deleted mailboxes `dropMailboxRoom` left standing
- *   (`rooms` those the caller reads, with `reason`; `roomsOthers` the rest).
+ *   (`rooms` those the caller reads, with `reason` and `reasons`, the code for each room as the
+ *   module finds it at that call or `clear`; `roomsOthers` the rest).
  * - `dropMailboxRoom` (hook, phase `after` of `delete` on mailboxes, kernel 0.13.0-beta.5): the
  *   room of the deleted mailbox (kind `mail:mailbox`, no other live mailbox linked to it) is
  *   deleted with it as the carrier, in the order that deletes the mailbox; the kernel ends its

@@ -64,14 +64,16 @@ the module at load), and `dms` 0.7.0-alpha.22 or later as before.
   membership in a group of another room) needs the right to grant it, which the kernel's trial
   does not ask and the carrier does not hold (`grants`; read with `query` and the filter key
   `room`, kernel feature `query-room`, now in `kernelFeatures`; `grants_unknown` where the carrier
-  may not read them, in rooms outside `mail` and `mail-private`, or when there are too many to
+  cannot read them, in rooms outside `mail` and `mail-private`, or when there are too many to
   read); and the kernel's trial (`blockers`) must find nothing in the way (live references,
   objects left in the room, locks, frozen objects; `not_empty`, `referenced` or the trial's error
   id, such as `grant.reserved` when an agent a person invited deleted the mailbox). Kernel
   0.13.0-beta.5 as released still refuses to delete every room a mailbox ever used as its channel
   room (`placement.end_reserved`), also after the mailbox is deleted, so there the room always
   stays; a kernel with the fix named above lets it go. A room left standing keeps its seats and their holders. The new last phase
-  `leftRooms` of `prepareStock` lists such rooms (`rooms` with their `reason`, `roomsOthers`), and
+  `leftRooms` of `prepareStock` lists such rooms (`rooms`, `reason`, `roomsOthers`, and `reasons`:
+  for each room named, the code above as the module finds it at that call, or `clear` when nothing
+  stands in the way any more), and
   whoever may grant there ends what is in the way, unseats the holders and deletes the room. The
   carrier `system` holds `create` and `read` on `base:Room` and `base:Folder` at the root room,
   `delete` on them only at `mail` and `mail-private`, and reads `base:Group`, `base:Assignment`

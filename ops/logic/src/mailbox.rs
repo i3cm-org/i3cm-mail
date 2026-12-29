@@ -1796,13 +1796,23 @@ fn check_rooms_of(host: &dyn Host, params: &Value, id: &str, view: &Value) -> Re
 /// module's carriers do not hold there. `blockers` cannot tell: its trial deletes as the guardian
 /// role, and the rights count only at the real delete, whose refusal would abort the delete of
 /// the mailbox. `Ok(None)`: only seats; `Ok(Some(reason))`: the room stays, `grants` for such an
-/// object, `grants_unknown` when the carrier may not read groups, assignments and memberships at
-/// the room (it could not see them) or there are more than it reads.
+/// object, `grants_unknown` when the carrier cannot read groups, assignments and memberships at
+/// the room (it could not see them) or there are more than it reads. The carrier reads them in
+/// `mail` and `mail-private` and in the rooms below them (profile `keeper`), so the room must lie
+/// there; `may(room, "read@base:Group")` cannot ask this, since it asks for a part `base:Group` of
+/// the room itself and is always `false`.
 fn ordinary_grants(host: &dyn Host, room: &str) -> Result<Option<&'static str>, String> {
-    for t in [ASSIGNMENT, GROUP, MEMBERSHIP] {
-        if !host.may_as_system(room, &format!("read@{t}"))? {
-            return Ok(Some("grants_unknown"));
+    let mut inside = false;
+    for name in [crate::work::MODULE_ROOM, crate::work::PRIVATE_ROOM] {
+        if let Ok(r) = crate::work::room_id(host, name)
+            && crate::work::within(host, room, &r)?
+        {
+            inside = true;
+            break;
         }
+    }
+    if !inside {
+        return Ok(Some("grants_unknown"));
     }
     // the objects of type `t` placed in the room, `None` when there are more than `pages` pages
     let placed = |t: &str, pages: u32| -> Result<Option<Vec<Value>>, String> {
@@ -1883,6 +1893,55 @@ const GROUP: &str = "base:Group";
 const ASSIGNMENT: &str = "base:Assignment";
 const MEMBERSHIP: &str = "base:GroupMembership";
 
+/// Why the room of a deleted mailbox has to stay, `None` when nothing stands in the way of
+/// deleting it as the carrier: `unreadable`, `kind`, `in_use` (another live mailbox than `mailbox`
+/// points to it), `rights`, `grants`, `grants_unknown`, `not_empty`, `referenced`, or the error id
+/// a check or the kernel's trial answered. `dropMailboxRoom` asks it before it deletes, and the
+/// phase `leftRooms` of `prepareStock` asks it again for each room it lists (`mailbox` empty).
+pub(crate) fn room_stays(host: &dyn Host, room: &str, mailbox: &str) -> Option<String> {
+    let Ok(rv) = host.get_as_system(room) else {
+        return Some("unreadable".into());
+    };
+    if kind_of(&rv).as_deref() != Some(ROOM_KIND) {
+        return Some("kind".into());
+    }
+    // another live mailbox linked to the room (made before rooms were checked) keeps it
+    if link_ends(&rv, "roomMailbox")
+        .into_iter()
+        .any(|m| m != mailbox && host.get_as_system(&m).is_ok())
+    {
+        return Some("in_use".into());
+    }
+    let refused = |e: &str| Some(error_id(e).unwrap_or_else(|| "refused".into()));
+    // the right to delete the room itself (blocks included), which the trial does not ask
+    match host.may_as_system(room, "delete") {
+        Ok(true) => {}
+        Ok(false) => return Some("rights".into()),
+        Err(e) => return refused(&e),
+    }
+    match ordinary_grants(host, room) {
+        Ok(None) => {}
+        Ok(Some(reason)) => return Some(reason.into()),
+        Err(e) => return refused(&e),
+    }
+    match host.blockers_as_system(&[room.to_string()]) {
+        Ok(a) => {
+            let blocked = a
+                .get("blockers")
+                .and_then(Value::as_array)
+                .is_some_and(|b| !b.is_empty())
+                || a.get("more_hidden").and_then(Value::as_bool) == Some(true)
+                || a.get("total").and_then(Value::as_u64).unwrap_or(0) > 0;
+            blocked.then(|| "referenced".into())
+        }
+        Err(e) => Some(match error_id(&e).as_deref() {
+            Some("room.not_empty") => "not_empty".into(),
+            Some(other) => other.into(),
+            None => "refused".into(),
+        }),
+    }
+}
+
 /// `dropMailboxRoom` (hook, phase `after` of `delete` on `mail:Mailbox`, kernel 0.13.0-beta.5):
 /// the room of a deleted mailbox goes with it, as the carrier; the kernel ends the room's seat
 /// groups, their memberships and assignments with it. The room is read from the deleted
@@ -1923,51 +1982,8 @@ pub fn drop_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
     else {
         return Ok(json!({ "room": null, "deleted": false }));
     };
-    let left = |reason: &str| json!({ "room": room, "deleted": false, "reason": reason });
-    let Ok(rv) = host.get_as_system(&room) else {
-        return Ok(left("unreadable"));
-    };
-    if kind_of(&rv).as_deref() != Some(ROOM_KIND) {
-        return Ok(left("kind"));
-    }
-    // another live mailbox linked to the room (made before rooms were checked) keeps it
-    let others: Vec<String> = link_ends(&rv, "roomMailbox")
-        .into_iter()
-        .filter(|m| *m != id && host.get_as_system(m).is_ok())
-        .collect();
-    if !others.is_empty() {
-        return Ok(left("in_use"));
-    }
-    // the right to delete the room itself (blocks included), which the trial does not ask
-    match host.may_as_system(&room, "delete") {
-        Ok(true) => {}
-        Ok(false) => return Ok(left("rights")),
-        Err(e) => return Ok(left(&error_id(&e).unwrap_or_else(|| "refused".into()))),
-    }
-    match ordinary_grants(host, &room) {
-        Ok(None) => {}
-        Ok(Some(reason)) => return Ok(left(reason)),
-        Err(e) => return Ok(left(&error_id(&e).unwrap_or_else(|| "refused".into()))),
-    }
-    match host.blockers_as_system(std::slice::from_ref(&room)) {
-        Ok(a) => {
-            let blocked = a
-                .get("blockers")
-                .and_then(Value::as_array)
-                .is_some_and(|b| !b.is_empty())
-                || a.get("more_hidden").and_then(Value::as_bool) == Some(true)
-                || a.get("total").and_then(Value::as_u64).unwrap_or(0) > 0;
-            if blocked {
-                return Ok(left("referenced"));
-            }
-        }
-        Err(e) => {
-            return Ok(left(match error_id(&e).as_deref() {
-                Some("room.not_empty") => "not_empty",
-                Some(other) => other,
-                None => "refused",
-            }));
-        }
+    if let Some(reason) = room_stays(host, &room, &id) {
+        return Ok(json!({ "room": room, "deleted": false, "reason": reason }));
     }
     // every refusal the kernel would answer was asked above; a refusal here would abort the
     // delete of the mailbox as well, whatever this hook answered

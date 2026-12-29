@@ -366,8 +366,9 @@ and leaves the room as it is otherwise. It deletes the room only when
 Otherwise the room stays as it is, with its seats and their holders; the hook answers `{room,
 deleted: false, reason}`, which reaches no caller, and the delete of the mailbox goes through. The
 last phase `leftRooms` of `prepareStock` lists such rooms (filter `leftMailboxRoom`: rooms of the
-kind no live mailbox points to; `rooms` with their `reason`, `roomsOthers` the count of those the
-caller cannot read), and whoever may grant there ends what is in the way, unseats the holders if
+kind no live mailbox points to; `rooms`, `reasons` with the code above for each of them as the
+module finds it at that call, `clear` when nothing stands in the way any more, and `roomsOthers`
+the count of those the caller cannot read), and whoever may grant there ends what is in the way, unseats the holders if
 wanted, and deletes the room. Detaching the mailbox type leaves the room.
 
 ## `fillWindow`

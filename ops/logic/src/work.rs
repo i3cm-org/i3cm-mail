@@ -828,11 +828,16 @@ pub(crate) fn setup_with(
 /// Why the phase `leftRooms` lists a room: `dropMailboxRoom` left it standing.
 pub const LEFT_ROOM_REASON: &str = "the room of a deleted mailbox stayed: another group or assignment lies there (its end needs the right to grant it), the module cannot see groups and assignments there (a room outside mail and mail-private), or something else still lies there or points to it; whoever may grant and delete there ends those and deletes the room";
 
+/// The code of `reasons` in the phase `leftRooms` for a room in which nothing stands in the way
+/// any more: whoever may delete it there deletes it.
+pub const LEFT_ROOM_CLEAR: &str = "clear";
+
 /// The phase `leftRooms` of `prepareStock`: the rooms of the kind `mail:mailbox` no live mailbox
 /// points to, the rooms of deleted mailboxes that `dropMailboxRoom` left standing (another group
 /// or assignment lies there, whose end needs a grant right; a room outside the module rooms; or
 /// something else in the way). It changes nothing: `rooms` names those the caller reads, `reason`
-/// says why they stay, `roomsOthers` counts the rest; whoever may grant and delete there ends what
+/// says why such rooms stay, `reasons` gives the code for each of them as the module finds it now
+/// (`room_stays`, or `clear`), `roomsOthers` counts the rest; whoever may grant and delete there ends what
 /// is in the way and deletes them.
 fn left_rooms_page(
     host: &dyn Host,
@@ -851,13 +856,26 @@ fn left_rooms_page(
         .filter(Value::is_string)
         .collect();
     let (rooms, others) = crate::cursor::readable_ids(host, &ids);
+    // why each room the caller reads stays, asked again now as `dropMailboxRoom` asks it
+    let reasons: Map<String, Value> = rooms
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|r| {
+            let why = crate::mailbox::room_stays(host, r, "");
+            (
+                r.to_string(),
+                json!(why.as_deref().unwrap_or(LEFT_ROOM_CLEAR)),
+            )
+        })
+        .collect();
     let next = match next {
         Some(id) => Some(format!("leftRooms:{id}")),
         None => next_phase.map(|p| format!("{p}:")),
     };
     Ok(
         json!({ "phase": "leftRooms", "done": 0, "skipped": 0, "passed": ids.len(),
-        "rooms": rooms, "reason": LEFT_ROOM_REASON, "roomsOthers": others, "next": next }),
+        "rooms": rooms, "reason": LEFT_ROOM_REASON, "reasons": reasons, "roomsOthers": others,
+        "next": next }),
     )
 }
 

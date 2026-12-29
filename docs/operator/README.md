@@ -228,8 +228,9 @@ and otherwise leaves the room as it is. The room stays, with its seats and their
   deleted the mailbox (`grant.reserved`: such an order ends no seat);
 - another live mailbox points to it (`in_use`).
 
-The last phase `leftRooms` of `prepareStock` lists the rooms left standing (`rooms`, each with
-its `reason`; `roomsOthers` counts those the caller cannot read). Whoever may grant there ends
+The last phase `leftRooms` of `prepareStock` lists the rooms left standing (`rooms`; `reasons`
+gives the code above for each of them as the module finds it at that call, `clear` when nothing
+stands in the way any more; `roomsOthers` counts those the caller cannot read). Whoever may grant there ends
 what is in the way, unseats the holders if wanted, and deletes the room. Finish step 3 above
 before deleting mailboxes, so that their rooms can go with them.
 
