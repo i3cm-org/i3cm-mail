@@ -275,11 +275,16 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
 /// Whether `holder` may hold a seat of many, as the kernel checks it: a live account or a group,
 /// but no seat group of the kernel (`base:Group.seat`) and no agent a person invited (an agent
 /// account with a `delegation`). A refused seat would abort the whole call, so the module asks
-/// first. It asks in the caller's view, the identity the seat order runs in: the kernel seats no
-/// holder the caller cannot read (`object.not_found`), and a view shows only the parts its reader
-/// may read, so the carrier's view (which reads accounts and groups only as `base:Carrier`) never
-/// shows an account. A holder whose account or group part the caller does not read is not
-/// seated either: it comes back in `notSeated`, and whoever reads it seats it.
+/// first. The record of an invitation lies in the kernel's park room, which the caller may not
+/// read, and a view names only the ends the caller reads: a missing `delegation` proves nothing.
+/// So only a person's account (`base:PersonAccount`) or a drone's (`base:DroneAccount`; the
+/// kernel makes an invited agent a plain `base:AgentAccount`) is seated; another agent account
+/// comes back in `notSeated`, and whoever may grant at the room seats it there, where a refusal
+/// stands alone. It asks in the caller's view, the identity the seat order runs in: the kernel
+/// seats no holder the caller cannot read (`object.not_found`), and a view shows only the parts
+/// its reader may read (the carrier reads no accounts). A holder whose account
+/// or group part the caller does not read is not seated either: it comes back in `notSeated`,
+/// and whoever reads it seats it.
 fn seatable(host: &dyn Host, holder: &str) -> bool {
     let Ok(view) = host.get(holder) else {
         return false;
@@ -299,7 +304,7 @@ fn seatable(host: &dyn Host, holder: &str) -> bool {
     }
     let account = types
         .iter()
-        .any(|t| t.starts_with("base:") && t.ends_with("Account"));
+        .any(|t| *t == "base:PersonAccount" || *t == "base:DroneAccount");
     account && link_ends(&view, "delegation").is_empty()
 }
 
@@ -1782,34 +1787,47 @@ fn check_rooms_of(host: &dyn Host, params: &Value, id: &str, view: &Value) -> Re
     .map(|_| ())
 }
 
-/// The groups and assignments placed in `room`, as the carrier reads them (`query` with the
-/// filter key `room`, kernel feature `query-room`), that the kernel would not end as its own when
-/// the room is deleted: deleting the room ends its seat groups, their memberships and
-/// assignments as the kernel (the right to delete the room is enough), but any other group or
-/// assignment lying there (a direct assignment of `mail:reader` from before the seats, say) ends
-/// only with `grant` on it, which the module's carriers do not hold. `blockers` cannot tell: its
-/// trial deletes as the guardian role, and the rights count only at the real delete, whose
-/// refusal would abort the delete of the mailbox. `Ok(None)`: only seats; `Ok(Some(reason))`: the
-/// room stays, `grants` for such a group or assignment, `grants_unknown` when the carrier may not
-/// read groups and assignments at the room (it could not see them) or a page does not end.
+/// The groups, assignments and memberships placed in `room`, as the carrier reads them (`query`
+/// with the filter key `room`, kernel feature `query-room`), that the kernel would not end as its
+/// own when the room is deleted: deleting the room ends its seat groups, their memberships and
+/// assignments as the kernel (the right to delete the room is enough), but any other group,
+/// assignment or membership lying there (a direct assignment of `mail:reader` from before the
+/// seats, a membership in a group of another room, say) ends only with `grant` on it, which the
+/// module's carriers do not hold there. `blockers` cannot tell: its trial deletes as the guardian
+/// role, and the rights count only at the real delete, whose refusal would abort the delete of
+/// the mailbox. `Ok(None)`: only seats; `Ok(Some(reason))`: the room stays, `grants` for such an
+/// object, `grants_unknown` when the carrier may not read groups, assignments and memberships at
+/// the room (it could not see them) or there are more than it reads.
 fn ordinary_grants(host: &dyn Host, room: &str) -> Result<Option<&'static str>, String> {
-    for art in ["read@base:Assignment", "read@base:Group"] {
-        if !host.may_as_system(room, art)? {
+    for t in [ASSIGNMENT, GROUP, MEMBERSHIP] {
+        if !host.may_as_system(room, &format!("read@{t}"))? {
             return Ok(Some("grants_unknown"));
         }
     }
-    let page = |t: &str| -> Result<(Vec<Value>, bool), String> {
-        let found = host.query_as_system(
-            t,
-            &json!({ "room": room, "references": true, "limit": GRANTS_PAGE }),
-        )?;
-        let items = found
-            .get("items")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let more = found.get("next").is_some_and(|n| !n.is_null());
-        Ok((items, more))
+    // the objects of type `t` placed in the room, `None` when there are more than `pages` pages
+    let placed = |t: &str, pages: u32| -> Result<Option<Vec<Value>>, String> {
+        let mut out: Vec<Value> = vec![];
+        let mut after: Option<String> = None;
+        for _ in 0..pages {
+            let mut filter = json!({ "room": room, "references": true, "limit": GRANTS_PAGE });
+            if let Some(a) = &after {
+                filter["after"] = json!(a);
+            }
+            let found = host.query_as_system(t, &filter)?;
+            out.extend(
+                found
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            match found.get("next").and_then(Value::as_str) {
+                Some(n) if after.as_deref() != Some(n) => after = Some(n.to_string()),
+                Some(_) => return Ok(None),
+                None => return Ok(Some(out)),
+            }
+        }
+        Ok(None)
     };
     // a seat group of this room: marked by the kernel (`base:Group.seat`) and named after the room
     let seat_group = |g: &Value| {
@@ -1822,49 +1840,66 @@ fn ordinary_grants(host: &dyn Host, room: &str) -> Result<Option<&'static str>, 
                     .is_some_and(|n| n.starts_with(&format!("seat:{room}:")))
         })
     };
-    let (groups, more) = page(GROUP)?;
-    if more {
+    let Some(groups) = placed(GROUP, 1)? else {
         return Ok(Some("grants_unknown"));
-    }
+    };
     if !groups.iter().all(seat_group) {
         return Ok(Some("grants"));
     }
-    let (assignments, more) = page(ASSIGNMENT)?;
-    if more {
+    // a group named by a reference of an assignment or membership is a seat group of this room
+    let of_seat = |o: &Value, end: &str| {
+        crate::freeze::refs(o, end)
+            .into_iter()
+            .next()
+            .is_some_and(|g| {
+                groups
+                    .iter()
+                    .any(|x| x.get("id").and_then(Value::as_str) == Some(g.as_str()))
+                    || host.get_as_system(&g).is_ok_and(|x| seat_group(&x))
+            })
+    };
+    let Some(assignments) = placed(ASSIGNMENT, 1)? else {
         return Ok(Some("grants_unknown"));
+    };
+    if !assignments.iter().all(|a| of_seat(a, "holder")) {
+        return Ok(Some("grants"));
     }
-    for a in &assignments {
-        let holder = crate::freeze::refs(a, "holder").into_iter().next();
-        let of_seat = holder.is_some_and(|h| {
-            groups
-                .iter()
-                .any(|g| g.get("id").and_then(Value::as_str) == Some(h.as_str()) && seat_group(g))
-                || host.get_as_system(&h).is_ok_and(|g| seat_group(&g))
-        });
-        if !of_seat {
-            return Ok(Some("grants"));
-        }
+    // one membership per holder of a seat: read in pages
+    let Some(memberships) = placed(MEMBERSHIP, MEMBERSHIP_PAGES)? else {
+        return Ok(Some("grants_unknown"));
+    };
+    if !memberships.iter().all(|m| of_seat(m, "group")) {
+        return Ok(Some("grants"));
     }
     Ok(None)
 }
 
-/// How many groups or assignments of a room `ordinary_grants` reads in one page; a room with more
-/// stays (a mailbox room holds a seat group per seat and an assignment per seat profile).
+/// How many groups, assignments or memberships of a room `ordinary_grants` reads in one page; a
+/// room with more groups or assignments stays (a mailbox room holds a seat group per seat and an
+/// assignment per seat profile), and one with more memberships than `MEMBERSHIP_PAGES` pages.
 const GRANTS_PAGE: u32 = 200;
+const MEMBERSHIP_PAGES: u32 = 10;
 const GROUP: &str = "base:Group";
 const ASSIGNMENT: &str = "base:Assignment";
+const MEMBERSHIP: &str = "base:GroupMembership";
 
 /// `dropMailboxRoom` (hook, phase `after` of `delete` on `mail:Mailbox`, kernel 0.13.0-beta.5):
 /// the room of a deleted mailbox goes with it, as the carrier; the kernel ends the room's seat
 /// groups, their memberships and assignments with it. The room is read from the deleted
-/// mailbox's link `room` (the kernel keeps the links of a deleted object). Only a room of the kind
-/// `mail:mailbox` linked to no other live mailbox is deleted, only when no other group or
-/// assignment lies there (`ordinary_grants`), and only when the kernel's trial (`blockers`)
-/// finds nothing in the way. Otherwise the room stays as it is, the answer names the reason, and
-/// `prepareStock` lists it (phase `leftRooms`): a refused order would abort the delete of the
-/// mailbox, so the delete is only written after these checks. Answers `{room, deleted,
-/// reason?}`; `reason` one of `unreadable`, `kind`, `in_use`, `grants`, `grants_unknown`,
-/// `not_empty`, `referenced`, or the error id the trial or a check answered.
+/// mailbox's link `room` (the kernel keeps the links of a deleted object). The delete is written
+/// in the order that deletes the mailbox, and a refused order aborts that whole order (the kernel
+/// has no savepoints, and the room cannot go in a transaction of its own: the delete ends
+/// memberships, which no transaction writes, and a transaction beside the open order would still
+/// see the mailbox alive). So the delete is written only after every check that can refuse it:
+/// a room of the kind `mail:mailbox` linked to no other live mailbox, which the carrier may
+/// delete (`may`), in which no group, assignment or membership lies but the room's own seats
+/// (`ordinary_grants`, the rights the trial does not ask), and for which the kernel's trial
+/// (`blockers`) finds nothing in the way (live references, objects left in the room, locks,
+/// frozen objects, an order of an invited agent, which ends no seat). Otherwise the room stays
+/// as it is, the answer names the reason, and `prepareStock` lists it (phase `leftRooms`).
+/// Answers `{room, deleted, reason?}`; `reason` one of `unreadable`, `kind`, `in_use`, `rights`,
+/// `grants`, `grants_unknown`, `not_empty`, `referenced`, or the error id the trial or a check
+/// answered.
 pub fn drop_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let Some(id) = str_param(params, "id") else {
         return Ok(json!({ "room": null, "deleted": false }));
@@ -1903,6 +1938,12 @@ pub fn drop_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
     if !others.is_empty() {
         return Ok(left("in_use"));
     }
+    // the right to delete the room itself (blocks included), which the trial does not ask
+    match host.may_as_system(&room, "delete") {
+        Ok(true) => {}
+        Ok(false) => return Ok(left("rights")),
+        Err(e) => return Ok(left(&error_id(&e).unwrap_or_else(|| "refused".into()))),
+    }
     match ordinary_grants(host, &room) {
         Ok(None) => {}
         Ok(Some(reason)) => return Ok(left(reason)),
@@ -1928,6 +1969,8 @@ pub fn drop_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
             }));
         }
     }
+    // every refusal the kernel would answer was asked above; a refusal here would abort the
+    // delete of the mailbox as well, whatever this hook answered
     host.order_as_system(&json!([{ "op": "delete", "id": room }]))?;
     Ok(json!({ "room": room, "deleted": true }))
 }

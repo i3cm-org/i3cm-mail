@@ -39,7 +39,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail:drafter` | people and agents who work with mail but do not send | `importer`, and writes, moves and deletes mails and attachments (drafts among them); deletes and moves archive PDFs; deletes deposits (cancels them); uses letterheads read with `tpl:user` (see Letterheads) (and archive tasks of earlier versions); may put drafts into the drafts folder, but not `send`. Received and sent mails it cannot change beyond folder and flags until they freeze, nor delete; it moves only plain drafts: a mail placed for sending, sent, failed or received carries parts (`mail:SendOrder`, `mail:SendLog`, `mail:Imported`) on which the profile blocks place and remove, and a block on any type of the object stops the move (the kernel runs no hook on place and remove); the block binds the person also where another profile gives place or remove on `mail:Mail`, so only a tenant administrator moves such mails by hand; frozen mails, attachments and archive PDFs it can no longer change or delete |
 | `mail:sender` | people and agents who send mail | `drafter`, and sends from the mailboxes below the room it is assigned at (`send`, `cancelSend`, `sendRendered` without a mailing): it may create the marker `mail:SendRight` there |
 | `mail:clerk` | existing assignments only (deprecated) | the same as `sender`; kept so that existing assignments keep working. Assign `drafter` or `sender` instead |
-| `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part; a mailbox with live mails is not deleted; its room goes with it, with its seats, unless another group or assignment lies there; then it stays and the phase `leftRooms` of `prepareStock` lists it) and their settings (and `bounceWait`, how long sent mails wait for bounces); it does not seat readers, unless it may also grant at the mailbox's room; reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
+| `mail:mailboxAdmin` | administrators of mailboxes | creates, writes and deletes mailboxes (with their `dms:Channel` part; a mailbox with live mails is not deleted; its room goes with it, with its seats, unless another group, assignment or membership lies there or the kernel finds something else in the way (kernel 0.13.0-beta.5 as released keeps every former channel room); then it stays with its seats and the phase `leftRooms` of `prepareStock` lists it) and their settings (and `bounceWait`, how long sent mails wait for bounces); it does not seat readers, unless it may also grant at the mailbox's room; reads archive tasks of earlier versions; `createMailbox`, `linkMailboxRoom`, `retryCut`, `freezeStock`, `prepareStock`, `upgradeStock` |
 | `mail:mailboxUser` | modules that build their own messages; people who bring in their own mail with a client on their computer | reads mailboxes (`compose`; letterheads with `tpl:user`); may make one own mailbox per address with `createOwnMailbox`, in a room below `mail-private` that no drafter or sender reads, and is then seated on its seat `owner` by the module |
 | `mail:letterheadEditor` | kept for series of kind `other` (a series of kind `letterhead` needs no mark and no right of this module) | attaches the mark `mail:LetterheadSeries` to template series of `tpl` of kind `other` or `letterhead` (in `tpl` and below; give it together with `tpl:user` or `tpl:author` at the series' room, else it cannot see the series); nobody takes it off, a letterhead ends with `tpl:retire`; writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
 | `mail:deliveryReporter` | a drone or module that reports bounces and complaints (included in its own profile) | reads mails and reports their bounces and complaints (`recordDeliveryEvent`, marker `mail:DeliveryReport`) |
@@ -157,7 +157,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   (`mail.mailbox_exists`). A `parent` outside `mail` is refused (`mail.bad_parent`).
 - `readers` are accounts or groups, seated on the seat `reader` of the new room in the caller's
   name: only when the caller may grant memberships at the room and read the new mailbox. Names that
-  could not be seated (no such account or group, a seat group, an agent a person invited, or a caller who may not grant there)
+  could not be seated (no such account or group, a seat group, an agent account other than a drone's, which may be an agent a person invited, or a caller who may not grant there)
   come back in `readers.notSeated` and are stored nowhere; seat them later as shown under Seats.
   The kernel still checks that the caller holds the seat's rights and may refuse the whole call
   (`grant.beyond_own`).
@@ -240,10 +240,13 @@ deleted objects do not count. What this means for mail:
   showing it).
 - **What stays protected:** a mailbox while live mails point to it (finish, send or delete them,
   or retire the mailbox instead); the room of a mailbox while the mailbox points to it (the room of
-  a deleted mailbox goes with it, and the kernel ends its seats; it stays when another group or
-  assignment lies there, such as a direct assignment of `mail:reader` from before the seats, or
-  when it lies outside `mail` and `mail-private`: the last phase `leftRooms` of `prepareStock`
-  lists it, and whoever may grant there ends those and deletes it); a
+  a deleted mailbox goes with it, and the kernel ends its seats; it stays, with its seats and their
+  holders, when another group, assignment or membership lies there, such as a direct assignment
+  of `mail:reader` from before the seats, when it lies outside `mail` and `mail-private`, or when
+  the kernel finds something else in the way, which kernel 0.13.0-beta.5 as released does for
+  every former channel room: the last phase `leftRooms` of `prepareStock` lists it with the
+  reason, and whoever may grant there ends those and deletes it; the delete of the mailbox goes
+  through either way); a
   letterhead series while a draft or a mail not frozen yet is built in it (`letterheadSeries`,
   `letterheadEdition`): it becomes deletable once no draft points at it any more (send, delete or
   re-frame the drafts), and is usually retired instead.

@@ -9,7 +9,7 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 
 | Item | Requirement |
 |---|---|
-| Kernel | 0.13.0-beta.5 or later (`minKernel`; from mail 0.22, the first kernel release with room kinds and seats, the hook parameters `new` and `deletedWith` the module's hooks go by, and seat groups that end with their room) with the kernel features `module-transactions`, `failures`, `weak-references`, `room-kinds` and `seats` (`kernelFeatures`): from mail 0.22 the rooms of mailboxes are of the room kind `mail:mailbox` with seats, `readers` is derived from the seats (`@seat`) and the component imports `seat-holders` and `seats-of`, so mail 0.22 needs a kernel that has room kinds and seats; from mail 0.19 `readers` of a mailbox is a weak reference, which an earlier kernel would ignore (the reference would protect its target there); from mail 0.18 the component imports `blockers` (what would stand in the way of a delete), which earlier kernels do not offer, and relies on references protecting their target. A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit), and a kernel before 0.13.0-beta.5 refuses this version by its `minKernel`. Check a kept package before upgrading the kernel with `i3cm-server module check`. |
+| Kernel | 0.13.0-beta.5 or later (`minKernel`; from mail 0.22, the first kernel release with room kinds and seats, the hook parameters `new` and `deletedWith` the module's hooks go by, and seat groups that end with their room) with the kernel features `module-transactions`, `failures`, `weak-references`, `room-kinds`, `seats` and `query-room` (`kernelFeatures`): from mail 0.22 the rooms of mailboxes are of the room kind `mail:mailbox` with seats, `readers` is derived from the seats (`@seat`), the component imports `seat-holders` and `seats-of`, and the room of a deleted mailbox is checked with `query` by room (`query-room`) before it goes, so mail 0.22 needs a kernel that has room kinds, seats and that query; from mail 0.19 `readers` of a mailbox is a weak reference, which an earlier kernel would ignore (the reference would protect its target there); from mail 0.18 the component imports `blockers` (what would stand in the way of a delete), which earlier kernels do not offer, and relies on references protecting their target. A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit), and a kernel before 0.13.0-beta.5 refuses this version by its `minKernel`. Check a kept package before upgrading the kernel with `i3cm-server module check`. |
 | Modules | `base`, `tpl` 0.5.0-alpha.3 or later (from mail 0.17: letterheads are template series of `tpl`; from mail 0.18 of kind `letterhead`, which `tpl` has from 0.5.0-alpha.3; it needs kernel 0.13.0-alpha.3 and `tasks`), and `dms` 0.7.0-alpha.22 or later (from mail 0.20: `dms:alignRooms` with `from` for the module that owns a document's type, with which the mails follow their mailbox into another room; from mail 0.19.1 0.7.0-alpha.20 or later: its records of a document, its `concerns` and its channel readers are weak references, which protect no target, so the module no longer counts them as released by `dms`; from mail 0.18 0.7.0-alpha.15 or later: its delete guard asks for `dms:Document` or a type of the document's own module, so a right on a type another module attached to a mail does not delete it; from mail 0.16.2 0.7.0-alpha.9 or later: the filter `withoutChannel` reads `formerRooms` of a channel, and the documents of a channel move along when its mailbox changes room; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` fails on earlier versions with `object.not_found`). Upgrade `dms` right after the kernel and before `mail` |
 | Module world | the component is built against `i3cm:module@0.13.0` with the seats of the kernel (`seat-holders`, `seats-of`, `may-caller`; besides explicit transactions, `fail` and `blockers` for module code; `minKernel` and `kernelFeatures` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
 | Mandatory | yes: the module is active in every tenant |
@@ -50,8 +50,8 @@ drone has work on it, in that program's work room as well; attachments lie where
 The archiving worker, the TNEF worker and the cutting drone need no work room: their work is an
 order on the object (`mail:ArchiveOrder`, `mail:TnefOrder`, `mail:CutRecord`, `mail:RecheckOrder`,
 or an open `mail:ArchivePdf` or `mail:Recheck` of a mail frozen before). The carrier's
-rights reach the root room, so activation reports them `red`: it reads rooms, mailboxes and
-accounts and groups (`base:Carrier`) there, creates (but never writes) rooms, places and removes
+rights reach the root room, so activation reports them `red`: it reads rooms and mailboxes
+there, creates (but never writes) rooms, places and removes
 `mail:Mailbox`, `dms:Channel` and `mail:Mail`, and places `mail:Recheck` there, because the rooms
 of connection mailboxes lie below the connections' rooms, outside the module's rooms. In
 the module's rooms it places and removes only the types placed there. The carrier `owner`
@@ -175,7 +175,8 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 
 ## Upgrading to module 0.22: kernel 0.13.0-beta.5 first
 
-Upgrade the kernel to 0.13.0-beta.5 or later first (with the features `room-kinds` and `seats`);
+Upgrade the kernel to 0.13.0-beta.5 or later first (with the features `room-kinds`, `seats` and
+`query-room`);
 an earlier kernel refuses the module by its `minKernel`, a kernel without the features by its
 `kernelFeatures`. The lifecycle hook `setup` then gives the room of every existing mailbox the room kind
 `mail:mailbox` (in sections of 50 mailboxes; the tenant waits with `module.upgrade_pending` until
@@ -202,16 +203,35 @@ and once per tenant:
    its holder on the seat of the same name, then end the assignment.
 4. Names in the saved `readers` without a seat or an assignment: decide per name whether to seat
    them.
+5. Mailboxes from before module 0.7 that never pointed to a room: their room did not get the kind
+   (only rooms that mailboxes point to do), so `prepareStock` (phase `mailboxRooms`) gives each a
+   new room of the kind below `mail` and moves its mails there. Assignments at the old room no
+   longer reach these mails: seat their holders at the new room (the mailbox's `room`).
 
-The room of a deleted mailbox goes with it: the hook `dropMailboxRoom` deletes it as the module's
-carrier, and kernel 0.13.0-beta.5 ends the room's seat groups and their memberships with it. A
-room in which another group or assignment lies (a direct assignment of `mail:reader` not yet moved
-onto a seat, say) stays, because ending those needs the right to grant them, which the carrier
-does not hold; so does a room outside `mail` and `mail-private` (a connection's mailbox) and one
-something else still lies in or points to. The delete of the mailbox goes through either way. The
-last phase `leftRooms` of `prepareStock` lists such rooms with the reason; whoever may grant
-there ends what is in the way and deletes the room. Finish step 3 above before deleting mailboxes,
-so that their rooms go with them.
+**The room of a deleted mailbox.** The hook `dropMailboxRoom` deletes it as the module's carrier
+in the order that deletes the mailbox, and the kernel ends the room's seat groups, their
+memberships and assignments with it. The delete of the mailbox goes through in every case: a
+refused room delete would abort it, so the hook deletes the room only when nothing can refuse it,
+and otherwise leaves the room as it is. The room stays, with its seats and their holders, when
+
+- the kernel is 0.13.0-beta.5 as released: it still refuses to delete every room a mailbox once
+  used as its channel room (`placement.end_reserved`, the module carrier's of `dms` alone), which
+  is every mailbox room, also after the mailbox is deleted; a kernel that counts only the links of
+  live objects there lets it go;
+- another group, assignment or membership lies in it (a direct assignment of `mail:reader` not
+  yet moved onto a seat, a membership in a group of another room), because ending those needs
+  the right to grant them, which the carrier does not hold (`grants`);
+- it lies outside `mail` and `mail-private` (a connection's mailbox), where the carrier cannot see
+  them (`grants_unknown`), or the carrier may not delete it (`rights`);
+- something else still lies in it or points to it, or a lock or frozen object is in the way
+  (`not_empty`, `referenced`, or the kernel's error id), also when an agent a person invited
+  deleted the mailbox (`grant.reserved`: such an order ends no seat);
+- another live mailbox points to it (`in_use`).
+
+The last phase `leftRooms` of `prepareStock` lists the rooms left standing (`rooms`, each with
+its `reason`; `roomsOthers` counts those the caller cannot read). Whoever may grant there ends
+what is in the way, unseats the holders if wanted, and deletes the room. Finish step 3 above
+before deleting mailboxes, so that their rooms can go with them.
 
 ## Upgrading to module 0.21: kernel 0.13.0-beta.3 first
 

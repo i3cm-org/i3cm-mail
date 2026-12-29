@@ -85,9 +85,13 @@ drone has work on an object, the object lies in that program's work room as well
 (`placeWork`) put it there when it enters the filter and take it out when it leaves. The workers of
 the inbox and the archive need no work room: their work is an order on the object itself.
 
-The readers of a mailbox read what lies in its room through the profile `mail:reader`, which the
-tenant administrator assigns to them at that room; `readers` at the mailbox records them only. A
-mailbox of a mailbox connection has no readers: who reaches it follows from the rights at the
+The readers of a mailbox read what lies in its room through its seats: the room is of the room
+kind `mail:mailbox`, and whoever holds its seat `reader`, `drafter`, `sender` or `owner` gets the
+seat's profile (`seatReader`, `seatDrafter`, `seatSender`, `seatOwner`) there from the kernel.
+`readers` at the mailbox is derived by the kernel from the holders of the four seats; nobody
+writes it. Direct assignments of `mail:reader` and the like at the room, from before the seats,
+keep working until the operator moves them onto seats. A mailbox of a mailbox connection has no
+readers: who reaches it follows from the rights at the
 connection's room, which its room lies below. The
 module checks every link of a mailbox to a room itself: the room must have been made with the
 mailbox (or for it, later, by the module itself) and hold no other mailbox (see [hooks](developer/hooks.md#checkmailboxroom)). `prepareStock`
@@ -122,13 +126,14 @@ removes only the types placed there (in the rooms of mails and attachments on ev
 on purpose: a mail may carry parts of other modules), and at the root room it reads and creates
 rooms (never writes them), reads mailboxes, places and removes `mail:Mailbox`, `dms:Channel`,
 `mail:Mail` and the parts of a mail of this module only (never part types of other modules), places
-`mail:Recheck` and reads `base:Carrier`, because the rooms of connection mailboxes lie below the
-connections' rooms, outside the module's rooms. It also reads rooms in `mail` and `mail-private`
-(named there as well: a carrier's view lists only the rooms it may read, which the room checks of
-`dms:adoptChannel` rely on); it reads accounts and groups (`base:Carrier`) at the root room.
-`createMailbox` judges which readers it can seat in the caller's view, since the seats are
-ordered in the caller's name and a view shows only the parts its reader may read (the carrier's
-view of a person shows no account). The carrier `owner` reads accounts and groups
+`mail:Recheck`, because the rooms of connection mailboxes lie below the connections' rooms,
+outside the module's rooms. It also reads rooms in `mail` and `mail-private` (named there as
+well: a carrier's view lists only the rooms it may read, which the room checks of
+`dms:adoptChannel` rely on), and there deletes the rooms of deleted mailboxes and reads the
+groups, assignments and memberships placed in them (`dropMailboxRoom`). It reads no accounts or
+groups (`base:Carrier`): the readers are seated in the caller's name, and `readers` is derived by
+the kernel. `createMailbox` judges which readers it can seat in the caller's view, since the seats are
+ordered in the caller's name and a view shows only the parts its reader may read. The carrier `owner` reads accounts and groups
 (`base:Carrier`) at the root room as well: the kernel seats no holder the seating identity cannot
 read (`object.not_found` on the holder), and the person it seats may lie in any room.
 
@@ -304,7 +309,7 @@ Ordinary writes through the API are checked by hooks of the module
 | `checkLetterheadSeries` | a draft points only to a marked series with an edition in force that the writer reads; `letterheadEdition` only from the module; the mark is taken off only by the module, a marked series deleted only with `delete@tpl:Template` |
 | `checkLetterhead` | a letterhead of an earlier version can frame a mail; no SVG files; `convertedTo` only from the module |
 | `releaseReferences` | a delete keeps the links and a live reference protects its target (kernel 0.13.0-beta.1): the module's own objects that point at a deleted mail, attachment, campaign or letterhead of an earlier version let go of it in the same order (deleted with it, or unlinked); a mailbox with live mails, a letterhead series in use and references of other modules stay protected |
-| `dropMailboxRoom` | the room of a deleted mailbox goes with it as the carrier (kernel 0.13.0-beta.5 ends its seat groups with it), unless another group or assignment lies there, the carrier cannot see into it (outside `mail` and `mail-private`), or the kernel's trial (`blockers`) finds something in the way; such a room stays and `prepareStock` lists it (phase `leftRooms`) |
+| `dropMailboxRoom` | the room of a deleted mailbox goes with it as the carrier, in the same order (kernel 0.13.0-beta.5 ends its seat groups, their memberships and assignments with it); a refused delete would abort the delete of the mailbox, so the room stays when anything could refuse it: the carrier may not delete it, another group, assignment or membership lies there, the carrier cannot see into it (outside `mail` and `mail-private`), or the kernel's trial (`blockers`) finds something in the way (with kernel 0.13.0-beta.5 as released, always: it keeps every former channel room); such a room keeps its seats and `prepareStock` lists it (phase `leftRooms`) |
 
 Other hooks keep the rooms in order: `placeWork` (filter hooks) puts the objects of the sending and
 depositing drones into their work rooms and takes them out again, `followMailbox` keeps a mail in the room of its mailbox, and

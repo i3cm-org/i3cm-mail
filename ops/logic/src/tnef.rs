@@ -813,8 +813,8 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
         }
     }
     // an attachment stays with the mail it was made for: a link at `mail` while it has one (to
-    // another mail) is refused for everyone but the module, also in the middle of an order, where
-    // the kernel would let the end hold two mails until the order ends
+    // another mail) is refused for everyone but the module, also in the middle of an order (a
+    // defence beside the kernel's own check of the end at each link)
     if phase == Some("before")
         && on == Some("link")
         && params.get("end").and_then(Value::as_str) == Some("mail")

@@ -109,9 +109,12 @@ Guards the queue, the send window and the mails that are not frozen yet.
   hooks, with `id` the part and `deletedWith` the object the delete named. `checkMail`,
   `checkAttachment` and `checkModuleOnly` judge it as a delete of the part itself: a received,
   sent, held or queued mail (also a nested one), an attachment of such a mail and a record only
-  the module writes are refused (`mail.module_only`), which refuses the delete of the whole (for a
-  part the caller cannot read, the kernel answers its generic `delete.part_refused`); a draft and
-  its attachments pass, as does an unsent mail of a campaign. `checkAttachment` guards such an
+  the module writes that has a `delete` hook (`checkModuleOnly`: orders, logs, sources, cut
+  records, re-checks, delivery events and the like) are refused (`mail.module_only`), which
+  refuses the delete of the whole (for a part the caller cannot read, the kernel answers its
+  generic `delete.part_refused`); a draft and its attachments pass, as does an unsent mail of a
+  campaign. `mail:Deposit` and `mail:ArchivePdf` have no `delete` hook and go with such a whole,
+  as a drafter may delete them anyway. `checkAttachment` guards such an
   attachment also when the caller cannot read it. `releaseReferences` releases the module's own
   references to a mail or attachment deleted this way, as for one deleted by name. The module's
   own cascades (a mail with its attachments, nested mails, deposits and records) run no hooks of
@@ -192,8 +195,9 @@ of a mailbox's room read everything in it.
   not point to another mailbox, and no other mailbox may lie in it (`mail.no_room_of_its_own`,
   `mail.room_shared`). A mailbox outside the room tree cannot be checked and is refused.
 - Before every link at `room`: a room beside the one the mailbox already points to is refused at
-  once (`mail.no_room_of_its_own`), for anyone but the module, which unlinks first. Within one
-  order the kernel would otherwise let the end hold two rooms until the order ends.
+  once (`mail.no_room_of_its_own`), for anyone but the module, which unlinks first. The required
+  kernel refuses a second target of an end of one at each link as well; the module's check is a
+  defence beside it (kernels before 0.13.0-beta.5 checked the end only when the order ended).
 - Before every create: attaching `mail:Mailbox` to an existing object is refused (`mail.no_attach`).
 - Before every create and update: `connection` is written only by the module
   (`mail.connection_fixed`), and so is `queueSeq` (`mail.module_only`); `sendRate` must be a whole
@@ -322,26 +326,49 @@ mailboxes outside `mail` are left as they are).
 ## The room of a deleted mailbox
 
 `dropMailboxRoom` runs after the delete of a mailbox (also of one deleted with a whole of another
-module), as the carrier. From kernel 0.13.0-beta.5 deleting a room ends its seat groups, their
-memberships and assignments as the kernel: the right to delete the room is enough. Any other group
-or assignment lying in the room still ends only with the right to grant it, which the module's
-carriers do not hold, and the kernel's trial (`blockers`) does not tell: it deletes on trial as
-the guardian role, and the rights count only at the real delete, whose refusal would abort the
-delete of the mailbox. So the hook deletes the room only when
+module), as the carrier, and writes the delete of the room in the same order. From kernel
+0.13.0-beta.5 deleting a room ends its seat groups, their memberships and assignments as the
+kernel: the right to delete the room is enough.
+
+**Why the hook checks first.** An `after` hook writes into the order that fired it, and a write
+the kernel refuses aborts that whole order, also when the module catches the error: there are no
+savepoints. A refused room delete would so undo the delete of the mailbox. A transaction of its
+own does not help here: the room's delete ends memberships, which the kernel writes in no
+transaction (`tx.unsupported`), and a transaction runs beside the open order, where the mailbox
+is still alive. So the hook writes the delete only after asking everything that can refuse it,
+and leaves the room as it is otherwise. It deletes the room only when
 
 - it is of the kind `mail:mailbox` and no other live mailbox points to it (else `kind`,
-  `in_use`);
-- the carrier may read groups and assignments there (`read` on `base:Group` and `base:Assignment`
-  at `mail` and `mail-private`; else `grants_unknown`, which keeps every room outside the module
-  rooms, such as a connection's mailbox room) and the groups and assignments placed in the room
-  (`query` with the filter key `room`, kernel feature `query-room`) are only seat groups of the
-  room and their assignments (else `grants`);
-- the kernel's trial finds nothing in the way (`not_empty`, `referenced`, or the trial's error id).
+  `in_use`; `unreadable` when the carrier cannot read the room);
+- the carrier may delete it (`may(room, "delete")`, which takes blocks into account; else
+  `rights`): the carrier holds `delete` on `base:Room` and `base:Folder` only at `mail` and
+  `mail-private`;
+- nothing lies there that ends only with the right to grant it. Any group, assignment or
+  membership placed in the room but the room's own seat groups (`base:Group.seat` set, named
+  `seat:<room>:…`), their assignments and the memberships in them ends with the room only with
+  `grant` on it, which the module's carriers do not hold there, and the kernel's trial does not
+  tell: it deletes on trial as the guardian role, and the rights count only at the real delete.
+  The hook reads the groups, assignments and memberships placed in the room (`query` with the
+  filter key `room`, kernel feature `query-room`; `read` on `base:Group`, `base:Assignment` and
+  `base:GroupMembership` at `mail` and `mail-private`) and leaves the room when one is not of its
+  seats (`grants`: a direct assignment of `mail:reader` from before the seats, a membership in a
+  group of another room) or when it cannot see them all (`grants_unknown`: it may not read them
+  there, as in a connection's mailbox room outside the module rooms, or there are more than 200
+  groups or assignments or more than 2000 memberships);
+- the kernel's trial (`blockers`) finds nothing in the way: live references (`referenced`),
+  objects that lie only in the room (`not_empty`), and whatever else the trial answers, by its
+  error id: a delete lock, a frozen object, an order an invited agent started (`grant.reserved`:
+  such an order ends no assignment, group or membership, so no seat), or a room a placement rule's
+  end still holds (`placement.end_reserved`). Kernel 0.13.0-beta.5 as released counts there also
+  the end of a deleted mailbox's channel, so it keeps every mailbox room; later kernels count only
+  the links of live objects.
 
-Otherwise the room stays, the hook answers `{room, deleted: false, reason}`, and the delete of the
-mailbox goes through. The last phase `leftRooms` of `prepareStock` lists such rooms (filter
-`leftMailboxRoom`) with the reason, and whoever may grant there ends what is in the way and
-deletes the room. Detaching the mailbox type leaves the room.
+Otherwise the room stays as it is, with its seats and their holders; the hook answers `{room,
+deleted: false, reason}`, which reaches no caller, and the delete of the mailbox goes through. The
+last phase `leftRooms` of `prepareStock` lists such rooms (filter `leftMailboxRoom`: rooms of the
+kind no live mailbox points to; `rooms` with their `reason`, `roomsOthers` the count of those the
+caller cannot read), and whoever may grant there ends what is in the way, unseats the holders if
+wanted, and deletes the room. Detaching the mailbox type leaves the room.
 
 ## `fillWindow`
 

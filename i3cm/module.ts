@@ -7,10 +7,12 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, RoomKind
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
  * when it rises). Requires kernel 0.13.0-beta.5 (`minKernel`; a pre-release that kernel reads as
  * SemVer: the first release with room kinds and seats, the hook parameters `new` and
- * `deletedWith`, and seat groups that end with their room) with the features `module-transactions`, `failures`, `weak-references`, `room-kinds`
- * and `seats` (`kernelFeatures`; a weak reference does not keep its target from being deleted, and
- * an older kernel would ignore the mark; the rooms of mailboxes are of the room kind `mail:mailbox`
- * with seats, which a kernel without the two features refuses): the
+ * `deletedWith`, and seat groups that end with their room) with the features `module-transactions`, `failures`, `weak-references`, `room-kinds`,
+ * `seats` and `query-room` (`kernelFeatures`; a weak reference does not keep its target from being
+ * deleted, and an older kernel would ignore the mark; the rooms of mailboxes are of the room kind
+ * `mail:mailbox` with seats, which a kernel without the two features refuses; `query` with the
+ * filter key `room` finds the groups, assignments and memberships placed in a room, which
+ * `dropMailboxRoom` looks at before it deletes the room of a deleted mailbox): the
  * component is built against WIT `i3cm:module@0.13.0` with `seat-holders`, `seats-of` and
  * `may-caller` (kernel feature `seats`), whose explicit
  * transactions let a run over many mails write each one alone, whose `fail` reports work to
@@ -325,20 +327,18 @@ export const profiles: ProfileDef[] = [
     // the room kind `mail:mailbox` and so a folder as well (created with `base:Folder`); `create`
     // on `base:Room` also gives a room made before the kind its kind (`setup`). The room of a
     // deleted mailbox below `mail` or `mail-private` goes with it (`dropMailboxRoom`; the kernel
-    // ends its seat groups with it): delete there, and read groups and assignments there to see
-    // that no other group or assignment lies in the room, whose end would need a grant right
+    // ends its seat groups with it): delete there, and read groups, assignments and memberships
+    // there to see that nothing lies in the room but its seats, since ending anything else would
+    // need a grant right and its refusal would abort the delete of the mailbox
     { sign: "+", art: ["read", "create"], types: ["base:Room", "base:Folder"], room: "root" },
     { sign: "+", art: ["delete"], types: ["base:Room", "base:Folder"], room: "mail" },
     { sign: "+", art: ["delete"], types: ["base:Room", "base:Folder"], room: "mail-private" },
-    { sign: "+", art: ["read"], types: ["base:Group", "base:Assignment"], room: "mail" },
-    { sign: "+", art: ["read"], types: ["base:Group", "base:Assignment"], room: "mail-private" },
+    { sign: "+", art: ["read"], types: ["base:Group", "base:Assignment", "base:GroupMembership"], room: "mail" },
+    { sign: "+", art: ["read"], types: ["base:Group", "base:Assignment", "base:GroupMembership"], room: "mail-private" },
     // named for the module rooms as well: a carrier's view lists only the rooms it may read as
     // `base:Room`, and the room checks of `dms:adoptChannel` rely on that view
     { sign: "+", art: ["read"], types: ["base:Room"], room: "mail" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "mail-private" },
-    // the readers `createMailbox` is to seat: only accounts and groups are seated, the others come
-    // back in its answer
-    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" },
     // create: the mailbox of a mailbox connection (createConnectionMailbox)
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mailbox"], room: "mail" },
     { sign: "+", art: ["read", "create", "write"], types: ["mail:Mailbox"], room: "mail-private" },
@@ -635,7 +635,7 @@ export const filters: Record<string, FilterDef> = {
  *   `mail:mailbox`, created with `base:Folder`), and
  *   points the mailbox to that room; then `dms:adoptChannel` (as the carrier) links the channel's
  *   room and its ingest lists (mails and attachments, in the mailbox's room); a `parent` outside `mail` is refused (`mail.bad_parent`);
- *   then each of `readers` (accounts and groups; no seat group, no agent a person invited) is seated on the seat `reader` of the
+ *   then each of `readers` (groups and the accounts of persons and drones; no seat group, no other agent account, which may be an agent a person invited) is seated on the seat `reader` of the
  *   room in an order of the caller, when the caller may grant memberships at the room and read
  *   mails there (`seated`); the others come back in `readers.notSeated` with the seat, the room
  *   and a hint, and are stored nowhere (the kernel still checks the limits of granting on
@@ -938,12 +938,15 @@ export const filters: Record<string, FilterDef> = {
  *   (`rooms` those the caller reads, with `reason`; `roomsOthers` the rest).
  * - `dropMailboxRoom` (hook, phase `after` of `delete` on mailboxes, kernel 0.13.0-beta.5): the
  *   room of the deleted mailbox (kind `mail:mailbox`, no other live mailbox linked to it) is
- *   deleted with it as the carrier; the kernel ends its seat groups with it. It stays, and the
- *   answer names why, when another group or assignment lies there (`grants`; its end would need a
- *   grant right), when the carrier cannot see groups and assignments there (`grants_unknown`,
- *   rooms outside `mail` and `mail-private`), or when the kernel's trial (`blockers`) finds
- *   something in the way (`not_empty`, `referenced`, or the trial's error id): a refused order
- *   would abort the delete of the mailbox.
+ *   deleted with it as the carrier, in the order that deletes the mailbox; the kernel ends its
+ *   seat groups, their memberships and assignments with it. A refused delete would abort that
+ *   whole order, so the room is deleted only after every check that can refuse it; otherwise it
+ *   stays, the answer names why, and `prepareStock` lists it (`leftRooms`): the carrier may not
+ *   delete the room (`rights`), another group, assignment or membership lies there (`grants`; its
+ *   end would need a grant right), the carrier cannot see them there (`grants_unknown`, rooms
+ *   outside `mail` and `mail-private`, or too many to read), or the kernel's trial (`blockers`)
+ *   finds something in the way (`not_empty`, `referenced`, or the trial's error id, such as
+ *   `grant.reserved` in an order of an invited agent).
  * - `releaseReferences` (hook, phase `after` of `delete` on mails, attachments, campaigns and
  *   letterheads of earlier versions): a delete keeps the object's links, and a live reference
  *   from outside refuses the order at its end (`object.referenced`, kernel 0.13.0-beta.1). The hook

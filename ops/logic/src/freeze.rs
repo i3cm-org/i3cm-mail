@@ -48,8 +48,9 @@ pub fn known_folder(folder: &str) -> Option<&'static str> {
 }
 
 /// The one target of an end of cardinality one: `Ok(None)` for none, `Err(Ambiguous)` for more
-/// than one. Within an order the kernel lets an end of cardinality one hold a second target until
-/// the order ends; what the module does on the strength of one target must not pick one of two.
+/// than one. The required kernel refuses a second target at each link; kernels before
+/// 0.13.0-beta.5 let the end hold one until the order ended. As a defence beside the kernel's
+/// check, what the module does on the strength of one target never picks one of two.
 pub(crate) fn one_ref(view: &Value, end: &str) -> Result<Option<String>, Ambiguous> {
     let mut r = refs(view, end);
     r.dedup();

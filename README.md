@@ -35,7 +35,7 @@ deleted. An archiving worker (also a separate program) makes a PDF/A copy of eac
 which the module stores beside the mail. The module does not fetch or send mail itself.
 
 From 0.22 it needs kernel 0.13.0-beta.5 (`minKernel`) with room kinds and seats (the kernel
-features `room-kinds` and `seats`, besides `module-transactions`, `failures` and
+features `room-kinds`, `seats` and `query-room`, besides `module-transactions`, `failures` and
 `weak-references`): the room of every mailbox is of the room kind `mail:mailbox`, with the seats `reader`,
 `drafter`, `sender` and `owner`, and a mailbox's `readers` are derived from them. From 0.21 it
 needs kernel 0.13.0-beta.3 (`minKernel`; from 0.19 0.13.0-beta.2, from 0.18
@@ -63,7 +63,7 @@ Markdown text becomes a text and an HTML part, optionally framed by a letterhead
 drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 
 **Upgrading to 0.22:** install kernel 0.13.0-beta.5 or later first (it has the features
-`room-kinds` and `seats`). The
+`room-kinds`, `seats` and `query-room`). The
 upgrade gives the rooms of existing mailboxes the room kind; it seats nobody and ends no
 assignment. Save the `readers` of the mailboxes before (the kernel derives them from the seats from
 now on), and seat the owners of own mailboxes on `owner` (see the operator guide, Upgrading to
@@ -832,9 +832,12 @@ is moved into that room and points to it (`room`). The room is of the room kind 
 (from 0.22): who holds one of its seats `reader`, `drafter`, `sender` or `owner` reads what lies
 in it, and the mailbox's `readers` are derived from the seats. `readers` given to `createMailbox`
 are seated on `reader` in the caller's name where the caller may; the answer's `readers` names the
-others (`notSeated`). The room of a deleted mailbox goes with it (the kernel ends its seats); it
-stays when another group or assignment lies there or it lies outside `mail` and `mail-private`,
-and `prepareStock` lists it (phase `leftRooms`). A mailbox the caller can
+others (`notSeated`). The room of a deleted mailbox goes with it (the kernel ends its seats) in
+the same order, but only when nothing can refuse its delete, since a refusal would abort the
+delete of the mailbox: it stays, with its seats, when another group, assignment or membership lies
+there, it lies outside `mail` and `mail-private`, or the kernel finds something in the way (kernel
+0.13.0-beta.5 as released keeps every former channel room), and `prepareStock` lists it (phase
+`leftRooms`). A mailbox the caller can
 read with the same `server` and `account` is refused with `mail.mailbox_exists` (`params.existing`
 names it). `readers` are ids of accounts or groups; an id named twice counts once.
 A mailbox created before 0.7 does not point to its room yet; the
@@ -1451,18 +1454,19 @@ and removing on every type of the object (from 0.13.0-beta.3 one original type s
 require, so no narrower room covers them), it holds the same on `dms:Channel`. It places, removes
 and moves only objects that carry `mail:Mailbox` (`mail.not_a_mailbox` otherwise), never a channel
 of `dms` alone, and only `dms:adoptChannel` changes a channel's own room (`channelRoom`). Every move it makes names the room the object
-leaves (`from`). It reads accounts and groups (`base:Carrier`, an
-abstract type without attributes) at the root room; `createMailbox` judges its readers in the
-caller's view, in whose name they are seated. The carrier `owner` (profile `ownerGrant`) grants
+leaves (`from`). It reads no accounts or groups: `createMailbox` judges its readers in the
+caller's view, in whose name they are seated, and `readers` is derived by the kernel. The carrier `owner` (profile `ownerGrant`) grants
 memberships and holds the rights of `seatOwner` at `mail-private`, and also reads accounts and
 groups (`base:Carrier`) at the root room: the kernel seats no holder the seating identity cannot
 read, and the calling person's account may lie in any room. It creates and reads rooms and folders
 (`base:Room`, `base:Folder`) at the root room: rooms of the kind `mail:mailbox` are created with
 their folder part. It deletes the room of a deleted mailbox (`dropMailboxRoom`; `delete` on
-`base:Room` and `base:Folder` at `mail` and `mail-private`), after reading the groups and
-assignments placed there (`read` on `base:Group` and `base:Assignment` at `mail` and
-`mail-private`, filter key `room` of `query`): a room with another group or assignment, or one it
-cannot see into, stays and is listed by the phase `leftRooms` of `prepareStock`.
+`base:Room` and `base:Folder` at `mail` and `mail-private`), after reading the groups,
+assignments and memberships placed there (`read` on `base:Group`, `base:Assignment` and
+`base:GroupMembership` at `mail` and `mail-private`, filter key `room` of `query`): a room with
+another group, assignment or membership, one it cannot see into or may not delete, and one the
+kernel's trial (`blockers`) finds something in the way of, stays and is listed by the phase
+`leftRooms` of `prepareStock`.
 
 ## Views
 

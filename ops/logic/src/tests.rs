@@ -304,6 +304,8 @@ struct Fake {
     work: Vec<String>,
     /// what `may_as_system` answers (whether the carrier may freeze)
     system_may: bool,
+    /// arts `may_as_system` answers no to whatever `system_may` says (`read@base:Group`, `delete`)
+    system_denied: Vec<&'static str>,
     clock_ms: std::cell::Cell<i64>,
     tick_ms: i64,
     /// the local names the orders of the running operation created (the kernel keeps them for the
@@ -441,6 +443,7 @@ impl Fake {
                 .map(|r| r.to_string())
                 .collect(),
             system_may: true,
+            system_denied: vec![],
             clock_ms: std::cell::Cell::new(0),
             tick_ms: 0,
             local_refs: RefCell::new(vec![]),
@@ -1801,7 +1804,7 @@ impl Host for Fake {
 
     fn may_as_system(&self, id: &str, art: &str) -> Result<bool, String> {
         // an object whose orders the kernel refuses (`refuse_ids`): asked first, it says no
-        if self.refuse_ids.borrow().iter().any(|i| i == id) {
+        if self.refuse_ids.borrow().iter().any(|i| i == id) || self.system_denied.contains(&art) {
             return Ok(false);
         }
         // as the kernel: `freeze` on the whole object is no while a type that never freezes (an
@@ -3547,13 +3550,23 @@ fn create_mailbox_names_the_readers_the_caller_may_not_seat() {
         "drone",
         json!({ "id": "drone", "parts": [ { "type": "base:DroneAccount", "attributes": { "login": "d" } } ] }),
     );
+    // an invited agent whose record the caller cannot read shows no `delegation`: a plain agent
+    // account is not seated either (the kernel would refuse it and abort the call)
+    add_view(
+        &h,
+        "ag2",
+        json!({ "id": "ag2", "parts": [ { "type": "base:AgentAccount", "attributes": { "login": "ag2" } } ] }),
+    );
     let out = create_mailbox(
         &h,
-        &json!({ "name": "n", "server": "s", "account": "a", "readers": ["g1", "sg", "ag", "nobody", "drone"], "parent": "room-mail" }),
+        &json!({ "name": "n", "server": "s", "account": "a", "readers": ["g1", "sg", "ag", "nobody", "drone", "ag2"], "parent": "room-mail" }),
     )
     .unwrap();
     assert_eq!(out["seated"], json!(["g1", "drone"]));
-    assert_eq!(out["readers"]["notSeated"], json!(["sg", "ag", "nobody"]));
+    assert_eq!(
+        out["readers"]["notSeated"],
+        json!(["sg", "ag", "nobody", "ag2"])
+    );
     let orders = h.orders.borrow();
     assert_eq!(orders.len(), 1);
     assert_eq!(orders[0].as_array().unwrap().len(), 2);
@@ -3568,8 +3581,8 @@ fn create_mailbox_names_the_readers_the_caller_may_not_seat() {
 
 #[test]
 fn create_mailbox_judges_readers_in_the_callers_view_not_the_carriers() {
-    // the carrier `system` reads accounts and groups only as `base:Carrier`: its view of a person
-    // shows no account, so a judgement in its view would seat nobody
+    // the carrier `system` reads no accounts or groups at the root room: a person does not exist
+    // for it, so a judgement in its view would seat nobody
     let mut h = admin(Fake::new());
     may_seat(&mut h);
     add_view(
@@ -3582,11 +3595,10 @@ fn create_mailbox_judges_readers_in_the_callers_view_not_the_carriers() {
         "g1",
         json!({ "id": "g1", "parts": [ { "type": "base:Group", "attributes": { "name": "G" } } ] }),
     );
-    let sys = h.get_as_system("u2").unwrap();
     assert_eq!(
-        sys["parts"],
-        json!([ { "type": "base:Carrier", "attributes": {} } ]),
-        "the carrier's partial view"
+        err_id(&h.get_as_system("u2").unwrap_err()),
+        "object.not_found",
+        "the carrier does not read the person"
     );
     let params = json!({ "name": "n", "server": "s", "account": "a", "readers": ["u2", "g1"], "parent": "room-mail" });
     let out = create_mailbox(&h, &params).unwrap();
@@ -15195,8 +15207,9 @@ fn holds(rights: &[(String, String, String)], art: &str, type_: &str, room: &str
 #[test]
 fn the_carrier_reads_what_its_orders_link_and_check() {
     let keeper = catalog_rights("keeper");
-    // the readers of a mailbox are accounts and groups: linking them is a lookup on them
-    assert!(holds(&keeper, "read", "base:Carrier", "root"));
+    // the readers of a mailbox are derived by the kernel from the seats, which are ordered in the
+    // caller's name: the carrier `system` reads no accounts or groups at the root room
+    assert!(!holds(&keeper, "read", "base:Carrier", "root"));
     // its view lists the module rooms, on which the room checks of `dms:adoptChannel` rely
     for room in ["mail", "mail-private"] {
         assert!(holds(&keeper, "read", "base:Room", room), "{room}");
@@ -29220,9 +29233,10 @@ fn a_mail_deleted_with_a_foreign_whole_lets_go_of_the_modules_references() {
     assert!(sys_ops(&h).contains(&json!({ "op": "delete", "id": "src1" })));
 }
 
-/// Whether a group or assignment of the fake lying in `room` is a seat object of that room: a seat
-/// group (`base:Group.seat`, named `seat:<room>:<seat>`) or an assignment held by one (`holder`
-/// `seat:<room>:…`, the fake's name for such a group's id).
+/// Whether a group, assignment or membership of the fake lying in `room` is a seat object of that
+/// room: a seat group (`base:Group.seat`, named `seat:<room>:<seat>`), an assignment held by one
+/// (`holder` `seat:<room>:…`, the fake's name for such a group's id) or a membership in one
+/// (`group` likewise).
 fn fake_seat_object(o: &Value, room: &str) -> bool {
     let prefix = format!("seat:{room}:");
     crate::import::part(o, "base:Group").is_some_and(|a| {
@@ -29230,13 +29244,15 @@ fn fake_seat_object(o: &Value, room: &str) -> bool {
             && a.get("name")
                 .and_then(Value::as_str)
                 .is_some_and(|n| n.starts_with(&prefix))
-    }) || crate::freeze::refs(o, "holder")
-        .first()
-        .is_some_and(|h| h.starts_with(&prefix))
+    }) || ["holder", "group"].iter().any(|end| {
+        crate::freeze::refs(o, end)
+            .first()
+            .is_some_and(|h| h.starts_with(&prefix))
+    })
 }
 
 /// A mailbox `mbD` deleted from room `rD` (of the kind unless `kind` is `None`), with one seat
-/// group `seat:rD:reader` and its assignment.
+/// group `seat:rD:reader`, its assignment and the membership of its holder.
 fn dropped_host(kind: Option<&str>) -> Fake {
     let h = Fake::with_uploads(&[]);
     let mut attrs = json!({ "name": "D" });
@@ -29261,6 +29277,11 @@ fn dropped_host(kind: Option<&str>) -> Fake {
             "rD".to_string(),
             "base:Assignment".to_string(),
             json!({ "id": "as1", "parts": [ { "type": "base:Assignment", "attributes": { "profile": "mail:seatReader" } } ], "references": { "holder": ["seat:rD:reader"] } }),
+        ),
+        (
+            "rD".to_string(),
+            "base:GroupMembership".to_string(),
+            json!({ "id": "gm1", "parts": [ { "type": "base:GroupMembership", "attributes": {} } ], "references": { "group": ["seat:rD:reader"], "member": ["acct-r"] } }),
         ),
     ]);
     h.seats
@@ -29287,13 +29308,18 @@ fn deleting_a_mailbox_deletes_its_room_with_its_seats() {
         "as the carrier, after the checks"
     );
     assert!(h.orders.borrow().is_empty());
-    // it asked for the groups and assignments placed in the room
+    // it asked for the groups, assignments and memberships placed in the room, and whether it may
+    // delete the room
     let q = h.queries.borrow();
-    assert!(
-        q.iter()
-            .any(|(t, f)| t == "system:base:Assignment" && f["room"] == "rD"),
-        "{q:?}"
-    );
+    for t in ["base:Group", "base:Assignment", "base:GroupMembership"] {
+        assert!(
+            q.iter()
+                .any(|(x, f)| *x == format!("system:{t}") && f["room"] == "rD"),
+            "{t} {q:?}"
+        );
+    }
+    drop(q);
+    assert!(h.aborted.borrow().is_none());
     // also for a mailbox deleted with a whole of another module
     let h = dropped_host(Some(ROOM_KIND));
     let out = drop_mailbox_room(
@@ -29338,12 +29364,65 @@ fn a_mailbox_room_with_other_grants_or_in_the_way_stays() {
         json!({ "id": "g1", "parts": [ { "type": "base:Group", "attributes": { "name": "team" } } ] }),
     ));
     assert_eq!(dropped(&h)["reason"], "grants");
-    // the carrier may not read groups and assignments at the room (outside `mail` and
-    // `mail-private`): it could not see them
-    let mut h = dropped_host(Some(ROOM_KIND));
-    h.system_may = false;
-    assert_eq!(dropped(&h)["reason"], "grants_unknown");
+    // a membership in a group of another room lies in the room: ending it needs `grant`
+    let h = dropped_host(Some(ROOM_KIND));
+    h.placed_grants.borrow_mut().push((
+        "rD".into(),
+        "base:GroupMembership".into(),
+        json!({ "id": "gm9", "parts": [ { "type": "base:GroupMembership", "attributes": {} } ], "references": { "group": ["g-team"], "member": ["acct-x"] } }),
+    ));
+    assert_eq!(
+        dropped(&h),
+        json!({ "room": "rD", "deleted": false, "reason": "grants" })
+    );
     assert!(h.system_orders.borrow().is_empty());
+    assert!(
+        h.aborted.borrow().is_none(),
+        "the delete of the mailbox goes on"
+    );
+    assert_eq!(
+        err_id(
+            &h.order_as_system(&json!([{ "op": "delete", "id": "rD" }]))
+                .unwrap_err()
+        ),
+        "rights.denied",
+        "the fake kernel would have refused the delete"
+    );
+    // the carrier may not read groups, assignments or memberships at the room (outside `mail`
+    // and `mail-private`): it could not see them
+    for art in [
+        "read@base:Group",
+        "read@base:Assignment",
+        "read@base:GroupMembership",
+    ] {
+        let mut h = dropped_host(Some(ROOM_KIND));
+        h.system_denied = vec![art];
+        assert_eq!(dropped(&h)["reason"], "grants_unknown", "{art}");
+        assert!(h.system_orders.borrow().is_empty());
+    }
+    // the kernel would refuse the delete of the room itself (no right, a block): asked first, the
+    // room stays, no order is written and the delete of the mailbox goes on
+    let h = dropped_host(Some(ROOM_KIND));
+    h.refuse_ids.borrow_mut().push("rD".into());
+    assert_eq!(
+        dropped(&h),
+        json!({ "room": "rD", "deleted": false, "reason": "rights" })
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    assert!(
+        h.aborted.borrow().is_none(),
+        "the delete of the mailbox goes on"
+    );
+    let mut h = dropped_host(Some(ROOM_KIND));
+    h.system_denied = vec!["delete"];
+    assert_eq!(dropped(&h)["reason"], "rights");
+    // an order of an invited agent ends no seat: the trial answers so, the room stays
+    let mut h = dropped_host(Some(ROOM_KIND));
+    h.blockers_refuse
+        .push(("rD".into(), "grant.reserved".into()));
+    assert_eq!(dropped(&h)["reason"], "grant.reserved");
+    assert!(h.system_orders.borrow().is_empty());
+    assert!(h.aborted.borrow().is_none());
     // the kernel's trial: something still lies only in the room
     let mut h = dropped_host(Some(ROOM_KIND));
     h.blockers_refuse
@@ -29413,7 +29492,7 @@ fn the_carrier_deletes_and_sees_grants_only_in_the_module_rooms() {
         for t in ["base:Room", "base:Folder"] {
             assert!(holds(&keeper, "delete", t, room), "{t} {room}");
         }
-        for t in ["base:Group", "base:Assignment"] {
+        for t in ["base:Group", "base:Assignment", "base:GroupMembership"] {
             assert!(holds(&keeper, "read", t, room), "{t} {room}");
         }
     }
