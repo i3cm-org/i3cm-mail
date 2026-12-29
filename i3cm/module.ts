@@ -489,13 +489,16 @@ export const filters: Record<string, FilterDef> = {
    */
   readyToFreeze: { type: "mail:Mail", where: "_freezable = true and _frozen = false and carrier.empty() and _content.exists() and (importedAt.exists() or (outcome = 'sent' and (bounceUntil.empty() or bounceUntil <= now() or bouncedAll = true)) or (sendStatus = 'sent' and outcome.empty()))" },
   /**
-   * The candidates `freezeReady` and `freezeStock` page through: `readyToFreeze` without its
-   * conditions over the attached types `mail:Imported` and `mail:SendLog` (`importedAt`,
-   * `outcome`, `bounceUntil`, `bouncedAll`), which the kernel tests per mail with a subquery of
-   * their own (minutes on a tenant with a hundred thousand mails). The module checks them per
-   * candidate from the page it reads, so it freezes exactly the mails of `readyToFreeze`.
+   * The candidates `freezeReady` and `freezeStock` page through: `readyToFreeze` without
+   * `_freezable` and without its conditions over the attached types `mail:Imported` and
+   * `mail:SendLog` (`importedAt`, `outcome`, `bounceUntil`, `bouncedAll`). The kernel tests an
+   * attribute of an attached type with a subquery per mail and `_freezable` with a recursive
+   * query over the parts per mail; on a tenant with a hundred thousand mails either takes
+   * minutes. The module checks the attributes and the work types and failures on the mail itself
+   * per candidate from the page it reads, and passes over a mail whose freeze the kernel refuses
+   * because a part is held open (`object.no_freeze`), so it freezes the mails of `readyToFreeze`.
    */
-  freezeCandidate: { type: "mail:Mail", where: "_freezable = true and _frozen = false and carrier.empty() and _content.exists()" },
+  freezeCandidate: { type: "mail:Mail", where: "_frozen = false and carrier.empty() and _content.exists()" },
   /**
    * For `upgradeStock` and `convertStock`: `tnefStock` the open mails earlier versions let wait for
    * the TNEF worker (`waitsFor`). For `upgradeStock` only: `importedStock` open received mails of

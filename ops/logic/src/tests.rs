@@ -282,6 +282,8 @@ struct Fake {
     fail_system_order: Option<String>,
     /// ids whose orders of the carrier the fake kernel refuses (`rights.denied`)
     refuse_ids: RefCell<Vec<String>>,
+    /// ids whose freeze the fake kernel refuses: a part still held open (`object.no_freeze`)
+    no_freeze_ids: RefCell<Vec<String>>,
     /// `conflicts` the kernel names in the result of a carrier order
     conflicts: Option<Value>,
     uploads_gone: bool,
@@ -428,6 +430,7 @@ impl Fake {
             room_grants: vec![],
             fail_system_order: None,
             refuse_ids: RefCell::new(vec![]),
+            no_freeze_ids: RefCell::new(vec![]),
             conflicts: None,
             uploads_gone: false,
             me: "acct-person".into(),
@@ -720,6 +723,17 @@ impl Fake {
             .find(|i| text.contains(&format!("\"id\":\"{i}\"")))
         {
             return Err(error("rights.denied", "refused", json!({ "id": id })));
+        }
+        // as the kernel: a freeze of an object held open by a part marked `@noFreeze`
+        if let Some(id) = self.no_freeze_ids.borrow().iter().find(|i| {
+            text.contains(&format!("{{\"id\":\"{i}\",\"op\":\"freeze\"}}"))
+                || text.contains(&format!("{{\"op\":\"freeze\",\"id\":\"{i}\"}}"))
+        }) {
+            return Err(error(
+                "object.no_freeze",
+                "a part holds the object open",
+                json!({ "whole": id }),
+            ));
         }
         // as the kernel: an order expecting versions is refused when an object it names has
         // another version now (only objects whose view names a version are checked)
@@ -13235,7 +13249,9 @@ fn freeze_stock_leaves_a_mail_with_its_archive_order_waiting() {
             .push(json!({ "type": "mail:ArchiveOrder", "attributes": {} }));
     }
     let out = freeze_stock(&h, &json!({})).unwrap();
-    assert_eq!(out["waiting"], 2);
+    // the archive order on the mail holds it open (`_freezable` false, as `readyToFreeze` tells):
+    // passed over as a candidate not due, not counted in `waiting`
+    assert_eq!(out["waiting"], 1);
     assert!(!sys_ops(&h).contains(&json!({ "op": "freeze", "id": "s4" })));
 }
 
@@ -14340,7 +14356,10 @@ fn freeze_stock_leaves_an_uncut_mail_to_the_drone() {
         json!({ "items": [{ "id": "u1" }], "next": null }),
     ));
     let out = crate::freeze::freeze_stock(&h, &json!({})).unwrap();
-    assert_eq!(out["skippedFor"]["waiting"], 1, "{out}");
+    // its cut record holds it open (`_freezable` false, as `readyToFreeze` tells): passed over as
+    // a candidate not due, neither frozen nor counted
+    assert_eq!(out["skippedFor"]["waiting"], 0, "{out}");
+    assert_eq!(out["skipped"], 0, "{out}");
     assert_eq!(out["frozen"], 0);
     assert!(h.system_orders.borrow().is_empty());
 }
@@ -29712,10 +29731,17 @@ fn the_candidate_filters_are_the_stock_filters_without_attached_types() {
             assert!(!w.contains(a), "{c} names {a}: {w}");
         }
     }
-    // readyToFreeze is the candidates and the conditions `freeze_due` checks
+    // readyToFreeze is `_freezable`, the candidates and the conditions `freeze_due` checks; no
+    // candidate filter asks `_freezable` (a recursive query over the parts per mail)
     let ready = filter_where("readyToFreeze");
     let cand = filter_where("freezeCandidate");
-    assert!(ready.starts_with(&format!("{cand} and (")), "{ready}");
+    assert!(
+        ready.starts_with(&format!("_freezable = true and {cand} and (")),
+        "{ready}"
+    );
+    for c in ["freezeCandidate", "importedCandidate", "recheckCandidate"] {
+        assert!(!filter_where(c).contains("_freezable"), "{c}");
+    }
     // importedStock and recheckStock: the candidates' conditions and those checked per mail
     let set = |w: &str| -> std::collections::BTreeSet<String> {
         w.split(" and ").map(String::from).collect()
@@ -29799,6 +29825,106 @@ fn freeze_due_checks_the_conditions_over_attached_types() {
         mail(json!({ "sendStatus": "sent" })),
         log(json!({ "outcome": "failed" }))
     ]))));
+    // held open by a work type of the module on the mail itself, or by an open failure
+    // (`_freezable` false): not due, received or not
+    let imported = || json!({ "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } });
+    for t in [
+        "mail:SendOrder",
+        "mail:ArchiveOrder",
+        "mail:RecheckOrder",
+        "mail:CutRecord",
+    ] {
+        assert!(
+            !due(view(
+                json!([mail(json!({})), imported(), { "type": t, "attributes": {} }])
+            )),
+            "{t}"
+        );
+    }
+    assert!(!due(view(json!([
+        mail(json!({})),
+        imported(),
+        { "type": "mail:SendOrderFailure", "attributes": { "message": "x" } }
+    ]))));
+    assert!(!due(view(json!([
+        mail(json!({})),
+        imported(),
+        { "type": "mail:SendOrderFailure", "attributes": { "message": "x", "resolution": null } }
+    ]))));
+    // a resolved failure holds nothing open
+    assert!(due(view(json!([
+        mail(json!({})),
+        imported(),
+        { "type": "mail:SendOrderFailure", "attributes": { "message": "x", "resolution": "dismissed" } }
+    ]))));
+}
+
+#[test]
+fn freeze_runs_pass_over_mails_the_kernel_finds_held_open() {
+    // a part held open deeper than the mail (another module's work at an attachment): the kernel
+    // refuses the freeze (`object.no_freeze`), and the mail is passed over as if the filter had
+    // left it out, neither counted nor named
+    let mut h = Fake::new();
+    h.system = true;
+    let whole = |id: &str| {
+        json!({ "id": id, "room": "r1", "parts": [
+            { "type": MAIL, "attributes": {} },
+            { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } } ],
+            "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" },
+            "references": { "mailbox": ["mb1"], "archivePdf": ["p"] } })
+    };
+    add_view(&h, "h1", whole("h1"));
+    add_view(&h, "i1", whole("i1"));
+    h.no_freeze_ids.borrow_mut().push("h1".into());
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [whole("h1"), whole("i1")], "next": null }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(
+        out,
+        json!({ "frozen": 1, "archiveOrders": 0, "failed": 0, "firstFailure": null, "more": false })
+    );
+    assert_eq!(
+        h.system_orders.borrow().clone(),
+        vec![json!([{ "op": "freeze", "id": "i1" }])]
+    );
+
+    let mut h = rooms_host();
+    h.mailboxes = vec![json!({ "id": "mbA" })];
+    add_view(&h, "s1", stock_mail("s1", json!({}), json!({})));
+    add_view(&h, "s2", stock_mail("s2", json!({}), json!({})));
+    h.no_freeze_ids.borrow_mut().push("s1".into());
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [{ "id": "s1" }, { "id": "s2" }], "next": null }),
+    ));
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert_eq!(out["skipped"], 0, "{out}");
+    assert_eq!(out["firstFailure"], Value::Null, "{out}");
+    assert_eq!(sys_ops(&h), vec![json!({ "op": "freeze", "id": "s2" })]);
+}
+
+#[test]
+fn freeze_runs_pass_over_candidates_with_a_work_type_on_the_mail() {
+    // an archive order on the mail: `_freezable` false, passed over unread and uncounted
+    let mut h = rooms_host();
+    h.mailboxes = vec![json!({ "id": "mbA" })];
+    add_view(&h, "s1", stock_mail("s1", json!({}), json!({})));
+    let mut a1 = stock_mail("a1", json!({}), json!({}));
+    a1["parts"].as_array_mut().unwrap().push(
+        json!({ "type": "mail:ArchiveOrder", "attributes": { "since": "2026-11-01T10:00:00Z" } }),
+    );
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [a1, { "id": "s1" }], "next": null }),
+    ));
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert_eq!(out["waiting"], 0, "{out}");
+    assert_eq!(out["skipped"], 0, "{out}");
+    assert_eq!(sys_ops(&h), vec![json!({ "op": "freeze", "id": "s1" })]);
 }
 
 #[test]

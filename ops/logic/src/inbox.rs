@@ -303,6 +303,10 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
                     more = true;
                     break 'pages;
                 }
+                // held open by a part (`_freezable` false): passed over, as the filter did
+                if crate::freeze::not_freezable(&e) {
+                    continue;
+                }
                 failed += 1;
                 eprintln!("mail: freezeReady passed over mail {id} ({e})");
                 first.get_or_insert_with(|| crate::mailbox::failure_entry(host, "mail", id, &e));

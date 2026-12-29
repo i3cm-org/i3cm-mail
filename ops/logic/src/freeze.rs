@@ -378,16 +378,60 @@ const MAILBOX_PAGE: usize = 500;
 const MAILBOX_PAGES: usize = 2;
 const MAILBOX_CHECKS: usize = MAILBOX_PAGE * MAILBOX_PAGES;
 /// The candidates of `freezeStock` and `freezeReady`: `readyToFreeze` without its conditions over
-/// the attached types `mail:Imported` and `mail:SendLog`, which `freeze_due` checks per mail. The
-/// kernel tests an attribute of an attached type with a subquery per mail, which takes minutes on a
-/// tenant with a hundred thousand mails; the candidates' filter uses only the mail's own data.
+/// the attached types `mail:Imported` and `mail:SendLog`, which `freeze_due` checks per mail, and
+/// without `_freezable`. The kernel tests an attribute of an attached type with a subquery per
+/// mail, and `_freezable` with a recursive query over the parts per mail; on a tenant with a
+/// hundred thousand mails either takes minutes. The candidates' filter uses only the mail's own
+/// data. What `_freezable` said is told per mail: `freeze_due` passes over a mail held open by a
+/// work type of this module on the mail itself (an order, its cut record) or by an open failure;
+/// a part held open deeper (another module's work on an attachment) makes the kernel refuse the
+/// freeze with `object.no_freeze` (`NOT_FREEZABLE`), and the mail is passed over as well.
 pub const STOCK_WHERE: &str = "@freezeCandidate";
 
+/// The kernel's refusal of a freeze while a type marked `@noFreeze` holds the object or a part open.
+pub const NOT_FREEZABLE: &str = "object.no_freeze";
+
+/// Whether the kernel refused a freeze because something still holds the mail open: such a
+/// candidate is passed over as if the filter had left it out (`_freezable`).
+pub fn not_freezable(e: &str) -> bool {
+    crate::mailbox::error_id(e).as_deref() == Some(NOT_FREEZABLE)
+}
+
+/// The work types of this module the kernel attaches to a mail itself, each marked `@noFreeze`:
+/// while one is attached the mail is not `_freezable`.
+const HOLDING: [&str; 4] = [
+    crate::order::SEND_ORDER,
+    crate::inbox::ARCHIVE_ORDER,
+    crate::inbox::RECHECK_ORDER,
+    crate::CUT_RECORD,
+];
+
+/// Whether a type part of the mail's view holds it open (`_freezable` false on the mail itself):
+/// a work type of this module (`HOLDING`), or a failure (a type named `…Failure`, attached to the
+/// mail by the kernel for failed work) without its `resolution`.
+fn held_open(view: &Value) -> bool {
+    let Some(parts) = view.get("parts").and_then(Value::as_array) else {
+        return false;
+    };
+    parts.iter().any(|p| {
+        let t = p.get("type").and_then(Value::as_str).unwrap_or_default();
+        HOLDING.contains(&t)
+            || (t.ends_with("Failure")
+                && p.get("attributes")
+                    .and_then(|a| a.get("resolution"))
+                    .is_none_or(Value::is_null))
+    })
+}
+
 /// The conditions of `readyToFreeze` that `freezeCandidate` leaves to module code, on a mail's
-/// view at `now`: received (`importedAt`), or sent with a closed send log (`outcome` `sent`, and
-/// `bounceUntil` missing or passed, or `bouncedAll`), or sent by an earlier version (`sendStatus`
-/// `sent`) without an outcome. A mail of the candidates that fails it is passed over.
+/// view at `now`: nothing of the mail itself holds it open (`held_open`), and received
+/// (`importedAt`), or sent with a closed send log (`outcome` `sent`, and `bounceUntil` missing or
+/// passed, or `bouncedAll`), or sent by an earlier version (`sendStatus` `sent`) without an
+/// outcome. A mail of the candidates that fails it is passed over.
 pub fn freeze_due(view: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
+    if held_open(view) {
+        return false;
+    }
     let given = |v: Option<&Value>| v.is_some_and(|v| !v.is_null());
     if given(part(view, crate::inbox::IMPORTED).and_then(|a| a.get("importedAt"))) {
         return true;
@@ -806,6 +850,8 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 failed += fail;
                 kept += keep;
             }
+            // held open by a part (`_freezable` false): passed over, as the filter did
+            Written::Refused(e) if not_freezable(&e) => {}
             Written::Refused(e) => {
                 refused(id, &e, &mut first);
                 skipped += 1;

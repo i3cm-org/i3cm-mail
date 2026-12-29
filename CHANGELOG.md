@@ -13,13 +13,20 @@ Fixes the stock runs and the schedule `freezeReady` on large tenants. Built agai
   The module's runs now page through new filters over the mail's own data and check the rest per
   mail from the page the kernel answers, passing over the candidates that do not match and moving
   the cursor past them, within the call's budget:
-  - `freezeReady` and `freezeStock` (runs, dry runs and `count`) page through `freezeCandidate`;
+  - `freezeReady` and `freezeStock` (runs, dry runs and `count`) page through `freezeCandidate`,
+    which leaves out `_freezable` as well: the kernel tests it with a recursive query over the
+    parts per mail (some 20 ms each on the test tenant, and with all mails frozen but few the
+    planner ran it for every mail). The work types and open failures on the mail itself are
+    checked from the page; a mail held open by a part deeper (another module's work at an
+    attachment) is passed over when the kernel refuses its freeze (`object.no_freeze`). A dry run
+    and `count` cannot ask the kernel that and count such a mail as one to freeze, and a mail
+    whose archive PDF is wanted may get its archive order while such work at a part still hangs;
   - the phase `imported` of `upgradeStock` pages through `importedCandidate`;
   - the phase `recheck` of `prepareStock` pages through `recheckCandidate` and passes over the
     uncut mails;
   - the phase `rooms` of `prepareStock` reads on past pages whose mails all lie in place (up to
     40 pages per call within its budget), instead of answering one page of 50 per call.
-  What each run does to a mail is unchanged. The filters `readyToFreeze`, `importedStock` and
+  Apart from the two cases named above, what each run does to a mail is unchanged. The filters `readyToFreeze`, `importedStock` and
   `recheckStock` stay as they were for other readers, as do the public lists `imported`,
   `created`, `sent`, `sendFailed` and `bounced`, which are slow on a large tenant when they
   match few mails (see the operator guide).

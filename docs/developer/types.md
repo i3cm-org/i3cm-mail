@@ -490,7 +490,7 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `created` | `mail:Mail` | all others but the sent ones (drafts, mails placed for sending or whose sending failed) |
 | `bounced` | `mail:Mail` | a bounce in the send log (`lastBounceAt`) or a `mail:DeliveryEvent` of kind `bounce` |
 | `readyToFreeze` | `mail:Mail` | top mails with their original, not frozen, nothing holding them open (`_freezable`), in any folder, and received, or sent with a closed send log (`bounceUntil` passed or missing, or every recipient bounced; or sent by an earlier version); what `freezeReady` and `freezeStock` freeze. The exact list, slow on a large tenant (see `freezeCandidate`) |
-| `freezeCandidate` | `mail:Mail` | `readyToFreeze` without its conditions over the attached types `mail:Imported` and `mail:SendLog` (`importedAt`, `outcome`, `bounceUntil`, `bouncedAll`); `freezeReady` and `freezeStock` page through it and check the rest per mail, passing over the others (from 0.22.1) |
+| `freezeCandidate` | `mail:Mail` | `readyToFreeze` without `_freezable` and without its conditions over the attached types `mail:Imported` and `mail:SendLog` (`importedAt`, `outcome`, `bounceUntil`, `bouncedAll`); `freezeReady` and `freezeStock` page through it and check the rest per mail (the attributes, and the work types and open failures on the mail itself for `_freezable`), passing over the others; a mail held open by a part deeper is passed over when the kernel refuses its freeze (`object.no_freeze`) (from 0.22.1) |
 | `needsDeposit` | `mail:Deposit` | `depositStatus = 'queued'`; work room of its `way` |
 | `readyToDeposit` | `mail:Deposit` | `needsDeposit` and no `retryAfter` ahead (poll) |
 | `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |
@@ -516,12 +516,13 @@ their objects into a work room on entering and take them out on leaving (filter 
 a mail (an attached type such as `mail:SendLog`, `mail:Imported` or `mail:CutRecord`, or a host
 type) with a subquery of its own for every mail it looks at, guarded by the reader's rights. On a
 tenant with a hundred thousand mails a filter that names such an attribute and matches few mails
-reads all of them that way and takes minutes. The module's own runs over all mails therefore page
+reads all of them that way and takes minutes. `_freezable` costs a recursive query over the parts
+of every mail it looks at, more than such a subquery. The module's own runs over all mails therefore page
 through filters over the mail's own data (`freezeCandidate`, `importedCandidate`,
 `recheckCandidate`) and check the rest per mail from the page the kernel answers. The lists for
 people and other modules (`imported`, `created`, `sent`, `sendFailed`, `bounced`, `readyToFreeze`,
 `importedStock`, `recheckStock`) keep their meaning; on a large tenant they are slow when they
-match few mails.
+match few mails (`readyToFreeze` the slowest, through `_freezable`).
 
 The lists of a delivery way (its deposits, mailboxes without a drafts folder) belong to its way
 module.

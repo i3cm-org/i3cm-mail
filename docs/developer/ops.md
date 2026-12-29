@@ -349,8 +349,13 @@ marker.
   again once, and only while the call's time budget lasts; otherwise the item is rolled back,
   counted and passed over, and the run goes on.
 - `freezeReady` and `freezeStock` freeze the mails of `readyToFreeze` (paging through
-  `freezeCandidate` and checking `importedAt`, `outcome`, `bounceUntil` and `bouncedAll` per mail
-  from the page; a dry run and a count pass over the same mails): top mails with their
+  `freezeCandidate` and checking `importedAt`, `outcome`, `bounceUntil` and `bouncedAll`, and for
+  `_freezable` the work types (`mail:SendOrder`, `mail:ArchiveOrder`, `mail:RecheckOrder`,
+  `mail:CutRecord`) and open failures on the mail itself, per mail from the page; a mail held open
+  by a part deeper, another module's work at an attachment, is passed over when the kernel refuses
+  its freeze with `object.no_freeze`, neither counted nor named; a dry run and a count cannot ask
+  the kernel that and count such a mail as one to freeze; a mail whose archive PDF is wanted may
+  get its archive order while such work at a part still hangs): top mails with their
   original, not frozen, nothing holding them open, in any folder, received (`mail:Imported`), or
   sent with a closed send log (`bounceUntil` passed or missing, or every recipient bounced). Per
   mail, in the same order: the letterhead link and the campaign link end, and the mail is frozen
