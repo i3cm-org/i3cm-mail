@@ -25,11 +25,9 @@ jobs:
         https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.8.0-alpha.5/tasks-0.8.0-alpha.5.tar.gz 2dd709f033cb72e38541da64996cb715d6dacf1c78ecf640a4c6bb896a6f2985
         https://github.com/i3cm-org/i3cm-dms/releases/download/v0.7.0-alpha.22/dms-0.7.0-alpha.22.tar.gz 58a621f1e24d6d7c5519070f5a5a14024eeda3f5e3945faade5074941d42d0d8
         https://github.com/i3cm-org/i3cm-text/releases/download/v0.5.0-alpha.3/tpl-0.5.0-alpha.3.tar.gz bb9ba5afdff2a49242fd3685eec278299d0b8b1b706d2b0cf330bd3d9bb9da0c
-      # the kernel of 0.13.0-beta.5 (`minKernel`) with the fix that lets a room go once the object
-      # holding a rule's room end to it is deleted (until a tag carries it), whose typecat checks
-      # the types; the WIT copy is unchanged since 2524332c apart from `get-with`, which the
-      # module does not import
-      kernel-ref: b59810f7bec840d1c4867c7973cf92b84e61ffee
+      # the kernel 0.13.0-beta.5 (`minKernel`), whose typecat checks the types; the WIT copy is
+      # unchanged since 2524332c apart from `get-with`, which the module does not import
+      kernel-ref: v0.13.0-beta.5
       test-command: cargo test --locked -p mail-read -p mail-logic
       clippy-args: -p mail-read -p mail-logic --all-targets -- -D warnings
 
