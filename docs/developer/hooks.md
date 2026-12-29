@@ -359,9 +359,8 @@ and leaves the room as it is otherwise. It deletes the room only when
   objects that lie only in the room (`not_empty`), and whatever else the trial answers, by its
   error id: a delete lock, a frozen object, an order an invited agent started (`grant.reserved`:
   such an order ends no assignment, group or membership, so no seat), or a room a placement rule's
-  end still holds (`placement.end_reserved`). Kernel 0.13.0-beta.5 as released counts there also
-  the end of a deleted mailbox's channel, so it keeps every mailbox room; later kernels count only
-  the links of live objects.
+  end still holds (`placement.end_reserved`). The kernel counts there only the links of live
+  objects, so the channel end of the deleted mailbox does not hold its room.
 
 Otherwise the room stays as it is, with its seats and their holders; the hook answers `{room,
 deleted: false, reason}`, which reaches no caller, and the delete of the mailbox goes through. The

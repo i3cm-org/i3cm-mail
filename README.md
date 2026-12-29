@@ -835,8 +835,7 @@ are seated on `reader` in the caller's name where the caller may; the answer's `
 others (`notSeated`). The room of a deleted mailbox goes with it (the kernel ends its seats) in
 the same order, but only when nothing can refuse its delete, since a refusal would abort the
 delete of the mailbox: it stays, with its seats, when another group, assignment or membership lies
-there, it lies outside `mail` and `mail-private`, or the kernel finds something in the way (kernel
-0.13.0-beta.5 as released keeps every former channel room), and `prepareStock` lists it (phase
+there, it lies outside `mail` and `mail-private`, or the kernel finds something in the way, and `prepareStock` lists it (phase
 `leftRooms`). A mailbox the caller can
 read with the same `server` and `account` is refused with `mail.mailbox_exists` (`params.existing`
 names it). `readers` are ids of accounts or groups; an id named twice counts once.

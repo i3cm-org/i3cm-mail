@@ -214,10 +214,6 @@ memberships and assignments with it. The delete of the mailbox goes through in e
 refused room delete would abort it, so the hook deletes the room only when nothing can refuse it,
 and otherwise leaves the room as it is. The room stays, with its seats and their holders, when
 
-- the kernel is 0.13.0-beta.5 as released: it still refuses to delete every room a mailbox once
-  used as its channel room (`placement.end_reserved`, the module carrier's of `dms` alone), which
-  is every mailbox room, also after the mailbox is deleted; a kernel that counts only the links of
-  live objects there lets it go;
 - another group, assignment or membership lies in it (a direct assignment of `mail:reader` not
   yet moved onto a seat, a membership in a group of another room), because ending those needs
   the right to grant them, which the carrier does not hold (`grants`);

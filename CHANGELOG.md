@@ -14,8 +14,7 @@ the module at load), and `dms` 0.7.0-alpha.22 or later as before.
   groups that end with their room, and the end of a reference with a maximum checked at each
   link. These come with the version, not with a feature; the features the module names are
   `room-kinds`, `seats` and `query-room` (see below). CI checks the types with the typecat of that
-  kernel, at a commit of its branch after the release that also lets a room go once the object
-  holding a placement rule's end to it is deleted (until a tag carries it).
+  kernel, at the tag v0.13.0-beta.5.
 
 - **Mailbox rooms are of the room kind `mail:mailbox`.** The module declares one room kind
   (`roomKinds` in `module.ts`): it serves `mail:Mailbox` over `room`, is a folder that shows only
@@ -67,10 +66,7 @@ the module at load), and `dms` 0.7.0-alpha.22 or later as before.
   cannot read them, in rooms outside `mail` and `mail-private`, or when there are too many to
   read); and the kernel's trial (`blockers`) must find nothing in the way (live references,
   objects left in the room, locks, frozen objects; `not_empty`, `referenced` or the trial's error
-  id, such as `grant.reserved` when an agent a person invited deleted the mailbox). Kernel
-  0.13.0-beta.5 as released still refuses to delete every room a mailbox ever used as its channel
-  room (`placement.end_reserved`), also after the mailbox is deleted, so there the room always
-  stays; a kernel with the fix named above lets it go. A room left standing keeps its seats and their holders. The new last phase
+  id, such as `grant.reserved` when an agent a person invited deleted the mailbox). A room left standing keeps its seats and their holders. The new last phase
   `leftRooms` of `prepareStock` lists such rooms (`rooms`, `reason`, `roomsOthers`, and `reasons`:
   for each room named, the code above as the module finds it at that call, or `clear` when nothing
   stands in the way any more), and
