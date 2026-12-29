@@ -5514,7 +5514,7 @@ fn archive_host(may: bool) -> Fake {
     add_view(
         &h,
         "o1",
-        json!({ "id": "o1", "room": "r1", "_version": 5, "parts": [ { "type": MAIL, "attributes": { "subject": "Hi", "contentHash": "mailv2:ab" } }, { "type": "mail:Imported", "attributes": {} }, { "type": "mail:ArchiveOrder", "attributes": { "since": "2026-11-29T17:00:00Z" } } ],
+        json!({ "id": "o1", "room": "r1", "_version": 5, "parts": [ { "type": MAIL, "attributes": { "subject": "Hi", "contentHash": "mailv2:ab" } }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } }, { "type": "mail:ArchiveOrder", "attributes": { "since": "2026-11-29T17:00:00Z" } } ],
         "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
     );
     h
@@ -5527,6 +5527,25 @@ fn set_view(h: &Fake, id: &str, path: &[&str], v: Value) {
         at = &mut at[*p];
     }
     *at = v;
+}
+
+/// Adds a part to the view of `id`.
+fn push_part(h: &Fake, id: &str, part: Value) {
+    let mut views = h.views.borrow_mut();
+    let v = &mut views.iter_mut().find(|(i, _)| i == id).unwrap().1;
+    v["parts"].as_array_mut().unwrap().push(part);
+}
+
+/// Ends the wait for bounces of the sent mail `id` (its send log's `bounceUntil` passed), so that
+/// it is due to freeze.
+fn bounce_wait_over(h: &Fake, id: &str) {
+    let mut views = h.views.borrow_mut();
+    let v = &mut views.iter_mut().find(|(i, _)| i == id).unwrap().1;
+    for p in v["parts"].as_array_mut().unwrap() {
+        if p["type"] == crate::order::SEND_LOG {
+            p["attributes"]["bounceUntil"] = json!("2026-11-28T18:00:00Z");
+        }
+    }
 }
 
 fn set_pdf_state(h: &Fake, v: Value) {
@@ -12935,7 +12954,14 @@ fn stock_mail(id: &str, attrs: Value, refs: Value) -> Value {
     for (k, v) in refs.as_object().unwrap() {
         r[k] = v.clone();
     }
-    json!({ "id": id, "rooms": ["rA"], "parts": [ { "type": MAIL, "attributes": a } ],
+    // received (`mail:Imported`) unless it carries a sending state: due to freeze
+    let mut parts = vec![json!({ "type": MAIL, "attributes": a })];
+    if a.get("sendStatus").is_none() {
+        parts.push(
+            json!({ "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } }),
+        );
+    }
+    json!({ "id": id, "rooms": ["rA"], "parts": parts,
         "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": r })
 }
 
@@ -12987,7 +13013,7 @@ fn stock_host() -> Fake {
         .map(|i| json!({ "id": i }))
         .collect();
     h.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!({ "items": ids, "next": "s8" }),
     ));
     h
@@ -13026,7 +13052,7 @@ fn freeze_stock_freezes_waits_and_counts() {
         .1;
     assert_eq!(q["limit"], 50);
     // the named filter alone (a reference only so); the catalog declares what it holds
-    assert_eq!(q["where"], "@readyToFreeze");
+    assert_eq!(q["where"], "@freezeCandidate");
     let catalog = include_str!("../../../i3cm/module.ts");
     let decl = catalog
         .lines()
@@ -14303,8 +14329,14 @@ fn stock_operations_stop_within_their_time_budget() {
 fn freeze_stock_leaves_an_uncut_mail_to_the_drone() {
     let mut h = cut_host(json!({}));
     h.mailboxes = vec![json!({ "id": "mb1" })];
+    // received: due to freeze but for its cut
+    push_part(
+        &h,
+        "u1",
+        json!({ "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } }),
+    );
     h.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!({ "items": [{ "id": "u1" }], "next": null }),
     ));
     let out = crate::freeze::freeze_stock(&h, &json!({})).unwrap();
@@ -14423,7 +14455,7 @@ fn freeze_stock_counts_from_the_page_alone() {
         add_view(&h, m["id"].as_str().unwrap(), m.clone());
     }
     h.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!({ "items": page, "next": "s9" }),
     ));
     // the cursor names a mail the caller reads
@@ -14488,7 +14520,7 @@ fn freeze_stock_counts_up_to_500_and_reads_what_the_page_lacks() {
     let mut s2 = stock_mail("s2", json!({}), json!({}));
     s2["rooms"] = json!([ROOM_SMTP]);
     h.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!({ "items": [{ "id": "s1" }, s2], "next": null }),
     ));
     let out = freeze_stock(&h, &json!({ "count": true, "limit": 300 })).unwrap();
@@ -15992,7 +16024,7 @@ fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
     s6["references"]["replaces"] = json!(["s1"]);
     add_view(&h, "s6", s6);
     h.found.borrow_mut().push((
-        "@recheckStock".into(),
+        "@recheckCandidate".into(),
         json!({ "items": [{ "id": "s1" }, { "id": "s2" }, { "id": "s3" },
             { "id": "s4", "references": { "recheck": ["rc4"] } }, { "id": "s5" }, { "id": "s6" }, { "id": "s7" }], "next": "s7" }),
     ));
@@ -16002,7 +16034,7 @@ fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
         json!({ "phase": "recheck", "done": 3, "skipped": 1, "passed": 3, "next": "recheck:s7" })
     );
     let q = h.queries.borrow().last().unwrap().1.clone();
-    assert_eq!(q["where"], "@recheckStock");
+    assert_eq!(q["where"], "@recheckCandidate");
     assert_eq!(q["references"], true);
     assert_eq!(
         last_sys(&h),
@@ -16019,7 +16051,7 @@ fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
     h.found.borrow_mut().clear();
     h.found
         .borrow_mut()
-        .push(("@recheckStock".into(), json!([])));
+        .push(("@recheckCandidate".into(), json!([])));
     let out = prepare_stock(&h, &json!({ "after": "recheck:s7" })).unwrap();
     assert_eq!(out["next"], "letterheads:");
     assert_eq!(h.queries.borrow().last().unwrap().1["after"], "s7");
@@ -17381,7 +17413,7 @@ fn a_mail_leaves_its_campaign_when_it_freezes_and_only_the_module_links_it() {
     );
     z.found
         .borrow_mut()
-        .push(("@readyToFreeze".into(), json!([{ "id": "s1" }])));
+        .push(("@freezeCandidate".into(), json!([{ "id": "s1" }])));
     let out = freeze_ready(&z, &json!({})).unwrap();
     assert_eq!(out["frozen"], 1);
     let ops = sys_ops(&z);
@@ -19726,7 +19758,7 @@ fn open_mails_host() -> Fake {
     add_view(
         &h,
         "r1m",
-        json!({ "id": "r1m", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Hi", "folder": "INBOX" } }, { "type": DOCUMENT, "attributes": { "title": "Hi" } }, { "type": "mail:Imported", "attributes": { "importedVia": "import" } } ],
+        json!({ "id": "r1m", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Hi", "folder": "INBOX" } }, { "type": DOCUMENT, "attributes": { "title": "Hi" } }, { "type": "mail:Imported", "attributes": { "importedVia": "import", "importedAt": "2026-11-01T10:00:00Z" } } ],
             "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"], "attachments": ["a1"] } }),
     );
     add_view(
@@ -19912,6 +19944,8 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
         "mail.module_only"
     );
     h.system = true;
+    // the sent mail's wait for bounces is over
+    bounce_wait_over(&h, "s1m");
     // their archive PDFs are made
     for m in ["r1m", "s1m"] {
         set_view(
@@ -19925,7 +19959,7 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     add_view(
         &h,
         "w1",
-        json!({ "id": "w1", "room": "r1", "parts": [ { "type": MAIL, "attributes": {} }, { "type": "mail:Imported", "attributes": {} }, { "type": "mail:ArchiveOrder", "attributes": {} } ] }),
+        json!({ "id": "w1", "room": "r1", "parts": [ { "type": MAIL, "attributes": {} }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } }, { "type": "mail:ArchiveOrder", "attributes": {} } ] }),
     );
     // a mail whose letterhead link ends first
     add_view(
@@ -19937,11 +19971,11 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     add_view(
         &h,
         "n1",
-        json!({ "id": "n1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "folder": "Trash" } }, { "type": "mail:Imported", "attributes": {} } ],
+        json!({ "id": "n1", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "folder": "Trash" } }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } } ],
             "content": { "sha256": "ef".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
     );
     h.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!([{ "id": "r1m" }, { "id": "s1m" }, { "id": "w1" }, { "id": "l1" }, { "id": "n1" }]),
     ));
     let out = freeze_ready(&h, &json!({})).unwrap();
@@ -19962,7 +19996,7 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     assert_eq!(orders[3][0]["type"], "mail:ArchiveOrder");
     assert_eq!(orders[3][0]["id"], "n1");
     let q = h.queries.borrow().last().unwrap().1.clone();
-    assert_eq!(q["where"], "@readyToFreeze");
+    assert_eq!(q["where"], "@freezeCandidate");
     assert_eq!(q["limit"], 50);
     // each mail in a transaction of its own, ended before the next one is opened
     assert_eq!(
@@ -19983,9 +20017,10 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     // and passed over, its transaction rolled back; the rest goes on
     let mut f = open_mails_host();
     f.system = true;
+    bounce_wait_over(&f, "s1m");
     f.refuse_ids.borrow_mut().push("r1m".into());
     f.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!([{ "id": "r1m" }, { "id": "s1m" }]),
     ));
     let out = freeze_ready(&f, &json!({})).unwrap();
@@ -20007,10 +20042,11 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     // a refusal at the end of its transaction (a hook of the end)
     let mut g = open_mails_host();
     g.system = true;
+    bounce_wait_over(&g, "s1m");
     g.fail_system_order = Some(error("lock.held", "locked", json!({})));
     g.found
         .borrow_mut()
-        .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+        .push(("@freezeCandidate".into(), json!([{ "id": "s1m" }])));
     let out = freeze_ready(&g, &json!({})).unwrap();
     assert_eq!(
         out,
@@ -20018,9 +20054,10 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     );
     let mut e = open_mails_host();
     e.system = true;
+    bounce_wait_over(&e, "s1m");
     e.refuse_end_ids.borrow_mut().push("s1m".into());
     e.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!([{ "id": "s1m" }, { "id": "r1m" }]),
     ));
     let out = freeze_ready(&e, &json!({})).unwrap();
@@ -20035,19 +20072,21 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     // an end that runs into a lock is ended again, once
     let mut r = open_mails_host();
     r.system = true;
+    bounce_wait_over(&r, "s1m");
     r.end_retries.set(1);
     r.found
         .borrow_mut()
-        .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+        .push(("@freezeCandidate".into(), json!([{ "id": "s1m" }])));
     let out = freeze_ready(&r, &json!({})).unwrap();
     assert_eq!(out["failed"], 0, "{out}");
     assert_eq!(r.system_orders.borrow().len(), 1);
     // with no room for another transaction the run ends there, with candidates left
     let mut b = open_mails_host();
     b.system = true;
+    bounce_wait_over(&b, "s1m");
     b.fail_system_order = Some(error("server.busy", "busy", json!({})));
     b.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!([{ "id": "s1m" }, { "id": "r1m" }]),
     ));
     let out = freeze_ready(&b, &json!({})).unwrap();
@@ -20062,11 +20101,12 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     // request at its end, whatever the run answers
     let mut o = open_mails_host();
     o.system = true;
+    bounce_wait_over(&o, "s1m");
     o.no_tx = true;
     o.fail_system_order = Some(error("lock.held", "locked", json!({})));
     o.found
         .borrow_mut()
-        .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+        .push(("@freezeCandidate".into(), json!([{ "id": "s1m" }])));
     let _ = freeze_ready(&o, &json!({}));
     assert!(o.tx_log.borrow().is_empty());
     assert_eq!(err_id(o.aborted.borrow().as_deref().unwrap()), "lock.held");
@@ -20078,7 +20118,7 @@ fn freeze_ready_pages_past_mails_that_keep_failing() {
     let mut h = Fake::new();
     h.system = true;
     let mail = |id: &str| {
-        json!({ "id": id, "room": "r1", "parts": [ { "type": MAIL, "attributes": {} }, { "type": "mail:Imported", "attributes": {} } ],
+        json!({ "id": id, "room": "r1", "parts": [ { "type": MAIL, "attributes": {} }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } } ],
             "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"], "archivePdf": ["p"] } })
     };
     let first: Vec<Value> = (0..50)
@@ -20093,11 +20133,11 @@ fn freeze_ready_pages_past_mails_that_keep_failing() {
     add_view(&h, "y2", mail("y2"));
     // the later page first: the key of the first page stands in its text as well
     h.found.borrow_mut().push((
-        "@readyToFreeze after=x49".into(),
+        "@freezeCandidate after=x49".into(),
         json!({ "items": [ { "id": "y1" }, { "id": "y2" } ], "next": null }),
     ));
     h.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!({ "items": first, "next": "x49" }),
     ));
     let out = freeze_ready(&h, &json!({})).unwrap();
@@ -20115,7 +20155,7 @@ fn freeze_ready_pages_past_mails_that_keep_failing() {
     add_view(&g, "z1", mail("z1"));
     g.refuse_ids.borrow_mut().push("z1".into());
     g.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!({ "items": [ { "id": "z1" } ], "next": "z1" }),
     ));
     let out = freeze_ready(&g, &json!({})).unwrap();
@@ -20447,7 +20487,7 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
         .push(("@tnefStock".into(), json!([{ "id": "wm" }])));
     h.found
         .borrow_mut()
-        .push(("@importedStock".into(), json!([{ "id": "om" }])));
+        .push(("@importedCandidate".into(), json!([{ "id": "om" }])));
     let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
     assert_eq!(
         out,
@@ -20497,7 +20537,7 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     );
     f.found
         .borrow_mut()
-        .push(("@importedStock".into(), json!([{ "id": "om" }])));
+        .push(("@importedCandidate".into(), json!([{ "id": "om" }])));
     // a refusal no right can ask for (a concurrent change) is counted and passed over, as a
     // refused right is
     f.fail_system_order = Some(error("version.changed", "changed", json!({})));
@@ -20518,7 +20558,7 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     let c = Fake::new();
     c.found
         .borrow_mut()
-        .push(("@importedStock".into(), json!([{ "id": "om" }])));
+        .push(("@importedCandidate".into(), json!([{ "id": "om" }])));
     let out =
         crate::inbox::upgrade_inbox(&c, false, None, &crate::work::Budget::start(&c)).unwrap();
     assert_eq!(out["imported"], 0);
@@ -20526,7 +20566,7 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
         !c.queries
             .borrow()
             .iter()
-            .any(|(_, q)| q["where"] == "@importedStock")
+            .any(|(_, q)| q["where"] == "@importedCandidate")
     );
 }
 
@@ -20824,7 +20864,7 @@ fn the_upgrade_keeps_a_task_it_cannot_place_and_passes_over_refused_ones() {
     add_view(
         &h,
         "wn",
-        json!({ "id": "wn", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "waitsFor": "tnef" } }, { "type": "mail:Imported", "attributes": {} } ], "content": { "sha256": "cd".repeat(32), "mediaType": "message/rfc822" } }),
+        json!({ "id": "wn", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "waitsFor": "tnef" } }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "message/rfc822" } }),
     );
     h.found
         .borrow_mut()
@@ -20892,7 +20932,7 @@ fn a_recheck_order_at_an_open_mail_is_reported_on_the_mail() {
     add_view(
         &h,
         "o1",
-        json!({ "id": "o1", "_version": 4, "room": "r1", "parts": [ { "type": MAIL, "attributes": { "contentHash": "mailv2:ab" } }, { "type": "mail:Imported", "attributes": {} }, { "type": "mail:RecheckOrder", "attributes": {} } ],
+        json!({ "id": "o1", "_version": 4, "room": "r1", "parts": [ { "type": MAIL, "attributes": { "contentHash": "mailv2:ab" } }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } }, { "type": "mail:RecheckOrder", "attributes": {} } ],
             "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"] } }),
     );
     let job = recheck_job(&h, &json!({ "id": "o1" })).unwrap();
@@ -22530,7 +22570,7 @@ fn a_sent_mail_freezes_once_its_bounce_wait_is_over() {
     );
     set_view(&h, "d1", &["references", "archivePdf"], json!(["p-d1"]));
     h.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!({ "items": [ { "id": "d1" } ], "next": null }),
     ));
     let out = freeze_ready(&h, &json!({})).unwrap();
@@ -22776,10 +22816,11 @@ fn an_end_is_not_tried_again_once_the_budget_is_spent() {
     // in a run the item is passed over and counted; the run does not fail
     let mut r = open_mails_host();
     r.system = true;
+    bounce_wait_over(&r, "s1m");
     r.end_retries.set(5);
     r.found
         .borrow_mut()
-        .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+        .push(("@freezeCandidate".into(), json!([{ "id": "s1m" }])));
     let out = freeze_ready(&r, &json!({})).unwrap();
     assert_eq!(out["failed"], 1, "{out}");
     assert_eq!(out["firstFailure"]["error"], "order.retry", "{out}");
@@ -22790,10 +22831,11 @@ fn an_end_is_not_tried_again_once_the_budget_is_spent() {
 fn a_first_failure_keeps_the_params_of_the_kernel_error() {
     let mut h = open_mails_host();
     h.system = true;
+    bounce_wait_over(&h, "s1m");
     h.refuse_ids.borrow_mut().push("s1m".into());
     h.found
         .borrow_mut()
-        .push(("@readyToFreeze".into(), json!([{ "id": "s1m" }])));
+        .push(("@freezeCandidate".into(), json!([{ "id": "s1m" }])));
     let out = freeze_ready(&h, &json!({})).unwrap();
     assert_eq!(out["failed"], 1, "{out}");
     assert_eq!(
@@ -23141,7 +23183,7 @@ fn the_upgrade_names_no_item_the_caller_cannot_read() {
         );
         f.found
             .borrow_mut()
-            .push(("@importedStock".into(), json!([{ "id": "om" }])));
+            .push(("@importedCandidate".into(), json!([{ "id": "om" }])));
         f.fail_system_order = Some(error(
             "lock.held",
             "locked",
@@ -24896,7 +24938,7 @@ fn a_clone_is_made_only_of_an_ordinary_draft() {
     mail(
         "i1",
         json!({}),
-        json!({ "parts": [ { "type": crate::inbox::IMPORTED, "attributes": {} } ] }),
+        json!({ "parts": [ { "type": crate::inbox::IMPORTED, "attributes": { "importedAt": "2026-11-01T10:00:00Z" } } ] }),
     );
     mail("s1", json!({ "sendStatus": "sent" }), json!({}));
     mail("s2", json!({ "sendStatus": "failed" }), json!({}));
@@ -25978,15 +26020,15 @@ fn a_stock_run_names_no_object_the_caller_cannot_read() {
         ));
         // freezeStock: B's mails on pages of their own
         f.push((
-            "@readyToFreeze after=mailB1".into(),
+            "@freezeCandidate after=mailB1".into(),
             json!({ "items": [ { "id": "mailB2" } ], "next": "mailB2" }),
         ));
         f.push((
-            "@readyToFreeze after=mailB2".into(),
+            "@freezeCandidate after=mailB2".into(),
             json!({ "items": [], "next": null }),
         ));
         f.push((
-            "@readyToFreeze".into(),
+            "@freezeCandidate".into(),
             json!({ "items": [ { "id": "mailB1" } ], "next": "mailB1" }),
         ));
         // upgradeStock: the queue of earlier versions
@@ -26050,7 +26092,7 @@ fn a_stock_run_names_no_object_the_caller_cannot_read() {
         h.queries
             .borrow()
             .iter()
-            .any(|(_, q)| q["where"] == "@readyToFreeze" && q["after"] == "mailB2")
+            .any(|(_, q)| q["where"] == "@freezeCandidate" && q["after"] == "mailB2")
     );
     assert_eq!(run(&|p| upgrade_stock(&h, p), "next"), 3);
     // one key for the tenant, made as the carrier in the module room
@@ -26154,7 +26196,7 @@ fn documents_and_rooms_are_named_only_to_a_caller_who_reads_them() {
     h.grants
         .push(("mbB".into(), "write@mail:Mailbox".into(), false));
     h.found.borrow_mut().push((
-        "@readyToFreeze".into(),
+        "@freezeCandidate".into(),
         json!({ "items": [s1, s2], "next": "s2" }),
     ));
     let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
@@ -28945,7 +28987,7 @@ fn a_new_attachment_is_guarded_by_the_mail_it_is_linked_to() {
     add_view(
         &h,
         "rcv",
-        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": {} } ] }),
+        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } } ] }),
     );
     add_view(
         &h,
@@ -28976,7 +29018,7 @@ fn a_new_nested_mail_and_the_links_of_a_cloned_draft() {
     add_view(
         &h,
         "rcv",
-        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": {} } ] }),
+        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } } ] }),
     );
     add_view(
         &h,
@@ -29001,7 +29043,7 @@ fn nothing_the_module_keeps_becomes_a_part_of_another_whole() {
     add_view(
         &h,
         "rcv",
-        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": {} } ] }),
+        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } } ] }),
     );
     add_view(
         &h,
@@ -29099,7 +29141,7 @@ fn the_new_end_of_a_kernel_link_is_named_by_new_and_never_read() {
     add_view(
         &h,
         "rcv",
-        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": {} } ] }),
+        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } } ] }),
     );
     add_view(
         &h,
@@ -29171,7 +29213,7 @@ fn a_mail_or_attachment_deleted_with_a_foreign_whole_is_guarded_as_if_deleted_it
     add_view(
         &h,
         "rcv",
-        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": {} } ] }),
+        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } } ] }),
     );
     add_view(
         &h,
@@ -29638,4 +29680,428 @@ fn an_item_alone_is_tried_once_more_when_the_kernel_says_it_changed_meanwhile() 
         "",
         json!({})
     )));
+}
+
+/// The `where` of a named filter of the catalog.
+fn filter_where(name: &str) -> String {
+    let m = include_str!("../../../i3cm/module.ts");
+    let line = m
+        .lines()
+        .find(|l| l.trim_start().starts_with(&format!("{name}:")))
+        .unwrap_or_else(|| panic!("no filter {name}"));
+    let w = line.split("where: \"").nth(1).unwrap();
+    w[..w.find("\" }").unwrap_or_else(|| w.rfind('"').unwrap())].to_string()
+}
+
+#[test]
+fn the_candidate_filters_are_the_stock_filters_without_attached_types() {
+    // attributes of attached types the kernel tests per mail with a subquery of their own
+    let attached = [
+        "outcome",
+        "importedAt",
+        "bounceUntil",
+        "bouncedAll",
+        "lastBounceAt",
+        "cutRound",
+        "lane",
+        "incomplete",
+    ];
+    for c in ["freezeCandidate", "importedCandidate", "recheckCandidate"] {
+        let w = filter_where(c);
+        for a in attached {
+            assert!(!w.contains(a), "{c} names {a}: {w}");
+        }
+    }
+    // readyToFreeze is the candidates and the conditions `freeze_due` checks
+    let ready = filter_where("readyToFreeze");
+    let cand = filter_where("freezeCandidate");
+    assert!(ready.starts_with(&format!("{cand} and (")), "{ready}");
+    // importedStock and recheckStock: the candidates' conditions and those checked per mail
+    let set = |w: &str| -> std::collections::BTreeSet<String> {
+        w.split(" and ").map(String::from).collect()
+    };
+    let mut imported = set(&filter_where("importedCandidate"));
+    imported.extend([
+        "outcome.empty()".to_string(),
+        "importedAt.empty()".to_string(),
+    ]);
+    assert_eq!(imported, set(&filter_where("importedStock")));
+    let mut recheck = set(&filter_where("recheckCandidate"));
+    recheck.insert("cutRound.empty()".to_string());
+    assert_eq!(recheck, set(&filter_where("recheckStock")));
+    // the module pages through the candidates
+    assert_eq!(crate::freeze::STOCK_WHERE, "@freezeCandidate");
+}
+
+#[test]
+fn freeze_due_checks_the_conditions_over_attached_types() {
+    let h = Fake::new();
+    let now = h.now();
+    let view = |parts: Value| json!({ "id": "m", "parts": parts });
+    let mail = |a: Value| json!({ "type": MAIL, "attributes": a });
+    let log = |a: Value| json!({ "type": "mail:SendLog", "attributes": a });
+    let due = |v: Value| crate::freeze::freeze_due(&v, now);
+    // received
+    assert!(due(view(
+        json!([mail(json!({})), { "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } }])
+    )));
+    // `importedAt.exists()`: a marker without the time is not enough
+    assert!(!due(view(
+        json!([mail(json!({})), { "type": "mail:Imported", "attributes": { "importedVia": "stock" } }])
+    )));
+    // sent, the wait for bounces over, missing, or every recipient bounced
+    assert!(due(view(json!([
+        mail(json!({})),
+        log(json!({ "outcome": "sent" }))
+    ]))));
+    assert!(due(view(json!([
+        mail(json!({})),
+        log(json!({ "outcome": "sent", "bounceUntil": "2026-11-29T17:59:59Z" }))
+    ]))));
+    assert!(due(view(json!([
+        mail(json!({})),
+        log(json!({ "outcome": "sent", "bounceUntil": "2026-11-29T18:00:00Z" }))
+    ]))));
+    assert!(!due(view(json!([
+        mail(json!({})),
+        log(json!({ "outcome": "sent", "bounceUntil": "2026-12-29T00:00:00Z" }))
+    ]))));
+    assert!(due(view(json!([
+        mail(json!({})),
+        log(
+            json!({ "outcome": "sent", "bounceUntil": "2026-12-29T00:00:00Z", "bouncedAll": true })
+        )
+    ]))));
+    assert!(!due(view(json!([
+        mail(json!({})),
+        log(
+            json!({ "outcome": "sent", "bounceUntil": "2026-12-29T00:00:00Z", "bouncedAll": false })
+        )
+    ]))));
+    // failed or withdrawn, a draft, a mail without anything
+    assert!(!due(view(json!([
+        mail(json!({ "sendStatus": "draft" })),
+        log(json!({ "outcome": "failed" }))
+    ]))));
+    assert!(!due(view(json!([
+        mail(json!({})),
+        log(json!({ "outcome": "withdrawn" }))
+    ]))));
+    assert!(!due(view(json!([mail(json!({ "sendStatus": "draft" }))]))));
+    assert!(!due(view(json!([mail(json!({}))]))));
+    // sent by an earlier version: without an outcome only
+    assert!(due(view(json!([mail(json!({ "sendStatus": "sent" }))]))));
+    assert!(due(view(json!([
+        mail(json!({ "sendStatus": "sent" })),
+        log(json!({ "outcome": null }))
+    ]))));
+    assert!(!due(view(json!([
+        mail(json!({ "sendStatus": "sent" })),
+        log(json!({ "outcome": "failed" }))
+    ]))));
+}
+
+#[test]
+fn freeze_ready_passes_over_candidates_not_due_and_pages_on() {
+    let mut h = Fake::new();
+    h.system = true;
+    let whole = |id: &str, extra: Value| {
+        let mut parts = vec![json!({ "type": MAIL, "attributes": {} })];
+        parts.push(extra);
+        json!({ "id": id, "room": "r1", "parts": parts,
+            "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"], "archivePdf": ["p"] } })
+    };
+    // a draft and a mail in its wait for bounces: candidates, not due, passed over unread (no view)
+    let d1 = whole(
+        "d1",
+        json!({ "type": "mail:SendLog", "attributes": { "outcome": "withdrawn" } }),
+    );
+    let o1 = whole(
+        "o1",
+        json!({ "type": "mail:SendLog", "attributes": { "outcome": "sent", "bounceUntil": "2026-12-29T00:00:00Z" } }),
+    );
+    // every recipient bounced, and a received mail: due
+    let b1 = whole(
+        "b1",
+        json!({ "type": "mail:SendLog", "attributes": { "outcome": "sent", "bounceUntil": "2026-12-29T00:00:00Z", "bouncedAll": true } }),
+    );
+    let i1 = whole(
+        "i1",
+        json!({ "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } }),
+    );
+    add_view(&h, "b1", b1.clone());
+    add_view(&h, "i1", i1.clone());
+    // a candidate the page names without its data is read, and passed over when not due
+    add_view(
+        &h,
+        "x1",
+        whole(
+            "x1",
+            json!({ "type": "mail:SendLog", "attributes": { "outcome": "failed" } }),
+        ),
+    );
+    h.found.borrow_mut().push((
+        "@freezeCandidate after=o1".into(),
+        json!({ "items": [b1, { "id": "x1" }, i1], "next": null }),
+    ));
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [d1, o1], "next": "o1" }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(
+        out,
+        json!({ "frozen": 2, "archiveOrders": 0, "failed": 0, "firstFailure": null, "more": false })
+    );
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(
+        orders,
+        vec![
+            json!([{ "op": "freeze", "id": "b1" }]),
+            json!([{ "op": "freeze", "id": "i1" }])
+        ]
+    );
+    let qs: Vec<Value> = h.queries.borrow().iter().map(|(_, q)| q.clone()).collect();
+    assert_eq!(qs.len(), 2, "{qs:?}");
+    assert_eq!(qs[1]["after"], "o1");
+    assert!(qs.iter().all(|q| q["where"] == "@freezeCandidate"));
+}
+
+#[test]
+fn freeze_stock_passes_over_candidates_not_due_in_a_run_and_a_count() {
+    let mut h = rooms_host();
+    h.mailboxes = vec![json!({ "id": "mbA" })];
+    add_view(&h, "s1", stock_mail("s1", json!({}), json!({})));
+    // a draft of the page: passed over without reading it (it has no view: a read would fail)
+    let n1 = stock_mail("n1", json!({ "sendStatus": "draft" }), json!({}));
+    // a mail in its wait for bounces, named without its data: read, then passed over
+    let mut w1 = stock_mail("w1", json!({}), json!({}));
+    w1["parts"] = json!([ { "type": MAIL, "attributes": { "subject": "s" } },
+        { "type": "mail:SendLog", "attributes": { "outcome": "sent", "bounceUntil": "2026-12-29T00:00:00Z" } } ]);
+    add_view(&h, "w1", w1);
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [n1, { "id": "s1" }, { "id": "w1" }], "next": null }),
+    ));
+    let out = freeze_stock(&h, &json!({ "dryRun": true })).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert_eq!(out["skipped"], 0, "{out}");
+    assert_eq!(out["next"], Value::Null);
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert_eq!(sys_ops(&h), vec![json!({ "op": "freeze", "id": "s1" })]);
+    // the count passes over the draft as well
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+}
+
+#[test]
+fn upgrade_stock_passes_over_imported_candidates_with_a_send_log() {
+    let mut h = Fake::new();
+    h.system = true;
+    let open = |id: &str, extra: Option<Value>| {
+        let mut parts = vec![json!({ "type": MAIL, "attributes": { "folder": "INBOX" } })];
+        parts.extend(extra);
+        json!({ "id": id, "room": "r1", "parts": parts, "content": { "sha256": "cd".repeat(32), "mediaType": "message/rfc822" } })
+    };
+    // a mail with a send log (withdrawn), on the page as a whole object: passed over unread
+    let w1 = open(
+        "w1",
+        Some(json!({ "type": "mail:SendLog", "attributes": { "outcome": "withdrawn" } })),
+    );
+    // one named without its data: read, then passed over
+    add_view(
+        &h,
+        "w2",
+        open(
+            "w2",
+            Some(json!({ "type": "mail:SendLog", "attributes": { "outcome": "failed" } })),
+        ),
+    );
+    // an open received mail of an earlier version, on the second page
+    add_view(&h, "om", open("om", None));
+    h.found.borrow_mut().push((
+        "@importedCandidate after=w2".into(),
+        json!({ "items": [{ "id": "om" }], "next": null }),
+    ));
+    h.found.borrow_mut().push((
+        "@importedCandidate".into(),
+        json!({ "items": [w1, { "id": "w2" }], "next": "w2" }),
+    ));
+    let out =
+        crate::inbox::upgrade_inbox(&h, true, Some("imported:"), &crate::work::Budget::start(&h))
+            .unwrap();
+    assert_eq!(out["imported"], 1, "{out}");
+    assert_eq!(out["failed"], 0, "{out}");
+    assert_eq!(out["more"], false, "{out}");
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 1, "{orders:?}");
+    assert!(orders[0].to_string().contains("\"om\""));
+    assert!(!orders[0].to_string().contains("\"w1\"") && !orders[0].to_string().contains("\"w2\""));
+    // a budget spent on candidates passed over ends the call behind the last one looked at
+    let mut s = Fake::new();
+    s.system = true;
+    s.tick_ms = 3000;
+    s.found.borrow_mut().push((
+        "@importedCandidate".into(),
+        json!({ "items": [open("w1", Some(json!({ "type": "mail:SendLog", "attributes": { "outcome": "withdrawn" } }))), open("w3", Some(json!({ "type": "mail:SendLog", "attributes": { "outcome": "withdrawn" } })))], "next": "w3" }),
+    ));
+    let budget = crate::work::Budget::start(&s);
+    let out = crate::inbox::upgrade_inbox(&s, true, Some("imported:"), &budget).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(out["next"], "imported:w1", "{out}");
+}
+
+#[test]
+fn prepare_stock_recheck_passes_over_uncut_candidates() {
+    let mut h = rooms_host();
+    h.mailboxes = vec![json!({ "id": "mbA" })];
+    let uncut = json!({ "id": "u1", "rooms": ["rA"], "parts": [ { "type": MAIL, "attributes": {} }, { "type": CUT_RECORD, "attributes": { "cutRound": 1 } } ],
+        "references": { "mailbox": ["mbA"] } });
+    h.found
+        .borrow_mut()
+        .push(("@recheckCandidate".into(), json!([uncut])));
+    let out = prepare_stock(&h, &json!({ "after": "recheck:" })).unwrap();
+    assert_eq!(out["passed"], 1, "{out}");
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["next"], "letterheads:");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn prepare_stock_rooms_reads_on_past_pages_in_place() {
+    let h = rooms_host();
+    add_view(
+        &h,
+        "mbR",
+        json!({ "id": "mbR", "rooms": ["rR"], "parts": [ { "type": MAILBOX, "attributes": { "name": "R", "server": "s", "account": "r" } } ], "references": { "room": ["rR"] } }),
+    );
+    let item = |id: &str| json!({ "id": id, "rooms": ["rR"], "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mbR"] } });
+    // two pages in place, then a page with a mail to move into the room of its mailbox
+    add_view(&h, "x1", mail_in("x1", &["room-mail"], Some("mbA"), None));
+    h.found.borrow_mut().push((
+        "@inMailbox after=p4".into(),
+        json!({ "items": [item("p5"), { "id": "x1" }], "next": null }),
+    ));
+    h.found.borrow_mut().push((
+        "@inMailbox after=p2".into(),
+        json!({ "items": [item("p3"), item("p4")], "next": "p4" }),
+    ));
+    h.found.borrow_mut().push((
+        "@inMailbox".into(),
+        json!({ "items": [item("p1"), item("p2")], "next": "p2" }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(out["passed"], 5, "{out}");
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["next"], "movedMailboxes:", "{out}");
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x1", "room": "rA" }, { "op": "remove", "id": "x1", "room": "room-mail" }])
+    );
+    // the budget spent after the first page: the call ends behind it, with progress
+    let mut b = rooms_host();
+    b.tick_ms = 700;
+    add_view(
+        &b,
+        "mbR",
+        json!({ "id": "mbR", "rooms": ["rR"], "parts": [ { "type": MAILBOX, "attributes": { "name": "R", "server": "s", "account": "r" } } ], "references": { "room": ["rR"] } }),
+    );
+    add_view(&b, "x1", mail_in("x1", &["room-mail"], Some("mbA"), None));
+    b.found.borrow_mut().push((
+        "@inMailbox after=p2".into(),
+        json!({ "items": [{ "id": "x1" }], "next": null }),
+    ));
+    b.found.borrow_mut().push((
+        "@inMailbox".into(),
+        json!({ "items": [item("p1"), item("p2")], "next": "p2" }),
+    ));
+    let out = prepare_stock(&b, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(out["passed"], 2, "{out}");
+    assert_eq!(out["done"], 0, "{out}");
+    // behind p2 (sealed: the caller reads no mail p2), not at the start again
+    let next = out["next"].as_str().unwrap();
+    assert!(next != "rooms:" && next != "movedMailboxes:", "{out}");
+    assert_eq!(
+        crate::cursor::open(
+            &b,
+            "prepareStock",
+            "after",
+            Some(next),
+            crate::cursor::after_phase
+        )
+        .unwrap()
+        .as_deref(),
+        Some("rooms:p2")
+    );
+    assert!(
+        !b.system_orders
+            .borrow()
+            .iter()
+            .any(|o| o.to_string().contains("\"x1\""))
+    );
+}
+
+#[test]
+fn stock_runs_refuse_unknown_parameters() {
+    let h = rooms_host();
+    let e = prepare_stock(&h, &json!({ "next": "rooms:" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    assert_eq!(err_params(&e)["param"], "next");
+    assert!(h.queries.borrow().is_empty(), "nothing read");
+    let e = upgrade_stock(&h, &json!({ "limit": 10, "next": "x" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    assert_eq!(err_params(&e)["param"], "next");
+    assert!(h.queries.borrow().is_empty(), "nothing read");
+    let e = freeze_stock(&h, &json!({ "next": "x" })).unwrap_err();
+    assert_eq!(err_params(&e)["param"], "next");
+    // the known ones pass
+    assert!(prepare_stock(&h, &json!({ "after": "leftRooms:", "limit": 5 })).is_ok());
+}
+
+#[test]
+fn stock_runs_in_a_tenant_without_mailboxes_end_at_once_for_an_administrator() {
+    let mut h = Fake::with_uploads(&[]);
+    h.room_grants.push((
+        "room-mail".into(),
+        crate::mailbox::MAY_CREATE_MAILBOX.into(),
+    ));
+    let out = upgrade_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["next"], Value::Null);
+    assert_eq!(out["inbox"]["next"], Value::Null);
+    assert_eq!(out["inbox"]["more"], false);
+    assert_eq!(out["flags"]["next"], Value::Null);
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!((&out["frozen"], &out["next"]), (&json!(0), &Value::Null));
+    let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
+    assert_eq!((&out["count"], &out["next"]), (&json!(true), &Value::Null));
+    assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty());
+    // a caller who may not create mailboxes is refused as before
+    let n = Fake::with_uploads(&[]);
+    assert_eq!(
+        err_id(&upgrade_stock(&n, &json!({})).unwrap_err()),
+        "mail.not_mailbox_admin"
+    );
+    assert_eq!(
+        err_id(&freeze_stock(&n, &json!({})).unwrap_err()),
+        "rights.denied"
+    );
+    // a tenant with a mailbox the caller does not manage: refused as before
+    let mut m = Fake::with_uploads(&[]);
+    m.room_grants.push((
+        "room-mail".into(),
+        crate::mailbox::MAY_CREATE_MAILBOX.into(),
+    ));
+    m.mailboxes = vec![json!({ "id": "mbA" })];
+    m.grants
+        .push(("mbA".into(), "write@mail:Mailbox".into(), false));
+    assert_eq!(
+        err_id(&upgrade_stock(&m, &json!({})).unwrap_err()),
+        "mail.not_mailbox_admin"
+    );
+}
+
+fn err_params(e: &str) -> Value {
+    serde_json::from_str::<Value>(e).unwrap()["params"].clone()
 }

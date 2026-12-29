@@ -22,7 +22,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, RoomKind
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.22.0-alpha.1", minKernel: "0.13.0-beta.5", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.22.1", minKernel: "0.13.0-beta.5", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -489,6 +489,14 @@ export const filters: Record<string, FilterDef> = {
    */
   readyToFreeze: { type: "mail:Mail", where: "_freezable = true and _frozen = false and carrier.empty() and _content.exists() and (importedAt.exists() or (outcome = 'sent' and (bounceUntil.empty() or bounceUntil <= now() or bouncedAll = true)) or (sendStatus = 'sent' and outcome.empty()))" },
   /**
+   * The candidates `freezeReady` and `freezeStock` page through: `readyToFreeze` without its
+   * conditions over the attached types `mail:Imported` and `mail:SendLog` (`importedAt`,
+   * `outcome`, `bounceUntil`, `bouncedAll`), which the kernel tests per mail with a subquery of
+   * their own (minutes on a tenant with a hundred thousand mails). The module checks them per
+   * candidate from the page it reads, so it freezes exactly the mails of `readyToFreeze`.
+   */
+  freezeCandidate: { type: "mail:Mail", where: "_freezable = true and _frozen = false and carrier.empty() and _content.exists()" },
+  /**
    * For `upgradeStock` and `convertStock`: `tnefStock` the open mails earlier versions let wait for
    * the TNEF worker (`waitsFor`). For `upgradeStock` only: `importedStock` open received mails of
    * earlier versions (no sending state, no send log, no campaign) without `mail:Imported`; open
@@ -497,6 +505,9 @@ export const filters: Record<string, FilterDef> = {
    */
   tnefStock: { type: "mail:Mail", where: "waitsFor = 'tnef' and _frozen = false" },
   importedStock: { type: "mail:Mail", where: "carrier.empty() and _frozen = false and sendStatus.empty() and outcome.empty() and importedAt.empty() and _content.exists() and campaign.empty()" },
+  /** The candidates `upgradeStock` pages through for `importedStock`: the same without `outcome`
+   * and `importedAt`, which the module checks per candidate (as for `freezeCandidate`). */
+  importedCandidate: { type: "mail:Mail", where: "carrier.empty() and _frozen = false and sendStatus.empty() and _content.exists() and campaign.empty()" },
   /**
    * The queue of earlier versions, until `upgradeStock` turned it into orders: `queuedStock` the
    * mails queued in the send window of their mailbox (`inWindow`; mails queued before the window
@@ -552,7 +563,7 @@ export const filters: Record<string, FilterDef> = {
    * For the module's own paging (`setup`, `freezeStock`, `prepareStock`): a query from module code
    * may follow no reference unless its `where` is one named filter alone, so these conditions over
    * references are declared here. `withoutRoom`: mailboxes not yet linked to a room of their own.
-   * `inMailbox`: mails linked to a mailbox (`freezeStock` takes `readyToFreeze`). `localFolder`: open received
+   * `inMailbox`: mails linked to a mailbox (`freezeStock` takes `freezeCandidate`). `localFolder`: open received
    * mails under a localized or prefixed name of the drafts or trash folder, which `prepareStock`
    * renames to `Drafts` or `Trash`; the filter has no case folding, so it names the spellings in
    * lower case, capitalized and upper case (prefix `INBOX`, `Inbox` or `inbox`, with `.` or `/`).
@@ -588,6 +599,9 @@ export const filters: Record<string, FilterDef> = {
    * its re-check already is looked at per mail (the end `recheck` is the re-check's).
    */
   recheckStock: { type: "mail:Mail", where: "carrier.empty() and _content.size > 16777216 and cutRound.empty() and sendStatus.empty() and replaces.empty()" },
+  /** The candidates the phase `recheck` pages through: `recheckStock` without `cutRound` (an
+   * attribute of the attached `mail:CutRecord`); the module passes over the uncut ones. */
+  recheckCandidate: { type: "mail:Mail", where: "carrier.empty() and _content.size > 16777216 and sendStatus.empty() and replaces.empty()" },
   /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   reachedOverImap: { type: "mail:Mailbox", where: "access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail'" },

@@ -1237,7 +1237,16 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
 }
 
 fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    crate::work::known_params(
+        params,
+        &["limit", "after", "inboxAfter", "flagsAfter"],
+        "upgradeStock",
+    )?;
     if !crate::freeze::manages_mailboxes(host)? {
+        // a tenant without any mailbox: nothing to upgrade, for an administrator of mailboxes
+        if crate::freeze::no_mailboxes_for_admin(host)? {
+            return Ok(empty_upgrade());
+        }
         return Err(error(
             "mail.not_mailbox_admin",
             "only who manages mailboxes upgrades the stock",
@@ -1311,6 +1320,14 @@ fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> 
         out["busy"] = json!(true);
     }
     Ok(out)
+}
+
+/// The answer of `upgradeStock` in a tenant without mailboxes: nothing done, nothing left.
+fn empty_upgrade() -> Value {
+    json!({ "done": 0, "passed": 0, "next": null,
+        "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0,
+            "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null },
+        "flags": { "done": 0, "passed": 0, "next": null } })
 }
 
 /// Every open mail of the queue of earlier versions.

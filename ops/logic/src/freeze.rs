@@ -1,6 +1,7 @@
 //! Freezing (since 0.16 last, see `inbox`): the module's schedule `freezeReady` freezes the mails
 //! of the filter `readyToFreeze`, and `freezeStock` does the same for a mailbox administrator, in
-//! pages. Only the top mail (no `carrier`) is named; its attachments, nested mails and deposit are
+//! pages. Both page through the cheaper filter `freezeCandidate` and check the rest per mail
+//! (`freeze_due`). Only the top mail (no `carrier`) is named; its attachments, nested mails and deposit are
 //! parts and freeze with it. Freezing is always written as the carrier `system`.
 //!
 //! * Every folder freezes (`Trash`, `Drafts` and `Junk` too, an empty or unknown one as well): the
@@ -376,9 +377,36 @@ pub const STOCK_DEFAULT: usize = 50;
 const MAILBOX_PAGE: usize = 500;
 const MAILBOX_PAGES: usize = 2;
 const MAILBOX_CHECKS: usize = MAILBOX_PAGE * MAILBOX_PAGES;
-/// The candidates of `freezeStock`: the mails ready to freeze (the named filter `readyToFreeze`,
-/// as the schedule `freezeReady` takes them).
-pub const STOCK_WHERE: &str = "@readyToFreeze";
+/// The candidates of `freezeStock` and `freezeReady`: `readyToFreeze` without its conditions over
+/// the attached types `mail:Imported` and `mail:SendLog`, which `freeze_due` checks per mail. The
+/// kernel tests an attribute of an attached type with a subquery per mail, which takes minutes on a
+/// tenant with a hundred thousand mails; the candidates' filter uses only the mail's own data.
+pub const STOCK_WHERE: &str = "@freezeCandidate";
+
+/// The conditions of `readyToFreeze` that `freezeCandidate` leaves to module code, on a mail's
+/// view at `now`: received (`importedAt`), or sent with a closed send log (`outcome` `sent`, and
+/// `bounceUntil` missing or passed, or `bouncedAll`), or sent by an earlier version (`sendStatus`
+/// `sent`) without an outcome. A mail of the candidates that fails it is passed over.
+pub fn freeze_due(view: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let given = |v: Option<&Value>| v.is_some_and(|v| !v.is_null());
+    if given(part(view, crate::inbox::IMPORTED).and_then(|a| a.get("importedAt"))) {
+        return true;
+    }
+    let log = part(view, crate::order::SEND_LOG);
+    let outcome = log.and_then(|a| a.get("outcome")).filter(|v| !v.is_null());
+    if outcome.and_then(Value::as_str) == Some("sent") {
+        let log = log.expect("an outcome lies in the send log");
+        let over = match log.get("bounceUntil").filter(|v| !v.is_null()) {
+            None => true,
+            Some(v) => v
+                .as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .is_some_and(|t| t <= now),
+        };
+        return over || log.get("bouncedAll").and_then(Value::as_bool) == Some(true);
+    }
+    outcome.is_none() && mail_attr(view, "sendStatus") == Some("sent")
+}
 /// The parameters `freezeStock` knows.
 const STOCK_PARAMS: [&str; 4] = ["limit", "after", "dryRun", "count"];
 /// Mails `freezeStock` counts per call with `count: true`, and pages of mailboxes it reads for
@@ -420,6 +448,21 @@ fn manages_mail(
         // a mail without a mailbox: the caller must read and write it
         None => Ok(host.get(id).is_ok() && host.may(id, &format!("write@{MAIL}"))?),
     }
+}
+
+/// Whether a stock run over mailboxes (`freezeStock`, `upgradeStock`) has nothing to do because the
+/// tenant has no mailbox at all (asked as the carrier), for a caller who may create mailboxes in
+/// the module room (profile `mailboxAdmin`): then the run answers at once with nothing done and
+/// nothing left, instead of refusing a caller who manages no mailbox because there is none.
+pub(crate) fn no_mailboxes_for_admin(host: &dyn Host) -> Result<bool, String> {
+    let page = host.query_as_system(MAILBOX, &json!({ "limit": 1 }))?;
+    if !crate::import::items(&page).0.is_empty() {
+        return Ok(false);
+    }
+    let Ok(room) = work::room_id(host, work::MODULE_ROOM) else {
+        return Ok(false);
+    };
+    host.may(&room, crate::mailbox::MAY_CREATE_MAILBOX)
 }
 
 /// Whether the caller manages mailboxes: it may write one of the mailboxes it reads (looking at
@@ -570,6 +613,10 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
             .min(max as u64) as usize,
     };
     if !manages_mailboxes(host)? {
+        // a tenant without mailboxes: nothing to freeze, for an administrator of mailboxes
+        if no_mailboxes_for_admin(host)? {
+            return Ok(empty_page(dry, count));
+        }
         return Err(error(
             "rights.denied",
             "you may not freeze the mails of a mailbox",
@@ -623,10 +670,16 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
         eprintln!("mail: freezeStock passed over mail {id} ({e})");
         first.get_or_insert_with(|| crate::mailbox::failure_entry(host, "mail", id, e));
     };
+    let now = host.now();
     for item in page.iter() {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
         };
+        // a candidate not due (`freeze_due`), told from the page the kernel answers with whole
+        // objects, is passed over without reading it again
+        if item.get("parts").is_some() && !freeze_due(item, now) {
+            continue;
+        }
         if last.is_some() && budget.spent(host) {
             stopped = true;
             break;
@@ -634,7 +687,11 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
         // the mail before this one: where a call goes on when the kernel is busy at this one
         let before = last.replace(id.to_string());
         let sv = host.get_as_system(id)?;
-        if is_frozen(&sv) || !refs(&sv, "carrier").is_empty() || part(&sv, MAIL).is_none() {
+        if is_frozen(&sv)
+            || !refs(&sv, "carrier").is_empty()
+            || part(&sv, MAIL).is_none()
+            || !freeze_due(&sv, now)
+        {
             continue;
         }
         // an uncut mail freezes when the cutting drone's last report comes in
@@ -780,6 +837,20 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }))
 }
 
+/// The answer of `freezeStock` (or its count) when there is nothing to look at: nothing done,
+/// nothing left.
+fn empty_page(dry: bool, count: bool) -> Value {
+    if count {
+        return json!({ "frozen": 0, "open": 0, "skipped": 0,
+            "skippedFor": { "notWritable": 0, "cannotFreeze": 0 }, "byRoom": {}, "next": null,
+            "dryRun": true, "count": true });
+    }
+    json!({ "frozen": 0, "waiting": 0, "archiveOrders": 0, "open": 0, "skipped": 0,
+        "skippedFor": { "notWritable": 0, "cannotFreeze": 0, "waiting": 0 },
+        "deposits": { "deleted": 0, "failed": 0, "referenced": 0 }, "firstFailure": null,
+        "next": null, "dryRun": dry })
+}
+
 /// How the write of one mail of `freezeStock` went.
 enum Written {
     Done,
@@ -815,6 +886,7 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
     }
     let budget = work::Budget::start(host);
     let (page, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
+    let now = host.now();
     let mut aside = work::work_ids(host);
     if let Ok(p) = work::room_id(host, work::PRIVATE_ROOM) {
         aside.push(p);
@@ -856,6 +928,10 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
                 }
             }
         };
+        // a candidate not due is not counted (`freeze_due`)
+        if !freeze_due(item, now) {
+            continue;
+        }
         let mut rooms: Vec<String> = work::rooms_of(item)
             .into_iter()
             .filter(|r| !aside.contains(r))

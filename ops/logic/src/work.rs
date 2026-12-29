@@ -970,8 +970,28 @@ fn live(host: &dyn Host, id: &str) -> bool {
         .is_ok_and(|v| v.get("deleted").and_then(Value::as_bool) != Some(true))
 }
 
+/// Refuses a parameter a stock run does not know (`mail.bad_params` naming it), before anything is
+/// read or written: a caller that misspells its cursor (`next` for `after`) would otherwise start
+/// from the beginning on every call and never reach the end.
+pub(crate) fn known_params(params: &Value, known: &[&str], op: &str) -> Result<(), String> {
+    let Some(k) = params
+        .as_object()
+        .and_then(|o| o.keys().find(|k| !known.contains(&k.as_str())))
+    else {
+        return Ok(());
+    };
+    Err(error(
+        "mail.bad_params",
+        "unknown parameter",
+        json!({ "param": k, "hint": format!("{op} takes {}", known.join(", ")) }),
+    ))
+}
+
 /// Most mails the phase `rooms` of `prepareStock` moves per call.
 const ROOMS_MAX: usize = 50;
+/// Most pages the phase `rooms` of `prepareStock` reads per call (pages passed over whole, and the
+/// last one).
+const ROOMS_PAGES: usize = 40;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
@@ -987,7 +1007,8 @@ const PHASES: [(&str, &str, &str); 13] = [
     ("smtp", MAIL, "@reportable"),
     ("ways", DEPOSIT, "way.empty()"),
     ("deposits", DEPOSIT, "@needsDeposit"),
-    ("recheck", MAIL, "@recheckStock"),
+    // the candidates of `recheckStock` (the uncut ones are passed over)
+    ("recheck", MAIL, "@recheckCandidate"),
     // letterheads of earlier versions become template series of `tpl` (`letterhead::convert_page`),
     // then the drafts that point to them point to the series (`letterhead::move_drafts`)
     ("letterheads", crate::LETTERHEAD, "@stockLetterhead"),
@@ -1077,6 +1098,7 @@ fn mailbox_of(
 /// them (`alignLeft`, the others counted in `alignLeftOthers`).
 pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     const OP: &str = "prepareStock";
+    known_params(params, &["limit", "after"], OP)?;
     let after = crate::cursor::open(
         host,
         OP,
@@ -1198,12 +1220,34 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     if phase == "rooms" || phase == "recheck" {
         q["references"] = json!(true);
     }
-    let (page, next) = items(&host.query_as_system(t, &q)?);
+    let (mut page, mut next) = items(&host.query_as_system(t, &q)?);
     let mut mailbox_rooms: Map<String, Value> = Map::new();
     // the last object handled, when the time budget ends the page early
     let mut last: Option<String> = None;
     let mut stopped = false;
     let mut passed = 0;
+    // phase `rooms`: a page whose mails all lie in place already (most of a large stock) is passed
+    // over and the next one read in the same call, while the budget lasts and at most
+    // `ROOMS_PAGES` pages, so that a stock of a hundred thousand mails takes tens of calls rather
+    // than thousands. The cursor moves past each page passed over
+    let mut pages = 1;
+    while phase == "rooms"
+        && pages < ROOMS_PAGES
+        && !page.is_empty()
+        && !budget.spent(host)
+        && page
+            .iter()
+            .all(|i| in_place(host, i, &rooms, &mut mailbox_rooms))
+    {
+        let Some(n) = next.clone() else {
+            break;
+        };
+        passed += page.len();
+        last = Some(n.clone());
+        q["after"] = json!(n);
+        (page, next) = items(&host.query_as_system(t, &q)?);
+        pages += 1;
+    }
     let mut writable: Map<String, Value> = Map::new();
     let (mut done, mut skipped) = (0, 0);
     // phases `channel` and `mailboxRooms`: mailboxes passed over or that `dms:adoptChannel` would
@@ -1242,8 +1286,12 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                         .and_then(crate::freeze::known_folder)
                         .is_none()
             }
-            // a mail that has its re-check already
-            "recheck" => item.get("references").is_some() && !refs(item, "recheck").is_empty(),
+            // a mail that has its re-check already, or an uncut one (`recheckStock` leaves out
+            // the mails with `cutRound`, which the candidates' filter does not test)
+            "recheck" => {
+                (item.get("references").is_some() && !refs(item, "recheck").is_empty())
+                    || (item.get("parts").is_some() && crate::uncut::is_uncut(item))
+            }
             _ => false,
         };
         if pass {

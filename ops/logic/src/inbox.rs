@@ -13,7 +13,8 @@
 //!   discarded its failure: the inbox work marks the mail `incomplete` (and lets it go on to its
 //!   archive order), the archive order sets `archive` to `false`.
 //! * `freezeReady` (schedule) freezes a page of the mails of the filter `readyToFreeze` as the
-//!   carrier, each in an order of its own.
+//!   carrier, each in an order of its own (paging through `freezeCandidate`, the rest checked per
+//!   mail).
 //! * `recordDeliveryEvent` records a bounce or complaint in the send log of an open mail, and as a
 //!   `mail:DeliveryEvent` of its own once the mail is frozen.
 
@@ -236,7 +237,8 @@ pub fn settle_for_freeze(host: &dyn Host, id: &str, view: &Value) -> Result<Read
 
 /// `freezeReady` (schedule, every 10 minutes, as the carrier; nobody else may run it,
 /// `mail.module_only`): freezes up to `FREEZE_PAGE` mails of the filter `readyToFreeze`, each in a
-/// transaction of its own (`tx::alone`). A mail the kernel refuses (a type of another module the
+/// transaction of its own (`tx::alone`), paging through `freezeCandidate` and passing over the
+/// candidates `freeze::freeze_due` finds not due. A mail the kernel refuses (a type of another module the
 /// carrier may not freeze, an attachment in a room where it may not, a lock another holds, a hook)
 /// is passed over (`failed`, the first named in `firstFailure` as `{mail, error}`) and the run goes
 /// on; the next run tries it again. When the kernel has no room for another transaction
@@ -260,15 +262,26 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     let mut after: Option<String> = None;
     let mut more = false;
     'pages: loop {
-        let mut q = json!({ "where": "@readyToFreeze", "limit": FREEZE_PAGE });
+        // a page of candidates passed over costs time as well: a further page only while the
+        // budget lasts
+        if after.is_some() && budget.spent(host) {
+            more = true;
+            break;
+        }
+        let mut q = json!({ "where": crate::freeze::STOCK_WHERE, "limit": FREEZE_PAGE });
         if let Some(a) = &after {
             q["after"] = json!(a);
         }
         let (items, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
+        let now = host.now();
         for item in items {
             let Some(id) = item.get("id").and_then(Value::as_str) else {
                 continue;
             };
+            // a candidate not due, told from the page (whole objects), is passed over unread
+            if item.get("parts").is_some() && !crate::freeze::freeze_due(&item, now) {
+                continue;
+            }
             if frozen >= FREEZE_PAGE || budget.spent(host) {
                 more = true;
                 break 'pages;
@@ -276,6 +289,9 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
             let Ok(sv) = host.get_as_system(id) else {
                 continue;
             };
+            if !crate::freeze::freeze_due(&sv, now) {
+                continue;
+            }
             let (ops, freezes) = match settle_for_freeze(host, id, &sv)? {
                 Ready::Skip => continue,
                 Ready::Order(ops) => (ops, false),
@@ -561,13 +577,24 @@ pub(crate) fn event_order(
 
 /// Items `upgrade_inbox` reads per page.
 pub const UPGRADE_PAGE: usize = 20;
+/// The candidates of the phase `imported` of `upgrade_inbox`: `importedStock` without its
+/// conditions over the attached types `mail:SendLog` and `mail:Imported` (`outcome`,
+/// `importedAt`), which the kernel tests with a subquery per mail; `imported_stock` checks them per
+/// candidate.
+const IMPORTED_STOCK: &str = "@importedCandidate";
+
+/// Whether a candidate of `IMPORTED_STOCK` is an open received mail of an earlier version: not
+/// frozen, without `mail:Imported` and without an outcome in a send log.
+fn imported_stock(view: &Value) -> bool {
+    !is_imported(view) && !is_frozen(view) && crate::order::outcome(view).is_none()
+}
 /// The cuts an earlier version gave up (`cutStatus` `failed`), which `upgradeStock` reports to
 /// the kernel.
 const FAILED_CUTS: &str = "cutStatus = 'failed'";
 
 /// Pages through the filter `where_` on `type_` as the carrier (pages of `UPGRADE_PAGE`, on with
 /// the cursor past items that fail), from `start` (the id to go on after; `None` from the
-/// beginning), calling `each` per id until the filter ends or the budget is spent. Returns `None`
+/// beginning), calling `each` per id (with the item of the page) until the filter ends or the budget is spent. Returns `None`
 /// when the filter ended, else `Some(cursor)`: the id to go on after (`None` inside when nothing
 /// was passed yet).
 fn walk(
@@ -576,7 +603,7 @@ fn walk(
     type_: &str,
     where_: &str,
     start: Option<String>,
-    mut each: impl FnMut(&str) -> Result<Step, String>,
+    mut each: impl FnMut(&str, &Value) -> Result<Step, String>,
 ) -> Result<Option<Option<String>>, String> {
     let mut after = start;
     loop {
@@ -586,14 +613,14 @@ fn walk(
         }
         let (items, next) = crate::import::items(&host.query_as_system(type_, &q)?);
         let mut last = after.clone();
-        for id in items
+        for (id, item) in items
             .iter()
-            .filter_map(|i| i.get("id").and_then(Value::as_str))
+            .filter_map(|i| Some((i.get("id").and_then(Value::as_str)?, i)))
         {
             if budget.spent(host) {
                 return Ok(Some(last));
             }
-            if let Step::Stop = each(id)? {
+            if let Step::Stop = each(id, item)? {
                 return Ok(Some(last));
             }
             last = Some(id.to_string());
@@ -718,7 +745,7 @@ pub fn upgrade_inbox(
             crate::ARCHIVE_TASK,
             "status.exists()",
             start_of(0),
-            |t| {
+            |t, _| {
                 let Ok(tv) = host.get_as_system(t) else {
                     return Ok(Step::Go);
                 };
@@ -764,7 +791,7 @@ pub fn upgrade_inbox(
     }
     let tnef_room = crate::work::room_id(host, crate::work::WORK_TNEF).ok();
     if stopped.is_none() && phase0 <= 1 {
-        let w = walk(host, budget, MAIL, "@tnefStock", start_of(1), |m| {
+        let w = walk(host, budget, MAIL, "@tnefStock", start_of(1), |m, _| {
             let Ok(mv) = host.get_as_system(m) else {
                 return Ok(Step::Go);
             };
@@ -807,26 +834,38 @@ pub fn upgrade_inbox(
         stopped = w.map(|c| (1, c));
     }
     if imported && stopped.is_none() && phase0 <= 2 {
-        let w = walk(host, budget, MAIL, "@importedStock", start_of(2), |m| {
-            let Ok(mv) = host.get_as_system(m) else {
-                return Ok(Step::Go);
-            };
-            if is_imported(&mv) || is_frozen(&mv) {
-                return Ok(Step::Go);
-            }
-            let ops = inbox_pending(host, m, &mv, &[]).map(|others| {
-                let mut ops = vec![imported_op(
-                    host,
-                    m,
-                    "stock",
-                    None,
-                    crate::freeze::mail_attr(&mv, "folder"),
-                )];
-                ops.extend(inbox_done_ops(host, m, &mv, others));
-                ops
-            });
-            try_order(m, ops, &mut done_imported)
-        })?;
+        let w = walk(
+            host,
+            budget,
+            MAIL,
+            IMPORTED_STOCK,
+            start_of(2),
+            |m, item| {
+                // a candidate that is no stock, told from the page (whole objects), is passed over
+                // unread
+                if item.get("parts").is_some() && !imported_stock(item) {
+                    return Ok(Step::Go);
+                }
+                let Ok(mv) = host.get_as_system(m) else {
+                    return Ok(Step::Go);
+                };
+                if !imported_stock(&mv) {
+                    return Ok(Step::Go);
+                }
+                let ops = inbox_pending(host, m, &mv, &[]).map(|others| {
+                    let mut ops = vec![imported_op(
+                        host,
+                        m,
+                        "stock",
+                        None,
+                        crate::freeze::mail_attr(&mv, "folder"),
+                    )];
+                    ops.extend(inbox_done_ops(host, m, &mv, others));
+                    ops
+                });
+                try_order(m, ops, &mut done_imported)
+            },
+        )?;
         stopped = w.map(|c| (2, c));
     }
     let (mut cut_failures, mut failed_cuts) = (0, 0);
@@ -837,7 +876,7 @@ pub fn upgrade_inbox(
             crate::CUT_RECORD,
             FAILED_CUTS,
             start_of(3),
-            |m| {
+            |m, _| {
                 let Ok(mv) = host.get_as_system(m) else {
                     return Ok(Step::Go);
                 };
