@@ -37,6 +37,17 @@ const END_RETRIES: usize = 1;
 /// over every item that follows.
 const BUSY: [&str; 2] = ["tx.too_many", "server.busy"];
 
+/// Refusals the kernel answers when what an operation would act on changed while the hooks ran
+/// (kernel 0.13.0-beta.5): a part linked to a whole being deleted, or the links a `link` with
+/// `replace: true` ends. They are safe to send again unchanged: `alone` tries the item once more
+/// in a new transaction, while the run's time budget lasts.
+const CHANGED_MEANWHILE: [&str; 2] = ["delete.parts_changed", "link.replace_changed"];
+
+/// Whether `e` is one of `CHANGED_MEANWHILE`.
+pub fn changed_meanwhile(e: &str) -> bool {
+    crate::mailbox::error_id(e).is_some_and(|id| CHANGED_MEANWHILE.contains(&id.as_str()))
+}
+
 /// Whether an error of `alone` means the kernel is busy and the run should stop (see `BUSY`).
 pub fn busy(e: &str) -> bool {
     crate::mailbox::error_id(e).is_some_and(|id| BUSY.contains(&id.as_str()))
@@ -57,13 +68,22 @@ pub(crate) fn not_offered() -> String {
 /// (an aborted one needs nothing, the error of that rollback is ignored). An end answered with
 /// `order.retry` is tried again at most `END_RETRIES` times, and only while `budget` (the run's
 /// time budget) is not spent; otherwise the transaction is rolled back and `order.retry` comes
-/// back, which the caller counts as a refused item and passes over while the run goes on. A host
-/// without transactions (`Host::transactions`) writes in the open order instead, where a refusal
-/// aborts the request.
+/// back, which the caller counts as a refused item and passes over while the run goes on. A
+/// refusal the kernel marks as safe to repeat (`CHANGED_MEANWHILE`) is tried once more in a new
+/// transaction while `budget` lasts. A host without transactions (`Host::transactions`) writes in
+/// the open order instead, where a refusal aborts the request.
 pub fn alone(host: &dyn Host, ops: &Value, budget: &Budget) -> Result<Value, String> {
     if !host.transactions() {
         return host.order_as_system(ops);
     }
+    match alone_once(host, ops, budget) {
+        Err(e) if changed_meanwhile(&e) && !budget.spent(host) => alone_once(host, ops, budget),
+        r => r,
+    }
+}
+
+/// One attempt of `alone`: a transaction of its own, ended or rolled back.
+fn alone_once(host: &dyn Host, ops: &Value, budget: &Budget) -> Result<Value, String> {
     let tx = host.begin_transaction_as_system(&json!({ "ttl": TTL_SECS }))?;
     let Some(id) = tx.get("id").and_then(Value::as_str).map(String::from) else {
         return Err(error(

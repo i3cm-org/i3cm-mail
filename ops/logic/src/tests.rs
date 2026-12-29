@@ -29363,3 +29363,52 @@ fn the_carrier_deletes_and_sees_grants_only_in_the_module_rooms() {
     assert!(!holds(&keeper, "delete", "base:Room", "root"));
     assert!(!holds(&keeper, "read", "base:Assignment", "root"));
 }
+
+#[test]
+fn an_item_alone_is_tried_once_more_when_the_kernel_says_it_changed_meanwhile() {
+    // kernel 0.13.0-beta.5: `delete.parts_changed` and `link.replace_changed` are safe to send
+    // again unchanged
+    for id in ["delete.parts_changed", "link.replace_changed"] {
+        let h = Fake::new();
+        let budget = crate::work::Budget::start(&h);
+        h.tx_refusals.borrow_mut().push(id.into());
+        let out = crate::tx::alone(&h, &json!([{ "op": "delete", "id": "d1" }]), &budget);
+        assert!(out.is_ok(), "{id}: {out:?}");
+        assert_eq!(
+            h.tx_log.borrow().clone(),
+            [
+                "begin:tx1",
+                "abort:tx1",
+                "rollback:tx1",
+                "begin:tx2",
+                "end:tx2"
+            ],
+            "{id}"
+        );
+        // twice in a row: the item is passed over with the error
+        let h = Fake::new();
+        h.tx_refusals.borrow_mut().extend([id.into(), id.into()]);
+        let e =
+            crate::tx::alone(&h, &json!([{ "op": "delete", "id": "d1" }]), &budget).unwrap_err();
+        assert_eq!(err_id(&e), id);
+    }
+    // any other refusal is not tried again
+    let h = Fake::new();
+    let budget = crate::work::Budget::start(&h);
+    h.tx_refusals.borrow_mut().push("rights.denied".into());
+    let e = crate::tx::alone(&h, &json!([{ "op": "delete", "id": "d1" }]), &budget).unwrap_err();
+    assert_eq!(err_id(&e), "rights.denied");
+    assert_eq!(
+        h.tx_log
+            .borrow()
+            .iter()
+            .filter(|l| l.starts_with("begin"))
+            .count(),
+        1
+    );
+    assert!(!crate::tx::changed_meanwhile(&error(
+        "delete.part_refused",
+        "",
+        json!({})
+    )));
+}

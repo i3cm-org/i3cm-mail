@@ -136,6 +136,15 @@ load), and `dms` 0.7.0-alpha.22 or later as before.
   part), while drafts and their attachments go. `checkAttachment` now also guards such an
   attachment when the caller cannot read it, and `releaseReferences` releases the module's
   references to it. The module's own cascades run no hooks and are unchanged.
+- **Refusals of kernel 0.13.0-beta.5.** The runs that write each item in a transaction of its
+  own (`freezeReady`, `convertStock`, `freezeStock`, the upgrade of the stock) try an item once
+  more when the kernel answers `delete.parts_changed` or `link.replace_changed`, which are safe to
+  send again; any other refusal still passes the item over. The generic `create.link_refused`,
+  `clone.link_refused`, `delete.part_refused`, `link.replace_refused` and `unlink.refused` reach
+  the caller unchanged. No query of the module (code or user interface) compares an attribute
+  named `room` in the short form, which the kernel now reads as the filter by placement; the
+  module sends no `link` with `replace: true`, and its unlinks by end with a `target`
+  (`releaseReferences`, `deleteCampaign`) name what the carrier reads.
 - The hooks guide no longer says that the links a clone takes over run no link hooks: from kernel
   0.13.0-beta.5 they do, so `followMailbox` runs for a clone's link at `mailbox` beside
   `settleClone`; whichever runs second finds the mail in place.

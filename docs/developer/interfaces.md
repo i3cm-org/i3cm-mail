@@ -720,6 +720,21 @@ Deleting a document needs, from `dms` 0.7.0-alpha.15, a right to delete `dms:Doc
 of the document's own module (`mail:Mail`, `mail:MailAttachment`): a right on a type another
 module attached to a mail does not delete the mail.
 
+From kernel 0.13.0-beta.5 a mail or attachment that hangs at a whole of another module (a
+document, a task, a folder of the kernel) runs this module's `delete` hooks when that whole is
+deleted (`deletedWith`): a received, sent, held or queued mail and an attachment of one refuse the
+delete of the whole (`mail.module_only`, or the kernel's generic 409 `delete.part_refused` where
+the caller cannot read the part); a draft and its attachments go with it.
+
+Refusals of kernel 0.13.0-beta.5 reach a module's caller unchanged: the generic 409
+`create.link_refused` and `clone.link_refused` (a hook of this module refused a link the kernel
+makes for a new object at a whole the caller cannot read), `delete.part_refused`,
+`link.replace_refused` and `unlink.refused` carry no detail and are not to be repeated;
+`delete.parts_changed` and `link.replace_changed` may be sent again unchanged (the module's own
+runs over many items, which write each item in a transaction of their own, try such an item once
+more). This module sends no `link` with `replace: true`, and none of its queries compares an
+attribute named `room` in the short form, which the kernel now reads as the filter by placement.
+
 ## Planned
 
 Not built yet: a tab "Linked with" at the mail that lists objects of other modules pointing to it
