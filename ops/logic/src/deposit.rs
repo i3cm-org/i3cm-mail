@@ -288,9 +288,13 @@ pub fn fingerprint(eml: &[u8], target_json: &str) -> String {
 
 /// The mailbox of a mail, read as the carrier: the target must not depend on what the caller sees.
 fn mailbox_of(host: &dyn Host, mail_view: &Value) -> Result<(String, Map<String, Value>), String> {
-    let mb = refs(mail_view, "mailbox")
-        .into_iter()
-        .next()
+    let id = mail_view
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // a draft that points to two mailboxes (in the middle of an order) is deposited nowhere
+    let mb = crate::freeze::one_ref(mail_view, "mailbox")
+        .map_err(|_| crate::freeze::ambiguous(id, "mailbox"))?
         .ok_or_else(|| {
             error(
                 "mail.no_sender",

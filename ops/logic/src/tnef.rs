@@ -160,13 +160,15 @@ struct Owner {
 /// `tnefOpen`): those of drafts, queued and failed mails are the sender's, and a sent mail's are
 /// left at `sent`.
 fn owning_mail(host: &dyn Host, id: &str, view: &Value) -> Result<Owner, String> {
-    let mail = view
-        .get("references")
-        .and_then(|r| r.get("mail"))
-        .and_then(Value::as_array)
-        .and_then(|l| l.first())
-        .and_then(Value::as_str)
-        .map(String::from)
+    // an attachment that points to two mails (in the middle of an order) is unpacked for neither
+    let mail = crate::freeze::one_ref(view, "mail")
+        .map_err(|_| {
+            error(
+                "mail.not_tnef",
+                "the attachment points to more than one mail",
+                json!({ "id": id, "end": "mail", "hint": "try again once the order that links it has ended" }),
+            )
+        })?
         .ok_or_else(|| {
             error(
                 "mail.not_tnef",
@@ -698,6 +700,8 @@ const TNEF_FIELDS: [&str; 8] = [
 /// - phase `before` on `update`: an update that sets any of the TNEF attributes needs the right to
 ///   write the attachment's mail (the module's own carrier `system` has it, and so do drafters);
 ///   else `mail.tnef_fields`. So the worker cannot clear its tries or the depth of a part.
+/// - phase `before` on `link` of `mail:MailAttachment.mail`: refused (`mail.attachment_fixed`) for
+///   anyone but the module when the attachment already points to another mail.
 /// - phase `commit` on `unlink` of `mail:MailAttachment.mail`: refused (`mail.attachment_fixed`)
 ///   unless the attachment is gone by the end of the order; an attachment stays with the mail it
 ///   was made for (deleting it, or the mail, runs no hook).
@@ -783,6 +787,27 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
         let campaign_delete = g == crate::guard::Guard::Campaign && on == Some("delete");
         if g != crate::guard::Guard::None && !campaign_delete {
             return Err(crate::guard::fixed(&json!(id), on.unwrap_or("update")));
+        }
+    }
+    // an attachment stays with the mail it was made for: a link at `mail` while it has one (to
+    // another mail) is refused for everyone but the module, also in the middle of an order, where
+    // the kernel would let the end hold two mails until the order ends
+    if phase == Some("before")
+        && on == Some("link")
+        && params.get("end").and_then(Value::as_str) == Some("mail")
+        && !host.is_system()?
+    {
+        let other = params.get("other").and_then(Value::as_str);
+        let has = host
+            .get_as_system(&id)
+            .map(|v| crate::freeze::refs(&v, "mail"))
+            .unwrap_or_default();
+        if has.iter().any(|m| Some(m.as_str()) != other) {
+            return Err(error(
+                "mail.attachment_fixed",
+                "an attachment stays with its mail",
+                json!({ "id": id, "end": "mail", "hint": "create a new attachment at the other mail" }),
+            ));
         }
     }
     match (phase, on) {

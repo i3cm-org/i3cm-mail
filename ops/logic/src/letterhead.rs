@@ -1231,8 +1231,8 @@ pub(crate) fn move_drafts(
             passed += 1;
             continue;
         }
-        let may = match refs(&view, "mailbox").into_iter().next() {
-            Some(mb) => match writable.get(&mb) {
+        let may = match crate::freeze::one_ref(&view, "mailbox") {
+            Ok(Some(mb)) => match writable.get(&mb) {
                 Some(v) => v.as_bool() == Some(true),
                 None => {
                     let m = host.may(&mb, "write@mail:Mailbox")?;
@@ -1240,7 +1240,9 @@ pub(crate) fn move_drafts(
                     m
                 }
             },
-            None => host.may(id, "write@mail:Mail")?,
+            Ok(None) => host.may(id, "write@mail:Mail")?,
+            // a draft that points to two mailboxes (in the middle of an order): skipped, counted
+            Err(_) => false,
         };
         let series = host.get_as_system(&lh).ok().and_then(|l| {
             part(&l, LETTERHEAD)

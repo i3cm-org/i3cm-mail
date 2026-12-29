@@ -460,6 +460,7 @@ fn no_uploads() -> String {
 pub fn status(id: &str) -> u16 {
     match id {
         "mail.duplicate"
+        | "mail.ambiguous_mailbox"
         | "mail.mailbox_exists"
         | "mail.own_mailbox_unseated"
         | "mail.not_a_draft"

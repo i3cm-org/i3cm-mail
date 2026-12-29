@@ -72,6 +72,21 @@ exists; until then the CI checks and builds against the kernel commit that has t
 - The WIT copy names the kernel branch commit it was taken from; CI checks the types with the
   typecat of that commit.
 
+- **One target where an end holds one, also in the middle of an order.** The kernel checks the
+  number of targets of an end only when an order ends, so within an order (or a transaction) an
+  end of cardinality one can hold two targets for a while. The module no longer acts on the first
+  of two: `send`, `cancelSend`, `withdrawSending`, `resolveUnclear`, `depositPreview`, `deposit`,
+  `addSource` and `retryCut` refuse a mail that points to two mailboxes with the new error
+  `mail.ambiguous_mailbox` (409, `params` `{id, end}`; `addSource` and `retryCut` ask the rights at
+  every mailbox first); `tnefJob` and `addTnefParts` refuse an attachment of two mails
+  (`mail.not_tnef`); `freezeStock` and `prepareStock` skip such mails and count them in `skipped`.
+  `checkAttachment` refuses linking an attachment to another mail while it has one
+  (`mail.attachment_fixed`), and `checkMailboxRoom` now also runs before a link at
+  `mail:Mailbox.room` and refuses a second room beside the one a mailbox points to
+  (`mail.no_room_of_its_own`); the module's own moves unlink first and act as its carrier. The
+  approval of a mailing counts only when the mailing points to exactly one mailbox, the one sent
+  from (`mail.campaign_not_released`).
+
 ## 0.21.0-alpha.1 (2026-12-28)
 
 Built against kernel 0.13.0-beta.3 of `i3cm-base`; the module world `i3cm:module@0.13.0` is

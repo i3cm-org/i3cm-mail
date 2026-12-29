@@ -506,6 +506,7 @@ reads, and an error a run ends with leaves out parameters naming objects it cann
 | `mail.report_to_kernel` | 409 | `failCut` with `failed` or `retry`: report the failed attempt to the kernel (`fail` on `mail:CutRecord`); `recordAttempt` with `not_sent` after 20 repeats in a row: report the attempt as `retry` and to the kernel (`fail` on `mail:SendOrder`) |
 | `mail.cut_blocked` | 409 | `failCut` with `restart` while a live reference of another module points at a part stored so far, which the restart would delete: `params.blocked` (`[{type, field}]`, the kinds of reference the module's carrier can read, no ids), `params.count` (the parts held), `params.hidden` (`true` when the kernel holds back a holder the carrier cannot read: a task or a person's own setting), `params.hiddenSettings` (`true` when one of those is a person's own setting). Every restart of rendered parts answering `hidden` with an empty `blocked` means `dms` is older than 0.7.0-alpha.20 (the hint says so). A `lock.held` of the kernel (someone holds the holder of a weak link locked, a renderer its record of the document, say) is passed on as it is and is passing: report the restart again later. Not counted: the module's own references (released by the delete) and weak references, which the kernel never names (the records `dms` keeps of a document, `dms:RenderRecord.document`, `dms:UnpackRecord.document`, `dms:Image.of`, `dms:Document.containerOf`, weak from `dms` 0.7.0-alpha.20). Nothing is written, the cut record stays as it is. Release the reference, then restart again |
 | `mail.too_many_restarts` | 409 | `failCut` with `restart` after three restarts without a finished cut: report the failed attempt to the kernel |
+| `mail.ambiguous_mailbox` | 409 | the object points to more than one target at an end that holds one (`params` `{id, end}`): within one order the kernel checks the number of targets only when the order ends, so `send`, `cancelSend`, `withdrawSending`, `resolveUnclear`, `depositPreview`, `deposit`, `addSource` and `retryCut` refuse a mail that points to two mailboxes in the middle of it. End that order first, then call again |
 | `mail.not_sent` | 409 | `recordDeliveryEvent` for a mail that was not sent |
 | `mail.room_unknown` | 409 | `recordDeliveryEvent` for a frozen mail whose room cannot be told (the event has no place) |
 | `mail.no_progress` | 409 | `addTnefParts` with `partial` and no new part and no new body: report that attempt with the kernel's `fail` on `mail:TnefOrder` |
@@ -559,12 +560,12 @@ reads, and an error a run ends with leaves out parameters naming objects it cann
 | `mail.cut_too_large` | 422 | the texts of one `cutMail` report are larger than 32 MiB |
 | `mail.part_mismatch` | 422 | a part of `cutMail` differs from its declared `size` or `sha256` |
 | `mail.not_a_pdf` | 422 | the upload is not a PDF |
-| `mail.no_room_of_its_own` | 422 | the room was not made with the mailbox (nor by the module after it), or is the module room |
+| `mail.no_room_of_its_own` | 422 | the room was not made with the mailbox (nor by the module after it), or is the module room; or a second room linked beside the one the mailbox points to |
 | `mail.too_many_mailboxes` | 422 | more than 5000 mailboxes: the room check cannot finish |
 | `mail.no_attach` | 422 | `mail:Mailbox` attached to an existing object |
-| `mail.not_tnef` | 422 | not a TNEF attachment of a mail |
+| `mail.not_tnef` | 422 | not a TNEF attachment of a mail (also one that points to more than one mail) |
 | `mail.tnef_fields` | 422 | the TNEF state or parts changed by someone who may not write the mail |
-| `mail.attachment_fixed` | 422 | an attachment unlinked from its mail |
+| `mail.attachment_fixed` | 422 | an attachment unlinked from its mail, or linked to another mail while it has one |
 | `mail.no_drafts_folder` | 422 | no drafts folder recorded at the mailbox |
 | `mail.folder_mismatch` | 422 | `draftsFolderFound` with another folder than `draftsFolder` |
 | `mail.deposit_fixed` | 422 | a deposit written or relinked outside the operations |

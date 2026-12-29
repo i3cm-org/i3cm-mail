@@ -71,15 +71,34 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // the right first: whoever may not store mails there learns nothing about the id (whether it
     // exists, or is a mail)
     let read = host.get_as_system(&mail).ok();
-    let allowed = match read
-        .as_ref()
-        .and_then(|v| refs(v, "mailbox").into_iter().next())
-    {
+    let mailbox = match &read {
+        Some(v) => crate::freeze::one_ref(v, "mailbox"),
+        None => Ok(None),
+    };
+    let allowed = match mailbox {
+        // a mail that points to two mailboxes (in the middle of an order): refused, after the
+        // right at each of them (whoever may store mails in neither learns nothing more)
+        Err(_) => {
+            let all = read
+                .as_ref()
+                .map(|v| refs(v, "mailbox"))
+                .unwrap_or_default();
+            for mb in &all {
+                if !crate::work::may_create_at_mailbox(host, mb, "create@mail:Mail")? {
+                    return Err(error(
+                        "mail.not_importer",
+                        "you may not store mails in this mailbox",
+                        json!({ "id": mail, "hint": "ask for the profile importer (or fetcher) in the room of the mailbox" }),
+                    ));
+                }
+            }
+            return Err(crate::freeze::ambiguous(&mail, "mailbox"));
+        }
         // asked at the room of the mailbox, or of a mail without one at the room its source would
         // be created in: asked beside the object it would mean every room the object lies in, its
         // work rooms too
-        Some(mb) => crate::work::may_create_at_mailbox(host, &mb, "create@mail:Mail")?,
-        None => match read
+        Ok(Some(mb)) => crate::work::may_create_at_mailbox(host, &mb, "create@mail:Mail")?,
+        Ok(None) => match read
             .as_ref()
             .and_then(|v| crate::freeze::room_of_mail(host, v))
         {

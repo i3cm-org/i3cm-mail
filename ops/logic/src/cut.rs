@@ -1190,9 +1190,19 @@ pub fn retry_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .get_as_system(&id)
         .or_else(|_| host.get(&id))
         .map_err(|_| refused())?;
-    let may = match crate::freeze::refs(&sys, "mailbox").into_iter().next() {
-        Some(mb) => host.may(&mb, "write@mail:Mailbox")?,
-        None => host.may(&id, "write@mail:Mail")?,
+    let may = match crate::freeze::one_ref(&sys, "mailbox") {
+        Ok(Some(mb)) => host.may(&mb, "write@mail:Mailbox")?,
+        Ok(None) => host.may(&id, "write@mail:Mail")?,
+        // a mail that points to two mailboxes (in the middle of an order): only for one who may
+        // write each, and then refused
+        Err(_) => {
+            for mb in crate::freeze::refs(&sys, "mailbox") {
+                if !host.may(&mb, "write@mail:Mailbox")? {
+                    return Err(refused());
+                }
+            }
+            return Err(crate::freeze::ambiguous(&id, "mailbox"));
+        }
     };
     if !may {
         return Err(refused());

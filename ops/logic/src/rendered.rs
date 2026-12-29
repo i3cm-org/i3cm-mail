@@ -155,11 +155,9 @@ pub(crate) fn check_mailing(
     {
         return Err(not_released(campaign));
     }
-    // the approval holds for the mailing's own mailbox only
-    if !crate::freeze::refs(&view, "mailbox")
-        .iter()
-        .any(|m| m == mailbox)
-    {
+    // the approval holds for the mailing's own mailbox only, and a mailing points to exactly one
+    // (not to two in the middle of an order, whatever the mailing module's hooks allow)
+    if crate::freeze::refs(&view, "mailbox") != [mailbox] {
         return Err(not_released(campaign));
     }
     Ok(())

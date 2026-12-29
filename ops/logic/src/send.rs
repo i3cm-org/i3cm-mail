@@ -199,15 +199,26 @@ pub(crate) fn may_send_from(host: &dyn Host, mailbox: &str, create: bool) -> Res
 
 /// The mailbox a mail is sent from: its reference `mailbox`, else `queueMailbox`; read as the
 /// carrier when the caller's view names neither (the kernel hides a reference whose target the
-/// caller cannot read).
-pub(crate) fn mailbox_of_mail(host: &dyn Host, id: &str, view: &Value) -> Option<String> {
-    let of = |v: &Value| {
-        refs(v, "mailbox")
-            .into_iter()
-            .next()
-            .or_else(|| part(v, MAIL).and_then(|a| attr_str(a, "queueMailbox")))
+/// caller cannot read). A mail that points to more than one mailbox, in the caller's view or the
+/// carrier's (in the middle of an order), is refused: `mail.ambiguous_mailbox`.
+pub(crate) fn mailbox_of_mail(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+) -> Result<Option<String>, String> {
+    let sys = host.get_as_system(id).ok();
+    let of = |v: &Value| -> Result<Option<String>, String> {
+        let mb = crate::freeze::one_ref(v, "mailbox")
+            .map_err(|_| crate::freeze::ambiguous(id, "mailbox"))?;
+        Ok(mb.or_else(|| part(v, MAIL).and_then(|a| attr_str(a, "queueMailbox"))))
     };
-    of(view).or_else(|| host.get_as_system(id).ok().and_then(|v| of(&v)))
+    if let Some(s) = &sys {
+        of(s)?;
+    }
+    match of(view)? {
+        Some(mb) => Ok(Some(mb)),
+        None => sys.as_ref().map_or(Ok(None), of),
+    }
 }
 
 /// `mail.not_sender` for a mail of no mailbox: nobody but the module sends it or takes it back.
@@ -846,7 +857,9 @@ pub(crate) fn prepare(
     attrs: &Map<String, Value>,
 ) -> Result<Prepared, String> {
     let id = id.to_string();
-    let mb = refs(view, "mailbox").into_iter().next().ok_or_else(|| {
+    let mb = crate::freeze::one_ref(view, "mailbox")
+        .map_err(|_| crate::freeze::ambiguous(&id, "mailbox"))?;
+    let mb = mb.ok_or_else(|| {
         error(
             "mail.no_sender",
             "the draft belongs to no mailbox",
@@ -1104,7 +1117,7 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ));
     }
     let resend_if_unclear = params.get("resendIfUnclear").and_then(Value::as_bool) == Some(true);
-    let mb = mailbox_of_mail(host, &id, &view);
+    let mb = mailbox_of_mail(host, &id, &view)?;
     // the mailing module's carrier places the prepared mails of its own campaigns: the campaign
     // check of `resend_rendered` (the caller is the mailing's dispatcher, the mailing points to the
     // mailbox and is not cancelled) stands in for the document's write and the sender's marker
@@ -1656,7 +1669,7 @@ pub(crate) fn cancel_send_stock(host: &dyn Host, params: &Value) -> Result<Value
     // taking a mail back is sending too: a drafter who may write it may not; a mailbox the caller
     // cannot see is read as the carrier, and a mail of no mailbox is taken back by nobody but the
     // module
-    let mb = mailbox_of_mail(host, &id, &view).ok_or_else(|| no_mailbox(&id))?;
+    let mb = mailbox_of_mail(host, &id, &view)?.ok_or_else(|| no_mailbox(&id))?;
     if !may_send_from(host, &mb, false)? {
         return Err(not_sender(&mb));
     }

@@ -47,6 +47,33 @@ pub fn known_folder(folder: &str) -> Option<&'static str> {
     LOCAL_FOLDERS.iter().find(|(l, _)| *l == f).map(|(_, k)| *k)
 }
 
+/// The one target of an end of cardinality one: `Ok(None)` for none, `Err(Ambiguous)` for more
+/// than one. Within an order the kernel lets an end of cardinality one hold a second target until
+/// the order ends; what the module does on the strength of one target must not pick one of two.
+pub(crate) fn one_ref(view: &Value, end: &str) -> Result<Option<String>, Ambiguous> {
+    let mut r = refs(view, end);
+    r.dedup();
+    match r.len() {
+        0 => Ok(None),
+        1 => Ok(r.pop()),
+        _ => Err(Ambiguous),
+    }
+}
+
+/// More than one target at an end of cardinality one (see `one_ref`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ambiguous;
+
+/// `mail.ambiguous_mailbox` (409): the object `id` points to more than one target at `end` (an end
+/// of cardinality one, in the middle of an order); nothing is done until the order has ended.
+pub(crate) fn ambiguous(id: &str, end: &str) -> String {
+    error(
+        "mail.ambiguous_mailbox",
+        "the object points to more than one target at an end that holds one",
+        json!({ "id": id, "end": end, "hint": "end the order or transaction that links the second target, then call again" }),
+    )
+}
+
 pub(crate) fn refs(view: &Value, end: &str) -> Vec<String> {
     view.get("references")
         .and_then(|r| r.get(end))
@@ -376,7 +403,11 @@ fn manages_mail(
     view: &Value,
     writable: &mut Map<String, Value>,
 ) -> Result<bool, String> {
-    match refs(view, "mailbox").into_iter().next() {
+    // a mail that points to two mailboxes (in the middle of an order) is skipped
+    let Ok(mb) = one_ref(view, "mailbox") else {
+        return Ok(false);
+    };
+    match mb {
         Some(mb) => match writable.get(&mb) {
             Some(v) => Ok(v.as_bool() == Some(true)),
             None => {
@@ -863,9 +894,9 @@ fn count_stock(host: &dyn Host, limit: usize, after: Option<String>) -> Result<V
             }
         };
         // asked once per set of rooms and mailbox; a mail without a mailbox on its own
-        let key = match refs(with_refs, "mailbox").into_iter().next() {
-            Some(mb) => format!("{set}|{mb}"),
-            None => format!("{set}|mail:{id}"),
+        let key = match one_ref(with_refs, "mailbox") {
+            Ok(Some(mb)) => format!("{set}|{mb}"),
+            _ => format!("{set}|mail:{id}"),
         };
         if !rights.contains_key(&key) {
             // whether it freezes is decided by its mailbox, as in a run

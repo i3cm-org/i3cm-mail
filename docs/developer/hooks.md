@@ -153,6 +153,9 @@ of a mailbox's room read everything in it.
   (`mail.room_kind`), must
   not point to another mailbox, and no other mailbox may lie in it (`mail.no_room_of_its_own`,
   `mail.room_shared`). A mailbox outside the room tree cannot be checked and is refused.
+- Before every link at `room`: a room beside the one the mailbox already points to is refused at
+  once (`mail.no_room_of_its_own`), for anyone but the module, which unlinks first. Within one
+  order the kernel would otherwise let the end hold two rooms until the order ends.
 - Before every create: attaching `mail:Mailbox` to an existing object is refused (`mail.no_attach`).
 - Before every create and update: `connection` is written only by the module
   (`mail.connection_fixed`), and so is `queueSeq` (`mail.module_only`); `sendRate` must be a whole
@@ -328,7 +331,8 @@ content) is refused as well. Missing files are checked when a mail is built.
 - Linking a part to a TNEF attachment (`fromTnef`) is accepted only for a part with `tnefDepth` of
   the same mail; unlinking one only when the order deletes it (`mail.tnef_fields`).
 - Unlinking an attachment from its mail is refused unless the order deletes it
-  (`mail.attachment_fixed`).
+  (`mail.attachment_fixed`); linking it to another mail while it has one is refused before the
+  link, for anyone but the module (`mail.attachment_fixed`).
 - An attachment of a protected mail (see `checkMail`: held, received or sent and not frozen, or of
   an unsent campaign; also of their nested mails) is written only by the module
   (`mail.module_only`): updates (but one that writes only `contentHash`), deletion (except with an

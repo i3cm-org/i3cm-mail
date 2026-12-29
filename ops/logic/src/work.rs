@@ -977,23 +977,26 @@ fn in_place(
 }
 
 /// The mailbox an object of a phase belongs to (a mailbox itself, the mailbox of a mail, of the
-/// mail of an attachment or a deposit), read as the carrier.
-fn mailbox_of(host: &dyn Host, t: &str, view: &Value) -> Option<String> {
-    match t {
-        MAILBOX => view.get("id").and_then(Value::as_str).map(String::from),
-        MAIL => refs(view, "mailbox").into_iter().next(),
-        crate::ARCHIVE_TASK => {
-            let mail = refs(view, "source").into_iter().next()?;
-            refs(&host.get_as_system(&mail).ok()?, "mailbox")
-                .into_iter()
-                .next()
-        }
-        _ => {
-            let mail = refs(view, "mail").into_iter().next()?;
-            refs(&host.get_as_system(&mail).ok()?, "mailbox")
-                .into_iter()
-                .next()
-        }
+/// mail of an attachment or a deposit), read as the carrier. `Err` when an end on the way holds
+/// more than one target (in the middle of an order): the object is skipped.
+fn mailbox_of(
+    host: &dyn Host,
+    t: &str,
+    view: &Value,
+) -> Result<Option<String>, crate::freeze::Ambiguous> {
+    use crate::freeze::one_ref;
+    let mail_end = match t {
+        MAILBOX => return Ok(view.get("id").and_then(Value::as_str).map(String::from)),
+        MAIL => return one_ref(view, "mailbox"),
+        crate::ARCHIVE_TASK => "source",
+        _ => "mail",
+    };
+    let Some(mail) = one_ref(view, mail_end)? else {
+        return Ok(None);
+    };
+    match host.get_as_system(&mail) {
+        Ok(m) => one_ref(&m, "mailbox"),
+        Err(_) => Ok(None),
     }
 }
 
@@ -1226,7 +1229,13 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
         } else {
             vec![]
         };
-        let Some(mb) = mailbox_of(host, t, &view) else {
+        // an object one of whose ends on the way to its mailbox holds two targets (in the middle
+        // of an order) is skipped and counted
+        let Ok(mb) = mailbox_of(host, t, &view) else {
+            skipped += 1;
+            continue;
+        };
+        let Some(mb) = mb else {
             // a mail imported into a room without a mailbox: renamed if the caller may write it,
             // as `freezeStock` decides for it
             if phase == "folders"

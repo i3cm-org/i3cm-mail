@@ -1511,6 +1511,8 @@ fn unseen(params: &Value, id: &str) -> Result<Value, String> {
 /// hold for everyone, and one who cannot read it gets the same error ids without the rooms or
 /// mailboxes involved in `params`; one who reads it gets errors that may name them.
 ///
+/// In phase `before` of `link` at `room` it refuses a second room beside the one the mailbox points
+/// to (`mail.no_room_of_its_own`), for anyone but the module's carrier `system`.
 /// In phase `before` of `create` it refuses attaching `mail:Mailbox` to an existing object
 /// (`mail.no_attach`): that object keeps its own creation time and could pass as made with a room.
 /// In phase `before` of `create` and `update` it refuses setting `connection` by anyone but the
@@ -1518,6 +1520,28 @@ fn unseen(params: &Value, id: &str) -> Result<Value, String> {
 /// mailbox connection.
 pub fn check_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("phase").and_then(Value::as_str) == Some("before") {
+        // a mailbox points to one room: a second one is not linked beside it, not even in the
+        // middle of an order (where the kernel would let the end hold two rooms until the order
+        // ends); the module itself moves a mailbox by unlinking first
+        if params.get("on").and_then(Value::as_str) == Some("link")
+            && params.get("end").and_then(Value::as_str) == Some("room")
+            && !host.is_system()?
+        {
+            let id = str_param(params, "id").unwrap_or_default();
+            let other = params.get("other").and_then(Value::as_str);
+            let has = host
+                .get_as_system(&id)
+                .map(|v| crate::freeze::refs(&v, "room"))
+                .unwrap_or_default();
+            if has.iter().any(|r| Some(r.as_str()) != other) {
+                return Err(error(
+                    "mail.no_room_of_its_own",
+                    "the mailbox already points to a room",
+                    json!({ "id": id, "end": "room", "hint": "rooms of mailboxes are linked by createMailbox and linkMailboxRoom; do not link other rooms" }),
+                ));
+            }
+            return Ok(json!({}));
+        }
         if params
             .get("op")
             .and_then(|o| o.get("op"))

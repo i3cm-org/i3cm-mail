@@ -28355,3 +28355,256 @@ fn every_mailbox_room_is_made_with_its_kind_and_folder() {
         "a room created without the kind"
     );
 }
+
+// Within one order the kernel lets an end of cardinality one hold a second target until the
+// order ends; the module refuses or skips what would act on one of two.
+
+#[test]
+fn send_and_cancel_send_refuse_a_mail_of_two_mailboxes() {
+    let h = sending_host();
+    add_view(&h, "d1", draft_view("draft"));
+    set_refs(&h, "d1", "mailbox", json!(["mb1", "mb2"]));
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.ambiguous_mailbox");
+    assert_eq!(crate::status("mail.ambiguous_mailbox"), 409);
+    let p: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(p["params"]["id"], "d1");
+    assert_eq!(p["params"]["end"], "mailbox");
+    assert!(h.system_orders.borrow().is_empty());
+    // taking a queued mail back: refused alike
+    let h = queued_host(true);
+    set_refs(&h, "d1", "mailbox", json!(["mb1", "mb2"]));
+    assert_eq!(
+        err_id(&cancel_send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.ambiguous_mailbox"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // one mailbox: as before
+    let h = queued_host(true);
+    assert!(cancel_send(&h, &json!({ "id": "d1" })).is_ok());
+    let h = sending_host();
+    add_view(&h, "d1", draft_view("draft"));
+    let v = h.get("d1").unwrap();
+    assert_eq!(
+        crate::send::mailbox_of_mail(&h, "d1", &v).unwrap(),
+        Some("mb1".to_string())
+    );
+}
+
+#[test]
+fn deposit_preview_refuses_a_draft_of_two_mailboxes() {
+    let mut h = letterhead_host("Hello");
+    h.may = true;
+    set_refs(&h, "d1", "mailbox", json!(["mb1", "mb2"]));
+    assert_eq!(
+        err_id(&deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.ambiguous_mailbox"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn add_source_refuses_a_mail_of_two_mailboxes() {
+    let mut h = rooms_host();
+    h.may = false;
+    add_view(
+        &h,
+        "s1",
+        stock_mail(
+            "s1",
+            json!({}),
+            json!({ "sources": ["src1"], "mailbox": ["mbA", "mbP"] }),
+        ),
+    );
+    add_view(
+        &h,
+        "src1",
+        json!({ "id": "src1", "parts": [ { "type": SOURCE, "attributes": { "origin": "imap", "account": "a", "path": "INBOX" } } ] }),
+    );
+    let p = json!({ "mail": "s1", "origin": "import", "account": "profile1", "path": "box.mbox" });
+    // the right first: whoever may store mails in neither learns nothing more
+    assert_eq!(
+        err_id(&add_source(&h, &p).unwrap_err()),
+        "mail.not_importer"
+    );
+    h.grants
+        .push(("rA".into(), "create@mail:Mail".into(), true));
+    h.grants
+        .push(("rP".into(), "create@mail:Mail".into(), true));
+    assert_eq!(
+        err_id(&add_source(&h, &p).unwrap_err()),
+        "mail.ambiguous_mailbox"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // one mailbox: recorded
+    set_refs(&h, "s1", "mailbox", json!(["mbA"]));
+    assert_eq!(add_source(&h, &p).unwrap()["created"], true);
+}
+
+#[test]
+fn freeze_stock_skips_a_mail_of_two_mailboxes() {
+    let h = stock_host();
+    set_refs(&h, "s1", "mailbox", json!(["mbA", "mbX"]));
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 3, "{out}");
+    assert_eq!(out["skipped"], 3);
+    assert_eq!(out["skippedFor"]["notWritable"], 3);
+    assert!(!sys_ops(&h).contains(&json!({ "op": "freeze", "id": "s1" })));
+    // the other mails of mbA still freeze
+    assert!(sys_ops(&h).contains(&json!({ "op": "freeze", "id": "s2" })));
+}
+
+#[test]
+fn retry_cut_refuses_a_mail_of_two_mailboxes() {
+    let mut h = cut_host(json!({ "cutStatus": "failed", "cutTries": 3 }));
+    set_refs(&h, "u1", "mailbox", json!(["mb1", "mb2"]));
+    h.may = false;
+    h.grants
+        .push(("mb1".into(), "write@mail:Mailbox".into(), true));
+    h.grants
+        .push(("mb2".into(), "write@mail:Mailbox".into(), false));
+    // the right at each mailbox first
+    assert_eq!(
+        err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()),
+        "mail.not_mailbox_admin"
+    );
+    h.grants.pop();
+    h.grants
+        .push(("mb2".into(), "write@mail:Mailbox".into(), true));
+    assert_eq!(
+        err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()),
+        "mail.ambiguous_mailbox"
+    );
+    assert!(sys_ops(&h).is_empty());
+}
+
+#[test]
+fn tnef_job_refuses_an_attachment_of_two_mails() {
+    let h = tnef_host(false);
+    set_refs(&h, "t1", "mail", json!(["m1", "m2"]));
+    assert_eq!(
+        err_id(&tnef_job(&h, &json!({ "id": "t1" })).unwrap_err()),
+        "mail.not_tnef"
+    );
+}
+
+#[test]
+fn prepare_stock_skips_mails_of_two_mailboxes() {
+    // phase rooms: a mail out of place whose mailbox is not one is skipped and counted
+    let mut h = rooms_host();
+    add_view(
+        &h,
+        "mbR",
+        json!({ "id": "mbR", "rooms": ["rR"], "parts": [ { "type": MAILBOX, "attributes": { "name": "R", "server": "s", "account": "r" } } ], "references": { "room": ["rR"] } }),
+    );
+    h.mailboxes = vec![json!({ "id": "mbR" })];
+    let item = |id: &str, mbs: Value| json!({ "id": id, "rooms": ["rX"], "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": mbs } });
+    for (id, mbs) in [("in1", json!(["mbR", "mbA"])), ("in2", json!(["mbR"]))] {
+        add_view(&h, id, item(id, mbs));
+    }
+    h.found.borrow_mut().push((
+        "@inMailbox".into(),
+        json!([
+            item("in1", json!(["mbR", "mbA"])),
+            item("in2", json!(["mbR"]))
+        ]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(out["skipped"], 1, "{out}");
+    assert_eq!(out["done"], 1, "{out}");
+    assert!(!sys_ops(&h).iter().any(|o| o["id"] == "in1"));
+    assert!(sys_ops(&h).iter().any(|o| o["id"] == "in2"));
+    // phase letterheadDrafts: a draft of two mailboxes keeps its letterhead for now
+    let h = letterhead_stock_host();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "lh1")
+        .unwrap()
+        .1["parts"][0]["attributes"]["convertedTo"] = json!("ts1");
+    let mail = |id: &str, mbs: Value| {
+        json!({ "id": id, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "draft" } } ],
+            "references": { "mailbox": mbs, "letterhead": ["lh1"] } })
+    };
+    add_view(&h, "m1", mail("m1", json!(["mbA", "mbB"])));
+    add_view(&h, "m2", mail("m2", json!(["mbA"])));
+    h.found.borrow_mut().insert(
+        0,
+        (
+            "@onOldLetterhead".into(),
+            json!({ "items": [ { "id": "m1" }, { "id": "m2" } ], "next": null }),
+        ),
+    );
+    let out = prepare_stock(&h, &json!({ "after": "letterheadDrafts:" })).unwrap();
+    assert_eq!(
+        (&out["done"], &out["skipped"]),
+        (&json!(1), &json!(1)),
+        "{out}"
+    );
+    assert!(
+        !sys_ops(&h)
+            .iter()
+            .any(|o| o["id"] == "m1" || o["from"] == "m1")
+    );
+}
+
+#[test]
+fn check_attachment_refuses_a_second_mail() {
+    let mut h = tnef_host(true);
+    add_view(
+        &h,
+        "m2",
+        json!({ "id": "m2", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Draft", "sendStatus": "draft" } } ] }),
+    );
+    let link = |id: &str, other: &str| json!({ "phase": "before", "on": "link", "end": "mail", "id": id, "other": other, "reference": LINK_ATTACHMENT, "op": { "op": "link" } });
+    let e = check_attachment(&h, &link("t1", "m2")).unwrap_err();
+    assert_eq!(err_id(&e), "mail.attachment_fixed");
+    // an attachment without a mail is linked as before
+    assert!(check_attachment(&h, &link("p0", "m2")).is_ok());
+    // the module itself may
+    h.system = true;
+    assert!(check_attachment(&h, &link("t1", "m2")).is_ok());
+}
+
+#[test]
+fn check_mailbox_room_refuses_a_second_room_before_the_link() {
+    let mut h = rooms_host();
+    add_view(
+        &h,
+        "mbN",
+        json!({ "id": "mbN", "rooms": ["room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "N", "server": "s", "account": "n" } } ] }),
+    );
+    let link = |id: &str, other: &str| json!({ "phase": "before", "on": "link", "end": "room", "id": id, "other": other, "reference": LINK_MAILBOX_ROOM, "op": { "op": "link" } });
+    assert_eq!(
+        err_id(&check_mailbox_room(&h, &link("mbA", "rB")).unwrap_err()),
+        "mail.no_room_of_its_own"
+    );
+    // its own room again, or a mailbox without one: left to the commit check
+    assert!(check_mailbox_room(&h, &link("mbA", "rA")).is_ok());
+    assert!(check_mailbox_room(&h, &link("mbN", "rB")).is_ok());
+    // the module moves a mailbox as the carrier
+    h.system = true;
+    assert!(check_mailbox_room(&h, &link("mbA", "rB")).is_ok());
+    // the hook is declared beside the commit check
+    let m = include_str!("../../../i3cm/module.ts");
+    assert!(m.contains(
+        r#"{ type: "mail:Mailbox", on: "link", end: "room", phase: "before", op: "checkMailboxRoom" }"#
+    ));
+}
+
+#[test]
+fn check_campaign_wants_exactly_one_mailbox_on_the_mailing() {
+    let mut h = sending_host();
+    add_view(
+        &h,
+        "c1",
+        json!({ "id": "c1", "parts": [ { "type": "massmail:Mailing", "attributes": { "dispatcher": "acct-person", "status": "approved" } } ], "references": { "mailbox": ["mb1"] } }),
+    );
+    h.me = "acct-person".into();
+    assert!(crate::rendered::check_campaign(&h, "c1", "mb1").is_ok());
+    set_refs(&h, "c1", "mailbox", json!(["mb1", "mb2"]));
+    assert_eq!(
+        err_id(&crate::rendered::check_campaign(&h, "c1", "mb1").unwrap_err()),
+        "mail.campaign_not_released"
+    );
+}

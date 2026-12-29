@@ -891,8 +891,8 @@ fn sender_mail(host: &dyn Host, id: &str) -> Result<(Value, String), String> {
             json!({ "id": id, "hint": "give the id of a mail you may write" }),
         ));
     }
-    let mb =
-        crate::send::mailbox_of_mail(host, id, &view).ok_or_else(|| crate::send::no_mailbox(id))?;
+    let mb = crate::send::mailbox_of_mail(host, id, &view)?
+        .ok_or_else(|| crate::send::no_mailbox(id))?;
     if !crate::send::may_send_from(host, &mb, false)? {
         return Err(crate::send::not_sender(&mb));
     }

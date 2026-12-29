@@ -648,7 +648,8 @@ export const filters: Record<string, FilterDef> = {
  *   points to and that room must pass the checks of `linkMailboxRoom`, otherwise the order is refused
  *   (`mail.no_room_of_its_own`, `mail.room_shared`; a room not of the kind `mail:mailbox`: `mail.room_kind`), however the link was made; a mailbox outside
  *   the room tree (where `system` cannot read it) may not be linked at all, nor may a mailbox be
- *   linked to a room whose room object `system` cannot read; attaching
+ *   linked to a room whose room object `system` cannot read; a link at `room` beside a room the
+ *   mailbox already points to is refused at once, for anyone but the module; attaching
  *   `mail:Mailbox` to an existing object is refused (`mail.no_attach`); before a mailbox is
  *   created or updated, a `sendRate` below 1 or not a whole number is refused (`mail.bad_send_rate`), a
  *   `bounceWait` outside 1 to 365 days (`mail.bad_bounce_wait`), and a
@@ -1064,6 +1065,8 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "update", phase: "before", op: "checkMailboxRoom" },
   // a changed sendWindow fills the window again
   { type: "mail:Mailbox", on: "update", phase: "after", op: "fillWindow" },
+  // a second room beside the one a mailbox points to is refused at once (the module unlinks first)
+  { type: "mail:Mailbox", on: "link", end: "room", phase: "before", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "link", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "unlink", end: "room", phase: "commit", op: "checkMailboxRoom" },
   { type: "mail:Mail", on: "create", phase: "before", op: "checkForwarded" },
