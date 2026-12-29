@@ -965,7 +965,7 @@ export const operations: OperationDef[] = [
   { name: "createMailbox", impersonates: ["system"] },
   { name: "createOwnMailbox", impersonates: ["system", "owner"], humanOnly: true },
   { name: "linkMailboxRoom", impersonates: ["system"] },
-  { name: "checkMailboxRoom", impersonates: ["system"] },
+  { name: "checkMailboxRoom", impersonates: ["system"], hookOnly: true },
   // reads the mail as the carrier: a caller may not read its cut record
   { name: "reply", impersonates: ["system"] },
   // read the room of the mailbox as the carrier; write in the caller's identity
@@ -974,7 +974,7 @@ export const operations: OperationDef[] = [
   // reads the mail and the mailbox's room as the carrier; writes in the caller's identity
   { name: "forward", impersonates: ["system"] },
   // runs in the identity of the order: the writer must read what forwarded names
-  { name: "checkForwarded" },
+  { name: "checkForwarded", hookOnly: true },
   // reads a draft's letterhead reference as the carrier
   { name: "send", impersonates: ["system"] },
   // reads the mail, its order and its mailbox as the carrier, for a caller holding write on the order
@@ -1023,7 +1023,7 @@ export const operations: OperationDef[] = [
   // original again as a new mail, as the carrier
   { name: "recheckJob", impersonates: ["system"] },
   { name: "recheckMail", impersonates: ["system"] },
-  { name: "checkAttachment", impersonates: ["system"] },
+  { name: "checkAttachment", impersonates: ["system"], hookOnly: true },
   { name: "depositPreview", impersonates: ["system"] },
   { name: "confirmDeposit", impersonates: ["system"] },
   { name: "deposit", impersonates: ["system"] },
@@ -1031,14 +1031,14 @@ export const operations: OperationDef[] = [
   { name: "deposited", impersonates: ["system"] },
   { name: "draftsFolderFound", impersonates: ["system"] },
   { name: "createConnectionMailbox", impersonates: ["system"] },
-  { name: "checkDeposit", impersonates: ["system"] },
+  { name: "checkDeposit", impersonates: ["system"], hookOnly: true },
   // letterheads of earlier versions, kept for the stock
-  { name: "checkLetterhead", impersonates: ["system"] },
+  { name: "checkLetterhead", impersonates: ["system"], hookOnly: true },
   // a draft points only to a series marked as a letterhead with an edition in force; reads the
   // series as the carrier
   { name: "checkLetterheadSeries", impersonates: ["system"], hookOnly: true },
   // knows the module's own writes by the carrier
-  { name: "checkMail", impersonates: ["system"] },
+  { name: "checkMail", impersonates: ["system"], hookOnly: true },
   // reads the queued mails of a campaign and cancels them as the carrier, after its own checks
   { name: "cancelCampaign", impersonates: ["system"] },
   // write the campaign as the carrier, after their own checks
@@ -1046,7 +1046,7 @@ export const operations: OperationDef[] = [
   { name: "resumeCampaign", impersonates: ["system"] },
   { name: "deleteCampaign", impersonates: ["system"] },
   // fills a mailbox's send window as the carrier
-  { name: "fillWindow", impersonates: ["system"] },
+  { name: "fillWindow", impersonates: ["system"], hookOnly: true },
   // filter hooks: put an object into its work room while it has work there, and take it out after
   { name: "placeWork", impersonates: ["system"], hookOnly: true },
   // a mail lies in the room of its mailbox; relinked, it moves along

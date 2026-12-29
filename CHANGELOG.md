@@ -136,6 +136,15 @@ load), and `dms` 0.7.0-alpha.22 or later as before.
   part), while drafts and their attachments go. `checkAttachment` now also guards such an
   attachment when the caller cannot read it, and `releaseReferences` releases the module's
   references to it. The module's own cascades run no hooks and are unchanged.
+- **Every hook operation is `hookOnly` (interface change).** `checkMail`, `checkAttachment`,
+  `checkMailboxRoom`, `checkDeposit`, `checkForwarded`, `checkLetterhead` and `fillWindow` now run
+  only as hooks, like the module's other hook operations; a request or a call from module code is
+  refused by the kernel with `module.hook_only` (400). Called directly with hook parameters of
+  one's own, `checkMail` and `checkAttachment` answered a protected mail or attachment the caller
+  cannot read with `mail.module_only` and an unknown id with `{}`, and so told that the object
+  exists and is protected. `checkMailboxRoom` is no longer an operation to call on its own; the
+  same checks still run on every order that creates, links or unlinks a mailbox. Hook calls are
+  unchanged.
 - **Refusals of kernel 0.13.0-beta.5.** The runs that write each item in a transaction of its
   own (`freezeReady`, `convertStock`, `freezeStock`, the upgrade of the stock) try an item once
   more when the kernel answers `delete.parts_changed` or `link.replace_changed`, which are safe to

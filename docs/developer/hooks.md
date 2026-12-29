@@ -3,7 +3,11 @@
 The module declares its hooks in `i3cm/module.ts`. They run inside the order that writes the
 object, whoever writes it and through whichever surface (API, tools, file system view). A `before`
 hook only reads and may refuse; a `commit` hook checks the end state of the order; an `after` hook
-may write in the same order. A refusal aborts the whole order.
+may write in the same order. A refusal aborts the whole order. Every operation below is declared
+`hookOnly`: it runs only as a hook, and the kernel refuses a request for it, or a call from module
+code, with `module.hook_only` (400), so nobody can pass hook parameters such as `phase`,
+`deletedWith` or an id of their own and learn from the answer whether an object they cannot read
+exists.
 
 | Type | On | Phase | Operation |
 |---|---|---|---|
@@ -198,9 +202,9 @@ of a mailbox's room read everything in it.
   1 to 365 (`mail.bad_bounce_wait`), `sendFrom` an address (`mail.bad_params`).
 - In a tenant with more than 5000 mailboxes the check cannot finish (`mail.too_many_mailboxes`).
 
-Called directly (`checkMailboxRoom {id}`) it answers `{}` or the error; the caller need not read
-the mailbox. One who cannot read it gets the same error ids, without the rooms or mailboxes
-involved in `params`.
+The writer of the order need not read the mailbox: one who cannot read it gets the same error ids,
+without the rooms or mailboxes involved in `params`. The check is not an operation of its own any
+more: like every hook it is `hookOnly`.
 
 ## `settleClone`
 

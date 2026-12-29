@@ -24372,6 +24372,63 @@ fn the_hook_is_declared_for_the_types_whose_deletes_it_releases() {
     }
 }
 
+/// Every operation a hook runs is `hookOnly`: the kernel refuses a request for it, or a call from
+/// module code, with `module.hook_only` before it runs. Called directly with hook parameters of
+/// one's own (`phase`, `on`, `deletedWith`, an id), a guard such as `checkMail` or
+/// `checkAttachment` would otherwise answer a protected object the caller cannot read with a
+/// refusal and an unknown id with `{}`, and so tell that the object exists and is protected. With
+/// the flag both answers are the kernel's same refusal. Nothing of the module calls these
+/// operations other than as hooks: not the page, not the module code, not the ways.
+#[test]
+fn every_operation_a_hook_runs_is_hook_only() {
+    use std::collections::BTreeSet;
+    let m = include_str!("../../../i3cm/module.ts");
+    let ops_start = m.find("export const operations").unwrap();
+    let ops_end = m[ops_start..].find("\n];").unwrap() + ops_start;
+    let hooks_start = m.find("export const hooks").unwrap();
+    let hooks_end = m[hooks_start..].find("\n];").unwrap() + hooks_start;
+    let mut hook_only = BTreeSet::new();
+    for piece in m[ops_start..ops_end].split("{ name: \"").skip(1) {
+        let name = &piece[..piece.find('"').unwrap()];
+        let decl = &piece[..piece.find('}').unwrap()];
+        if decl.contains("hookOnly: true") {
+            hook_only.insert(name.to_string());
+        }
+    }
+    let mut run_by_hooks = BTreeSet::new();
+    for piece in m[hooks_start..hooks_end].split("op: \"").skip(1) {
+        run_by_hooks.insert(piece[..piece.find('"').unwrap()].to_string());
+    }
+    assert!(run_by_hooks.len() >= 20, "{run_by_hooks:?}");
+    for op in [
+        "checkMail",
+        "checkAttachment",
+        "checkMailboxRoom",
+        "checkDeposit",
+        "checkForwarded",
+        "checkLetterhead",
+        "fillWindow",
+    ] {
+        assert!(run_by_hooks.contains(op), "{op}");
+    }
+    let open: Vec<_> = run_by_hooks.difference(&hook_only).collect();
+    assert!(open.is_empty(), "run by hooks but not hookOnly: {open:?}");
+    // typecat refuses a hookOnly operation no hook runs
+    let unused: Vec<_> = hook_only.difference(&run_by_hooks).collect();
+    assert!(unused.is_empty(), "hookOnly without a hook: {unused:?}");
+    // nothing else of the module names them as an operation to call
+    let page = include_str!("../../../i3cm/ui/mail.html");
+    let smtp = include_str!("../../../ways/mail-smtp/i3cm/module.ts");
+    let imap = include_str!("../../../ways/mail-imap/i3cm/module.ts");
+    for op in &hook_only {
+        let quoted = format!("\"{op}\"");
+        for (what, text) in [("page", page), ("mail-smtp", smtp), ("mail-imap", imap)] {
+            assert!(!text.contains(&quoted), "{what} names {op}");
+            assert!(!text.contains(&format!("ops/{op}")), "{what} calls {op}");
+        }
+    }
+}
+
 #[test]
 fn delete_campaign_lets_the_mails_still_pointing_to_it_go_of_it() {
     let params = json!({ "mailbox": "mb1", "campaign": "c1" });
