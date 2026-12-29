@@ -6,9 +6,9 @@
 //!   `needsTnef` in `mail-work/tnef`, a queued deposit in the work room of its `way`, and a mailbox
 //!   the depositing drone reaches (`reachedOverImap`) in `mail-work/imap-proposal`; leaving the
 //!   filter takes it out again.
-//! * `followMailbox` (hook on linking and unlinking the end `mailbox` of a mail): the mail lies in
-//!   the room of its mailbox; without a mailbox it falls back to the module room (`mail`, or
-//!   `mail-private` for a mailbox of a mailbox connection).
+//! * `followMailbox` (hook on linking the end `mailbox` of a mail): the mail lies in the room of
+//!   its mailbox, out of the module room and, when an existing mail is relinked, out of the rooms of
+//!   other mailboxes. An unlink moves nothing: a mail without a mailbox stays where it lies.
 //! * Reports of drones and workers (`sent`, `deposited`, `draftsFolderFound`, `addTnefParts`,
 //!   `failTnef`, `storeArchivePdf`, `failArchivePdf`) are taken only for an object that lies in the
 //!   work room (`mail.not_waiting` otherwise) and from a caller who may create the marker type
@@ -355,11 +355,17 @@ pub(crate) fn follow_ops(
     Ok(ops)
 }
 
-/// `followMailbox` (hook after a link or unlink at the end `mailbox` of a mail): a linked mail is
-/// put into the room of its mailbox and taken out of the module room; an unlinked one leaves the
-/// room of its former mailbox, into the module room when it would lie nowhere else (`mail-private`
-/// for a mailbox of a mailbox connection). A mail still linked to a mailbox of that room stays.
+/// `followMailbox` (hook after a link at the end `mailbox` of a mail): a linked mail is put into the
+/// room of its mailbox and taken out of the module room. A `link` naming an existing mail by its id
+/// (also one with `replace: true`) also takes it out of the rooms of other mailboxes it still lies in: the room of
+/// the mailbox an `unlink` earlier in the order (or in an earlier order) ended. An unlink moves
+/// nothing: the kernel's hooks cannot tell whether a later operation of the same order links the
+/// mail again, and moving it out at once would hide a draft from a drafter who reads only the
+/// mailbox rooms before the order links it. A mail without a mailbox stays where it lies.
 pub fn follow_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    if params.get("on").and_then(Value::as_str) != Some("link") {
+        return Ok(json!({}));
+    }
     let (Some(mail), Some(mailbox)) = (
         params.get("id").and_then(Value::as_str),
         params.get("other").and_then(Value::as_str),
@@ -372,34 +378,62 @@ pub fn follow_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
     let Some((room, private)) = mailbox_room(host, mailbox) else {
         return Ok(json!({}));
     };
-    let ops = match params.get("on").and_then(Value::as_str) {
-        Some("link") => follow_ops(host, mail, &view, &room, private)?,
-        Some("unlink") => {
-            let still = refs(&view, "mailbox")
-                .iter()
-                .any(|m| mailbox_room(host, m).is_some_and(|(r, _)| r == room));
-            if still || !lies_in(&view, &room) || !refs(&view, "carrier").is_empty() {
-                return Ok(json!({}));
-            }
-            let work = work_ids(host);
-            let elsewhere = rooms_of(&view)
-                .iter()
-                .any(|r| *r != room && !work.contains(r));
-            let mut ops = vec![];
-            if !elsewhere {
-                let fallback = room_id(host, if private { PRIVATE_ROOM } else { MODULE_ROOM })?;
-                ops.push(json!({ "op": "place", "id": mail, "room": fallback }));
-            }
-            ops.push(json!({ "op": "remove", "id": mail, "room": room }));
-            ops
-        }
-        _ => vec![],
-    };
+    let mut ops = follow_ops(host, mail, &view, &room, private)?;
+    if relinked(params, mail) && refs(&view, "carrier").is_empty() {
+        ops.extend(leave_other_mailboxes(host, mail, &view, &room));
+    }
     if !ops.is_empty() {
         host.order_as_system(&Value::Array(ops.clone()))?;
         align_rooms(host, mail)?;
     }
     Ok(json!({ "mail": mail, "ops": ops.len() }))
+}
+
+/// Whether the hook runs for a `link` operation that names the mail by its id: a mail that existed
+/// before the order is relinked. Not for a mail created in the same order and named by its local
+/// name (an import or a draft into a room the caller chose), nor for the links the kernel makes
+/// for a new object (a clone: `op` is its `create`); the rooms such a mail was created in stay.
+fn relinked(params: &Value, mail: &str) -> bool {
+    let Some(op) = params.get("op") else {
+        return false;
+    };
+    op.get("op").and_then(Value::as_str) == Some("link")
+        && (op.get("from").and_then(Value::as_str) == Some(mail)
+            || op.get("id").and_then(Value::as_str) == Some(mail))
+}
+
+/// The removes that take a mail (`view`) out of the rooms of mailboxes other than its own: rooms
+/// of the kind `mail:mailbox` or that a mailbox points to, apart from `room` (the room of the
+/// mailbox just linked), the rooms of the mailboxes it points to, the work rooms and the module's
+/// rooms (`follow_ops` handles those).
+fn leave_other_mailboxes(host: &dyn Host, mail: &str, view: &Value, room: &str) -> Vec<Value> {
+    let mut keep: Vec<String> = vec![room.to_string()];
+    for mb in refs(view, "mailbox") {
+        if let Some((r, _)) = mailbox_room(host, &mb) {
+            keep.push(r);
+        }
+    }
+    keep.extend(work_ids(host));
+    for name in [MODULE_ROOM, PRIVATE_ROOM] {
+        if let Ok(r) = room_id(host, name) {
+            keep.push(r);
+        }
+    }
+    let mut ops = vec![];
+    for r in rooms_of(view) {
+        if keep.contains(&r) {
+            continue;
+        }
+        let Ok(rv) = host.get_as_system(&r) else {
+            continue;
+        };
+        if crate::mailbox::kind_of(&rv).as_deref() == Some(crate::ROOM_KIND)
+            || !refs(&rv, "roomMailbox").is_empty()
+        {
+            ops.push(json!({ "op": "remove", "id": mail, "room": r }));
+        }
+    }
+    ops
 }
 
 /// `settleClone` (hook after the create of a mail or a mail attachment, carrier): for a clone

@@ -86,6 +86,21 @@ exists; until then the CI checks and builds against the kernel commit that has t
   (`mail.no_room_of_its_own`); the module's own moves unlink first and act as its carrier. The
   approval of a mailing counts only when the mailing points to exactly one mailbox, the one sent
   from (`mail.campaign_not_released`).
+- **Moving a draft to another mailbox with unlink, then link.** The kernel checks the end
+  `mailbox` at each `link`, so moving a draft takes one `link` with `"replace": true`, or an
+  `unlink` followed by the `link` in one order. The second way failed for a drafter: `followMailbox`
+  ran after the unlink, took the draft out of its mailbox's room and put it into `mail`, which a
+  drafter does not read, so the `link` that followed did not find it (`object.not_found`), and an
+  unlink alone lost the draft for its drafter. `followMailbox` now runs only after a `link`: it
+  puts the mail into the new mailbox's room and takes it out of `mail` and `mail-private` (unless
+  its mailbox is a connection's) as before, and a `link` naming an existing mail by its id (also
+  with `replace: true`) takes it out of the rooms of other mailboxes as well (of the kind
+  `mail:mailbox`, or that a mailbox points to). A mail created and linked in one order (named by
+  its local name) and a clone keep the rooms they were created in. An unlink moves nothing: a
+  mail without a mailbox stays where it lies, so a draft unlinked alone stays readable in the
+  room of its former mailbox (before, it fell back to `mail` or `mail-private`). The hook
+  registration for `unlink` at `mailbox` is gone. See "Moving a draft to another mailbox" in the
+  hooks guide.
 - **Guards for the links the kernel makes, and for part links.** With kernel 0.13.0-beta.5 the
   links of `create` with `sameWholeAs` and of clones fire link hooks before the new object exists:
   `checkAttachment` now guards the mail such a new attachment is linked to (`other`), so a new

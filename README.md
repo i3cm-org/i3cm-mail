@@ -779,11 +779,14 @@ or depositing drone has work on an object, the object lies in its work room as w
   `mail-work/smtp`, a queued deposit in the work room of its
   `way`, and a mailbox the depositing drone reaches (`reachedOverImap`) in
   `mail-work/imap-proposal`; leaving the filter takes it out again.
-- `followMailbox` (hook after linking or unlinking `mailbox` of a mail): the mail lies in the room of
+- `followMailbox` (hook after linking `mailbox` of a mail): the mail lies in the room of
   its mailbox. Linked to a mailbox of a mailbox connection, it is placed in the mailbox's room and
   in `mail-private` and taken out of `mail`; linked to a mailbox below `mail`, it is placed in the
-  mailbox's room and taken out of `mail` and `mail-private`. Without a mailbox it falls back to the
-  module room (`mail`, or `mail-private` for a mailbox of a mailbox connection). Attachments follow
+  mailbox's room and taken out of `mail` and `mail-private`; a `link` naming an existing mail by
+  its id also takes it out of the room of its former mailbox. An unlink moves nothing: a mail without a mailbox stays where
+  it lies. To move a draft to another mailbox, send one `link` with `"replace": true`, or an
+  `unlink` at `mailbox` followed by the `link` in one order (the end holds one target, and a second
+  `link` alone is refused with `cardinality.violated`). Attachments follow
   their mail as its parts. Known limitation: attachments stored by earlier versions keep their own
   placement in the room they were created in as well, since the kernel's view does not show which
   placements of an object are its own and a wrong remove would abort the order; whoever reads that

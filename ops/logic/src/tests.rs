@@ -11075,22 +11075,12 @@ fn follow_mailbox_keeps_a_mail_in_the_room_of_its_mailbox() {
         last_sys(&h),
         json!([{ "op": "place", "id": "x1", "room": "rA" }, { "op": "remove", "id": "x1", "room": "room-mail" }])
     );
-    // unlinked and nowhere else: back into the module room
+    // an unlink moves nothing: the mail stays where it lies (an order may still link it again)
+    let n = h.system_orders.borrow().len();
     add_view(&h, "x2", mail_in("x2", &["rA", ROOM_SMTP], None, None));
     follow_mailbox(&h, &json!({ "on": "unlink", "id": "x2", "other": "mbA" })).unwrap();
-    assert_eq!(
-        last_sys(&h),
-        json!([{ "op": "place", "id": "x2", "room": "room-mail" }, { "op": "remove", "id": "x2", "room": "rA" }])
-    );
-    // a mailbox of a connection falls back to mail-private, never to mail
     add_view(&h, "x3", mail_in("x3", &["rP"], None, None));
     follow_mailbox(&h, &json!({ "on": "unlink", "id": "x3", "other": "mbP" })).unwrap();
-    assert_eq!(
-        last_sys(&h),
-        json!([{ "op": "place", "id": "x3", "room": ROOM_PRIVATE }, { "op": "remove", "id": "x3", "room": "rP" }])
-    );
-    // still linked to a mailbox of that room: stays
-    let n = h.system_orders.borrow().len();
     add_view(&h, "x4", mail_in("x4", &["rA"], Some("mbA"), None));
     follow_mailbox(&h, &json!({ "on": "unlink", "id": "x4", "other": "mbA" })).unwrap();
     assert_eq!(h.system_orders.borrow().len(), n);
@@ -11103,6 +11093,243 @@ fn follow_mailbox_keeps_a_mail_in_the_room_of_its_mailbox() {
         last_sys(&h),
         json!([{ "op": "place", "id": "x5", "room": "rA" }])
     );
+}
+
+/// A host with two mailboxes of the room kind `mail:mailbox` (`mbD1` in `rD1`, `mbD2` in `rD2`;
+/// `rD1` known by its kind, `rD2` by the mailbox pointing to it), a plain room `rX` and a draft
+/// `dr` in `rD1` linked to `mbD1`.
+fn relink_host() -> Fake {
+    let h = rooms_host();
+    for (mb, r) in [("mbD1", "rD1"), ("mbD2", "rD2")] {
+        add_view(
+            &h,
+            mb,
+            json!({ "id": mb, "rooms": [r], "parts": [ { "type": MAILBOX, "attributes": { "name": mb, "server": "s", "account": mb } } ], "references": { "room": [r] } }),
+        );
+    }
+    add_view(
+        &h,
+        "rD1",
+        json!({ "id": "rD1", "parts": [ { "type": ROOM, "attributes": { "name": "D1", "kind": crate::ROOM_KIND } } ], "references": { "parent": ["room-mail"] } }),
+    );
+    add_view(
+        &h,
+        "rD2",
+        json!({ "id": "rD2", "parts": [ { "type": ROOM, "attributes": { "name": "D2" } } ], "references": { "parent": ["room-mail"], "roomMailbox": ["mbD2"] } }),
+    );
+    add_view(
+        &h,
+        "rX",
+        json!({ "id": "rX", "parts": [ { "type": ROOM, "attributes": { "name": "X" } } ], "references": { "parent": ["room-mail"] } }),
+    );
+    add_view(
+        &h,
+        "dr",
+        mail_in("dr", &["rD1"], Some("mbD1"), Some("draft")),
+    );
+    h
+}
+
+/// As the kernel: the place and remove operations of the carrier's orders since `from` change the
+/// rooms of the objects they name, and the end `mailbox` of `id` is set to `mailbox`.
+fn relinked(h: &Fake, from: usize, id: &str, mailbox: Option<&str>) {
+    let orders: Vec<Value> = h.system_orders.borrow()[from..].to_vec();
+    let mut views = h.views.borrow_mut();
+    for op in orders
+        .iter()
+        .flat_map(|o| o.as_array().cloned().unwrap_or_default())
+    {
+        let Some(v) = views
+            .iter_mut()
+            .find(|(i, _)| Some(i.as_str()) == op["id"].as_str())
+            .map(|(_, v)| v)
+        else {
+            continue;
+        };
+        let rooms = v["rooms"].as_array_mut().unwrap();
+        match op["op"].as_str() {
+            Some("place") if !rooms.contains(&op["room"]) => rooms.push(op["room"].clone()),
+            Some("remove") => rooms.retain(|r| *r != op["room"]),
+            _ => {}
+        }
+    }
+    let v = &mut views.iter_mut().find(|(i, _)| i == id).unwrap().1;
+    v["references"]["mailbox"] = match mailbox {
+        Some(m) => json!([m]),
+        None => json!([]),
+    };
+}
+
+fn rooms_now(h: &Fake, id: &str) -> Value {
+    h.views.borrow().iter().find(|(i, _)| i == id).unwrap().1["rooms"].clone()
+}
+
+/// What the kernel runs of `followMailbox` for one order `[unlink dr.mailbox, link dr.mailbox → mbD2]`
+/// (or one `link` with `replace: true`, which fires the unlink hooks and then the link hooks):
+/// after each operation the view changes, then the after hook runs. Answers the rooms after the
+/// unlink and at the end.
+fn relink_draft(h: &Fake, link: Value) -> (Value, Value) {
+    let n = h.system_orders.borrow().len();
+    relinked(h, n, "dr", None);
+    follow_mailbox(h, &json!({ "phase": "after", "on": "unlink", "id": "dr", "end": "mailbox", "other": "mbD1", "reference": "mail:Mail.mailbox", "op": link })).unwrap();
+    let between = rooms_now(h, "dr");
+    let m = h.system_orders.borrow().len();
+    relinked(h, m, "dr", Some("mbD2"));
+    follow_mailbox(h, &json!({ "phase": "after", "on": "link", "id": "dr", "end": "mailbox", "other": "mbD2", "reference": "mail:Mail.mailbox", "op": link })).unwrap();
+    relinked(h, m, "dr", Some("mbD2"));
+    // the draft never passed through the module room
+    assert!(
+        h.system_orders.borrow()[n..]
+            .iter()
+            .all(|o| !o.to_string().contains("room-mail")),
+        "{:?}",
+        &h.system_orders.borrow()[n..]
+    );
+    (between, rooms_now(h, "dr"))
+}
+
+#[test]
+fn a_drafter_moves_a_draft_with_unlink_then_link_in_one_order() {
+    let h = relink_host();
+    let n = h.system_orders.borrow().len();
+    let (between, end) = relink_draft(
+        &h,
+        json!({ "op": "link", "reference": "mail:Mail.mailbox", "from": "dr", "to": "mbD2" }),
+    );
+    // after the unlink the draft still lies in the room of its former mailbox, where the drafter
+    // reads it, so the link that follows finds it
+    assert_eq!(between, json!(["rD1"]));
+    assert_eq!(end, json!(["rD2"]));
+    assert_eq!(
+        h.system_orders.borrow()[n..].to_vec(),
+        vec![
+            json!([{ "op": "place", "id": "dr", "room": "rD2" }, { "op": "remove", "id": "dr", "room": "rD1" }])
+        ]
+    );
+    // and back, the room known by the mailbox pointing to it
+    let n = h.system_orders.borrow().len();
+    relinked(&h, n, "dr", None);
+    follow_mailbox(&h, &json!({ "on": "unlink", "id": "dr", "other": "mbD2" })).unwrap();
+    relinked(&h, n, "dr", Some("mbD1"));
+    follow_mailbox(
+        &h,
+        &json!({ "on": "link", "id": "dr", "other": "mbD1", "op": { "op": "link", "from": "dr", "to": "mbD1" } }),
+    )
+    .unwrap();
+    relinked(&h, n, "dr", Some("mbD1"));
+    assert_eq!(rooms_now(&h, "dr"), json!(["rD1"]));
+}
+
+#[test]
+fn a_link_with_replace_moves_a_draft_into_the_new_room_only() {
+    let h = relink_host();
+    let (between, end) = relink_draft(
+        &h,
+        json!({ "op": "link", "reference": "mail:Mail.mailbox", "from": "dr", "to": "mbD2", "replace": true }),
+    );
+    assert_eq!(between, json!(["rD1"]));
+    assert_eq!(end, json!(["rD2"]));
+}
+
+#[test]
+fn an_unlink_alone_leaves_the_draft_where_it_lies() {
+    let h = relink_host();
+    let n = h.system_orders.borrow().len();
+    relinked(&h, n, "dr", None);
+    follow_mailbox(&h, &json!({ "phase": "after", "on": "unlink", "id": "dr", "end": "mailbox", "other": "mbD1", "op": { "op": "unlink", "id": "dr", "end": "mailbox" } })).unwrap();
+    assert_eq!(h.system_orders.borrow().len(), n);
+    assert_eq!(rooms_now(&h, "dr"), json!(["rD1"]));
+    // linked again later, in an order of its own: into the new room, out of the old one
+    follow_mailbox(
+        &h,
+        &json!({ "on": "link", "id": "dr", "other": "mbD2", "op": { "op": "link", "from": "dr", "to": "mbD2" } }),
+    )
+    .unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "dr", "room": "rD2" }, { "op": "remove", "id": "dr", "room": "rD1" }])
+    );
+}
+
+#[test]
+fn a_relink_keeps_other_rooms_and_new_mails_keep_theirs() {
+    let h = relink_host();
+    // a draft also placed in a plain room keeps it, and leaves `mail` as before
+    add_view(
+        &h,
+        "d2",
+        mail_in(
+            "d2",
+            &["rD1", "rX", "room-mail"],
+            Some("mbD2"),
+            Some("draft"),
+        ),
+    );
+    follow_mailbox(
+        &h,
+        &json!({ "on": "link", "id": "d2", "other": "mbD2", "op": { "op": "link", "from": "d2", "to": "mbD2" } }),
+    )
+    .unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "d2", "room": "rD2" }, { "op": "remove", "id": "d2", "room": "room-mail" }, { "op": "remove", "id": "d2", "room": "rD1" }])
+    );
+    // the links the kernel makes for a clone (`op` the create): a room the clone chose stays
+    add_view(
+        &h,
+        "c1",
+        mail_in("c1", &["rD1"], Some("mbD2"), Some("draft")),
+    );
+    follow_mailbox(
+        &h,
+        &json!({ "on": "link", "id": "c1", "other": "mbD2", "op": { "op": "clone", "id": "dr" } }),
+    )
+    .unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "c1", "room": "rD2" }])
+    );
+    // a nested mail lies where its carrier lies: only placed
+    let mut x = mail_in("x", &["rD1"], Some("mbD2"), None);
+    x["references"]["carrier"] = json!(["dr"]);
+    add_view(&h, "x", x);
+    follow_mailbox(
+        &h,
+        &json!({ "on": "link", "id": "x", "other": "mbD2", "op": { "op": "link", "from": "x", "to": "mbD2" } }),
+    )
+    .unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "x", "room": "rD2" }])
+    );
+    // a mail created in the same order (named by its local name, as an import into a chosen room
+    // does): the room it was created in stays
+    add_view(&h, "i1", mail_in("i1", &["rD1"], Some("mbD2"), None));
+    follow_mailbox(&h, &json!({ "on": "link", "id": "i1", "other": "mbD2", "op": { "op": "link", "reference": "mail:Mail.mailbox", "from": "r1", "to": "mbD2" } })).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "i1", "room": "rD2" }])
+    );
+    // without `op` (an older kernel): only placed, as before
+    add_view(&h, "i2", mail_in("i2", &["rD1"], Some("mbD2"), None));
+    follow_mailbox(&h, &json!({ "on": "link", "id": "i2", "other": "mbD2" })).unwrap();
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "i2", "room": "rD2" }])
+    );
+    // already in place: nothing written
+    let n = h.system_orders.borrow().len();
+    add_view(
+        &h,
+        "d3",
+        mail_in("d3", &["rD2"], Some("mbD2"), Some("draft")),
+    );
+    follow_mailbox(
+        &h,
+        &json!({ "on": "link", "id": "d3", "other": "mbD2", "op": { "op": "link", "from": "d3", "to": "mbD2" } }),
+    )
+    .unwrap();
+    assert_eq!(h.system_orders.borrow().len(), n);
 }
 
 #[test]

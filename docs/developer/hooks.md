@@ -17,7 +17,7 @@ may write in the same order. A refusal aborts the whole order.
 | `mail:Mail` | link at `letterheadSeries`, `letterheadEdition` | before | `checkLetterheadSeries` |
 | `mail:LetterheadSeries` | create (and attach), delete (and detach) | before | `checkLetterheadSeries` |
 | `mail:Mail` | link, unlink at `mailbox`, `carrier`, `concerns`, `duplicateOf`; delete | before | `checkMail` |
-| `mail:Mail` | link, unlink at `mailbox` | after | `followMailbox` |
+| `mail:Mail` | link at `mailbox` | after | `followMailbox` |
 | `mail:Mail`, `mail:MailAttachment` | create (a clone only) | after | `settleClone` |
 | `mail:Letterhead` | create, update | before | `checkLetterhead` |
 | `mail:LetterheadFile` | create, update, content; link at `letterhead` | before | `checkLetterhead` |
@@ -201,15 +201,32 @@ place already.
 
 ## `followMailbox`
 
-After a link or unlink at the end `mailbox` of a mail, as the carrier:
+After a link at the end `mailbox` of a mail, as the carrier:
 
 - linked to a mailbox of a mailbox connection: the mail is put into the mailbox's room and into
   `mail-private`, and taken out of `mail`;
 - linked to a mailbox below `mail`: the mail is put into the mailbox's room and taken out of `mail`
   and `mail-private`;
-- unlinked: the mail leaves the room of its former mailbox, and falls back to the module room
-  (`mail`, or `mail-private` for a mailbox of a mailbox connection) when it would lie nowhere else.
-  A mail still linked to a mailbox of that room stays.
+- a `link` that names an existing mail by its id (`from`, also with `replace: true`) also takes the
+  mail out of the rooms of other mailboxes it still lies in (rooms of the kind `mail:mailbox` or
+  that a mailbox points to, apart from the rooms of the mailboxes it points to): the room of its
+  former mailbox. Rooms of another kind stay, and so do the rooms a mail was created in when the
+  same order links it by its local name (an import or a draft into a chosen room), and those of a
+  clone (the links the kernel makes for a clone pass `op` the clone's `create`).
+
+An unlink at `mailbox` runs no hook and moves nothing: the mail stays where it lies. The kernel's
+after hooks cannot tell whether a later operation of the same order links the mail again, and
+taking it out of its mailbox's room at the unlink would hide a draft from a drafter who reads only
+the mailbox rooms before the order's `link` could find it. A draft unlinked and not linked again
+stays in the room of its former mailbox, readable as before; linking it to a mailbox later moves it.
+
+**Moving a draft to another mailbox.** The end `mailbox` holds one target, and the kernel checks
+that at each `link`: a `link` to a second mailbox while the first is linked is refused
+(`cardinality.violated`). Send either one `link` with `"replace": true`
+(`{"op": "link", "reference": "mail:Mail.mailbox", "from": draft, "to": mailbox, "replace": true}`),
+which ends the old link and fires its unlink hooks before the link hooks, or one order with an
+`unlink` at `mailbox` followed by the `link`. Either way the draft ends in the new mailbox's room
+only. Protected mails (received, queued or sent) keep their mailbox (`checkMail`).
 
 Nested mails lie where their carrier lies. Attachments are parts of their mail and follow it; an
 import into a mailbox takes them out of the room they were created in. Attachments stored by

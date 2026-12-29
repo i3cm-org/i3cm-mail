@@ -1109,7 +1109,6 @@ export const hooks: HookDef[] = [
   { type: "mail:Mail", on: "link", end: "campaignRef", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "unlink", end: "campaignRef", phase: "before", op: "checkMail" },
   { type: "mail:Mail", on: "link", end: "mailbox", phase: "after", op: "followMailbox" },
-  { type: "mail:Mail", on: "unlink", end: "mailbox", phase: "after", op: "followMailbox" },
   // work rooms: what a drone or worker has to do lies in its work room as well
   { filter: "@reportable", on: "enter", op: "placeWork" },
   { filter: "@reportable", on: "leave", op: "placeWork" },
