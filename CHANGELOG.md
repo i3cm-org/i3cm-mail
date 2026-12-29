@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.0-alpha.1 (unreleased)
+## 0.22.0-alpha.1 (2026-12-29)
 
 Built against kernel 0.13.0-beta.5 of `i3cm-base` (the WIT `i3cm:module@0.13.0` with
 `seat-holders`, `seats-of` and `may-caller`; the component imports `seat-holders` and
