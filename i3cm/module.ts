@@ -810,12 +810,17 @@ export const filters: Record<string, FilterDef> = {
  * - `attachArchivePdf {mail, ticket, sha256}` attaches an archive PDF made elsewhere to a stored
  *   mail, also a frozen one, for a caller who may import into its room (`mail.not_importer`);
  * - `freezeReady` (schedule, every 10 minutes, carrier only) freezes a page of 50 mails of
- *   `readyToFreeze`, each in an order of its own (letterhead and campaign links end first);
+ *   `readyToFreeze`, each in an order of its own (letterhead and campaign links end first); it
+ *   pages through `freezeCandidate` and checks the rest of `readyToFreeze` per mail, as
+ *   `freezeStock` does;
  * - `freezeStock {limit?, after?, dryRun?, count?}` does the same in pages for a caller who may
  *   write the mailboxes of the mails, without needing to read the mails (`waiting` counts mails
  *   whose work still hangs; `count: true` counts per set of rooms the caller sees, the rights asked once per set of rooms and mailbox); like `prepareStock` and
  *   `upgradeStock` it hands out a cursor naming a mail the caller cannot read sealed (`s1.…`, with
- *   the tenant's `mail:CursorKey`), and its answers name no object the caller cannot read;
+ *   the tenant's `mail:CursorKey`), and its answers name no object the caller cannot read; all
+ *   three refuse a parameter they do not know (`mail.bad_params` naming it), and `freezeStock` and
+ *   `upgradeStock` answer at once with nothing done and `next` null in a tenant without any
+ *   mailbox, for a caller who may create mailboxes;
  * - `recordDeliveryEvent {mail, kind, recipient?, at?, source?, report?}` records a bounce or
  *   complaint of a sent mail: in its send log while it is open (a bounce of every envelope
  *   recipient closes the log), as `mail:DeliveryEvent` once it is frozen; for importers of its
@@ -930,7 +935,8 @@ export const filters: Record<string, FilterDef> = {
  *   `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
  *   batches and phases (`mailboxRooms` for mailboxes without a room, except those of connections,
  *   `channel` for mailboxes not yet channels of `dms` (those without a room skipped and counted), then mailboxes, mails (at
- *   most 50 per call), work rooms, ways and deposits, and last `recheck`, the re-checks of mails
+ *   most 50 per call; pages whose mails all lie in place are passed over, up to 40 pages per call
+ *   within its budget), work rooms, ways and deposits, and last `recheck`, the re-checks of mails
  *   stored from a stripped copy; `{phase, done, skipped, passed, next}`, where `passed` counts
  *   objects passed over that need nothing), for mailboxes the caller may write; the phases
  *   `mailboxRooms` and `channel` add `failed` (mailboxes passed over and reported) and

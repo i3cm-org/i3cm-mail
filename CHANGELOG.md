@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.22.1 (2026-12-29)
+
+Fixes the stock runs and the schedule `freezeReady` on large tenants. Built against kernel
+0.13.0-beta.5 as 0.22.0-alpha.1; `minKernel` stays 0.13.0-beta.5.
+
+- **Stock runs page through cheap filters.** The kernel tests an attribute of an attached type
+  (`mail:SendLog`, `mail:Imported`, `mail:CutRecord`) in a filter with a subquery per mail. On a
+  tenant with about 100 000 mails the first call of `upgradeStock` ran in the database for more
+  than five minutes (the filter `importedStock` over `outcome`), and the schedule `freezeReady`
+  ran past its time (`readyToFreeze` over `importedAt`, `outcome`, `bounceUntil`, `bouncedAll`).
+  The module's runs now page through new filters over the mail's own data and check the rest per
+  mail from the page the kernel answers, passing over the candidates that do not match and moving
+  the cursor past them, within the call's budget:
+  - `freezeReady` and `freezeStock` (runs, dry runs and `count`) page through `freezeCandidate`;
+  - the phase `imported` of `upgradeStock` pages through `importedCandidate`;
+  - the phase `recheck` of `prepareStock` pages through `recheckCandidate` and passes over the
+    uncut mails;
+  - the phase `rooms` of `prepareStock` reads on past pages whose mails all lie in place (up to
+    40 pages per call within its budget), instead of answering one page of 50 per call.
+  What each run does to a mail is unchanged. The filters `readyToFreeze`, `importedStock` and
+  `recheckStock` stay as they were for other readers, as do the public lists `imported`,
+  `created`, `sent`, `sendFailed` and `bounced`, which are slow on a large tenant when they
+  match few mails (see the operator guide).
+- **Unknown parameters are refused.** `upgradeStock` and `prepareStock` refuse a parameter they do
+  not know with `mail.bad_params` naming it (`params.param`), as `freezeStock` did; a misspelt
+  cursor no longer starts every call from the beginning.
+- **A tenant without mailboxes.** `upgradeStock` and `freezeStock` answer a caller who may create
+  mailboxes at once with nothing done and `next` null, instead of `mail.not_mailbox_admin` or
+  `rights.denied`.
+- **The way module `mail-smtp` is released.** The release workflow packs `ways/mail-smtp` with the
+  kernel's `pack.mjs`, signs it with the same key as `mail` and attaches
+  `mail-smtp-<version>.tar.gz`, `.tar.gz.sig` and `.json` to the release of the tag. It is not
+  uploaded to the module registry.
+- Version 0.22.1 for `mail`, `mail-smtp` and `mail-imap`.
+
 ## 0.22.0-alpha.1 (2026-12-29)
 
 Built against kernel 0.13.0-beta.5 of `i3cm-base` (the WIT `i3cm:module@0.13.0` with

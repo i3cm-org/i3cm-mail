@@ -13,7 +13,7 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 | Modules | `base`, `tpl` 0.5.0-alpha.3 or later (from mail 0.17: letterheads are template series of `tpl`; from mail 0.18 of kind `letterhead`, which `tpl` has from 0.5.0-alpha.3; it needs kernel 0.13.0-alpha.3 and `tasks`), and `dms` 0.7.0-alpha.22 or later (from mail 0.20: `dms:alignRooms` with `from` for the module that owns a document's type, with which the mails follow their mailbox into another room; from mail 0.19.1 0.7.0-alpha.20 or later: its records of a document, its `concerns` and its channel readers are weak references, which protect no target, so the module no longer counts them as released by `dms`; from mail 0.18 0.7.0-alpha.15 or later: its delete guard asks for `dms:Document` or a type of the document's own module, so a right on a type another module attached to a mail does not delete it; from mail 0.16.2 0.7.0-alpha.9 or later: the filter `withoutChannel` reads `formerRooms` of a channel, and the documents of a channel move along when its mailbox changes room; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` fails on earlier versions with `object.not_found`). Upgrade `dms` right after the kernel and before `mail` |
 | Module world | the component is built against `i3cm:module@0.13.0` with the seats of the kernel (`seat-holders`, `seats-of`, `may-caller`; besides explicit transactions, `fail` and `blockers` for module code; `minKernel` and `kernelFeatures` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
 | Mandatory | yes: the module is active in every tenant |
-| Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are modules of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts` and display texts; they require `base`, `dms` and `mail`. They are **not yet packaged** (see [Way modules from source](#way-modules-from-source)). The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
+| Way modules | `mail-smtp` (sending drone) and `mail-imap` (fetching drone) are modules of their own in this repository (`ways/`), with no WebAssembly component, only `module.ts` and display texts; they require `base`, `dms` and `mail`. From 0.22.1 each release carries `mail-smtp` as a signed package (see [Way modules](#way-modules)); `mail-imap` is not packaged (see [Way modules from source](#way-modules-from-source)). The way module of the depositing drone, `mail-imap-proposal`, is not part of this repository. |
 
 ## Installing
 
@@ -69,12 +69,19 @@ version rises.
 The code is a WebAssembly component in `ops/` (Rust, `wasm32-wasip2`), built for size (it is
 compiled at every start of the kernel). Check the types and pack as described in the repository
 README with the kernel's `typecat` (check) and `pack.mjs` (package). The release workflow packs,
-signs and publishes the package on every tag `v<x.y.z>`.
+signs and publishes the package on every tag `v<x.y.z>`, and from 0.22.1 packs and signs the way
+module `mail-smtp` as a release asset as well.
+
+### Way modules
+
+From 0.22.1 each release carries the way module `mail-smtp` as a signed package of its own,
+beside `mail`: `mail-smtp-<version>.tar.gz` with `mail-smtp-<version>.tar.gz.sig` (the same key
+as `mail`) and `mail-smtp-<version>.json`. It is attached to the release only, not uploaded to the
+module registry: install it from the file. `mail-imap` is not packaged.
 
 ### Way modules from source
 
-The way modules in `ways/` are not yet packaged: neither the CI nor the release workflow builds
-them. Pack one from its directory with the kernel's `pack.mjs`, without `--wasm` (it has no code),
+`mail-imap`, and `mail-smtp` before 0.22.1, are not packaged. Pack one from its directory with the kernel's `pack.mjs`, without `--wasm` (it has no code),
 giving `dms` and `mail` as required modules; the repository README shows the commands. Then
 install the package as above: unsigned only on a development instance, else signed with your own
 key, which you add as trusted (see the kernel's operator documentation).
@@ -172,6 +179,27 @@ Addresses are ASCII; internationalized addresses are not supported yet.
 | Attempts of an order to send (counted by the kernel) | 5 |
 | Mails frozen per run of `freezeReady` (every 10 minutes) | 50 |
 | Deposit reports | 8; confirmation valid 7 days |
+
+## Large tenants (module 0.22.1)
+
+On a tenant with a hundred thousand mails and more, call the stock runs after an upgrade as
+described, page by page with the `next` of each answer (`after`, for `upgradeStock` also
+`inboxAfter` and `flagsAfter`); a parameter a run does not know is refused with `mail.bad_params`,
+so a misspelt cursor no longer starts every call from the beginning. From 0.22.1 `freezeReady`,
+`freezeStock`, `upgradeStock` and the phase `recheck` of `prepareStock` page through filters over
+the mail's own data and check the rest per mail, so each call ends within its budget also when few
+mails match; such a call may answer with `next` set and nothing done, and the next call goes on
+from there. Module 0.22.0 and earlier used filters over attached types for these runs: on a large
+tenant their first call could run in the database for many minutes, and the kernel does not
+cancel such a query when the call times out. Do not run module 0.22.0 stock runs on such a
+tenant; upgrade to 0.22.1 first.
+
+The lists `imported`, `created`, `sent`, `sendFailed`, `bounced`, `readyToFreeze`,
+`importedStock` and `recheckStock` keep their meaning and test attributes of attached types per
+mail; on a large tenant they are slow when they match few mails. Page them with a small `limit`.
+
+A tenant without any mailbox: `freezeStock` and `upgradeStock` answer a caller who may create
+mailboxes at once with nothing done and `next` null.
 
 ## Upgrading to module 0.22: kernel 0.13.0-beta.5 first
 

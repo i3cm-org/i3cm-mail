@@ -337,7 +337,10 @@ earlier versions froze a mail at its import or when it was reported sent.
   filter `readyToFreeze`: received mails (`mail:Imported`) once no order and no failure hangs at
   them or their parts (cut, TNEF, re-check, archive, and processing types of other modules), sent
   mails once their send log is closed (the wait for bounces, `bounceWait` of the mailbox, is over,
-  or every envelope recipient bounced). A mail whose archive PDF is wanted and not made is never
+  or every envelope recipient bounced). It pages through `freezeCandidate`, the filter without the
+  attributes of the attached types, and checks those per mail: the kernel tests such an attribute
+  with a subquery per mail, which takes minutes on a tenant with a hundred thousand mails. A mail
+  whose archive PDF is wanted and not made is never
   frozen: it gets its archive order instead. Drafts and mails whose sending failed never freeze;
   received mails freeze in every folder (`Trash`, `Drafts` and `Junk` too). The schedule pages on
   past mails the kernel refuses, so they do not hold back the others; the carrier may freeze every

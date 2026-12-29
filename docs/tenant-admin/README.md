@@ -44,7 +44,7 @@ Create mailbox rooms below `mail` (`createMailbox` does).
 | `mail:letterheadEditor` | kept for series of kind `other` (a series of kind `letterhead` needs no mark and no right of this module) | attaches the mark `mail:LetterheadSeries` to template series of `tpl` of kind `other` or `letterhead` (in `tpl` and below; give it together with `tpl:user` or `tpl:author` at the series' room, else it cannot see the series); nobody takes it off, a letterhead ends with `tpl:retire`; writing the series, its editions and assets, and publishing them, needs `tpl:author` at the series' room |
 | `mail:deliveryReporter` | a drone or module that reports bounces and complaints (included in its own profile) | reads mails and reports their bounces and complaints (`recordDeliveryEvent`, marker `mail:DeliveryReport`) |
 | `mail:fetcher` | the fetching drone only | reads mailboxes in `mail` and `mail-private`, stores mails with `import`; reads no mail |
-| `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, not yet packaged: the operator installs it from source and activates it first, see [Way modules from source](../operator/README.md#way-modules-from-source)) | reads mailboxes and campaigns; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
+| `mail-smtp:dispatcher` | the sending drone only (way module `mail-smtp`, a signed asset of each release from 0.22.1: the operator installs and activates it first, see [Way modules](../operator/README.md#way-modules)) | reads mailboxes and campaigns; reads the mails in `mail-work/smtp`, writes them only to lock them, and reports on them |
 | `mail-imap-proposal:depositor` | the depositing drone only (way module `mail-imap-proposal`) | reads mailboxes; reads and writes the deposits in `mail-work/imap-proposal` and reports on them; reads no mails |
 | `mail:archiver` | the archiving worker only | reads mails, attachments and archive PDFs in `mail` and `mail-private`; locks (writes) the archive orders (`mail:ArchiveOrder`) and the open archive PDFs of mails frozen before, and reports on them; reads their failures (`mail:ArchiveOrderFailure`, `mail:ArchivePdfFailure`) |
 | `mail:tnefReader` | the TNEF worker only | reads mails and attachments in `mail` and `mail-private`; locks (writes) the orders to unpack TNEF attachments (`mail:TnefOrder`) and reports on them; reads their failures (`mail:TnefOrderFailure`) |
@@ -392,9 +392,9 @@ Module 0.13 (kernel 0.12) replaces the profiles with conditions:
 - `mailboxReader` is gone: give the readers of each mailbox `mail:reader` at the mailbox's room.
   The module records `readers` but does not assign profiles itself.
 - `mail:dispatcher` and `mail:depositor` are gone: the drones get `mail-smtp:dispatcher` and
-  `mail-imap-proposal:depositor` from their way modules (`mail-smtp` is not yet packaged: the
-  operator installs it from source and activates it before `mail-smtp:dispatcher` can be assigned,
-  see [Way modules from source](../operator/README.md#way-modules-from-source)); `archiver` and
+  `mail-imap-proposal:depositor` from their way modules (`mail-smtp`, a signed asset of
+  each release from 0.22.1, is installed and activated by the operator before
+  `mail-smtp:dispatcher` can be assigned, see [Way modules](../operator/README.md#way-modules)); `archiver` and
   `tnefReader` keep their
   names with new rights. Assign all of them without a room.
 - Call `prepareStock` until `next` is `null`, before `freezeStock`. It brings what earlier versions

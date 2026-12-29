@@ -1,6 +1,8 @@
 # CI of the mail module (i3cm/ declarative part, ops/ WASM component), from the shared template
 # of i3cm-org/.github. Checks every push; on a tag v<x.y.z> packs the module (unsigned) in the
-# build, then signs it on a GitHub-hosted runner and publishes it.
+# build, then signs it on a GitHub-hosted runner and publishes it. The way module mail-smtp
+# (ways/mail-smtp, no code) is packed, signed and attached to the same release by the jobs
+# smtp-*: the shared release workflow signs exactly one package per call.
 name: ci
 
 on:
@@ -47,3 +49,149 @@ jobs:
     secrets:
       I3CM_SIGNING_KEY: ${{ secrets.I3CM_SIGNING_KEY }}
       I3CM_REGISTRY_TOKEN: ${{ secrets.I3CM_REGISTRY_TOKEN }}
+
+  # mail-smtp: packed without the signing key, signed in the environment `release` by a job that
+  # sees only the package, attached to the release of the tag (not uploaded to the registry).
+  smtp-pack:
+    needs: ci
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    env:
+      KERNEL_REF: v0.13.0-beta.5         # as kernel-ref of the job ci
+      DEPS: |                            # as module-deps of the job ci
+        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.8.0-alpha.5/tasks-0.8.0-alpha.5.tar.gz 2dd709f033cb72e38541da64996cb715d6dacf1c78ecf640a4c6bb896a6f2985
+        https://github.com/i3cm-org/i3cm-dms/releases/download/v0.7.0-alpha.22/dms-0.7.0-alpha.22.tar.gz 58a621f1e24d6d7c5519070f5a5a14024eeda3f5e3945faade5074941d42d0d8
+        https://github.com/i3cm-org/i3cm-text/releases/download/v0.5.0-alpha.3/tpl-0.5.0-alpha.3.tar.gz bb9ba5afdff2a49242fd3685eec278299d0b8b1b706d2b0cf330bd3d9bb9da0c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: i3cm-org/i3cm-base
+          ref: ${{ env.KERNEL_REF }}
+          path: .i3cm-kernel
+          persist-credentials: false
+      - name: Pack mail-smtp (unsigned)
+        id: pack
+        run: |
+          (cd .i3cm-kernel/tools/typecat && npm ci --no-audit --no-fund)
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p "$RUNNER_TEMP/deps"
+          : > "$RUNNER_TEMP/module-args"
+          printf '%s\n' "$DEPS" | while read -r url sum; do
+            [ -n "$url" ] || continue
+            f="$RUNNER_TEMP/deps/$(basename "$url")"
+            curl -fsSL --proto '=https' -o "$f" "$url"
+            echo "$sum  $f" | sha256sum -c -
+            printf '%s\n' "$f" >> "$RUNNER_TEMP/module-args"
+          done
+          set --
+          while read -r f; do set -- "$@" --module "$f"; done < "$RUNNER_TEMP/module-args"
+          [ "$#" -eq 6 ] || { echo "::error::expected three required modules"; exit 1; }
+          out="$RUNNER_TEMP/smtp-package"
+          rm -rf "$out"
+          env -u I3CM_SIGNING_KEY node .i3cm-kernel/tools/typecat/pack.mjs .i3cm-kernel/types ways/mail-smtp \
+            --version "$version" --out "$out" "$@" --module .
+          ls "$out"/*.sig >/dev/null 2>&1 && { echo "::error::package unexpectedly signed"; exit 1; }
+          python3 - "$out/mail-smtp-$version.tar.gz" "$version" <<'EOF'
+          import json, sys, tarfile
+          pkg, version = sys.argv[1:]
+          entry = json.load(open(pkg[:-7] + ".json"))
+          assert entry["name"] == "mail-smtp" and entry["version"] == version, entry
+          with tarfile.open(pkg, "r:gz") as t:
+              mods = json.load(t.extractfile("module.json"))["modules"]
+          assert [m["name"] for m in mods] == ["mail-smtp"] and mods[0]["version"] == version, mods
+          print(f"package {pkg}: name and version match")
+          EOF
+          (cd "$out" && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          echo "sha256=$(sha256sum "$out/SHA256SUMS" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smtp-package-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/smtp-package
+          if-no-files-found: error
+          retention-days: 7
+
+  smtp-sign:
+    needs: smtp-pack
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 10
+    permissions: {}
+    outputs:
+      sha256: ${{ steps.sign.outputs.sha256 }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smtp-package-${{ github.run_attempt }}
+          path: pkg
+      - name: Sign
+        id: sign
+        working-directory: pkg
+        env:
+          WANT: ${{ needs.smtp-pack.outputs.sha256 }}
+          I3CM_SIGNING_KEY: ${{ secrets.I3CM_SIGNING_KEY }}
+          # the public key the shared release workflow checks the signature of mail against
+          WANT_PUB: 5a83cb3b5329d7769b722e2c5e60c1b462a4cc4b3fa53591cd30431c05fc57d0
+        run: |
+          echo "$WANT  SHA256SUMS" | sha256sum -c -
+          sha256sum -c SHA256SUMS
+          version="${GITHUB_REF_NAME#v}"
+          [ -n "$I3CM_SIGNING_KEY" ] || { echo "::error::I3CM_SIGNING_KEY is not available (environment release)"; exit 1; }
+          # the format of pack.mjs: ed25519 over the 32 bytes of the package's SHA-256, written as hex
+          node - "mail-smtp-$version.tar.gz" "$WANT_PUB" <<'EOF'
+          const crypto = require("node:crypto"), fs = require("node:fs");
+          const [file, wantPub] = process.argv.slice(2);
+          const digest = crypto.createHash("sha256").update(fs.readFileSync(file)).digest();
+          const entry = JSON.parse(fs.readFileSync(file.replace(/\.tar\.gz$/, ".json"), "utf8"));
+          if (entry.sha256 !== digest.toString("hex")) throw new Error("registry entry does not match the package");
+          const key = crypto.createPrivateKey(process.env.I3CM_SIGNING_KEY);
+          const sig = crypto.sign(null, digest, key);
+          const expected = crypto.createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(wantPub, "hex")]), format: "der", type: "spki" });
+          if (!crypto.verify(null, digest, expected, sig)) throw new Error("signature does not verify with the expected public key " + wantPub);
+          fs.writeFileSync(file + ".sig", sig.toString("hex") + "\n");
+          console.log("signed " + file + " (sha256 " + digest.toString("hex") + ")");
+          EOF
+          sha256sum -- * | grep -v ' SHA256SUMS$' > SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS
+          cat SHA256SUMS
+          echo "sha256=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smtp-package-signed-${{ github.run_attempt }}
+          path: pkg
+          if-no-files-found: error
+          retention-days: 7
+
+  # after the shared release job, which creates the release of the tag
+  smtp-publish:
+    needs: [release, smtp-sign]
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smtp-package-signed-${{ github.run_attempt }}
+          path: pkg
+      - name: Attach mail-smtp to the release
+        working-directory: pkg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT: ${{ needs.smtp-sign.outputs.sha256 }}
+        run: |
+          echo "$WANT  SHA256SUMS" | sha256sum -c -
+          sha256sum -c SHA256SUMS
+          version="${GITHUB_REF_NAME#v}"
+          gh release upload "$GITHUB_REF_NAME" "mail-smtp-$version.tar.gz" "mail-smtp-$version.tar.gz.sig" \
+            "mail-smtp-$version.json" -R "$GITHUB_REPOSITORY"

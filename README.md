@@ -110,8 +110,9 @@ and the kernel ends the link (see the tenant administration guide, Deleting and 
 - Profiles have no conditions. `mailboxReader` is gone: the tenant administrator assigns
   `mail:reader` at a mailbox's room to its readers; `readers` is a record only. `dispatcher` and
   `depositor` are gone from `mail`: the sending drone gets `mail-smtp:dispatcher` from the way module
-  `mail-smtp` (in `ways/`, not yet packaged: install it from source and activate it first, see
-  [Way modules from source](docs/operator/README.md#way-modules-from-source)), the depositing drone `mail-imap-proposal:depositor` from the way module
+  `mail-smtp` (in `ways/`; from 0.22.1 a signed asset of each release, before that installed from
+  source, see [Way modules from source](docs/operator/README.md#way-modules-from-source); activate
+  it first), the depositing drone `mail-imap-proposal:depositor` from the way module
   `mail-imap-proposal` (not in this repository). A fetching drone gets the new `mail:fetcher`.
   Assign drone and worker profiles without a room.
 - The filters `readyToDepositImap` and `mailboxesWithoutDraftsFolder` are gone; the lists of a way
@@ -1042,7 +1043,9 @@ freeze last, once their work is done:
   filter `bounced` lists bounced mails.
 - Page images and unpacked archive parts of frozen attachments are loose objects of `dms`, objects
   of their own beside the attachment that do not freeze with it.
-- `freezeStock {limit?, after?, dryRun?}` freezes the mails of `readyToFreeze` in pages for a
+- `freezeStock {limit?, after?, dryRun?}` freezes the mails of `readyToFreeze` (paging through
+  `freezeCandidate` and checking the rest per mail, so that a page stays cheap on a large tenant)
+  in pages for a
   mailbox administrator (`limit`, default 50, at most 100; a larger one counts as 100; `0` or not
   a number gives `mail.bad_params`; `after` the `next` of the previous answer; another parameter
   gives `mail.bad_params`). Per mail: deposits in `preview` or `confirmed` are deleted, `queued`
@@ -1516,8 +1519,10 @@ ways/
 ```
 
 The way modules are modules of their own, with `module.ts` and display texts only (no WebAssembly
-component); they require `base`, `dms` and `mail`. They are **not yet packaged**: the CI and the
-release workflow do not build them. To install `mail-smtp` from source, check and pack its
+component); they require `base`, `dms` and `mail`. From 0.22.1 the release workflow packs and
+signs `mail-smtp` with every tag and attaches it to the release beside `mail`
+(`mail-smtp-<version>.tar.gz`, `.json`, `.sig`); it is not uploaded to the module registry.
+`mail-imap` is not packaged. To install `mail-smtp` from source, check and pack its
 directory like any module without code, giving `dms` and `mail` as required modules (`pack.mjs`
 packs a module without code when `--wasm` is left out):
 
