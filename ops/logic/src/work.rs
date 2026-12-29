@@ -441,7 +441,9 @@ fn leave_other_mailboxes(host: &dyn Host, mail: &str, view: &Value, room: &str) 
 /// running its own hooks, so every object settles itself:
 /// - a cloned top mail is a new draft: it lies in the room of its mailbox as a draft created there
 ///   does after `followMailbox` (placed there, out of `mail` and, unless of a mailbox connection,
-///   `mail-private`; a room the clone operation chose stays, as at a create), and was received
+///   `mail-private`; a room the clone operation chose stays, as at a create; from kernel
+///   0.13.0-beta.5 `followMailbox` runs for the clone's link at `mailbox` too, and whichever runs
+///   second finds the mail in place), and was received
 ///   now: `receivedAt` and `documentDate` are set to the time of the clone, also when the clone
 ///   operation gave them (`receivedAt` is required, so no marker leaves it out);
 /// - a nested mail gets the times and lies in the rooms of its carrier;

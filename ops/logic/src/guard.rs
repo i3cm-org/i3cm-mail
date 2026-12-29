@@ -243,9 +243,9 @@ pub const MODULE_ONLY_TYPES: [&str; 14] = [
 /// would go with a whole made to be deleted. Such an object is a protected mail (also a nested
 /// one, through its top mail), an object that points to a protected mail at its end `mail` or
 /// `source` (an attachment, a deposit, an archive PDF), or one carrying a type only the module
-/// writes. An object the carrier cannot read (not made yet: the new object of a `create` with
-/// `sameWholeAs` or of a clone) is none. A frozen object is left to the kernel, which links no
-/// frozen part.
+/// writes. An object the carrier cannot read is none. The new object of a link the kernel makes
+/// for a `create` with `sameWholeAs` or a clone (`new` = `"id"`, see [`new_end`]) is never asked:
+/// it does not exist yet. A frozen object is left to the kernel, which links no frozen part.
 pub(crate) fn kept_part(host: &dyn Host, id: &str) -> bool {
     let Ok(view) = host.get_as_system(id) else {
         return false;
@@ -261,6 +261,34 @@ pub(crate) fn kept_part(host: &dyn Host, id: &str) -> bool {
         return true;
     }
     MODULE_ONLY_TYPES.iter().any(|t| part(&view, t).is_some())
+}
+
+/// Which end of a link does not exist yet, in a `before` hook on `link` for a link the kernel
+/// makes for a new object (a `create` with `sameWholeAs`, a clone; kernel 0.13.0-beta.5): the
+/// hook parameter `new`, `"id"` or `"other"`. `None` for explicit links (both ends exist) and in
+/// every other hook. The hooks read only the end that exists.
+pub(crate) fn new_end(params: &Value) -> Option<&str> {
+    if params.get("phase").and_then(Value::as_str) != Some("before")
+        || params.get("on").and_then(Value::as_str) != Some("link")
+    {
+        return None;
+    }
+    params
+        .get("new")
+        .and_then(Value::as_str)
+        .filter(|n| matches!(*n, "id" | "other"))
+}
+
+/// The object a `delete` named, when the hooked object is a part deleted with it (the hook
+/// parameter `deletedWith`, kernel 0.13.0-beta.5): the kernel runs the module's `delete` hooks for
+/// a part deleted with a whole it hangs at over a reference foreign to the module (of another
+/// module, or the kernel's own); within the module's own whole-part structure (a mail with its
+/// attachments, nested mails and records) it runs none. `None` when the object itself is deleted.
+pub(crate) fn deleted_with(params: &Value) -> Option<&str> {
+    params
+        .get("deletedWith")
+        .and_then(Value::as_str)
+        .filter(|w| !w.is_empty())
 }
 
 /// The refusal of linking `id` as a part over the module's reference at end `end` (see
@@ -472,14 +500,19 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 if !MAIL_ENDS.contains(&end) || host.is_system()? {
                     return Ok(json!({}));
                 }
-                if id.as_str().is_some_and(|i| protected_mail(host, i)) {
+                // a link the kernel makes for a new object (`sameWholeAs`, a clone): the end
+                // named by `new` does not exist yet and is not read
+                let new = new_end(params);
+                if new != Some("id") && id.as_str().is_some_and(|i| protected_mail(host, i)) {
                     return Err(fixed(&id, end));
                 }
-                // the part a link at `carrier` makes goes when its carrier is deleted (without
-                // its own delete hooks): no object the module keeps becomes one (also an
-                // attachment or a record of the module that was given the type of a mail)
+                // the part a link at `carrier` makes goes when its carrier is deleted (the
+                // kernel runs no delete hooks of this module within its own whole-part
+                // structure): no object the module keeps becomes one (also an attachment or a
+                // record of the module that was given the type of a mail)
                 if end == "carrier"
                     && on == Some("link")
+                    && new != Some("id")
                     && let Some(i) = id.as_str()
                     && kept_part(host, i)
                 {
@@ -488,6 +521,7 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 // a mail nested into a protected mail would become its part: the would-be carrier
                 // is guarded as well (as `checkAttachment` guards the mail of a new attachment)
                 if end == "carrier"
+                    && new != Some("other")
                     && let Some(other) = params.get("other").and_then(Value::as_str)
                     && protected_mail(host, other)
                 {
@@ -496,7 +530,11 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 return Ok(json!({}));
             }
             // a protected mail is not deleted but by the module (a nested one follows its top
-            // mail); an unsent mail of a campaign may be deleted
+            // mail); an unsent mail of a campaign may be deleted. The same holds for a mail
+            // deleted with a whole of another module or of the kernel (`deletedWith`, e.g. a
+            // document of `dms`, a task, a folder): the kernel runs this hook for it, and a
+            // refusal refuses the delete of that whole; within the module's own structure (a
+            // nested mail with its top mail) the kernel runs no hook
             if on == Some("delete") {
                 if !host.is_system()?
                     && id

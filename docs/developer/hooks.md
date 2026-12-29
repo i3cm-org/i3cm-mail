@@ -97,6 +97,19 @@ Guards the queue, the send window and the mails that are not frozen yet.
   may be deleted (with its attachments).
 - Nested mails share the protection of their top mail (followed up through `carrier`, read as the
   carrier).
+- **Deleted with a whole of another module.** From kernel 0.13.0-beta.5 a part deleted with a
+  whole it hangs at over a reference foreign to the module (of another module such as `dms` or
+  `tasks`, or the kernel's `base:Folder.of` and `base:Folder.parent`) runs the module's `delete`
+  hooks, with `id` the part and `deletedWith` the object the delete named. `checkMail`,
+  `checkAttachment` and `checkModuleOnly` judge it as a delete of the part itself: a received,
+  sent, held or queued mail (also a nested one), an attachment of such a mail and a record only
+  the module writes are refused (`mail.module_only`), which refuses the delete of the whole (for a
+  part the caller cannot read, the kernel answers its generic `delete.part_refused`); a draft and
+  its attachments pass, as does an unsent mail of a campaign. `checkAttachment` guards such an
+  attachment also when the caller cannot read it. `releaseReferences` releases the module's own
+  references to a mail or attachment deleted this way, as for one deleted by name. The module's
+  own cascades (a mail with its attachments, nested mails, deposits and records) run no hooks of
+  the module and are unchanged.
 - **Frozen mails.** A frozen mail needs no hook: the kernel refuses every write (`object.frozen`)
   but its derived texts. The hook lets links, unlinks and deletes of a frozen mail pass, so that
   the caller sees the kernel's `object.frozen` and not an error of the module; `checkAttachment`
@@ -104,12 +117,19 @@ Guards the queue, the send window and the mails that are not frozen yet.
   whose reference is held by an object of another type (an archive PDF or a delivery event pointing
   to the mail) run no hook of the module.
 - **Links the kernel makes for a new object.** From kernel 0.13.0-beta.5 on, the links of a
-  `create` with `sameWholeAs` and those of a clone fire the link hooks; in phase `before` the new
-  object does not exist yet, so `checkAttachment` guards the mail it is linked to (`other`, if the
-  caller reads it): a new attachment of a protected mail is refused (`mail.module_only`), one of a
-  draft passes, and so do the links of a cloned draft and its parts.
-- **Nothing the module keeps becomes a part.** Deleting a whole deletes its parts without their own
-  delete hooks, so before a link over one of the module's part references (`mail:Mail.carrier`,
+  `create` with `sameWholeAs` and those of a clone fire the link hooks; in phase `before` one end
+  does not exist yet, and the kernel names it in the hook parameter `new` (`"id"` or `"other"`;
+  absent for explicit links). The hooks go by `new`, not by whether a read of an end fails, and
+  read only the end that exists: for a new attachment (`new` = `"id"`) `checkAttachment` guards
+  the mail it is linked to (`other`, if the caller reads it), so a new attachment of a protected
+  mail is refused (`mail.module_only`), one of a draft passes, and so do the links of a cloned
+  draft and its parts; `checkMail` (at `carrier`) and `checkLetterhead` (at `letterhead`) do not
+  ask whether the new end is an object the module keeps, and `checkMail` still guards an existing
+  carrier. When the caller cannot read the whole, the kernel answers a refusal with its generic
+  `create.link_refused` or `clone.link_refused`.
+- **Nothing the module keeps becomes a part.** Deleting a whole deletes its parts, and within the
+  module's own whole-part structure (over its own part references) the kernel runs no delete hooks
+  of the module for them, so before a link over one of the module's part references (`mail:Mail.carrier`,
   `mail:MailAttachment.mail`, `mail:LetterheadFile.letterhead`) an existing object is refused
   (`mail.module_only`) for anyone but the module when it is a protected mail (also a nested one),
   points to one at `mail` or `source` (an attachment, a deposit, an archive PDF), or carries a type
@@ -187,9 +207,12 @@ set; any other create returns at once). The kernel makes the clone's top object 
 parts after it, each with its own hooks, so each object settles itself:
 
 - the cloned top mail is a new draft: it lies in the room of its mailbox as a draft created there
-  does after `followMailbox` (the links a clone takes over run no link hooks): placed there, taken
-  out of `mail` (and of `mail-private` unless its mailbox belongs to a mailbox connection); a room
-  the clone operation chose stays, as at a create. `receivedAt` and `documentDate` are always set
+  does after `followMailbox`: placed there, taken out of `mail` (and of `mail-private` unless its
+  mailbox belongs to a mailbox connection); a room the clone operation chose stays, as at a
+  create. From kernel 0.13.0-beta.5 the links a clone takes over fire the link hooks as well, so
+  `followMailbox` also runs for the clone's link at `mailbox` (with `op` the clone's `create`) and
+  places it the same way; whichever of the two runs second finds the mail in place and writes
+  nothing. `receivedAt` and `documentDate` are always set
   to the time of the clone, also when the clone operation gave values for them (`receivedAt` is
   required, so no marker leaves it out);
 - a nested mail gets the times and is placed in the rooms of its carrier;
@@ -493,8 +516,9 @@ Not built yet: `checkMailboxRoom` shrinks once the kernel protects the `room` en
 From kernel 0.13.0-beta.1 a delete keeps the object's links, and a live reference from outside
 what an order deletes refuses the order at its end (`object.referenced`); frozen and deleted
 objects hold no reference that counts. The hook runs in phase `after` of a delete (not of a
-detach, which runs the same hooks) and asks the kernel, as the carrier, what still points at the
-deleted object (`blockers`). The module's own references among them are released in the same
+detach, which runs the same hooks), also for a mail or attachment deleted with a whole of another
+module (`deletedWith`, kernel 0.13.0-beta.5; `op` is then the delete of that whole), and asks the
+kernel, as the carrier, what still points at the deleted object (`blockers`). The module's own references among them are released in the same
 order, as the carrier, until none is left (at most 20 rounds of 100). An object the carrier still
 reads alive was not deleted, and nothing is released for it; a read that fails otherwise than
 with `object.not_found`, and an error of `blockers`, fail the hook with that error, so the order

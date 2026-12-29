@@ -28839,7 +28839,7 @@ fn check_campaign_wants_exactly_one_mailbox_on_the_mailing() {
 #[test]
 fn a_new_attachment_is_guarded_by_the_mail_it_is_linked_to() {
     // kernel 0.13.0-beta.5: a `create` with `sameWholeAs` (or a clone) fires the link hooks
-    // before the new object exists; `id` names it, `other` is the mail
+    // before the new object exists; `id` names it (`new`: "id"), `other` is the mail
     let mut h = tnef_host(true);
     add_view(
         &h,
@@ -28851,7 +28851,7 @@ fn a_new_attachment_is_guarded_by_the_mail_it_is_linked_to() {
         "m2",
         json!({ "id": "m2", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Draft", "sendStatus": "draft" } } ] }),
     );
-    let link = |id: &str, end: &str, other: &str| json!({ "phase": "before", "on": "link", "end": end, "id": id, "other": other, "reference": LINK_ATTACHMENT, "op": { "op": "create", "sameWholeAs": "t9" } });
+    let link = |id: &str, end: &str, other: &str| json!({ "phase": "before", "on": "link", "end": end, "id": id, "other": other, "new": "id", "reference": LINK_ATTACHMENT, "op": { "op": "create", "sameWholeAs": "t9" } });
     // (a) at a received mail: refused
     let e = check_attachment(&h, &link("new-1", "mail", "rcv")).unwrap_err();
     assert_eq!(err_id(&e), "mail.module_only");
@@ -28882,7 +28882,7 @@ fn a_new_nested_mail_and_the_links_of_a_cloned_draft() {
         "m2",
         json!({ "id": "m2", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Draft", "sendStatus": "draft" } } ] }),
     );
-    let link = |id: &str, end: &str, other: &str| json!({ "phase": "before", "on": "link", "end": end, "id": id, "other": other, "op": { "op": "create" } });
+    let link = |id: &str, end: &str, other: &str| json!({ "phase": "before", "on": "link", "end": end, "id": id, "other": other, "new": "id", "op": { "op": "create" } });
     // (d) a new mail nested into a received one: refused
     assert_eq!(
         err_id(&check_mail(&h, &link("new-e", "carrier", "rcv")).unwrap_err()),
@@ -28988,4 +28988,159 @@ fn nothing_the_module_keeps_becomes_a_part_of_another_whole() {
     assert!(check_mail(&h, &link("ra", "carrier")).is_ok());
     assert!(check_attachment(&h, &link("rcv", "mail")).is_ok());
     assert!(check_letterhead(&h, &lh("src")).is_ok());
+}
+
+#[test]
+fn the_new_end_of_a_kernel_link_is_named_by_new_and_never_read() {
+    // kernel 0.13.0-beta.5: `new` names the end that does not exist yet; the hooks go by it, not
+    // by whether a read of the end fails
+    let mut h = tnef_host(true);
+    add_view(
+        &h,
+        "rcv",
+        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": {} } ] }),
+    );
+    add_view(
+        &h,
+        "m2",
+        json!({ "id": "m2", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Draft", "sendStatus": "draft" } } ] }),
+    );
+    let p = |id: &str, end: &str, other: &str, new: Option<&str>| {
+        let mut v = json!({ "phase": "before", "on": "link", "end": end, "id": id, "other": other, "op": { "op": "create", "sameWholeAs": "t9" } });
+        if let Some(n) = new {
+            v["new"] = json!(n);
+        }
+        v
+    };
+    assert_eq!(
+        crate::guard::new_end(&p("a", "mail", "m2", Some("id"))),
+        Some("id")
+    );
+    assert_eq!(
+        crate::guard::new_end(&p("a", "mail", "m2", Some("other"))),
+        Some("other")
+    );
+    assert_eq!(crate::guard::new_end(&p("a", "mail", "m2", None)), None);
+    assert_eq!(
+        crate::guard::new_end(&p("a", "mail", "m2", Some("both"))),
+        None
+    );
+    let mut after = p("a", "mail", "m2", Some("id"));
+    after["phase"] = json!("after");
+    assert_eq!(crate::guard::new_end(&after), None);
+    // a new attachment at a received mail is refused by `new`, even where a read of the new id
+    // would find an object (the kernel never names an existing object as new)
+    add_view(
+        &h,
+        "a7",
+        json!({ "id": "a7", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ] }),
+    );
+    assert_eq!(
+        err_id(&check_attachment(&h, &p("a7", "mail", "rcv", Some("id"))).unwrap_err()),
+        "mail.module_only"
+    );
+    assert!(check_attachment(&h, &p("a7", "mail", "m2", Some("id"))).is_ok());
+    // the new end at `other` (a whole made in the clone after the object holding the link): the
+    // existing attachment is judged as at an explicit link, the new mail is not read
+    assert!(check_attachment(&h, &p("a7", "mail", "new-m", Some("other"))).is_ok());
+    // a new nested mail and a new letterhead file: the new end is not asked whether the module
+    // keeps it, the existing carrier still is
+    assert_eq!(
+        err_id(&check_mail(&h, &p("rcv", "carrier", "rcv", Some("id"))).unwrap_err()),
+        "mail.module_only"
+    );
+    assert!(check_mail(&h, &p("rcv", "carrier", "m2", Some("id"))).is_ok());
+    assert!(check_mail(&h, &p("m2", "carrier", "rcv", Some("other"))).is_ok());
+    assert!(check_letterhead(&h, &p("rcv", "letterhead", "lh1", Some("id"))).is_ok());
+    assert_eq!(
+        err_id(&check_letterhead(&h, &p("rcv", "letterhead", "lh1", None)).unwrap_err()),
+        "mail.module_only"
+    );
+    // an explicit link of an attachment the caller cannot read tells nothing (unchanged)
+    h.hidden.push("a7".into());
+    assert!(check_attachment(&h, &p("a7", "mail", "rcv", None)).is_ok());
+}
+
+#[test]
+fn a_mail_or_attachment_deleted_with_a_foreign_whole_is_guarded_as_if_deleted_itself() {
+    // kernel 0.13.0-beta.5: a part deleted with a whole it hangs at over a reference foreign to
+    // the module (a document of dms, a task, a folder) runs the module's delete hooks with
+    // `deletedWith`; a refusal refuses the delete of that whole
+    let mut h = tnef_host(true);
+    add_view(
+        &h,
+        "rcv",
+        json!({ "id": "rcv", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "In" } }, { "type": "mail:Imported", "attributes": {} } ] }),
+    );
+    add_view(
+        &h,
+        "m2",
+        json!({ "id": "m2", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "subject": "Draft", "sendStatus": "draft" } } ] }),
+    );
+    add_view(
+        &h,
+        "ra",
+        json!({ "id": "ra", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "references": { "mail": ["rcv"] } }),
+    );
+    add_view(
+        &h,
+        "da",
+        json!({ "id": "da", "room": "r1", "parts": [ { "type": ATTACHMENT, "attributes": { "inline": false } } ], "references": { "mail": ["m2"] } }),
+    );
+    let del = |type_: &str, id: &str, whole: &str| json!({ "phase": "before", "on": "delete", "type": type_, "id": id, "deletedWith": whole, "op": { "op": "delete", "id": whole } });
+    for whole in ["dms-doc-1", "task-1", "folder-1"] {
+        // a received mail and an attachment of one: refused
+        assert_eq!(
+            err_id(&check_mail(&h, &del(MAIL, "rcv", whole)).unwrap_err()),
+            "mail.module_only"
+        );
+        assert_eq!(
+            err_id(&check_attachment(&h, &del(ATTACHMENT, "ra", whole)).unwrap_err()),
+            "mail.module_only"
+        );
+        // an own draft and its attachment: pass
+        assert!(check_mail(&h, &del(MAIL, "m2", whole)).is_ok());
+        assert!(check_attachment(&h, &del(ATTACHMENT, "da", whole)).is_ok());
+    }
+    // an attachment the caller cannot read is still guarded when it goes with a whole (the
+    // kernel answers the refusal generically); deleted by itself it is not the hook's to tell
+    h.hidden.push("ra".into());
+    assert_eq!(
+        err_id(&check_attachment(&h, &del(ATTACHMENT, "ra", "dms-doc-1")).unwrap_err()),
+        "mail.module_only"
+    );
+    let own = json!({ "phase": "before", "on": "delete", "type": ATTACHMENT, "id": "ra", "op": { "op": "delete", "id": "ra" } });
+    assert!(check_attachment(&h, &own).is_ok());
+    h.hidden.clear();
+    // records only the module writes refuse such a delete as well
+    let p = json!({ "phase": "before", "on": "delete", "type": "mail:Source", "id": "src1", "deletedWith": "dms-doc-1", "op": { "op": "delete", "id": "dms-doc-1" } });
+    assert_eq!(
+        err_id(&check_module_only(&h, &p).unwrap_err()),
+        "mail.module_only"
+    );
+    // the module itself may
+    h.system = true;
+    assert!(check_mail(&h, &del(MAIL, "rcv", "dms-doc-1")).is_ok());
+    assert!(check_attachment(&h, &del(ATTACHMENT, "ra", "dms-doc-1")).is_ok());
+    assert_eq!(
+        crate::guard::deleted_with(&del(MAIL, "rcv", "w")),
+        Some("w")
+    );
+    assert_eq!(crate::guard::deleted_with(&own), None);
+}
+
+#[test]
+fn a_mail_deleted_with_a_foreign_whole_lets_go_of_the_modules_references() {
+    // `releaseReferences` runs for a mail deleted with a whole of another module: `op` is the
+    // delete of that whole, `id` the mail
+    let mut h = Fake::new();
+    h.parts_of.push(("m1".into(), "doc9".into()));
+    h.orders
+        .borrow_mut()
+        .push(json!([{ "op": "delete", "id": "doc9" }]));
+    h.point("src1", SOURCE, "mail", "m1");
+    let p = json!({ "phase": "after", "on": "delete", "type": MAIL, "id": "m1", "deletedWith": "doc9", "op": { "op": "delete", "id": "doc9" } });
+    let out = release_references(&h, &p).unwrap();
+    assert_eq!(out["released"], 1, "{out}");
+    assert!(sys_ops(&h).contains(&json!({ "op": "delete", "id": "src1" })));
 }

@@ -110,6 +110,24 @@ exists; until then the CI checks and builds against the kernel commit that has t
   no longer linked as a part over `mail:Mail.carrier`, `mail:MailAttachment.mail` or
   `mail:LetterheadFile.letterhead` by anyone but the module, and `mail:Deposit.mail` and
   `mail:ArchivePdf.mail` get `before` link hooks that only the module passes.
+- **The hooks go by `new`.** For a link the kernel makes for a new object, the `before` link hooks
+  take the end that does not exist yet from the kernel's hook parameter `new` (`"id"` or
+  `"other"`) instead of trying to read the ends: `checkAttachment` guards the mail of a new
+  attachment when `new` is `"id"`, and `checkMail` (at `carrier`) and `checkLetterhead` (at
+  `letterhead`) do not ask whether a new end is an object the module keeps. Explicit links carry
+  no `new` and are judged as before.
+- **Mails and attachments deleted with a whole of another module are guarded.** The kernel runs
+  the module's `delete` hooks for a part deleted with a whole it hangs at over a foreign reference
+  (`deletedWith`; of `dms`, `tasks`, a kernel folder). `checkMail`, `checkAttachment` and
+  `checkModuleOnly` judge such a delete as one of the part itself: a received, sent, held or queued
+  mail, an attachment of one and a module record refuse the delete of the whole
+  (`mail.module_only`; the kernel answers `delete.part_refused` where the caller cannot read the
+  part), while drafts and their attachments go. `checkAttachment` now also guards such an
+  attachment when the caller cannot read it, and `releaseReferences` releases the module's
+  references to it. The module's own cascades run no hooks and are unchanged.
+- The hooks guide no longer says that the links a clone takes over run no link hooks: from kernel
+  0.13.0-beta.5 they do, so `followMailbox` runs for a clone's link at `mailbox` beside
+  `settleClone`; whichever runs second finds the mail in place.
 
 ## 0.21.0-alpha.1 (2026-12-28)
 

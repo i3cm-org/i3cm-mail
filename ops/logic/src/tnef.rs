@@ -749,15 +749,14 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
     })?;
     let phase = params.get("phase").and_then(Value::as_str);
     let on = params.get("on").and_then(Value::as_str);
-    // only about objects the caller reads (as a hook the caller always does; called directly it
-    // must not tell what exists or how it is linked)
     let link_at_mail = phase == Some("before")
         && on == Some("link")
         && params.get("end").and_then(Value::as_str) == Some("mail");
-    if host.get(&id).is_err() {
+    if crate::guard::new_end(params) == Some("id") {
         // a new attachment hanging at the wholes of a model object (`create` with `sameWholeAs`)
-        // or the attachment of a clone: the kernel asks before it exists, so the mail it is
-        // linked to (`other`, which the caller reads) is guarded as for an explicit link
+        // or the attachment of a clone: the kernel asks before it exists (`new` names it), so
+        // the mail it is linked to (`other`, which the caller reads) is guarded as for an
+        // explicit link, and the attachment itself is not read
         let other = params.get("other").and_then(Value::as_str);
         if link_at_mail
             && let Some(m) = other
@@ -767,6 +766,15 @@ pub fn check_attachment(host: &dyn Host, params: &Value) -> Result<Value, String
         {
             return Err(crate::guard::fixed(&json!(id), "link"));
         }
+        return Ok(json!({}));
+    }
+    // only about objects the caller reads (as a hook the caller always does; called directly it
+    // must not tell what exists or how it is linked). An attachment deleted with a whole of
+    // another module or of the kernel (`deletedWith`) is guarded also when the caller cannot read
+    // it: the kernel runs the hook for it, and answers a refusal over a part the caller cannot
+    // read with its generic `delete.part_refused`
+    let co_deleted = on == Some("delete") && crate::guard::deleted_with(params).is_some();
+    if !co_deleted && host.get(&id).is_err() {
         return Ok(json!({}));
     }
     // an attachment of a protected mail (received or sent and not frozen yet, of a campaign,

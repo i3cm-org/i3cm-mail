@@ -276,6 +276,7 @@ pub fn check_letterhead(host: &dyn Host, params: &Value) -> Result<Value, String
     if params.get("on").and_then(Value::as_str) == Some("link") {
         if params.get("phase").and_then(Value::as_str) == Some("before")
             && params.get("end").and_then(Value::as_str) == Some("letterhead")
+            && crate::guard::new_end(params) != Some("id")
             && let Some(id) = params.get("id").and_then(Value::as_str)
             && !host.is_system()?
             && crate::guard::kept_part(host, id)
