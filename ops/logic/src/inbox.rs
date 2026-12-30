@@ -235,6 +235,49 @@ pub fn settle_for_freeze(host: &dyn Host, id: &str, view: &Value) -> Result<Read
     Ok(Ready::Freeze(freeze_ops(id, view)))
 }
 
+/// What `freezeReady` did with one candidate it read.
+enum One {
+    /// not due, gone, work left, or held open by a part (`object.no_freeze`)
+    Passed,
+    Frozen,
+    /// its archive order attached instead
+    Ordered,
+    /// refused by the kernel: passed over, counted
+    Failed(String),
+    /// the kernel has no room for another transaction: the run ends here
+    Busy,
+}
+
+/// One candidate of `freezeReady`, read as the carrier and frozen (or given its archive order) in
+/// a transaction of its own when due.
+fn freeze_one(
+    host: &dyn Host,
+    id: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    budget: &crate::work::Budget,
+) -> Result<One, String> {
+    let Ok(sv) = host.get_as_system(id) else {
+        return Ok(One::Passed);
+    };
+    if !crate::freeze::freeze_due(&sv, now) {
+        return Ok(One::Passed);
+    }
+    let (ops, freezes) = match settle_for_freeze(host, id, &sv)? {
+        Ready::Skip => return Ok(One::Passed),
+        Ready::Order(ops) => (ops, false),
+        Ready::Freeze(ops) => (ops, true),
+    };
+    // in a transaction of its own: a refusal passes over this mail only
+    Ok(match crate::tx::alone(host, &Value::Array(ops), budget) {
+        Err(e) if crate::tx::busy(&e) => One::Busy,
+        // held open by a part (`_freezable` false): passed over, as the filter did
+        Err(e) if crate::freeze::not_freezable(&e) => One::Passed,
+        Err(e) => One::Failed(e),
+        Ok(_) if freezes => One::Frozen,
+        Ok(_) => One::Ordered,
+    })
+}
+
 /// `freezeReady` (schedule, every 10 minutes, as the carrier; nobody else may run it,
 /// `mail.module_only`): freezes up to `FREEZE_PAGE` mails of the filter `readyToFreeze`, each in a
 /// transaction of its own (`tx::alone`), paging through `freezeCandidate` and passing over the
@@ -246,6 +289,15 @@ pub fn settle_for_freeze(host: &dyn Host, id: &str, view: &Value) -> Result<Read
 /// `FREEZE_PAGE`) until that many are frozen, the filter ends or the time budget is spent, so that
 /// mails that keep failing at the head of the filter do not stall the ones behind them. A mail
 /// whose archive PDF is wanted and not made gets its archive order instead (`archiveOrders`).
+///
+/// A run goes on where the last one stopped: the id of the last candidate it looked at is kept at
+/// the tenant's `mail:CursorKey` (`cursor::FREEZE_AFTER`). A run that began there and reaches the
+/// end of the filter goes on from its start, up to the first candidate it has already looked at;
+/// one that reaches the end from the start forgets the position. So candidates not due (sent mails
+/// in their wait for bounces, mails with work left) cannot hold back the ones behind them for
+/// longer than one round. A stored position the kernel does not take sends the run to the start; a
+/// position that cannot be kept is written to the log, and the run's answer stands.
+///
 /// Answers `{frozen, archiveOrders, failed, firstFailure, more}` (`more`: stopped by the budget or
 /// the count with candidates left); refusals are also written to the module's log (stderr).
 pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
@@ -259,12 +311,25 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     let budget = crate::work::Budget::start(host);
     let (mut frozen, mut ordered, mut failed) = (0, 0, 0);
     let mut first: Option<Value> = None;
-    let mut after: Option<String> = None;
+    // where the last run stopped; a position that cannot be read: the start
+    let stored = crate::cursor::freeze_position(host).unwrap_or_else(|e| {
+        eprintln!("mail: freezeReady cannot read where it stopped ({e})");
+        None
+    });
+    let mut after = stored.clone();
+    // where the next run goes on
+    let mut position = stored.clone();
+    // begun at a stored position: past the end the run goes on from the start, up to the first
+    // candidate it has already seen
+    let mut may_wrap = stored.is_some();
+    let mut wrapped = false;
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut pages = 0usize;
     let mut more = false;
     'pages: loop {
         // a page of candidates passed over costs time as well: a further page only while the
         // budget lasts
-        if after.is_some() && budget.spent(host) {
+        if pages > 0 && budget.spent(host) {
             more = true;
             break;
         }
@@ -272,61 +337,87 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
         if let Some(a) = &after {
             q["after"] = json!(a);
         }
-        let (items, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
+        let page = match host.query_as_system(MAIL, &q) {
+            Ok(p) => p,
+            // a stored position the kernel does not take (an id no longer valid): from the start
+            Err(e) if pages == 0 && after.is_some() => {
+                eprintln!("mail: freezeReady starts again from the beginning ({e})");
+                after = None;
+                position = None;
+                may_wrap = false;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        pages += 1;
+        let (items, next) = crate::import::items(&page);
         let now = host.now();
         for item in items {
             let Some(id) = item.get("id").and_then(Value::as_str) else {
                 continue;
             };
+            if wrapped {
+                // round once: back at a candidate this run has looked at
+                if seen.contains(id) {
+                    break 'pages;
+                }
+            } else {
+                seen.insert(id.to_string());
+            }
             // a candidate not due, told from the page (whole objects), is passed over unread
             if item.get("parts").is_some() && !crate::freeze::freeze_due(&item, now) {
+                position = Some(id.to_string());
                 continue;
             }
             if frozen >= FREEZE_PAGE || budget.spent(host) {
                 more = true;
                 break 'pages;
             }
-            let Ok(sv) = host.get_as_system(id) else {
-                continue;
-            };
-            if !crate::freeze::freeze_due(&sv, now) {
-                continue;
-            }
-            let (ops, freezes) = match settle_for_freeze(host, id, &sv)? {
-                Ready::Skip => continue,
-                Ready::Order(ops) => (ops, false),
-                Ready::Freeze(ops) => (ops, true),
-            };
-            // in a transaction of its own: a refusal passes over this mail only
-            if let Err(e) = crate::tx::alone(host, &Value::Array(ops), &budget) {
-                if crate::tx::busy(&e) {
+            match freeze_one(host, id, now, &budget)? {
+                One::Busy => {
                     more = true;
                     break 'pages;
                 }
-                // held open by a part (`_freezable` false): passed over, as the filter did
-                if crate::freeze::not_freezable(&e) {
-                    continue;
+                One::Passed => {}
+                One::Frozen => frozen += 1,
+                One::Ordered => ordered += 1,
+                One::Failed(e) => {
+                    failed += 1;
+                    eprintln!("mail: freezeReady passed over mail {id} ({e})");
+                    first
+                        .get_or_insert_with(|| crate::mailbox::failure_entry(host, "mail", id, &e));
                 }
-                failed += 1;
-                eprintln!("mail: freezeReady passed over mail {id} ({e})");
-                first.get_or_insert_with(|| crate::mailbox::failure_entry(host, "mail", id, &e));
-                continue;
             }
-            if freezes {
-                frozen += 1;
-            } else {
-                ordered += 1;
-            }
+            position = Some(id.to_string());
         }
         match next {
             // a cursor that does not move on ends the run (with candidates left)
             Some(n) if after.as_deref() == Some(n.as_str()) => {
+                position = Some(n);
                 more = true;
                 break;
             }
-            Some(n) => after = Some(n),
-            None => break,
+            Some(n) => {
+                position = Some(n.clone());
+                after = Some(n);
+            }
+            // the end, begun at a stored position: on from the start
+            None if may_wrap => {
+                may_wrap = false;
+                wrapped = true;
+                after = None;
+            }
+            // the end: the next run begins at the start
+            None => {
+                position = None;
+                break;
+            }
         }
+    }
+    if position != stored
+        && let Err(e) = crate::cursor::store_freeze_position(host, position.as_deref(), &budget)
+    {
+        eprintln!("mail: freezeReady cannot keep where it stopped ({e})");
     }
     Ok(
         json!({ "frozen": frozen, "archiveOrders": ordered, "failed": failed, "firstFailure": first, "more": more }),

@@ -180,12 +180,14 @@ export class Campaign {
  * Made by the lifecycle hook `setup` in its own order after asking first whether it can (when it
  * cannot, the activation goes on and the first sealed cursor makes it), in the module room `mail`;
  * read and written only by the module
- * (`checkModuleOnly`), never frozen.
+ * (`checkModuleOnly`), never frozen. It also keeps where the schedule `freezeReady` goes on
+ * (`freezeAfter`, the id of the last mail a run looked at; from 0.22.1).
  */
 // never cloned (the tenant's key, one per tenant)
 @ns("mail") @noFreeze @notClonable
 export class CursorKey {
   key!: string;
+  freezeAfter?: string;
 }
 
 /**

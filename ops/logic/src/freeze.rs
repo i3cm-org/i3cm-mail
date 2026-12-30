@@ -495,11 +495,17 @@ fn manages_mail(
 }
 
 /// Whether a stock run over mailboxes (`freezeStock`, `upgradeStock`) has nothing to do because the
-/// tenant has no mailbox at all (asked as the carrier), for a caller who may create mailboxes in
-/// the module room (profile `mailboxAdmin`): then the run answers at once with nothing done and
-/// nothing left, instead of refusing a caller who manages no mailbox because there is none.
+/// tenant has no mailbox and no mail at all (asked as the carrier), for a caller who may create
+/// mailboxes in the module room (profile `mailboxAdmin`): then the run answers at once with nothing
+/// done and nothing left, instead of refusing a caller who manages no mailbox because there is
+/// none. Mails without a mailbox (imported into a room) are a stock of their own: with any mail
+/// the run refuses such a caller as before, never answering done without looking.
 pub(crate) fn no_mailboxes_for_admin(host: &dyn Host) -> Result<bool, String> {
     let page = host.query_as_system(MAILBOX, &json!({ "limit": 1 }))?;
+    if !crate::import::items(&page).0.is_empty() {
+        return Ok(false);
+    }
+    let page = host.query_as_system(MAIL, &json!({ "limit": 1 }))?;
     if !crate::import::items(&page).0.is_empty() {
         return Ok(false);
     }

@@ -356,6 +356,8 @@ struct Fake {
     tx_refusal_then: RefCell<Option<(String, String, Value)>>,
     /// the keys of the sealed cursors are not found (as a kernel whose read of them fails)
     cursor_keys_unreadable: bool,
+    /// cursors (`after`) a query of the carrier refuses, as a kernel that does not take them
+    query_refuses_after: Vec<String>,
     /// references the hook `releaseReferences` released right after a delete of the carrier
     hook_released: RefCell<Vec<(String, String, String)>>,
     /// reference ends `(id, end, ids)` in full, as the kernel's `ends` reads them (`get` names at
@@ -470,6 +472,7 @@ impl Fake {
             tx_refusals: RefCell::new(vec![]),
             tx_refusal_then: RefCell::new(None),
             cursor_keys_unreadable: false,
+            query_refuses_after: vec![],
             hook_released: RefCell::new(vec![]),
             ends_store: vec![],
             seats: RefCell::new(vec![]),
@@ -961,16 +964,18 @@ fn result_for(ops: &Value) -> Value {
 impl Fake {
     /// a page of the stored mails with the key of the filter, without the ones in `hidden`
     fn docs_page(&self, filter: &Value, hidden: &[String]) -> Value {
-        let w = filter["where"].as_str().unwrap();
-        let key = w
-            .trim_start_matches("contentHash = '")
-            .trim_end_matches('\'');
+        // without `where`: every stored mail
+        let w = filter["where"].as_str();
+        let key = w.map(|w| {
+            w.trim_start_matches("contentHash = '")
+                .trim_end_matches('\'')
+        });
         let limit = filter["limit"].as_u64().unwrap() as usize;
         let after = filter["after"].as_str();
         let mut hits: Vec<&Doc> = self
             .docs
             .iter()
-            .filter(|d| d.key == key && !hidden.contains(&d.id))
+            .filter(|d| key.is_none_or(|k| d.key == k) && !hidden.contains(&d.id))
             .collect();
         hits.sort_by(|a, b| a.id.cmp(&b.id));
         let hits: Vec<&Doc> = hits
@@ -1336,6 +1341,16 @@ impl Host for Fake {
         self.queries
             .borrow_mut()
             .push((format!("system:{type_}"), filter.clone()));
+        let refused = filter["after"]
+            .as_str()
+            .filter(|a| self.query_refuses_after.iter().any(|r| r == a));
+        if let Some(a) = refused {
+            return Err(error(
+                "query.bad_cursor",
+                "not a cursor",
+                json!({ "after": a }),
+            ));
+        }
         // the filter key `room` (kernel 0.13.0-beta.5): the groups and assignments placed there
         if let Some(room) = filter.get("room").and_then(Value::as_str) {
             let items: Vec<Value> = self
@@ -1390,7 +1405,7 @@ impl Host for Fake {
                         .unwrap_or_default()
                 })
                 .collect();
-            let items: Vec<Value> = all
+            let mut items: Vec<Value> = all
                 .iter()
                 .filter(|o| o["op"] == "create" && o["types"].get(type_).is_some())
                 .map(|o| {
@@ -1398,6 +1413,18 @@ impl Host for Fake {
                     "parts": [ { "type": type_, "attributes": o["types"][type_] } ] })
                 })
                 .collect();
+            // the module's updates of a key (where `freezeReady` goes on), in order
+            for o in all
+                .iter()
+                .filter(|o| o["op"] == "update" && o["types"].get(type_).is_some())
+            {
+                if let Some(item) = items.iter_mut().find(|i| i["id"] == o["id"]) {
+                    let attrs = item["parts"][0]["attributes"].as_object_mut().unwrap();
+                    for (k, v) in o["types"][type_].as_object().unwrap() {
+                        attrs.insert(k.clone(), v.clone());
+                    }
+                }
+            }
             return Ok(json!({ "items": items, "next": null }));
         }
         if type_ != MAILBOX {
@@ -29987,10 +30014,221 @@ fn freeze_ready_passes_over_candidates_not_due_and_pages_on() {
             json!([{ "op": "freeze", "id": "i1" }])
         ]
     );
-    let qs: Vec<Value> = h.queries.borrow().iter().map(|(_, q)| q.clone()).collect();
+    // besides the read of where the last run stopped (none here)
+    let qs: Vec<Value> = h
+        .queries
+        .borrow()
+        .iter()
+        .filter(|(t, _)| t == &format!("system:{MAIL}"))
+        .map(|(_, q)| q.clone())
+        .collect();
     assert_eq!(qs.len(), 2, "{qs:?}");
     assert_eq!(qs[1]["after"], "o1");
     assert!(qs.iter().all(|q| q["where"] == "@freezeCandidate"));
+}
+
+/// A whole candidate of `freezeReady` (`due`: received; else sent and in its wait for bounces).
+fn ready_candidate(id: &str, due: bool) -> Value {
+    let extra = if due {
+        json!({ "type": "mail:Imported", "attributes": { "importedAt": "2026-11-01T10:00:00Z" } })
+    } else {
+        json!({ "type": "mail:SendLog", "attributes": { "outcome": "sent", "bounceUntil": "2026-12-29T00:00:00Z" } })
+    };
+    json!({ "id": id, "room": "r1", "parts": [ { "type": MAIL, "attributes": {} }, extra ],
+        "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" }, "references": { "mailbox": ["mb1"], "archivePdf": ["p"] } })
+}
+
+/// The tenant's key of the sealed cursors, keeping `freeze_after` where `freezeReady` goes on.
+fn seed_cursor_key(h: &Fake, freeze_after: Option<&str>) {
+    h.system_orders.borrow_mut().push(json!([{ "op": "create", "ref": "cursorKey", "room": "room-mail",
+        "types": { crate::cursor::CURSOR_KEY: { "key": "ab".repeat(32), "freezeAfter": freeze_after } } }]));
+}
+
+/// The queries of `freezeReady` over the candidates: their cursors.
+fn candidate_cursors(h: &Fake) -> Vec<Value> {
+    h.queries
+        .borrow()
+        .iter()
+        .filter(|(t, _)| t == &format!("system:{MAIL}"))
+        .map(|(_, q)| q["after"].clone())
+        .collect()
+}
+
+#[test]
+fn freeze_ready_goes_on_where_the_last_run_stopped() {
+    // the last run stopped after m2: this one begins there, and from the end goes on at the start
+    // up to the first candidate it has already looked at
+    let mut h = Fake::new();
+    h.system = true;
+    seed_cursor_key(&h, Some("m2"));
+    let all: Vec<Value> = [("m1", false), ("m2", false), ("m3", true), ("m4", true)]
+        .iter()
+        .map(|(id, due)| ready_candidate(id, *due))
+        .collect();
+    for c in &all {
+        add_view(&h, c["id"].as_str().unwrap(), c.clone());
+    }
+    h.found.borrow_mut().push((
+        "@freezeCandidate after=m2".into(),
+        json!({ "items": [all[2], all[3]], "next": null }),
+    ));
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": all, "next": null }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 2, "{out}");
+    assert_eq!(out["more"], false, "{out}");
+    assert_eq!(candidate_cursors(&h), vec![json!("m2"), Value::Null]);
+    let freezes: Vec<Value> = sys_ops(&h)
+        .into_iter()
+        .filter(|o| o["op"] == "freeze")
+        .collect();
+    assert_eq!(
+        freezes,
+        vec![
+            json!({ "op": "freeze", "id": "m3" }),
+            json!({ "op": "freeze", "id": "m4" })
+        ],
+        "each once"
+    );
+    // it stopped where it began: the position stays, nothing written
+    assert_eq!(
+        crate::cursor::freeze_position(&h).unwrap().as_deref(),
+        Some("m2")
+    );
+    assert!(!sys_ops(&h).iter().any(|o| o["op"] == "update"));
+}
+
+#[test]
+fn freeze_ready_wraps_to_the_start_and_forgets_the_position_at_the_end() {
+    // the last run stopped at the end: nothing after it, on from the start to the end
+    let mut h = Fake::new();
+    h.system = true;
+    seed_cursor_key(&h, Some("m4"));
+    let m1 = ready_candidate("m1", true);
+    add_view(&h, "m1", m1.clone());
+    h.found.borrow_mut().push((
+        "@freezeCandidate after=m4".into(),
+        json!({ "items": [], "next": null }),
+    ));
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [m1], "next": null }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert_eq!(out["more"], false, "{out}");
+    assert_eq!(candidate_cursors(&h), vec![json!("m4"), Value::Null]);
+    assert_eq!(crate::cursor::freeze_position(&h).unwrap(), None);
+    assert!(sys_ops(&h).contains(
+        &json!({ "op": "update", "id": "id-cursorKey", "types": { crate::cursor::CURSOR_KEY: { "freezeAfter": null } } })
+    ));
+}
+
+#[test]
+fn freeze_ready_keeps_where_it_stopped_and_the_next_run_goes_on_there() {
+    // more due mails than a run freezes: the run stops after the 50th and keeps it
+    const FREEZE_PAGE: usize = crate::inbox::FREEZE_PAGE;
+    let mut h = Fake::new();
+    h.system = true;
+    seed_cursor_key(&h, None);
+    let all: Vec<Value> = (0..=FREEZE_PAGE)
+        .map(|i| ready_candidate(&format!("x{i:02}"), true))
+        .collect();
+    for c in &all {
+        add_view(&h, c["id"].as_str().unwrap(), c.clone());
+    }
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": all, "next": null }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], FREEZE_PAGE, "{out}");
+    assert_eq!(out["more"], true, "{out}");
+    let last = format!("x{:02}", FREEZE_PAGE - 1);
+    assert_eq!(
+        crate::cursor::freeze_position(&h).unwrap(),
+        Some(last.clone())
+    );
+    // the next run begins after it; the mails frozen meanwhile have left the filter
+    h.queries.borrow_mut().clear();
+    h.found.borrow_mut().clear();
+    h.found.borrow_mut().push((
+        format!("@freezeCandidate after={last}"),
+        json!({ "items": [all[FREEZE_PAGE]], "next": null }),
+    ));
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [all[FREEZE_PAGE]], "next": null }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert_eq!(out["more"], false, "{out}");
+    assert_eq!(candidate_cursors(&h), vec![json!(last), Value::Null]);
+    // round once: what it froze is seen again at the start and ends the run
+    assert_eq!(
+        sys_ops(&h)
+            .iter()
+            .filter(|o| **o == json!({ "op": "freeze", "id": format!("x{FREEZE_PAGE:02}") }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        crate::cursor::freeze_position(&h).unwrap().as_deref(),
+        Some(format!("x{FREEZE_PAGE:02}").as_str())
+    );
+}
+
+#[test]
+fn freeze_ready_starts_again_from_a_position_the_kernel_does_not_take() {
+    let mut h = Fake::new();
+    h.system = true;
+    seed_cursor_key(&h, Some("gone"));
+    h.query_refuses_after = vec!["gone".into()];
+    let m1 = ready_candidate("m1", true);
+    add_view(&h, "m1", m1.clone());
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [m1], "next": null }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert_eq!(out["more"], false, "{out}");
+    assert_eq!(candidate_cursors(&h), vec![json!("gone"), Value::Null]);
+    assert_eq!(crate::cursor::freeze_position(&h).unwrap(), None);
+    // a deleted mail the kernel still pages after: the run goes on behind it and round to it
+    let mut g = Fake::new();
+    g.system = true;
+    seed_cursor_key(&g, Some("m2"));
+    let (m1, m3) = (ready_candidate("m1", false), ready_candidate("m3", true));
+    add_view(&g, "m1", m1.clone());
+    add_view(&g, "m3", m3.clone());
+    g.found.borrow_mut().push((
+        "@freezeCandidate after=m2".into(),
+        json!({ "items": [m3], "next": null }),
+    ));
+    g.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [m1, m3], "next": null }),
+    ));
+    let out = freeze_ready(&g, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert_eq!(
+        crate::cursor::freeze_position(&g).unwrap().as_deref(),
+        Some("m1")
+    );
+    // without any key the position cannot be kept: the run's answer stands
+    let mut n = Fake::new();
+    n.system = true;
+    let m1 = ready_candidate("m1", false);
+    n.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [m1], "next": "m1" }),
+    ));
+    let out = freeze_ready(&n, &json!({})).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(crate::cursor::freeze_position(&n).unwrap(), None);
 }
 
 #[test]
@@ -30203,6 +30441,33 @@ fn stock_runs_in_a_tenant_without_mailboxes_end_at_once_for_an_administrator() {
     let out = freeze_stock(&h, &json!({ "count": true })).unwrap();
     assert_eq!((&out["count"], &out["next"]), (&json!(true), &Value::Null));
     assert!(h.system_orders.borrow().is_empty() && h.orders.borrow().is_empty());
+    // mails without a mailbox (imported into a room) are a stock: refused as before, not done
+    let mut a = Fake::with_uploads(&[]);
+    a.room_grants.push((
+        "room-mail".into(),
+        crate::mailbox::MAY_CREATE_MAILBOX.into(),
+    ));
+    a.docs.push(Doc {
+        id: "m1".into(),
+        room: "r1".into(),
+        key: "mailv2:m1".into(),
+        created: "2026-11-01T10:00:00Z".into(),
+        duplicate_of: None,
+    });
+    assert_eq!(
+        err_id(&upgrade_stock(&a, &json!({})).unwrap_err()),
+        "mail.not_mailbox_admin"
+    );
+    assert_eq!(
+        err_id(&freeze_stock(&a, &json!({})).unwrap_err()),
+        "rights.denied"
+    );
+    assert!(
+        a.queries
+            .borrow()
+            .iter()
+            .any(|(t, q)| t == &format!("system:{MAIL}") && q == &json!({ "limit": 1 }))
+    );
     // a caller who may not create mailboxes is refused as before
     let n = Fake::with_uploads(&[]);
     assert_eq!(

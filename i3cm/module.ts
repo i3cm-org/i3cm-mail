@@ -379,8 +379,9 @@ export const profiles: ProfileDef[] = [
     // resumeCampaign, cancelCampaign, deleteCampaign)
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Campaign"], room: "mail-private" },
-    // the key the stock runs seal their cursors with, made by setup (or the first sealed cursor)
-    { sign: "+", art: ["read", "create"], types: ["mail:CursorKey"], room: "mail" },
+    // the key the stock runs seal their cursors with, made by setup (or the first sealed cursor);
+    // it also keeps where the schedule freezeReady goes on (freezeAfter)
+    { sign: "+", art: ["read", "create", "write"], types: ["mail:CursorKey"], room: "mail" },
     // a restarted cut (failCut) deletes the attachments and nested mails the drone's
     // earlier groups stored; they are never frozen yet, and the module deletes nothing else
     { sign: "+", art: ["delete"], types: ["mail:Mail", "mail:MailAttachment", "dms:Document"], room: "mail" },
@@ -496,7 +497,8 @@ export const filters: Record<string, FilterDef> = {
    * query over the parts per mail; on a tenant with a hundred thousand mails either takes
    * minutes. The module checks the attributes and the work types and failures on the mail itself
    * per candidate from the page it reads, and passes over a mail whose freeze the kernel refuses
-   * because a part is held open (`object.no_freeze`), so it freezes the mails of `readyToFreeze`.
+   * because something else holds it open, a part or a type of another module (or a failure the
+   * module cannot read) (`object.no_freeze`), so it freezes the mails of `readyToFreeze`.
    */
   freezeCandidate: { type: "mail:Mail", where: "_frozen = false and carrier.empty() and _content.exists()" },
   /**
@@ -823,7 +825,8 @@ export const filters: Record<string, FilterDef> = {
  *   the tenant's `mail:CursorKey`), and its answers name no object the caller cannot read; all
  *   three refuse a parameter they do not know (`mail.bad_params` naming it), and `freezeStock` and
  *   `upgradeStock` answer at once with nothing done and `next` null in a tenant without any
- *   mailbox, for a caller who may create mailboxes;
+ *   mailbox and without any mail (mails imported into a room without a mailbox are a stock as
+ *   well), for a caller who may create mailboxes;
  * - `recordDeliveryEvent {mail, kind, recipient?, at?, source?, report?}` records a bounce or
  *   complaint of a sent mail: in its send log while it is open (a bounce of every envelope
  *   recipient closes the log), as `mail:DeliveryEvent` once it is frozen; for importers of its

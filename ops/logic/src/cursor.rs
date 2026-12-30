@@ -210,6 +210,76 @@ pub(crate) fn ensure_key_in_order_with(
     Ok(())
 }
 
+/// The attribute of the tenant's key that keeps where the schedule `freezeReady` goes on: the id
+/// of the last candidate a run looked at (none: from the start). The key is the module's one
+/// object of the tenant that only the module reads and writes, so the position lives there.
+pub const FREEZE_AFTER: &str = "freezeAfter";
+
+/// The first of the tenant's keys by id (the one `key_with` seals with), as the carrier reads it:
+/// its id and view.
+fn first_key_object(host: &dyn Host) -> Result<Option<(String, Value)>, String> {
+    let page = host.query_as_system(CURSOR_KEY, &json!({ "limit": KEYS_READ }))?;
+    let mut found: Vec<(String, Value)> = crate::import::items(&page)
+        .0
+        .into_iter()
+        .filter_map(|item| {
+            let id = item.get("id").and_then(Value::as_str)?.to_string();
+            Some((id, item))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(found.into_iter().next())
+}
+
+/// Where the schedule `freezeReady` goes on (`FREEZE_AFTER` of the tenant's first key), none
+/// without a key or a position.
+pub(crate) fn freeze_position(host: &dyn Host) -> Result<Option<String>, String> {
+    let Some((id, item)) = first_key_object(host)? else {
+        return Ok(None);
+    };
+    let of = |v: &Value| {
+        part(v, CURSOR_KEY)
+            .and_then(|a| a.get(FREEZE_AFTER))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    // a page without the parts: the object read
+    if part(&item, CURSOR_KEY).is_some() {
+        return Ok(of(&item));
+    }
+    Ok(host.get_as_system(&id).ok().as_ref().and_then(of))
+}
+
+/// Keeps where the schedule `freezeReady` goes on (`position`, none: from the start) at the
+/// tenant's first key, in a transaction of its own (`tx::alone`); without a key it is made first
+/// (`ensure_key_with`).
+pub(crate) fn store_freeze_position(
+    host: &dyn Host,
+    position: Option<&str>,
+    budget: &crate::work::Budget,
+) -> Result<(), String> {
+    let id = match first_key_object(host)? {
+        Some((id, _)) => id,
+        None => {
+            ensure_key_with(host, system_random)?;
+            first_key_object(host)?.map(|(id, _)| id).ok_or_else(|| {
+                error(
+                    "mail.no_cursor_key",
+                    "the key of the sealed cursors cannot be read",
+                    json!({ "hint": "call again later" }),
+                )
+            })?
+        }
+    };
+    crate::tx::alone(
+        host,
+        &json!([{ "op": "update", "id": id, "types": { CURSOR_KEY: { FREEZE_AFTER: position } } }]),
+        budget,
+    )?;
+    Ok(())
+}
+
 /// `ensure_key_in_order_with` the system's random source.
 pub(crate) fn ensure_key_in_order(host: &dyn Host) -> Result<(), String> {
     ensure_key_in_order_with(host, system_random)
