@@ -19,7 +19,8 @@ after roles. Built against kernel 0.13.0-beta.5; `minKernel` stays 0.13.0-beta.5
   declares; such holders no longer count in `readers`. Upgrade from 0.21 or earlier.
 - **`prepareStock` has a new phase `seats`** (after `channel`, before the mailboxes and mails),
   meant for the tenant administrator: per mailbox room, in pages within the call's budget (at
-  most 25 rooms and 90 operations per call, each room in an order of its own; a room the call
+  most 25 rooms and 90 operations per call, all writes of a call in one transaction, so they
+  succeed or fail together; a room the call
   does not finish is taken up again by the next one), each assignment of `mail:reader`,
   `mail:drafter` or `mail:sender` there has its holder seated on `informed`, `handler` or
   `responsible` and then ends; at an own mailbox (`server` `client`, below `mail-private`) whose

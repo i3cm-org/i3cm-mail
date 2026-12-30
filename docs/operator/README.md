@@ -240,8 +240,8 @@ The upgrade itself seats nobody and ends no assignment: assignments of `mail:rea
      refused and gets a new own mailbox, so run the phase before the users call it.
 
    Run it as the tenant administrator: the phase runs in the caller's name and needs `grant` on
-   group memberships and on assignments at each mailbox room and the seats' rights there. Each
-   room is written in an order of its own; a call handles at most 25 rooms and 90 operations and
+   group memberships and on assignments at each mailbox room and the seats' rights there. The
+   writes of one call succeed or fail together (one transaction); a call handles at most 25 rooms and 90 operations and
    stops within its time budget, and the next call goes on where it stopped (also inside a room).
    Holders already seated are not seated again; a second run changes nothing. The answer counts
    rooms, not assignments: `done` (rooms changed), `passed` (nothing to do), `skipped` (refused,

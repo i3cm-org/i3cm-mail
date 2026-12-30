@@ -41,7 +41,7 @@ const MAY_END: &str = "create@base:Assignment";
 /// stay short and the call well within the kernel's limit. A room that would need more is taken
 /// up again by the next call.
 const OPS_MAX: usize = 90;
-/// Most rooms one call looks at (each costs several reads and its own order).
+/// Most rooms one call looks at (each costs several reads and a write).
 const ROOMS_MAX: usize = 25;
 /// Assignments read at one room per query; further pages follow while the call has room for
 /// their moves.
@@ -84,7 +84,7 @@ struct Plan {
 
 /// One page of the phase `seats` of `prepareStock`: mailboxes with a room after `after`, at most
 /// `limit` (and `ROOMS_MAX`) per call, `OPS_MAX` operations and the time budget. Each room is
-/// written by its own order right after it was planned. Answers `{phase, done, skipped, passed,
+/// written right after it was planned, all within the call's one transaction. Answers `{phase, done, skipped, passed,
 /// unchecked, next, seated, ended, refused, firstRefusal?, reason?}`: `done` the rooms changed,
 /// `skipped` the rooms where something was refused and nothing changed, `passed` the rooms with
 /// nothing to do (only for a caller who may grant there), `unchecked` the rooms not examined
@@ -134,7 +134,8 @@ pub(crate) fn seats_page(
         let changed = !plan.ops.is_empty();
         if changed {
             // in the caller's name: the kernel checks the caller's grant rights and their limits;
-            // one order per room, so what is written stays written when a later room fails
+            // written per room, but in the call's one transaction: a refusal at a later room
+            // undoes this one as well, and the call answers with the error and its old cursor
             written += plan.ops.len();
             host.order(&Value::Array(plan.ops))?;
             done += 1;
