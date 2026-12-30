@@ -30687,9 +30687,6 @@ fn prepare_stock_seats_moves_assignments_onto_the_seats_of_the_same_rights() {
         "seat:r1:informed",
         json!({}),
     );
-    // one the caller cannot see (the carrier can): it cannot end it, so it is refused
-    placed_assignment(&h, "r1", "a9", "mail:sender", "u1", json!({}));
-    h.hidden.push("a9".into());
     // fixed rooms: moved by hand
     placed_assignment(
         &h,
@@ -30707,7 +30704,7 @@ fn prepare_stock_seats_moves_assignments_onto_the_seats_of_the_same_rights() {
     assert_eq!(out["ended"], 4, "{out}");
     assert_eq!(
         out["refused"],
-        json!({ "mask": 1, "holder": 1, "grant": 1, "profileRooms": 1 }),
+        json!({ "mask": 1, "holder": 1, "profileRooms": 1 }),
         "{out}"
     );
     assert_eq!(

@@ -218,10 +218,8 @@ fn old_assignments(assignments: &[Value], own: bool) -> Vec<Old> {
 
 /// The operations that move the assignments of earlier versions at the room `room` of mailbox
 /// `mailbox` (`item`, the query's object with references and parts) onto its seats, and what is
-/// refused there. Reads the room, its seats and its assignments as the carrier (the assignments in
-/// the caller's view where the carrier finds none, outside `mail` and `mail-private`); an
-/// assignment the caller cannot see is refused (`grant`), since the order runs in the caller's
-/// name and finds only what the caller reads. Holders are judged in the caller's view.
+/// refused there. Reads the room and its seats as the carrier, the assignments and holders in the
+/// caller's view (the order runs in the caller's name and finds only what the caller reads).
 fn plan_room(
     host: &dyn Host,
     mailbox: &str,
@@ -244,25 +242,14 @@ fn plan_room(
         .and_then(Value::as_str)
         == Some(SERVER_CLIENT)
         && within(host, room, private)?;
-    // what lies at the room: as the carrier reads it (in `mail` and `mail-private` and below), so
-    // that a caller who cannot see the assignments is told so rather than finding nothing to do;
-    // a room outside those (a connection's mailbox) as the caller reads it
-    let filter = json!({ "room": room, "references": true, "limit": ASSIGNMENTS_PAGE });
-    let (by_carrier, more_carrier) = items(&host.query_as_system(ASSIGNMENT, &filter)?);
-    let (by_caller, more_caller) = items(&host.query(ASSIGNMENT, &filter)?);
-    let (assignments, more) = if by_carrier.is_empty() {
-        (&by_caller, more_caller)
-    } else {
-        (&by_carrier, more_carrier)
-    };
+    // what lies at the room, as the caller reads it
+    let found = host.query(
+        ASSIGNMENT,
+        &json!({ "room": room, "references": true, "limit": ASSIGNMENTS_PAGE }),
+    )?;
+    let (assignments, more) = items(&found);
     plan.more = more.is_some();
-    let old = old_assignments(assignments, own);
-    // the order runs in the caller's name: an assignment the caller cannot see, it cannot end
-    let visible = |id: &str| {
-        by_caller
-            .iter()
-            .any(|a| a.get("id").and_then(Value::as_str) == Some(id))
-    };
+    let old = old_assignments(&assignments, own);
     // the direct holders of each seat, as the carrier reads them (none known for a room it cannot
     // read: then a holder is seated again, which changes nothing at the kernel)
     let holders = seat_holders(host, room);
@@ -320,10 +307,6 @@ fn plan_room(
     for o in &old {
         if let Some(r) = o.kept {
             plan.refused.push(r);
-            continue;
-        }
-        if !visible(&o.id) {
-            plan.refused.push("grant");
             continue;
         }
         // the owner's profiles of an earlier version: the seat `owner` gives what they gave
