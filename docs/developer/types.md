@@ -383,6 +383,11 @@ tenant administrator, who reads every room, reads it too and could open the curs
 only objects that administrator reads anyway. A backup, an export or a clone of the tenant takes
 it along, so a clone opens the cursors of the original.
 
+From 0.22.1 it also keeps where the schedule `freezeReady` goes on: `freezeAfter?: string`, the id
+of the last mail a run looked at (none: the next run begins at the start). Only the module's
+carrier writes it (it holds `write` on the type in the module room for that); a position the
+kernel no longer takes, or a deleted mail, sends the run back to the start.
+
 | Attribute | Type | Meaning |
 |---|---|---|
 | `key` | `string` | 32 random bytes, hex |
@@ -490,7 +495,7 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `created` | `mail:Mail` | all others but the sent ones (drafts, mails placed for sending or whose sending failed) |
 | `bounced` | `mail:Mail` | a bounce in the send log (`lastBounceAt`) or a `mail:DeliveryEvent` of kind `bounce` |
 | `readyToFreeze` | `mail:Mail` | top mails with their original, not frozen, nothing holding them open (`_freezable`), in any folder, and received, or sent with a closed send log (`bounceUntil` passed or missing, or every recipient bounced; or sent by an earlier version); what `freezeReady` and `freezeStock` freeze. The exact list, slow on a large tenant (see `freezeCandidate`) |
-| `freezeCandidate` | `mail:Mail` | `readyToFreeze` without `_freezable` and without its conditions over the attached types `mail:Imported` and `mail:SendLog` (`importedAt`, `outcome`, `bounceUntil`, `bouncedAll`); `freezeReady` and `freezeStock` page through it and check the rest per mail (the attributes, and the work types and open failures on the mail itself for `_freezable`), passing over the others; a mail held open by a part deeper is passed over when the kernel refuses its freeze (`object.no_freeze`) (from 0.22.1) |
+| `freezeCandidate` | `mail:Mail` | `readyToFreeze` without `_freezable` and without its conditions over the attached types `mail:Imported` and `mail:SendLog` (`importedAt`, `outcome`, `bounceUntil`, `bouncedAll`); `freezeReady` and `freezeStock` page through it and check the rest per mail (the attributes, and the work types and open failures on the mail itself for `_freezable`), passing over the others; a mail held open by anything else (a part or a type of another module, or a failure the module cannot read) is passed over when the kernel refuses its freeze (`object.no_freeze`) (from 0.22.1) |
 | `needsDeposit` | `mail:Deposit` | `depositStatus = 'queued'`; work room of its `way` |
 | `readyToDeposit` | `mail:Deposit` | `needsDeposit` and no `retryAfter` ahead (poll) |
 | `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |

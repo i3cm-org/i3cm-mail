@@ -189,7 +189,10 @@ so a misspelt cursor no longer starts every call from the beginning. From 0.22.1
 `freezeStock`, `upgradeStock` and the phase `recheck` of `prepareStock` page through filters over
 the mail's own data and check the rest per mail, so each call ends within its budget also when few
 mails match; such a call may answer with `next` set and nothing done, and the next call goes on
-from there. Module 0.22.0 and earlier used filters over attached types for these runs: on a large
+from there. The schedule `freezeReady` has no caller to hand a cursor to: it keeps where it stopped
+in the tenant's `mail:CursorKey` (`freezeAfter`) and its next run goes on from there, back at the
+start once it reaches the end, so mails not due yet (for example many sent mails in their wait for
+bounces) do not hold back the due ones behind them. Module 0.22.0 and earlier used filters over attached types for these runs: on a large
 tenant their first call could run in the database for many minutes, and the kernel does not
 cancel such a query when the call times out. Do not run module 0.22.0 stock runs on such a
 tenant; upgrade to 0.22.1 first.
@@ -198,8 +201,10 @@ The lists `imported`, `created`, `sent`, `sendFailed`, `bounced`, `readyToFreeze
 `importedStock` and `recheckStock` keep their meaning and test attributes of attached types per
 mail; on a large tenant they are slow when they match few mails. Page them with a small `limit`.
 
-A tenant without any mailbox: `freezeStock` and `upgradeStock` answer a caller who may create
-mailboxes at once with nothing done and `next` null.
+A tenant without any mailbox and without any mail: `freezeStock` and `upgradeStock` answer a
+caller who may create mailboxes at once with nothing done and `next` null. Mails without a mailbox
+(imported into a room) are a stock of their own: with any mail in the tenant the runs refuse a
+caller who manages no mailbox, as before.
 
 ## Upgrading to module 0.22: kernel 0.13.0-beta.5 first
 

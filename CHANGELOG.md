@@ -3,7 +3,7 @@
 ## 0.22.1 (2026-12-29)
 
 Fixes the stock runs and the schedule `freezeReady` on large tenants. Built against kernel
-0.13.0-beta.5 as 0.22.0-alpha.1; `minKernel` stays 0.13.0-beta.5.
+0.13.0-beta.5, as was 0.22.0-alpha.1; `minKernel` stays 0.13.0-beta.5.
 
 - **Stock runs page through cheap filters.** The kernel tests an attribute of an attached type
   (`mail:SendLog`, `mail:Imported`, `mail:CutRecord`) in a filter with a subquery per mail. On a
@@ -11,31 +11,44 @@ Fixes the stock runs and the schedule `freezeReady` on large tenants. Built agai
   than five minutes (the filter `importedStock` over `outcome`), and the schedule `freezeReady`
   ran past its time (`readyToFreeze` over `importedAt`, `outcome`, `bounceUntil`, `bouncedAll`).
   The module's runs now page through new filters over the mail's own data and check the rest per
-  mail from the page the kernel answers, passing over the candidates that do not match and moving
-  the cursor past them, within the call's budget:
+  mail from the page the kernel answers, passing over the candidates that do not match, within the
+  call's budget. A stock run hands out its cursor (`next`) past them, so the next call goes on
+  behind them; the schedule `freezeReady` keeps where it stopped and goes on from there in its
+  next run (see below):
   - `freezeReady` and `freezeStock` (runs, dry runs and `count`) page through `freezeCandidate`,
     which leaves out `_freezable` as well: the kernel tests it with a recursive query over the
-    parts per mail (some 20 ms each on the test tenant, and with all mails frozen but few the
-    planner ran it for every mail). The work types and open failures on the mail itself are
-    checked from the page; a mail held open by a part deeper (another module's work at an
-    attachment) is passed over when the kernel refuses its freeze (`object.no_freeze`). A dry run
-    and `count` cannot ask the kernel that and count such a mail as one to freeze, and a mail
-    whose archive PDF is wanted may get its archive order while such work at a part still hangs;
+    parts per mail (some 20 ms per mail on a tenant with 100 000 mails, and with all mails frozen
+    but few the planner ran it for every mail). The work types and open failures on the mail
+    itself are checked from the page; a mail held open by anything else (a part or a type of
+    another module, or a failure the module cannot read) is passed over when the kernel refuses its
+    freeze (`object.no_freeze`). A dry run and `count` cannot ask the kernel that and count such a
+    mail as one to freeze, and a mail whose archive PDF is wanted may get its archive order while
+    it is still held open that way;
   - the phase `imported` of `upgradeStock` pages through `importedCandidate`;
   - the phase `recheck` of `prepareStock` pages through `recheckCandidate` and passes over the
     uncut mails;
   - the phase `rooms` of `prepareStock` reads on past pages whose mails all lie in place (up to
     40 pages per call within its budget), instead of answering one page of 50 per call.
-  Apart from the two cases named above, what each run does to a mail is unchanged. The filters `readyToFreeze`, `importedStock` and
+  Apart from the two cases named above, what each run does to a mail is unchanged.
+- **`freezeReady` goes on where it stopped.** Candidates that are not due (sent mails in their
+  wait for bounces, mails with work left, mails the kernel refuses to freeze) now lie in the pages
+  the schedule reads; starting every run at the head of the filter, a few thousand of them could
+  use up its budget before it reached a due mail. A run now keeps the id of the last candidate it
+  looked at in the tenant's `mail:CursorKey` (new attribute `freezeAfter`; the module's carrier may
+  now write that object) and the next run begins after it. A run that reaches the end goes on from
+  the start, up to the first candidate it has already looked at; a position the kernel no longer
+  takes sends it back to the start. The filters `readyToFreeze`, `importedStock` and
   `recheckStock` stay as they were for other readers, as do the public lists `imported`,
   `created`, `sent`, `sendFailed` and `bounced`, which are slow on a large tenant when they
   match few mails (see the operator guide).
 - **Unknown parameters are refused.** `upgradeStock` and `prepareStock` refuse a parameter they do
   not know with `mail.bad_params` naming it (`params.param`), as `freezeStock` did; a misspelt
   cursor no longer starts every call from the beginning.
-- **A tenant without mailboxes.** `upgradeStock` and `freezeStock` answer a caller who may create
-  mailboxes at once with nothing done and `next` null, instead of `mail.not_mailbox_admin` or
-  `rights.denied`.
+- **A tenant without mailboxes and mails.** `upgradeStock` and `freezeStock` answer a caller who
+  may create mailboxes at once with nothing done and `next` null, instead of
+  `mail.not_mailbox_admin` or `rights.denied`, when the tenant has no mailbox and no mail. Mails
+  without a mailbox (imported into a room) are a stock of their own: with any mail the runs refuse
+  such a caller as before.
 - **The way module `mail-smtp` is released.** The release workflow packs `ways/mail-smtp` with the
   kernel's `pack.mjs`, signs it with the same key as `mail` and attaches
   `mail-smtp-<version>.tar.gz`, `.tar.gz.sig` and `.json` to the release of the tag. It is not
