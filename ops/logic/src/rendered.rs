@@ -685,6 +685,15 @@ pub fn send_rendered(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     // a retired mailbox sends nothing (a paused one still does)
     crate::channel::refuse_retired(host, &mb)?;
+    // the sending drone sends over the mailbox's SMTP server only: without one nothing is queued
+    // (no default server anywhere on the way)
+    if crate::send::attr_str(&mb_attrs, "smtpServer").is_none() {
+        return Err(error(
+            "mail.no_smtp",
+            "the mailbox has no SMTP server",
+            json!({ "mailbox": mb, "hint": "set smtpServer of the mailbox (profile mailboxAdmin), then queue the mail again" }),
+        ));
+    }
     let from = sender_of(&mb_attrs).ok_or_else(|| no_sender(&mb))?;
     let campaign = match params.get("campaign") {
         None | Some(Value::Null) => None,

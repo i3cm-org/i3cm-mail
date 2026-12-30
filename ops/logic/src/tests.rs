@@ -15842,6 +15842,73 @@ fn import_and_may_ingest_agree() {
     }
 }
 
+/// Takes `smtpServer` from the mailbox `mb1` of a test host (`None`: removed, else set to it).
+fn set_smtp(h: &Fake, v: Option<&str>) {
+    let mut views = h.views.borrow_mut();
+    let a = views[0].1["parts"][0]["attributes"]
+        .as_object_mut()
+        .unwrap();
+    match v {
+        None => {
+            a.remove("smtpServer");
+        }
+        Some(s) => {
+            a.insert("smtpServer".into(), json!(s));
+        }
+    }
+}
+
+#[test]
+fn send_rendered_queues_nothing_from_a_mailbox_without_an_smtp_server() {
+    for v in [None, Some(""), Some("   ")] {
+        let h = rendering_host();
+        set_smtp(&h, v);
+        let e = send_rendered(
+            &h,
+            &json!({ "mailbox": "mb1", "items": [rendered_item("bob@example.com")] }),
+        )
+        .unwrap_err();
+        assert_eq!(err_id(&e), "mail.no_smtp", "{v:?}");
+        assert_eq!(err_status(&e), 422);
+        assert!(h.system_orders.borrow().is_empty(), "nothing queued");
+    }
+}
+
+#[test]
+fn send_job_gives_no_job_without_an_smtp_server_and_the_refusal_is_final() {
+    for v in [None, Some(" ")] {
+        let h = ordered_host();
+        set_smtp(&h, v);
+        let e = send_job(&h, &json!({ "id": "d1" })).unwrap_err();
+        assert_eq!(err_id(&e), "mail.no_smtp", "{v:?}");
+        let p: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(p["params"]["attempt"], 1);
+        assert_eq!(p["params"]["final"], true);
+        assert_eq!(p["params"]["mailbox"], "mb1");
+        assert!(
+            h.system_orders.borrow().is_empty(),
+            "sendJob writes nothing"
+        );
+        // the drone reports it failed for good under that number; the order ends
+        let out = record_attempt(
+            &h,
+            &json!({ "id": "d1", "attempt": 1, "result": "failed", "final": true, "errorId": "mail.no_smtp" }),
+        )
+        .unwrap();
+        assert_eq!(out["state"], "failed");
+        assert!(
+            sys_ops(&h)
+                .iter()
+                .any(|o| o["op"] == "detach" && o["type"] == crate::order::SEND_ORDER)
+        );
+    }
+    // with a server the job names it
+    let h = ordered_host();
+    set_smtp(&h, Some("mailpit:1025"));
+    let job = send_job(&h, &json!({ "id": "d1" })).unwrap();
+    assert_eq!(job["mailbox"]["smtpServer"], "mailpit:1025");
+}
+
 #[test]
 fn a_retired_mailbox_sends_nothing_a_paused_one_does() {
     for (state, refused) in [("retired", true), ("paused", false), ("active", false)] {

@@ -185,7 +185,7 @@ only by the module's operations below, as the carrier:
    recipients, the mailbox's SMTP settings and pace (mails per minute), whether to append the sent
    message to the IMAP sent folder (`folder` null: the server's sent folder). `started` is present
    when an earlier holder noted an attempt it never reported. A refusal that is final for the mail
-   (`mail.no_recipient`, `mail.no_sender`) carries `params.attempt` (the next attempt) and
+   (`mail.no_recipient`, `mail.no_sender`, `mail.no_smtp`) carries `params.attempt` (the next attempt) and
    `params.final: true`: report `recordAttempt {id, attempt, result: "failed", final: true}` under
    that number, without `beginAttempt` and without a report to the kernel; the order ends. A
    refusal without `final` (for example `mail.campaign_paused`): release the lock, report nothing.

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.22.3 (2026-12-30)
+
+A mailbox without an SMTP server sends nothing, on every way. Built against kernel 0.13.0-beta.5;
+`minKernel` stays 0.13.0-beta.5.
+
+- **`sendRendered` refuses a mailbox without `smtpServer`** (`mail.no_smtp`, as `send` does), and
+  queues nothing. Until now it queued such mails and left the choice of a server to the drone.
+- **`sendJob` gives no job without the mailbox's `smtpServer`.** A mail queued before the server
+  was removed (or queued by an earlier `sendRendered`) is refused with `mail.no_smtp`, final for
+  the mail: the refusal carries `params.attempt` and `params.final: true`, and the drone reports
+  the attempt `failed` and `final`, as for `mail.no_recipient`. Set the server and send the mail
+  again. A mail of a paused or cancelled campaign keeps its answer.
+
 ## 0.22.2 (2026-12-30)
 
 Moves the people of earlier versions onto the seats of the mailbox rooms, and names those seats

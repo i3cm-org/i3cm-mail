@@ -350,7 +350,7 @@ fn drone_mail(host: &dyn Host, id: &str) -> Result<Value, String> {
 /// `mail.not_dispatcher`); a mail without one is `mail.not_waiting`, a retired mailbox
 /// `mail.mailbox_retired`, a mail of a cancelled campaign `mail.campaign_cancelled` and of a paused
 /// one `mail.campaign_paused` (the drone releases its lock and reports nothing). A refusal that is
-/// final for the mail (`mail.no_recipient`, `mail.no_sender`) carries `params.attempt` (the next
+/// final for the mail (`mail.no_recipient`, `mail.no_sender`, `mail.no_smtp`) carries `params.attempt` (the next
 /// attempt) and `params.final: true`: the drone reports `recordAttempt {attempt, result: "failed",
 /// final: true}` under that number, without `beginAttempt` and without the kernel's `fail`; on a
 /// refusal without `final` it releases its lock and reports nothing.
@@ -419,6 +419,16 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 json!({ "campaign": c, "mailbox": mb, "id": id, "hint": "release the lock and report nothing: the order leaves the send window until the campaign is resumed" }),
             ));
         }
+    }
+    // no job without the mailbox's SMTP server (removed after the mail was queued, or queued by an
+    // earlier version that did not ask): the drone has no default to fall back on, so the refusal
+    // is final and the drone reports the attempt failed
+    if attr_str(&mb_attrs, "smtpServer").is_none() {
+        return Err(error(
+            "mail.no_smtp",
+            "the mailbox has no SMTP server",
+            json!({ "id": id, "mailbox": mb, "attempt": next, "final": true, "hint": "report recordAttempt with this attempt, result failed and final, without beginAttempt; set smtpServer of the mailbox and send the mail again" }),
+        ));
     }
     let fixed = attr_list(&attrs, "recipients");
     let rcpt = if fixed.is_empty() {
