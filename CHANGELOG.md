@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.22.5 (2026-12-30)
+
+A small fix release. Built against kernel 0.13.0-beta.5; `minKernel` stays 0.13.0-beta.5.
+
+- **Security: `duplicateOf` names only an original the caller reads.** An `import` into a mailbox
+  that stored the mail uncut searched originals in other rooms as the module's carrier and named
+  the first one found in its answer, whether or not the caller could read it. The answer now names
+  only an original the caller reads (else `null`); the internal `duplicateOf` link is still made
+  (to a readable original when there is one), and the kernel shows it only to callers who read the
+  original. The `cutMail` answer filters `duplicateOf` the same way.
+- **Fixed: the room of a connection's mailbox.** `createConnectionMailbox` put the mailbox's room
+  below the first room the connection lies in, which could be a person's task folder. It now uses
+  the room of the connection's own placement (`origin` `own`) and refuses with
+  `mail.order_result` when there is none.
+- **Fixed: `addSource` after a retried import.** When an importer lost the answer to an import and
+  tried again, it got `mail.duplicate` for its own mail and recorded the same provenance again as
+  a source. `addSource` now writes nothing (`created: false`, `source: null`) when origin, account
+  and path equal the mail's own `mail:Imported` values (`importedVia` `import`, `imap` or
+  `client`; `stock` and `recheck` never match).
+- Docs: `mail.cannot_freeze` is checked on every import, `Trash` and `Drafts` included; an
+  unreadable connection is `mail.connection_unavailable`; an unknown `origin` of `import` is taken
+  as `import`; the ingest rooms of a connection mailbox are only `mail-private`.
+
 ## 0.22.4 (2026-12-30)
 
 Depositing a draft no longer repeats an append blindly: with a drone that follows the contract,

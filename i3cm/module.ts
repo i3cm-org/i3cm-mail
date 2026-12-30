@@ -22,7 +22,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, RoomKind
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.22.4", minKernel: "0.13.0-beta.5", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.22.5", minKernel: "0.13.0-beta.5", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
