@@ -353,13 +353,39 @@ or DavMail (filter `reachedOverImap`).
    module), find the drafts folder (`draftsFolder`, else the folder marked `\Drafts`) and record
    it: `mail:draftsFolderFound {mailbox, name, uidValidity}`.
 2. Learn of deposits through `@mail:needsDeposit`; take them by lock from `@mail:readyToDeposit`
-   (or from a list of the way module).
+   (or from a list of the way module). Present the lock (`I3cm-Lock`) on every call below that
+   writes: mail writes as its carrier with the locks of the calling order.
 3. `mail:depositJob {id}` gives the frozen message from the deposit's own content, the target,
-   `depositId`, `messageId`, the flags, `confirmedBy` and `confirmedAt`. Check the confirmation (at
-   most 7 days old) and, over a connection, its sign-in generation before each append.
-4. Append the message unchanged to the target folder (`APPEND` with `\Draft`), and report with
-   `mail:deposited`: `deposited` with `uid` and `uidValidity` from `APPENDUID`, `retry` (error
-   class `pending` while not ready) or `failed`. Only `class` and `code` of an error are kept.
+   `depositId`, `messageId`, the flags, `confirmedBy` and `confirmedAt`, and `begun` when an
+   earlier holder began an append and its outcome was never settled. Then, in this order:
+   1. Search the target folder for the header `X-I3cm-Deposit-Id` with the job's `depositId`.
+      Found: report `deposited` (with its `uid` and the folder's `uidValidity`); never append.
+   2. With `begun` from the job and the draft not found: report `unclear`; never append (the
+      person may have sent or moved the draft meanwhile; a second copy would be wrong).
+   3. Check the confirmation (at most 7 days old), over a connection its sign-in generation, and
+      that the lock still runs long enough for the append.
+   4. `mail:beginDeposit {id}`, right before the append. Without an answer (an error, a lost
+      connection): do not append; release the lock and report nothing, or report `retry` with
+      `written: false`. Answered `repeated: true` (a note was there already): do not append;
+      report `retry` without `written`, and search next time.
+   5. Append the message unchanged to the target folder (`APPEND` with `\Draft`).
+   6. Report with `mail:deposited`: `deposited` with `uid` and `uidValidity` from `APPENDUID`.
+      Connection lost during the append: search again over a new connection; found: `deposited`;
+      not found: `unclear`; mailbox not reachable: report nothing (the note stays and the next
+      holder decides by searching).
+4. Reports (`mail:deposited {id, status, …}`): `deposited`, `retry` (error class `pending` while
+   not ready), `failed` or `unclear`. Only `class` and `code` of an error are kept.
+   - `failed` only when certainly nothing was written (the server refused the append clearly, or
+     no append was begun); otherwise `unclear`. `failed` clears the note of a begun append.
+   - `retry` with `written: false` (certainly nothing was written) clears the note; a `retry`
+     without `written` keeps it, and the next `depositJob` names it as `begun`. When the last
+     allowed attempt is used up while the note is set, the deposit ends `unclear`.
+   - `unclear` ends the deposit: it leaves the work lists and a person decides (a new
+     `depositPreview`). A `deposited` that comes later for that deposit is still taken.
+   - Contract duty: call `beginDeposit` before every append, and never append when `depositJob`
+     names `begun` or `beginDeposit` gave no answer or answered `repeated: true`. mail does not
+     enforce it (a drone that never calls it is served as before), so a drone that relies on
+     `beginDeposit` needs mail 0.22.4 or later.
 5. For a mailbox connection: `mail:createConnectionMailbox {connection}` makes its mailbox after
    the first sign-in; the caller must read the connection and may create a `mail:Mailbox` with
    its `dms:Channel` part in the connection's room (`create@mail:Mailbox+dms:Channel`, create on

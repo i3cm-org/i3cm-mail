@@ -1057,8 +1057,8 @@ pub fn drafts_folder_found(host: &dyn Host, params: &Value) -> Result<Value, Str
 
 /// `checkDeposit`, the hook on `mail:Deposit`:
 /// - phase `before` on `create` and `update`: only the module's carrier writes deposits
-///   (`mail.deposit_fixed`); the drone's write right on a queued deposit serves only to authorise
-///   `deposited`, and its create right only `draftsFolderFound`.
+///   (`mail.deposit_fixed`); the drone's write right on a queued deposit serves only to lock it
+///   for `beginDeposit` and `deposited`, and its create right only `draftsFolderFound`.
 /// - phase `commit` on `link` or `unlink` of `mail:Deposit.mail` (a commit hook runs as the caller of
 ///   the whole call, so it checks the result): a deposit is linked only to the mail its target
 ///   names, and unlinked only when the deposit or the mail is deleted (`mail.deposit_fixed`).

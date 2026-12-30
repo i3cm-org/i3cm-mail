@@ -678,7 +678,7 @@ export class ArchivePdf {
  * still settles it); `retryAfter` after a `retry` report, `depositAttempts` the reports so
  * far, `depositError` the last `{class, code}`, `pendingSince` the first `retry` of class `pending`. Part of its mail and in its room, at most one per
  * mail; written only by the module (no profile but the carrier's writes it, the drone through
- * `deposited`).
+ * `beginDeposit` and `deposited`).
  */
 // never cloned (a delivery of the original mail)
 @ns("mail") @hasContent("message/rfc822") @notClonable

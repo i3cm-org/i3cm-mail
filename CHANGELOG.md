@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.22.4 (2026-12-30)
+
+Depositing a draft becomes idempotent. Built against kernel 0.13.0-beta.5; `minKernel` stays
+0.13.0-beta.5.
+
+- **Fixed: a lost `deposited` report could put a second copy into the drafts folder.** The drone
+  searched the folder for `X-I3cm-Deposit-Id` before appending; when the report of an append was
+  lost and the person had meanwhile sent or moved the draft, the next holder did not find it and
+  appended it again. Now the drone notes right before its `APPEND` that it begins
+  (**`beginDeposit {id}`**, recorded as `begun: {at}` at the deposit, written expecting the
+  version read and with the caller's locks; repeated, it writes nothing and answers
+  `repeated: true`). `depositJob` hands the note to the next holder as `begun`; that holder
+  searches and never appends.
+- **New deposit status `unclear`.** `deposited` takes `status: "unclear"`: an append was begun and
+  the drone cannot tell whether the draft lies in the folder. The deposit ends (it leaves
+  `needsDeposit`, `readyToDeposit` and the work room) and a person decides with a new
+  `depositPreview`. A late `deposited` for an unclear deposit is still taken. A differing
+  `uidValidity` forgets the recorded drafts folder, as for `failed`.
+- **`deposited` takes `written` (boolean) with `retry`.** `written: false` (certainly nothing was
+  written) clears `begun`; a `retry` without it keeps `begun`, and a deposit whose attempts run
+  out while `begun` is set ends `unclear` instead of `failed`. `failed` clears `begun`; the drone
+  reports `failed` only when certainly nothing was written.
+- mail does not enforce `beginDeposit`: a drone that never calls it is served as before. **Upgrade
+  mail before the depositing drone:** a drone that calls `beginDeposit` needs mail 0.22.4.
+- Docs: the `sendJob` answer in the README matches the operations reference; `mail.no_sender`
+  from `sendJob` is described as what it is (a mail of no mailbox); decision 0003 notes that job
+  operations may write.
+
 ## 0.22.3 (2026-12-30)
 
 A mailbox without an SMTP server sends nothing, on every way. Built against kernel 0.13.0-beta.5;

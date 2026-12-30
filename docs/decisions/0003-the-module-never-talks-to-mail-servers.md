@@ -21,6 +21,12 @@ credentials. Rendering PDF/A and unpacking TNEF need tools the kernel does not s
 4. Mailboxes name credentials (`credentialRef`, `smtpCredentialRef`); the secrets stay with the
    drones.
 
+Note (2026-12-30): item 3 no longer holds without exception. `sendJob` writes when it answers
+`send: false`: it ends an order whose send log says `sent`, and records unclear an attempt begun
+and never reported for a mailbox without SMTP server. The drones also note that they begin
+(`beginAttempt`, `beginDeposit`) before they talk to the server, so that the next holder never
+sends or appends twice. The module still opens no connection.
+
 ## Alternatives considered
 
 - **Sending from module code:** impossible within an order's deadline, and it would put secrets
