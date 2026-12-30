@@ -6,7 +6,7 @@
 //! the room and lets `dms` adopt the channel (`dms:adoptChannel`). A mailbox with the same server and account that the caller can read is
 //! refused with `mail.mailbox_exists`. The mailbox points to its room (`room`), a room of the
 //! room kind `mail:mailbox` (and a folder showing mails): whoever holds one of its seats
-//! (`reader`, `drafter`, `sender`, `owner`) has that seat's rights there, and the mailbox's
+//! (`informed`, `handler`, `responsible`, `owner`) has that seat's rights there, and the mailbox's
 //! `readers` are derived from the seats by the kernel. `linkMailboxRoom` sets that link for a
 //! mailbox created before it existed.
 
@@ -18,16 +18,21 @@ use crate::{FOLDER, Host, LINK_MAILBOX_ROOM, LINK_PARENT, MAILBOX, ROOM, ROOM_KI
 
 /// Most readers named when a mailbox is created.
 pub const MAX_READERS: usize = 200;
-/// The seat `createMailbox` seats its `readers` on, and the seat of the owner of an own mailbox.
-pub const SEAT_READER: &str = "reader";
+/// The seats of a mailbox room (`roomKinds` in `module.ts`), named after roles; the rights behind
+/// them are those of the profiles `seatReader`, `seatDrafter`, `seatSender` and `seatOwner`.
+/// `createMailbox` seats its `readers` on `informed`; `owner` is the seat of the owner of an own
+/// mailbox.
+pub const SEAT_INFORMED: &str = "informed";
+pub const SEAT_HANDLER: &str = "handler";
+pub const SEAT_RESPONSIBLE: &str = "responsible";
 pub const SEAT_OWNER: &str = "owner";
-/// What a caller needs at a mailbox's room to seat someone on `reader`: grant memberships there
+/// What a caller needs at a mailbox's room to seat someone on `informed`: grant memberships there
 /// (the seat is a group of the kernel). `may` knows no art `grant`: asked as the create of a
 /// membership at the room, the kernel answers with the grant right on `base:GroupMembership`.
-const MAY_SEAT: &str = "create@base:GroupMembership";
+pub(crate) const MAY_SEAT: &str = "create@base:GroupMembership";
 /// What the caller needs of the new mailbox itself: read it, as the seat's profile (`seatReader`)
 /// does. A read asked at the room would always be `false` (the room carries no mailbox type).
-const MAY_READ_MAILBOX: &str = "read@mail:Mailbox";
+pub(crate) const MAY_READ_MAILBOX: &str = "read@mail:Mailbox";
 
 /// The types a new mailbox room is created with: a room of the kind `mail:mailbox` (fixed from
 /// then on), which is a folder as well (`base:Folder` in the same create).
@@ -90,7 +95,7 @@ fn first_id(found: &Value) -> Option<String> {
 /// create a mailbox in `parent` (`rights.denied` otherwise); the mailbox is created by the carrier
 /// with its channel part (`dms:Channel` with the same name, kind `mailbox`, `active`) and adopted
 /// by `dms` once it lies in its room (`ingestRooms`: that room). Then each of `readers` is seated
-/// on the seat `reader` of the room, in an order of the caller (the kernel checks the caller's
+/// on the seat `informed` of the room, in an order of the caller (the kernel checks the caller's
 /// right to grant there): only when the caller may grant memberships at the room and read the new
 /// mailbox, and only accounts and groups the caller reads as such (`seatable`); the others are not
 /// stored anywhere and come back in `readers.notSeated`. The kernel still checks the limits of
@@ -262,7 +267,7 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
         if !seated.is_empty() {
             let ops: Vec<Value> = seated
                 .iter()
-                .map(|r| json!({ "op": "seat", "room": room, "seat": SEAT_READER, "holder": r }))
+                .map(|r| json!({ "op": "seat", "room": room, "seat": SEAT_INFORMED, "holder": r }))
                 .collect();
             host.order(&Value::Array(ops))?;
         }
@@ -286,8 +291,16 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
 /// or group part the caller does not read is not seated either: it comes back in `notSeated`,
 /// and whoever reads it seats it.
 fn seatable(host: &dyn Host, holder: &str) -> bool {
+    holder_kind(host, holder).is_some()
+}
+
+/// What `holder` is as a holder of a seat, read in the caller's view as `seatable` reads it:
+/// `Some(Holder::Group)` for a group that is no seat group, `Some(Holder::Account)` for a live
+/// account no person invited as an agent, `None` for anything the kernel would not seat (or the
+/// caller cannot read). A seat with `single` (the seat `owner`) takes an account only.
+pub(crate) fn holder_kind(host: &dyn Host, holder: &str) -> Option<Holder> {
     let Ok(view) = host.get(holder) else {
-        return false;
+        return None;
     };
     // the parts the caller reads, and the types the view names (implied ones included)
     let types: Vec<&str> = ["parts", "types"]
@@ -298,22 +311,30 @@ fn seatable(host: &dyn Host, holder: &str) -> bool {
         .collect();
     if types.contains(&"base:Group") {
         // a seat group (`seat` set) acts nowhere else
-        return part(&view, "base:Group")
+        let plain = part(&view, "base:Group")
             .and_then(|g| g.get("seat"))
             .is_none_or(|s| s.is_null() || s.as_str() == Some(""));
+        return plain.then_some(Holder::Group);
     }
     let account = types
         .iter()
         .any(|t| *t == "base:PersonAccount" || *t == "base:DroneAccount");
-    account && link_ends(&view, "delegation").is_empty()
+    (account && link_ends(&view, "delegation").is_empty()).then_some(Holder::Account)
 }
 
-/// How the readers of a mailbox get their rights: on the seat `reader` of its room. `notSeated`
+/// The two kinds of holders of a seat (`holder_kind`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Holder {
+    Account,
+    Group,
+}
+
+/// How the readers of a mailbox get their rights: on the seat `informed` of its room. `notSeated`
 /// names the readers `createMailbox` could not seat (the caller may not grant there, or the name
 /// is no account or group the caller reads as one); whoever may grant at the room seats them.
 fn readers_hint(room: &str, not_seated: &[String]) -> Value {
-    json!({ "seat": SEAT_READER, "kind": ROOM_KIND, "room": room, "notSeated": not_seated,
-        "hint": "readers read the mailbox once they hold its seat reader: whoever may grant memberships at its room seats them (POST /v1/rooms/{room}/seats/reader/holders)" })
+    json!({ "seat": SEAT_INFORMED, "kind": ROOM_KIND, "room": room, "notSeated": not_seated,
+        "hint": "readers read the mailbox once they hold its seat informed: whoever may grant memberships at its room seats them (POST /v1/rooms/{room}/seats/informed/holders)" })
 }
 
 fn created_mailbox(result: &Value) -> Result<String, String> {

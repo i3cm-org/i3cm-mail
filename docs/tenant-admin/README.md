@@ -72,14 +72,15 @@ seats (below); they carry no room, and the kernel assigns them through the seats
 ## Seats
 
 The room of every mailbox is of the room kind `mail:mailbox` (a folder as well, which shows only
-the mails). It has four seats; holding a seat gives its profile at the mailbox's room and below:
+the mails). It has four seats, named after roles; holding a seat gives its profile at the
+mailbox's room and below:
 
 | Seat | Profile | Holders | Seated by |
 |---|---|---|---|
-| `reader` | `seatReader` (as `mail:reader`) | accounts and groups | whoever may grant memberships at the room and holds the seat's rights there (the tenant administrator); `createMailbox {readers}` in the caller's name |
-| `drafter` | `seatDrafter` (as `mail:drafter`, with the same block on moving protected mails) | accounts and groups | as `reader` |
-| `sender` | `seatSender` (as `mail:sender`) | accounts and groups | as `reader` |
-| `owner` | `seatOwner` (as `mail:importer`) | one account | `createOwnMailbox`, for the person whose own mailbox it is; by hand only when moving the stock onto seats |
+| `informed` (Informed / Informierte) | `seatReader` (as `mail:reader`) | accounts and groups | whoever may grant memberships at the room and holds the seat's rights there (the tenant administrator); `createMailbox {readers}` in the caller's name; the phase `seats` of `prepareStock` |
+| `handler` (Handlers / Bearbeiter) | `seatDrafter` (as `mail:drafter`, with the same block on moving protected mails) | accounts and groups | as `informed` |
+| `responsible` (Responsible / Verantwortliche) | `seatSender` (as `mail:sender`) | accounts and groups | as `informed` |
+| `owner` (Owner / Inhaber) | `seatOwner` (as `mail:importer`) | one account | `createOwnMailbox`, for the person whose own mailbox it is; the phase `seats` of `prepareStock` for own mailboxes of earlier versions |
 
 A mailbox's `readers` are derived from the four seats by the kernel; nobody writes them. Seat
 someone with
@@ -87,10 +88,10 @@ someone with
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -d '{"holder": "<account or group id>"}' \
-     $SERVER/v1/rooms/<mailbox room id>/seats/reader/holders
+     $SERVER/v1/rooms/<mailbox room id>/seats/informed/holders
 ```
 
-and take them off with `DELETE /v1/rooms/<mailbox room id>/seats/reader/holders/<id>` (every
+and take them off with `DELETE /v1/rooms/<mailbox room id>/seats/informed/holders/<id>` (every
 holder may leave a seat on their own). `GET /v1/rooms/<mailbox room id>/seats` lists the seats and
 their holders. Seating needs `grant` on group memberships at the room and the seat's rights there
 (the kernel refuses beyond them, `grant.beyond_own`). Agents a person invited hold no seats.
@@ -101,7 +102,8 @@ blocks moving a mail placed for sending, sent, failed or received, as `drafter` 
 runs hooks on place and remove.
 
 The profiles `mail:reader`, `mail:drafter` and `mail:sender` assigned at a mailbox's room keep
-working; seats are the way for new readers.
+working; seats are the way for new readers. The phase `seats` of `prepareStock` moves such
+assignments onto the seats `informed`, `handler` and `responsible` (see the operator guide).
 
 **`mail-private`.** The mailboxes of mailbox connections, and their mails, lie in `mail-private`
 as well as in the mailbox's own room below the connection's room. No profile of a person names
@@ -150,12 +152,12 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     "credentialRef": "accounting-imap", "readers": ["<group id>"],
     "smtpServer": "smtp.example.org:465", "smtpSecurity": "tls", "appendSent": true }'
 # {"mailbox": "<id>", "room": "<id>", "seated": ["<group id>"],
-#  "readers": {"seat": "reader", "kind": "mail:mailbox", "room": "<id>", "notSeated": [], "hint": "..."}}
+#  "readers": {"seat": "informed", "kind": "mail:mailbox", "room": "<id>", "notSeated": [], "hint": "..."}}
 ```
 
 - The caller needs `mailboxAdmin`. A mailbox with the same `server` and `account` is refused
   (`mail.mailbox_exists`). A `parent` outside `mail` is refused (`mail.bad_parent`).
-- `readers` are accounts or groups, seated on the seat `reader` of the new room in the caller's
+- `readers` are accounts or groups, seated on the seat `informed` of the new room in the caller's
   name: only when the caller may grant memberships at the room and read the new mailbox. Names that
   could not be seated (no such account or group, a seat group, an agent account other than a drone's, which may be an agent a person invited, or a caller who may not grant there)
   come back in `readers.notSeated` and are stored nowhere; seat them later as shown under Seats.

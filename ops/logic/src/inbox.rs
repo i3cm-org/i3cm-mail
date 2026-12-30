@@ -300,6 +300,13 @@ fn freeze_one(
 ///
 /// Answers `{frozen, archiveOrders, failed, firstFailure, more}` (`more`: stopped by the budget or
 /// the count with candidates left); refusals are also written to the module's log (stderr).
+/// Whether the kernel refused a query for its parameters (a stored `after` it does not take): an
+/// error of the query itself (`query.bad_after`, `query.bad_filter`, …, status 400). A busy
+/// kernel, a timeout or a failure of the store is none of them.
+pub(crate) fn position_refused(e: &str) -> bool {
+    crate::mailbox::error_id(e).is_some_and(|id| id.starts_with("query."))
+}
+
 pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     if !host.is_system()? {
         return Err(error(
@@ -339,8 +346,10 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
         }
         let page = match host.query_as_system(MAIL, &q) {
             Ok(p) => p,
-            // a stored position the kernel does not take (an id no longer valid): from the start
-            Err(e) if pages == 0 && after.is_some() => {
+            // a stored position the kernel refuses (`query.bad_after`, or another refusal of the
+            // query's parameters): from the start. Any other failure (the kernel busy, a timeout)
+            // fails the run and keeps the position for the next one
+            Err(e) if pages == 0 && after.is_some() && position_refused(&e) => {
                 eprintln!("mail: freezeReady starts again from the beginning ({e})");
                 after = None;
                 position = None;

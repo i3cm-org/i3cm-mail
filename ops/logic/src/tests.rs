@@ -358,6 +358,9 @@ struct Fake {
     cursor_keys_unreadable: bool,
     /// cursors (`after`) a query of the carrier refuses, as a kernel that does not take them
     query_refuses_after: Vec<String>,
+    /// cursors at which `query_as_system` fails with another error `(after, error id)` (the kernel
+    /// busy, a timeout)
+    query_fails_after: Vec<(String, String)>,
     /// references the hook `releaseReferences` released right after a delete of the carrier
     hook_released: RefCell<Vec<(String, String, String)>>,
     /// reference ends `(id, end, ids)` in full, as the kernel's `ends` reads them (`get` names at
@@ -473,6 +476,7 @@ impl Fake {
             tx_refusal_then: RefCell::new(None),
             cursor_keys_unreadable: false,
             query_refuses_after: vec![],
+            query_fails_after: vec![],
             hook_released: RefCell::new(vec![]),
             ends_store: vec![],
             seats: RefCell::new(vec![]),
@@ -1252,6 +1256,21 @@ impl Host for Fake {
         self.queries
             .borrow_mut()
             .push((type_.to_string(), filter.clone()));
+        // the filter key `room`: what lies there of the type, as far as the caller reads it
+        if let Some(room) = filter.get("room").and_then(Value::as_str) {
+            let items: Vec<Value> = self
+                .placed_grants
+                .borrow()
+                .iter()
+                .filter(|(r, t, o)| {
+                    r == room
+                        && t == type_
+                        && !self.hidden.iter().any(|h| o["id"].as_str() == Some(h))
+                })
+                .map(|(_, _, o)| o.clone())
+                .collect();
+            return Ok(json!({ "items": items, "next": null }));
+        }
         match type_ {
             MAIL => Ok(self.docs_page(filter, &self.hidden)),
             MAILBOX => Ok(Value::Array(self.mailboxes.clone())),
@@ -1341,6 +1360,12 @@ impl Host for Fake {
         self.queries
             .borrow_mut()
             .push((format!("system:{type_}"), filter.clone()));
+        if let Some((_, e)) = filter["after"]
+            .as_str()
+            .and_then(|a| self.query_fails_after.iter().find(|(x, _)| x == a))
+        {
+            return Err(error(e, "the query failed", json!({})));
+        }
         let refused = filter["after"]
             .as_str()
             .filter(|a| self.query_refuses_after.iter().any(|r| r == a));
@@ -3487,15 +3512,15 @@ fn create_mailbox_makes_room_and_mailbox_in_one_call() {
     assert_eq!(out["room"], "id-room-id-mb");
     // the readers are seated on `reader` of the mailbox's room, in the caller's name, once each
     assert_eq!(out["seated"], json!(["g1", "u2"]));
-    assert_eq!(out["readers"]["seat"], "reader");
+    assert_eq!(out["readers"]["seat"], "informed");
     assert_eq!(out["readers"]["kind"], ROOM_KIND);
     assert_eq!(out["readers"]["room"], "id-room-id-mb");
     assert_eq!(out["readers"]["notSeated"], json!([]));
     assert_eq!(
         host.orders.borrow().as_slice(),
         &[json!([
-            { "op": "seat", "room": "id-room-id-mb", "seat": "reader", "holder": "g1" },
-            { "op": "seat", "room": "id-room-id-mb", "seat": "reader", "holder": "u2" },
+            { "op": "seat", "room": "id-room-id-mb", "seat": "informed", "holder": "g1" },
+            { "op": "seat", "room": "id-room-id-mb", "seat": "informed", "holder": "u2" },
         ])],
         "one order of the caller"
     );
@@ -3564,12 +3589,12 @@ fn create_mailbox_names_the_readers_the_caller_may_not_seat() {
     let out = create_mailbox(&h, &params).unwrap();
     assert_eq!(out["seated"], json!([]));
     assert_eq!(out["readers"]["notSeated"], json!(["g1", "u2"]));
-    assert_eq!(out["readers"]["seat"], "reader");
+    assert_eq!(out["readers"]["seat"], "informed");
     assert!(
         out["readers"]["hint"]
             .as_str()
             .unwrap()
-            .contains("seats/reader")
+            .contains("seats/informed")
     );
     assert!(h.orders.borrow().is_empty(), "no order of the caller");
     assert!(!h.ops().iter().any(|o| o["reference"] == LINK_READERS));
@@ -3592,7 +3617,7 @@ fn create_mailbox_names_the_readers_the_caller_may_not_seat() {
     add_view(
         &h,
         "sg",
-        json!({ "id": "sg", "parts": [ { "type": "base:Group", "attributes": { "name": "seat:r:reader", "seat": "mail:mailbox/reader" } } ] }),
+        json!({ "id": "sg", "parts": [ { "type": "base:Group", "attributes": { "name": "seat:r:informed", "seat": "mail:mailbox/informed" } } ] }),
     );
     add_view(
         &h,
@@ -3629,7 +3654,7 @@ fn create_mailbox_names_the_readers_the_caller_may_not_seat() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|o| o["op"] == "seat" && o["seat"] == "reader" && o["room"] == "id-room-id-mb")
+            .all(|o| o["op"] == "seat" && o["seat"] == "informed" && o["room"] == "id-room-id-mb")
     );
 }
 
@@ -3662,7 +3687,7 @@ fn create_mailbox_judges_readers_in_the_callers_view_not_the_carriers() {
         h.seats
             .borrow()
             .iter()
-            .filter(|(r, s, _, _)| r == "id-room-id-mb" && s == "reader")
+            .filter(|(r, s, _, _)| r == "id-room-id-mb" && s == "informed")
             .count(),
         2
     );
@@ -3692,7 +3717,7 @@ fn create_mailbox_judges_readers_in_the_callers_view_not_the_carriers() {
     h.hidden = vec!["u2".into()];
     let e = h
         .order(
-            &json!([ { "op": "seat", "room": "id-room-id-mb", "seat": "reader", "holder": "u2" } ]),
+            &json!([ { "op": "seat", "room": "id-room-id-mb", "seat": "informed", "holder": "u2" } ]),
         )
         .unwrap_err();
     assert_eq!(err_id(&e), "object.not_found");
@@ -11931,7 +11956,7 @@ fn create_mailbox_keeps_below_the_module_room() {
         &json!({ "name": "n", "server": "s", "account": "a", "parent": "pY" }),
     )
     .unwrap();
-    assert_eq!(out["readers"]["seat"], "reader");
+    assert_eq!(out["readers"]["seat"], "informed");
     assert_eq!(out["seated"], json!([]));
 }
 
@@ -12002,7 +12027,16 @@ fn prepare_stock_works_in_phases_and_batches() {
     assert_eq!(out["next"], "channel:");
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(out["phase"], "channel");
-    assert_eq!(out["next"], "mailboxes:");
+    assert_eq!(out["next"], "seats:");
+    h.found
+        .borrow_mut()
+        .push(("@withRoom".into(), json!({ "items": [], "next": null })));
+    let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "phase": "seats", "done": 0, "skipped": 0, "passed": 0, "next": "mailboxes:",
+            "seated": 0, "ended": 0, "refused": {} })
+    );
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(
         out,
@@ -14996,7 +15030,7 @@ fn create_own_mailbox_again_finds_the_callers_mailbox_by_its_owner_seat() {
     h.seats.borrow_mut().extend([
         (
             "r-other".to_string(),
-            "reader".to_string(),
+            "informed".to_string(),
             "acct-person".to_string(),
             None,
         ),
@@ -15032,7 +15066,7 @@ fn create_own_mailbox_is_not_found_by_a_mere_reader() {
     add_own_mailbox(&h, "other1", "r-other");
     h.seats.borrow_mut().push((
         "r-other".to_string(),
-        "reader".to_string(),
+        "informed".to_string(),
         "acct-person".to_string(),
         None,
     ));
@@ -15888,7 +15922,7 @@ fn prepare_stock_makes_mailboxes_channels_and_skips_those_without_a_room() {
     ));
     let out = prepare_stock(&d, &json!({ "after": "channel:" })).unwrap();
     assert_eq!(out["skipped"], 1);
-    assert_eq!(out["next"], "mailboxes:");
+    assert_eq!(out["next"], "seats:");
     assert!(adopt_calls(&d).is_empty());
     // a channel whose lists are set again is asked for first, too: one dms would refuse (no
     // longer in its room) is reported, not called
@@ -16939,6 +16973,7 @@ const MODULE_SOURCES: &[(&str, &str)] = &[
     ("rendered", include_str!("rendered.rs")),
     ("reply", include_str!("reply.rs")),
     ("scope", include_str!("scope.rs")),
+    ("seats", include_str!("seats.rs")),
     ("send", include_str!("send.rs")),
     ("source", include_str!("source.rs")),
     ("tnef", include_str!("tnef.rs")),
@@ -23097,7 +23132,7 @@ fn prepare_stock_names_the_documents_a_move_left_unaligned() {
     // phase does not come back to it (a call again would not align them)
     assert_eq!(out["moving"], 1, "{out}");
     assert_eq!(out["done"], 0, "{out}");
-    assert_eq!(out["next"], "mailboxes:", "{out}");
+    assert_eq!(out["next"], "seats:", "{out}");
 }
 
 #[test]
@@ -27303,7 +27338,7 @@ fn the_component_reads_every_get_through_gone() {
 fn the_readers_of_a_mailbox_protect_no_account_or_group() {
     let t = include_str!("../../../i3cm/types/mail.ts");
     assert!(t.contains(
-        "  @weak @seat(\"mailbox\", [\"reader\", \"drafter\", \"sender\", \"owner\"]) readers?: Ref<Carrier, \"readableMailboxes\">[];"
+        "  @weak @seat(\"mailbox\", [\"informed\", \"handler\", \"responsible\", \"owner\"]) readers?: Ref<Carrier, \"readableMailboxes\">[];"
     ));
     // the only weak reference: the others protect their target on purpose (a mailbox's room, the
     // letterhead series and edition a mail is built in) or are the module's own
@@ -28413,9 +28448,9 @@ fn the_module_declares_the_room_kind_mailbox_with_four_seats() {
     assert!(decl.contains("serves: { type: \"mail:Mailbox\", via: \"room\" }"));
     assert!(decl.contains("folder: { types: [\"mail:Mail\"] }"));
     for (seat, profile) in [
-        ("reader", "seatReader"),
-        ("drafter", "seatDrafter"),
-        ("sender", "seatSender"),
+        ("informed", "seatReader"),
+        ("handler", "seatDrafter"),
+        ("responsible", "seatSender"),
         ("owner", "seatOwner"),
     ] {
         let line = decl
@@ -29353,7 +29388,7 @@ fn fake_seat_object(o: &Value, room: &str) -> bool {
 }
 
 /// A mailbox `mbD` deleted from room `rD` (of the kind unless `kind` is `None`), with one seat
-/// group `seat:rD:reader`, its assignment and the membership of its holder.
+/// group `seat:rD:informed`, its assignment and the membership of its holder.
 fn dropped_host(kind: Option<&str>) -> Fake {
     let h = Fake::with_uploads(&[]);
     let mut attrs = json!({ "name": "D" });
@@ -29370,24 +29405,24 @@ fn dropped_host(kind: Option<&str>) -> Fake {
         "rD",
         json!({ "id": "rD", "room": "room-mail", "parts": [ { "type": ROOM, "attributes": attrs } ], "references": { "roomMailbox": ["mbD"], "parent": ["room-mail"] } }),
     );
-    let group = json!({ "id": "seat:rD:reader", "parts": [ { "type": "base:Group", "attributes": { "name": "seat:rD:reader", "seat": "mail:mailbox/reader" } } ] });
-    add_view(&h, "seat:rD:reader", group.clone());
+    let group = json!({ "id": "seat:rD:informed", "parts": [ { "type": "base:Group", "attributes": { "name": "seat:rD:informed", "seat": "mail:mailbox/informed" } } ] });
+    add_view(&h, "seat:rD:informed", group.clone());
     h.placed_grants.borrow_mut().extend([
         ("rD".to_string(), "base:Group".to_string(), group),
         (
             "rD".to_string(),
             "base:Assignment".to_string(),
-            json!({ "id": "as1", "parts": [ { "type": "base:Assignment", "attributes": { "profile": "mail:seatReader" } } ], "references": { "holder": ["seat:rD:reader"] } }),
+            json!({ "id": "as1", "parts": [ { "type": "base:Assignment", "attributes": { "profile": "mail:seatReader" } } ], "references": { "holder": ["seat:rD:informed"] } }),
         ),
         (
             "rD".to_string(),
             "base:GroupMembership".to_string(),
-            json!({ "id": "gm1", "parts": [ { "type": "base:GroupMembership", "attributes": {} } ], "references": { "group": ["seat:rD:reader"], "member": ["acct-r"] } }),
+            json!({ "id": "gm1", "parts": [ { "type": "base:GroupMembership", "attributes": {} } ], "references": { "group": ["seat:rD:informed"], "member": ["acct-r"] } }),
         ),
     ]);
     h.seats
         .borrow_mut()
-        .push(("rD".into(), "reader".into(), "acct-r".into(), None));
+        .push(("rD".into(), "informed".into(), "acct-r".into(), None));
     h
 }
 
@@ -30181,6 +30216,52 @@ fn freeze_ready_keeps_where_it_stopped_and_the_next_run_goes_on_there() {
 }
 
 #[test]
+fn freeze_ready_keeps_its_position_when_the_kernel_is_busy() {
+    // a busy kernel or a timeout at the first query is no refusal of the position: the run fails
+    // and the next one goes on from the same place
+    for e in [
+        "server.busy",
+        "tx.too_many",
+        "module.timeout",
+        "store.unavailable",
+    ] {
+        let mut h = Fake::new();
+        h.system = true;
+        seed_cursor_key(&h, Some("m5"));
+        h.query_fails_after = vec![("m5".into(), e.into())];
+        let m1 = ready_candidate("m1", true);
+        add_view(&h, "m1", m1.clone());
+        h.found.borrow_mut().push((
+            "@freezeCandidate".into(),
+            json!({ "items": [m1], "next": null }),
+        ));
+        let err = freeze_ready(&h, &json!({})).unwrap_err();
+        assert_eq!(crate::mailbox::error_id(&err).as_deref(), Some(e), "{err}");
+        assert_eq!(candidate_cursors(&h), vec![json!("m5")], "{e}");
+        assert!(sys_ops(&h).iter().all(|o| o["op"] != "freeze"), "{e}");
+        assert_eq!(
+            crate::cursor::freeze_position(&h).unwrap().as_deref(),
+            Some("m5"),
+            "{e}"
+        );
+    }
+    // the kernel's refusal of the parameter itself (`query.bad_after`): from the start
+    let mut h = Fake::new();
+    h.system = true;
+    seed_cursor_key(&h, Some("m5"));
+    h.query_fails_after = vec![("m5".into(), "query.bad_after".into())];
+    let m1 = ready_candidate("m1", true);
+    add_view(&h, "m1", m1.clone());
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": [m1], "next": null }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert_eq!(candidate_cursors(&h), vec![json!("m5"), Value::Null]);
+}
+
+#[test]
 fn freeze_ready_starts_again_from_a_position_the_kernel_does_not_take() {
     let mut h = Fake::new();
     h.system = true;
@@ -30495,4 +30576,255 @@ fn stock_runs_in_a_tenant_without_mailboxes_end_at_once_for_an_administrator() {
 
 fn err_params(e: &str) -> Value {
     serde_json::from_str::<Value>(e).unwrap()["params"].clone()
+}
+
+// ---------------------------------------------------------------- phase `seats` of `prepareStock`
+
+/// An assignment of `profile` held by `holder` at `room`, as the kernel's query by room lists it.
+fn placed_assignment(h: &Fake, room: &str, id: &str, profile: &str, holder: &str, extra: Value) {
+    let mut attrs = json!({ "profile": profile, "profileRooms": [], "mask": null, "origin": "" });
+    if let Some(o) = extra.as_object() {
+        for (k, v) in o {
+            attrs[k] = v.clone();
+        }
+    }
+    h.placed_grants.borrow_mut().push((
+        room.into(),
+        "base:Assignment".into(),
+        json!({ "id": id, "parts": [ { "type": "base:Assignment", "attributes": attrs } ], "references": { "holder": [holder] } }),
+    ));
+}
+
+fn person(h: &Fake, id: &str) {
+    add_view(
+        h,
+        id,
+        json!({ "id": id, "parts": [ { "type": "base:PersonAccount", "attributes": { "login": id } } ] }),
+    );
+}
+
+/// A mailbox `mb` with its room `room` of the kind `mail:mailbox` (below `mail-private` for an own
+/// mailbox), and the page of `@withRoom` naming it.
+fn seats_mailbox(h: &Fake, mb: &str, room: &str, own: bool) -> Value {
+    let server = if own { "client" } else { "imap.example.org" };
+    let item = json!({ "id": mb, "parts": [ { "type": MAILBOX, "attributes": { "name": mb, "server": server } } ], "references": { "room": [room] } });
+    add_view(h, mb, item.clone());
+    let mut rv = room_view(room, "2026-11-01T10:00:02Z", &[mb]);
+    if own {
+        rv["references"]["parent"] = json!([ROOM_PRIVATE]);
+    }
+    add_view(h, room, rv);
+    item
+}
+
+/// The ids the caller's orders deleted so far.
+fn deleted_by_caller(h: &Fake) -> Vec<String> {
+    h.orders
+        .borrow()
+        .iter()
+        .flat_map(|o| o.as_array().cloned().unwrap_or_default())
+        .filter(|o| o["op"] == "delete")
+        .filter_map(|o| o["id"].as_str().map(String::from))
+        .collect()
+}
+
+/// As the kernel after the order: the assignments it deleted are gone from the room.
+fn drop_deleted(h: &Fake) {
+    let gone = deleted_by_caller(h);
+    h.placed_grants
+        .borrow_mut()
+        .retain(|(_, _, o)| !gone.iter().any(|g| o["id"].as_str() == Some(g)));
+}
+
+#[test]
+fn prepare_stock_seats_moves_assignments_onto_the_seats_of_the_same_rights() {
+    let mut h = Fake::new();
+    h.may = true;
+    let mb = seats_mailbox(&h, "mb1", "r1", false);
+    h.found
+        .borrow_mut()
+        .push(("@withRoom".into(), json!({ "items": [mb], "next": null })));
+    for p in ["u1", "u2", "u3", "u4"] {
+        person(&h, p);
+    }
+    add_view(
+        &h,
+        "g1",
+        json!({ "id": "g1", "parts": [ { "type": "base:Group", "attributes": { "name": "Office" } } ] }),
+    );
+    // an agent a person invited cannot hold a seat
+    add_view(
+        &h,
+        "agent1",
+        json!({ "id": "agent1", "parts": [ { "type": "base:AgentAccount", "attributes": {} } ] }),
+    );
+    // u4 holds `informed` already: only its assignment ends
+    h.seats
+        .borrow_mut()
+        .push(("r1".into(), "informed".into(), "u4".into(), None));
+    placed_assignment(&h, "r1", "a1", "mail:reader", "u1", json!({}));
+    placed_assignment(&h, "r1", "a2", "mail:drafter", "g1", json!({}));
+    placed_assignment(&h, "r1", "a3", "mail:sender", "u2", json!({}));
+    placed_assignment(&h, "r1", "a4", "mail:importer", "u3", json!({}));
+    placed_assignment(
+        &h,
+        "r1",
+        "a5",
+        "mail:reader",
+        "u3",
+        json!({ "mask": "read" }),
+    );
+    placed_assignment(&h, "r1", "a6", "mail:drafter", "agent1", json!({}));
+    placed_assignment(&h, "r1", "a7", "mail:reader", "u4", json!({}));
+    // the seats' own assignments (of the seat profiles, held by seat groups) are no business of it
+    placed_assignment(
+        &h,
+        "r1",
+        "a8",
+        "mail:seatReader",
+        "seat:r1:informed",
+        json!({}),
+    );
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["phase"], "seats", "{out}");
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["skipped"], 0, "{out}");
+    assert_eq!(out["seated"], 3, "{out}");
+    assert_eq!(out["ended"], 4, "{out}");
+    assert_eq!(out["refused"], json!({ "mask": 1, "holder": 1 }), "{out}");
+    assert_eq!(
+        out["firstRefusal"],
+        json!({ "mailbox": "mb1", "reason": "mask" }),
+        "{out}"
+    );
+    assert_eq!(out["next"], "mailboxes:", "{out}");
+    // one order of the caller: each seat before the end of its assignment, so nobody loses the
+    // mailbox in between; nothing as the carrier
+    assert_eq!(h.orders.borrow().len(), 1);
+    assert_eq!(
+        h.orders.borrow()[0],
+        json!([
+            { "op": "seat", "room": "r1", "seat": "informed", "holder": "u1" },
+            { "op": "delete", "id": "a1" },
+            { "op": "seat", "room": "r1", "seat": "handler", "holder": "g1" },
+            { "op": "delete", "id": "a2" },
+            { "op": "seat", "room": "r1", "seat": "responsible", "holder": "u2" },
+            { "op": "delete", "id": "a3" },
+            { "op": "delete", "id": "a7" },
+        ])
+    );
+    assert!(sys_ops(&h).is_empty());
+    // a second run changes nothing
+    drop_deleted(&h);
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["skipped"], 1, "{out}");
+    assert_eq!(out["seated"], 0, "{out}");
+    assert_eq!(h.orders.borrow().len(), 1);
+}
+
+#[test]
+fn prepare_stock_seats_the_person_of_an_own_mailbox_on_owner() {
+    let mut h = Fake::new();
+    h.may = true;
+    let own = seats_mailbox(&h, "mbO", "rO", true);
+    let shared_twice = seats_mailbox(&h, "mbT", "rT", true);
+    h.found.borrow_mut().push((
+        "@withRoom".into(),
+        json!({ "items": [own, shared_twice], "next": null }),
+    ));
+    for p in ["p1", "p2", "u5"] {
+        person(&h, p);
+    }
+    let module = json!({ "origin": "module:mail" });
+    // made by `createOwnMailbox` of an earlier version for p1, and a reader the person let in
+    placed_assignment(&h, "rO", "b1", "mail:reader", "p1", module.clone());
+    placed_assignment(&h, "rO", "b2", "mail:importer", "p1", module.clone());
+    placed_assignment(&h, "rO", "b3", "mail:reader", "u5", json!({}));
+    // two people the module gave the profiles: whose mailbox it is is not clear
+    placed_assignment(&h, "rT", "c1", "mail:reader", "p1", module.clone());
+    placed_assignment(&h, "rT", "c2", "mail:reader", "p2", module.clone());
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["done"], 2, "{out}");
+    assert_eq!(out["refused"], json!({ "owner_unknown": 1 }), "{out}");
+    assert_eq!(
+        out["firstRefusal"],
+        json!({ "mailbox": "mbT", "reason": "owner_unknown" })
+    );
+    assert_eq!(
+        h.orders.borrow()[0],
+        json!([
+            { "op": "seat", "room": "rO", "seat": "owner", "holder": "p1" },
+            { "op": "delete", "id": "b1" },
+            { "op": "delete", "id": "b2" },
+            { "op": "seat", "room": "rO", "seat": "informed", "holder": "u5" },
+            { "op": "delete", "id": "b3" },
+            { "op": "seat", "room": "rT", "seat": "informed", "holder": "p1" },
+            { "op": "delete", "id": "c1" },
+            { "op": "seat", "room": "rT", "seat": "informed", "holder": "p2" },
+            { "op": "delete", "id": "c2" },
+        ])
+    );
+    assert!(
+        h.seats
+            .borrow()
+            .iter()
+            .any(|(r, s, x, _)| r == "rO" && s == "owner" && x == "p1")
+    );
+    // the second run: the owner is seated, nothing is left
+    drop_deleted(&h);
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["passed"], 1, "{out}");
+    assert_eq!(out["refused"], json!({ "owner_unknown": 1 }), "{out}");
+    assert_eq!(h.orders.borrow().len(), 1);
+}
+
+#[test]
+fn prepare_stock_seats_refuses_what_the_caller_may_not_grant() {
+    let mut h = Fake::new();
+    h.may = true;
+    let a = seats_mailbox(&h, "mbA", "rA1", false);
+    let b = seats_mailbox(&h, "mbB", "rB1", false);
+    let c = seats_mailbox(&h, "mbC", "rC1", false);
+    h.found.borrow_mut().push((
+        "@withRoom".into(),
+        json!({ "items": [a, b, c], "next": "mbC" }),
+    ));
+    person(&h, "u1");
+    placed_assignment(&h, "rA1", "a1", "mail:reader", "u1", json!({}));
+    placed_assignment(&h, "rB1", "b1", "mail:sender", "u1", json!({}));
+    placed_assignment(&h, "rC1", "c1", "mail:reader", "u1", json!({}));
+    // no grant at the first room (and the caller does not read its mailbox); the seat's rights
+    // missing at the second; a room without the kind at the third
+    h.grants
+        .push(("rA1".into(), "create@base:GroupMembership".into(), false));
+    h.hidden.push("mbA".into());
+    h.grants
+        .push(("rB1".into(), "create@mail:SendRight".into(), false));
+    let mut rv = room_view("rC1", "2026-11-01T10:00:02Z", &["mbC"]);
+    rv["parts"][0]["attributes"]["kind"] = Value::Null;
+    h.views.borrow_mut().retain(|(i, _)| i != "rC1");
+    add_view(&h, "rC1", rv);
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["skipped"], 3, "{out}");
+    assert_eq!(
+        out["refused"],
+        json!({ "grant": 1, "rights": 1, "room": 1 }),
+        "{out}"
+    );
+    // the first mailbox is not named to a caller who cannot read it
+    assert_eq!(
+        out["firstRefusal"],
+        json!({ "mailbox": null, "reason": "grant" })
+    );
+    assert!(out["reason"].as_str().unwrap().contains("owner_unknown"));
+    assert!(
+        h.orders.borrow().is_empty(),
+        "no order that could be refused"
+    );
+    // the page went to its end: the next call goes on after it
+    let next = out["next"].as_str().unwrap();
+    assert!(next.starts_with("seats:"), "{next}");
 }

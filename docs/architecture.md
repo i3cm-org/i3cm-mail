@@ -86,11 +86,11 @@ drone has work on an object, the object lies in that program's work room as well
 the inbox and the archive need no work room: their work is an order on the object itself.
 
 The readers of a mailbox read what lies in its room through its seats: the room is of the room
-kind `mail:mailbox`, and whoever holds its seat `reader`, `drafter`, `sender` or `owner` gets the
+kind `mail:mailbox`, and whoever holds its seat `informed`, `handler`, `responsible` or `owner` gets the
 seat's profile (`seatReader`, `seatDrafter`, `seatSender`, `seatOwner`) there from the kernel.
 `readers` at the mailbox is derived by the kernel from the holders of the four seats; nobody
 writes it. Direct assignments of `mail:reader` and the like at the room, from before the seats,
-keep working until the operator moves them onto seats. A mailbox of a mailbox connection has no
+keep working until the phase `seats` of `prepareStock` moves them onto seats. A mailbox of a mailbox connection has no
 readers: who reaches it follows from the rights at the
 connection's room, which its room lies below. The
 module checks every link of a mailbox to a room itself: the room must have been made with the

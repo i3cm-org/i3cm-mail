@@ -36,8 +36,8 @@ which the module stores beside the mail. The module does not fetch or send mail 
 
 From 0.22 it needs kernel 0.13.0-beta.5 (`minKernel`) with room kinds and seats (the kernel
 features `room-kinds`, `seats` and `query-room`, besides `module-transactions`, `failures` and
-`weak-references`): the room of every mailbox is of the room kind `mail:mailbox`, with the seats `reader`,
-`drafter`, `sender` and `owner`, and a mailbox's `readers` are derived from them. From 0.21 it
+`weak-references`): the room of every mailbox is of the room kind `mail:mailbox`, with the seats `informed`,
+`handler`, `responsible` and `owner`, and a mailbox's `readers` are derived from them. From 0.21 it
 needs kernel 0.13.0-beta.3 (`minKernel`; from 0.19 0.13.0-beta.2, from 0.18
 0.13.0-beta.1, from 0.16.2
 0.13.0-alpha.2): the component is built against WIT `i3cm:module@0.13.0`.
@@ -324,7 +324,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | Operation | Parameters | Result |
 |---|---|---|
 | `import` | `mailbox` (id) or `room` (id); the original as `upload` (handle; any size the kernel takes, see below) or `base64` (at most 16 MiB, only for code in a module and for tests); `filename`?, `receivedAt`? (RFC 3339), `folder`?, `flags`?, `messageId`? (a search aid for an uncut mail until it is cut), `origin`? (`import`, `imap`, `client`), `archive`? (boolean; `false`: no archive PDF), `archivePdf`? (`{ticket, sha256}`, an archive PDF made elsewhere) | `{"mail", "attachments", "embedded", "duplicateOf", "frozen": false, "waiting", "warnings", "recheck"?, "archivePdf"?}` (`waiting` `cut`, `tnef`, `recheck`, `folder`, `archive` or `null`; see Freezing); an uncut mail adds `"cut": "pending"` |
-| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, `mail` or a room below it, default `mail`; else `mail.bad_parent`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `sendFrom`?, `appendSent`?, `sendRate`? (1–600), `sendWindow`? (1–1000) (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room", "seated", "readers"}`: a room of the kind `mail:mailbox` below `parent` and the mailbox in it, pointing to it; the readers the caller may seat (it may grant memberships at the room and read the new mailbox; accounts and groups only) are seated on `reader` in the caller's name (`seated`); `readers` `{"seat": "reader", "kind", "room", "notSeated", "hint"}` names the others, which are stored nowhere |
+| `createMailbox` | `name`, `server`, `account`, `credentialRef`?, `description`?, `readers`? (ids, at most 200), `parent`? (room id, `mail` or a room below it, default `mail`; else `mail.bad_parent`), for sending `smtpServer`?, `smtpSecurity`?, `smtpAccount`?, `smtpCredentialRef`?, `sendFrom`?, `appendSent`?, `sendRate`? (1–600), `sendWindow`? (1–1000) (later changes by writing the mailbox, profile `mailboxAdmin`) | `{"mailbox", "room", "seated", "readers"}`: a room of the kind `mail:mailbox` below `parent` and the mailbox in it, pointing to it; the readers the caller may seat (it may grant memberships at the room and read the new mailbox; accounts and groups only) are seated on `informed` in the caller's name (`seated`); `readers` `{"seat": "informed", "kind", "room", "notSeated", "hint"}` names the others, which are stored nowhere |
 | `linkMailboxRoom` | `id` (a mailbox created before 0.7), `next`? (the `next` of the previous answer) | `{"mailbox", "room", "rehomed", "mails"?, "more"?, "next"?, "alignLeft"?}`: the mailbox points to the room it lies in (an earlier link is ended); `rehomed` true when `dms:adoptChannel` moved the channel's own room (`channelRoom`) to that room in this call; then its mails that still lie in a room the mailbox lay in before follow it, with their attachments, parts and images (`mails`: `moved`, and what stayed); `more` true while the move needs further calls (call again, with `next` when the answer has one) |
 | `checkAttachment` | as a hook only (`id`, an attachment) | `{}`; runs as a hook before every update, delete, new content or new `txt` or `html` text of a `mail:MailAttachment` and before every link or unlink at its `mail`, `fromTnef`, `concerns` and `duplicateOf`: an attachment of a protected mail (placed for sending or uncut; received or sent and not frozen; of an unsent campaign, except for the mailing module's carrier) is written only by the module (`mail.module_only`; `contentHash`, derived texts and attachable types pass); before every update also `mail.tnef_fields` and at the end of every order that links or unlinks TNEF parts (`mail.tnef_fields`) or unlinks an attachment from its mail (`mail.attachment_fixed`) |
 | `checkForwarded` | as a hook only | `{}`; runs before every create and update of a `mail:Mail` that writes `forwarded` (see Forwarding) |
@@ -830,9 +830,9 @@ or depositing drone has work on an object, the object lies in its work room as w
 `create` on `mail:Mailbox`, profile `mailboxAdmin`) and, as the carrier `system`, a room with the
 name of the mailbox below `parent` (`mail` or a room below it, else `mail.bad_parent`); the mailbox
 is moved into that room and points to it (`room`). The room is of the room kind `mail:mailbox`
-(from 0.22): who holds one of its seats `reader`, `drafter`, `sender` or `owner` reads what lies
+(from 0.22): who holds one of its seats `informed`, `handler`, `responsible` or `owner` reads what lies
 in it, and the mailbox's `readers` are derived from the seats. `readers` given to `createMailbox`
-are seated on `reader` in the caller's name where the caller may; the answer's `readers` names the
+are seated on `informed` in the caller's name where the caller may; the answer's `readers` names the
 others (`notSeated`). The room of a deleted mailbox goes with it (the kernel ends its seats) in
 the same order, but only when nothing can refuse its delete, since a refusal would abort the
 delete of the mailbox: it stays, with its seats, when another group, assignment or membership lies

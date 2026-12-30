@@ -995,10 +995,13 @@ const ROOMS_PAGES: usize = 40;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 13] = [
+const PHASES: [(&str, &str, &str); 14] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("channel", MAILBOX, "@withoutChannel"),
+    // assignments of earlier versions at mailbox rooms become seats there, and own mailboxes get
+    // their owner seated (`seats::seats_page`), once every mailbox has its room
+    ("seats", MAILBOX, crate::seats::FILTER),
     ("mailboxes", MAILBOX, "@reachedOverImap"),
     ("rooms", MAIL, "@inMailbox"),
     // mailboxes linked to another room whose mails are not through yet (`movedFrom`): their mails
@@ -1092,8 +1095,11 @@ fn mailbox_of(
 /// queued deposits into the work room of their way. It handles up to `limit` objects (default 50,
 /// at most 200) of one phase per call and answers `{next, phase, done, skipped}`; call it again
 /// with `after` = `next` until `next` is null. Only objects of mailboxes the caller may write are
-/// touched (others count in `skipped`); the tenant administrator may write all. Readers are never
-/// touched. Running it again changes nothing. A cursor that names an object the caller cannot read
+/// touched (others count in `skipped`); the tenant administrator may write all. The phase `seats`
+/// (after `channel`) moves the assignments of `mail:reader`, `mail:drafter` and `mail:sender` at
+/// mailbox rooms onto the seats `informed`, `handler` and `responsible`, and seats the person of
+/// an own mailbox on `owner`, in the caller's name (`seats::seats_page`). Running it again changes
+/// nothing. A cursor that names an object the caller cannot read
 /// is handed out sealed (`crate::cursor`), documents left unaligned only when the caller reads
 /// them (`alignLeft`, the others counted in `alignLeftOthers`).
 pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -1171,6 +1177,9 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     }
     if phase == "leftRooms" {
         return left_rooms_page(host, after, limit, following);
+    }
+    if phase == "seats" {
+        return crate::seats::seats_page(host, after, limit, following);
     }
     let limit = if phase == "rooms" {
         limit.min(ROOMS_MAX)

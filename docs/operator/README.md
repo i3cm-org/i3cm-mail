@@ -100,7 +100,7 @@ in the program's work room).
 | Program | Profile (module) | Filters |
 |---|---|---|
 | Fetching drone | `mail:fetcher` (`mail`; reads mailboxes only, stores mails with `mail:import`) | none (calls `mail:import`); its way module `mail-imap` brings no profile yet |
-| Sending drone | `mail-smtp:dispatcher` (`mail-smtp`, not yet packaged) | `mail:needsSend`, `mail:readyToSend` |
+| Sending drone | `mail-smtp:dispatcher` (`mail-smtp`, a signed release asset from 0.22.1, see [Way modules](#way-modules)) | `mail:needsSend`, `mail:readyToSend` |
 | Depositing drone | `mail-imap-proposal:depositor` (`mail-imap-proposal`, not in this repository) | `mail:needsDeposit`, `mail:readyToDeposit`, and the filters of its way module |
 | Archiving worker (`archive-pdf`) | `mail:archiver` (`mail`; reads and writes `mail:ArchiveOrder` and `mail:ArchivePdf`, reads `mail:ArchiveOrderFailure` and `mail:ArchivePdfFailure`) | `mail:needsArchivePdf`, `mail:readyToArchive` (on `mail:ArchiveOrder`), `mail:needsArchiveStock` (open archive PDFs of mails frozen before) |
 | TNEF worker (`tnef`) | `mail:tnefReader` (`mail`; reads and writes `mail:TnefOrder`, reads `mail:TnefOrderFailure`) | `mail:needsTnef`, `mail:readyToTnef` (on `mail:TnefOrder`) |
@@ -159,7 +159,7 @@ environment.
 | Freezing | `bounceWait?` (days a sent mail waits for bounces before it freezes, 1 to 365, default 30) |
 | Depositing drafts | `access?` (`imap-password` default, `imap-oauth`, `graph`, `davmail`), `draftsFolder?` (instead of the server's `\Drafts`); `draftsFolderName`, `draftsUidValidity`, `draftsResolvedAt` are recorded by the drone (clear `draftsFolderName` to let it look again) |
 | Connection | `connection` (set only by `createConnectionMailbox`) |
-| Readers | `readers` (derived by the kernel from the seats `reader`, `drafter`, `sender` and `owner` of the mailbox's room; nobody writes it; empty at a mailbox of a mailbox connection, whose readers come from the connection's room) |
+| Readers | `readers` (derived by the kernel from the seats `informed`, `handler`, `responsible` and `owner` of the mailbox's room; nobody writes it; empty at a mailbox of a mailbox connection, whose readers come from the connection's room) |
 | Queue | `queueSeq` (counted up by `sendRendered`, written only by the module) |
 
 The sender address is `sendFrom`, else `smtpAccount`, else `account`, and must be an address.
@@ -221,22 +221,39 @@ the `readers` list): when `setup` gives a room its kind, the kernel derives `rea
 room's seats at once, and a room without seats leaves `readers` empty. The stored names are gone
 after the upgrade.
 
-The upgrade seats nobody and ends no assignment: assignments of `mail:reader`, `mail:importer`,
-`mail:drafter` and `mail:sender` at mailbox rooms keep working. To move them onto seats, by hand
-and once per tenant:
+The upgrade itself seats nobody and ends no assignment: assignments of `mail:reader`,
+`mail:importer`, `mail:drafter` and `mail:sender` at mailbox rooms keep working until
+`prepareStock` moves them onto seats. Once per tenant:
 
 1. Take the `readers` you backed up before the upgrade as the list of names to seat.
-2. For each own mailbox (`server` `client`, below `mail-private`), seat its person on `owner`:
-   `POST /v1/rooms/{room}/seats/owner/holders` with `{"holder": "<account>"}`. Until then
-   `createOwnMailbox` refuses that person's address with `mail.own_mailbox_unseated` instead of
-   making a second mailbox. A former owner who no longer reads their old own mailbox is not
-   refused and gets a new own mailbox from `createOwnMailbox`, so convert the owners by hand
-   before the users call it.
-3. For each assignment of `mail:reader`, `mail:drafter` or `mail:sender` at a mailbox room, seat
-   its holder on the seat of the same name, then end the assignment.
-4. Names in the saved `readers` without a seat or an assignment: decide per name whether to seat
+2. From module 0.22.2 the tenant administrator runs `mail:prepareStock` until it answers
+   `next: null` (or from `{"after": "seats:"}` for this phase alone). Its phase `seats` goes over
+   every mailbox room, in pages within its time budget:
+   - each assignment of `mail:reader`, `mail:drafter` or `mail:sender` at the room: its holder is
+     seated on the seat with the same rights (`informed`, `handler`, `responsible`) and the
+     assignment ends, both in one order, so the holder never loses the mailbox in between;
+   - each own mailbox (`server` `client`, below `mail-private`) whose seat `owner` nobody holds:
+     its person, the one account holding the assignments `createOwnMailbox` of an earlier
+     version made there (`mail:reader`, `mail:importer`), is seated on `owner`, and those
+     assignments end. Until then `createOwnMailbox` refuses that person's address with
+     `mail.own_mailbox_unseated`; a former owner who no longer reads their old own mailbox is not
+     refused and gets a new own mailbox, so run the phase before the users call it.
+
+   The phase runs in the caller's name and needs `grant` on group memberships and on assignments
+   at each mailbox room and the seats' rights there (the tenant administrator has them). Holders
+   already seated are not seated again; a second run changes nothing. The answer counts `done`
+   (rooms changed), `passed` (nothing to do), `skipped` (refused, nothing changed), `seated`,
+   `ended` and `refused` by reason: `grant` (the caller may not grant at the room), `rights` (the
+   caller lacks the seat's rights there), `holder` (no account or group the caller reads, or an
+   agent a person invited), `mask` or `profileRooms` (an assignment with a mask or fixed rooms),
+   `owner_unknown` (an own mailbox whose person is not clear: no such assignment, or several
+   people), `room` (a room the module cannot read or without the room kind); `firstRefusal`
+   names the first one (`mailbox` null when the caller cannot read it). Move what is refused by
+   hand: `POST /v1/rooms/{room}/seats/{seat}/holders` with `{"holder": "<id>"}`, then end the
+   assignment. Assignments of `mail:importer` (other than the owner's) and `mail:clerk` stay.
+3. Names in the saved `readers` without a seat or an assignment: decide per name whether to seat
    them.
-5. Mailboxes from before module 0.7 that never pointed to a room: their room did not get the kind
+4. Mailboxes from before module 0.7 that never pointed to a room: their room did not get the kind
    (only rooms that mailboxes point to do), so `prepareStock` (phase `mailboxRooms`) gives each a
    new room of the kind below `mail` and moves its mails there. Assignments at the old room no
    longer reach these mails: seat their holders at the new room (the mailbox's `room`).
@@ -420,7 +437,8 @@ After it:
 - the upgrade runs the lifecycle hook `setup`, which does no work over the stock; mailboxes without
   a room get one in the first phase of `prepareStock` (mailboxes of connections and mailboxes
   outside `mail` are left as they are);
-- install the way module `mail-smtp` (from source for now, see
+- install the way module `mail-smtp` (the signed package of the release, see
+  [Way modules](#way-modules); before 0.22.1 from source, see
   [Way modules from source](#way-modules-from-source)) and the depositing drone's way module, let
   the tenants activate them, and give each drone
   and worker its profile from the table above, without a room. The profiles `mail:dispatcher`,

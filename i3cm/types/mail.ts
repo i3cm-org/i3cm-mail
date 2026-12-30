@@ -6,7 +6,7 @@ import { Template } from "@i3cm/tpl";
 /**
  * A mailbox (one IMAP account). It lives in a room of its own and points to it through `room`; the
  * mails of the mailbox live in the same room and point to it through `mailbox`. The room is of the
- * room kind `mail:mailbox`, with the seats `reader`, `drafter`, `sender` and `owner`; `readers` are
+ * room kind `mail:mailbox`, with the seats `informed`, `handler`, `responsible` and `owner`; `readers` are
  * the accounts and groups seated there, derived by the kernel. `credentialRef` names the importer's credentials; it
  * never holds a secret. For sending, `smtpServer` (`host:port`) and `smtpSecurity` name the outgoing
  * server; `smtpAccount` and `smtpCredentialRef` default to `account` and `credentialRef`, and
@@ -75,11 +75,11 @@ export class Mailbox {
   /** Counted up by `sendRendered` in every order that queues mails into the mailbox, so that two
    * calls at the same moment cannot both queue the same key. Written only by the module. */
   queueSeq?: Int;
-  /** The accounts and groups seated at the mailbox's room, on any of its seats `reader`,
-   * `drafter`, `sender` and `owner`: derived by the kernel at every change of seating, written by
+  /** The accounts and groups seated at the mailbox's room, on any of its seats `informed`,
+   * `handler`, `responsible` and `owner`: derived by the kernel at every change of seating, written by
    * no one else (`attribute.derived`); the rights come with the seats. Weak: an account or group
    * named here can still be deleted. A frozen mailbox keeps its value. */
-  @weak @seat("mailbox", ["reader", "drafter", "sender", "owner"]) readers?: Ref<Carrier, "readableMailboxes">[];
+  @weak @seat("mailbox", ["informed", "handler", "responsible", "owner"]) readers?: Ref<Carrier, "readableMailboxes">[];
   /** The room of the mailbox; one room belongs to at most one mailbox. Set by `createMailbox` and `linkMailboxRoom`. */
   room?: Ref<Room, "roomMailbox", "0..1">;
   /** The ids of the rooms the mailbox lay in before `linkMailboxRoom` linked it to `room`, while

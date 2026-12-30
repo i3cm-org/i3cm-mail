@@ -31,7 +31,7 @@ reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 | `sendRate?` | `Int` | mails per minute the sending drone sends, 1 to 600, default 30 |
 | `sendWindow?` | `Int` | how many queued mails the drone sees at once, 1 to 1000, default 10 |
 | `bounceWait?` | `Int` | days a sent mail waits for bounces before it freezes, 1 to 365, default 30 (`mail.bad_bounce_wait` otherwise); read when the mail is reported sent |
-| `readers?` | `Ref<base:Carrier>[]` (other end `readableMailboxes`), weak, `@seat("mailbox", ["reader", "drafter", "sender", "owner"])` | the accounts and groups seated at the mailbox's room, on any of its four seats: derived by the kernel at every change of seating (from 0.22), written by nobody else (`attribute.derived`); weak: it keeps no account or group from being deleted. Empty at a mailbox of a mailbox connection |
+| `readers?` | `Ref<base:Carrier>[]` (other end `readableMailboxes`), weak, `@seat("mailbox", ["informed", "handler", "responsible", "owner"])` | the accounts and groups seated at the mailbox's room, on any of its four seats: derived by the kernel at every change of seating (from 0.22), written by nobody else (`attribute.derived`); weak: it keeps no account or group from being deleted. Empty at a mailbox of a mailbox connection |
 | `room?` | `Ref<base:Room, "roomMailbox", "0..1">` | the room of the mailbox, of the room kind `mail:mailbox`; set by the module |
 | `queueSeq?` | `Int` | counted up by `sendRendered` in every order that queues mails into the mailbox, so that calls into one mailbox are serialised; written only by the module (`checkMailboxRoom`, `mail.module_only`) |
 
@@ -55,13 +55,14 @@ The room of every mailbox is of the room kind `mailbox` (`roomKinds` in `module.
 features `room-kinds` and `seats`): it serves `mail:Mailbox` over `room`, and is a folder that
 shows only mails (`folder: {types: ["mail:Mail"]}`). New rooms get the kind when they are created
 (with `base:Folder` in the same create); rooms of earlier versions get it from the lifecycle hook
-`setup`. Its seats:
+`setup`. Its seats name roles (from 0.22.2; 0.22.0 and 0.22.1 named them `reader`, `drafter` and
+`sender`); the rights behind them are those of the profiles:
 
 | Seat | Title | Profiles | `single` | `fill` |
 |---|---|---|---|---|
-| `reader` | Readers / Leser | `seatReader` | no | `grant` |
-| `drafter` | Drafters / Entwerfer | `seatDrafter` (includes `seatReader`) | no | `grant` |
-| `sender` | Senders / Sender | `seatSender` (includes `seatDrafter`) | no | `grant` |
+| `informed` | Informed / Informierte | `seatReader` | no | `grant` |
+| `handler` | Handlers / Bearbeiter | `seatDrafter` (includes `seatReader`) | no | `grant` |
+| `responsible` | Responsible / Verantwortliche | `seatSender` (includes `seatDrafter`) | no | `grant` |
 | `owner` | Owner / Inhaber | `seatOwner` (includes `seatReader`) | yes | `grant` |
 
 The seat profiles carry no room: they give the rights of `reader`, `drafter`, `sender` and

@@ -65,6 +65,7 @@ pub mod relocate;
 pub mod rendered;
 pub mod reply;
 pub mod scope;
+pub mod seats;
 pub mod send;
 pub mod source;
 pub mod tnef;
@@ -116,7 +117,7 @@ pub const ROOM: &str = "base:Room";
 /// it in the same create.
 pub const FOLDER: &str = "base:Folder";
 /// The room kind of the room of every mailbox (`roomKinds` in `module.ts`), with the seats
-/// `reader`, `drafter`, `sender` and `owner`.
+/// `informed`, `handler`, `responsible` and `owner`.
 pub const ROOM_KIND: &str = "mail:mailbox";
 pub const ASSIGNMENT: &str = "base:Assignment";
 pub const ARCHIVE: &str = "mail:ArchivePdf";
@@ -190,8 +191,8 @@ pub trait Host {
     fn order(&self, ops: &Value) -> Result<Value, String>;
     /// Apply operations in the open order as the carrier `system`.
     fn order_as_system(&self, ops: &Value) -> Result<Value, String>;
-    /// Apply operations in the open order as the carrier `owner`, which only hands on `mail:reader`
-    /// and `mail:importer` (`createOwnMailbox`).
+    /// Apply operations in the open order as the carrier `owner`, which only seats the caller on
+    /// the seat `owner` of their own mailbox (`createOwnMailbox`).
     fn order_as_owner(&self, _ops: &Value) -> Result<Value, String> {
         Err(error(
             "mail.bad_params",

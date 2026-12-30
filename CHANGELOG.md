@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.22.2 (2026-12-30)
+
+Moves the people of earlier versions onto the seats of the mailbox rooms, and names those seats
+after roles. Built against kernel 0.13.0-beta.5; `minKernel` stays 0.13.0-beta.5.
+
+- **Seats renamed: their names now name roles.** The seats of the room kind `mail:mailbox` are
+  `informed` (Informed / Informierte, was `reader`), `handler` (Handlers / Bearbeiter, was
+  `drafter`), `responsible` (Responsible / Verantwortliche, was `sender`) and `owner` (unchanged).
+  The rights behind them are unchanged: the seats carry the same profiles `seatReader`,
+  `seatDrafter`, `seatSender` and `seatOwner`. The profiles `mail:reader`, `mail:drafter`,
+  `mail:sender` and the mail attribute `sender` keep their names. `readers` of a mailbox is derived
+  from the four new seats (`@seat`); `createMailbox {readers}` seats on `informed`, and its answer
+  names `"seat": "informed"`. Callers that name a seat (`/v1/rooms/{room}/seats/{seat}/holders`)
+  use the new names. The pre-releases 0.22.0-alpha.1 and 0.22.1 are no upgrade source: this
+  version has no migration for rooms they set up. Holders they seated on `reader`, `drafter` or
+  `sender` stay on those seats only as far as the kernel keeps a seat the module no longer
+  declares; such holders no longer count in `readers`. Upgrade from 0.21 or earlier.
+- **`prepareStock` has a new phase `seats`** (after `channel`, before the mailboxes and mails):
+  per mailbox room, in pages within the call's budget, each assignment of `mail:reader`,
+  `mail:drafter` or `mail:sender` there has its holder seated on `informed`, `handler` or
+  `responsible` and then ends; at an own mailbox (`server` `client`, below `mail-private`) whose
+  seat `owner` nobody holds, the one account holding the assignments `createOwnMailbox` of an
+  earlier version made there is seated on `owner`, and those assignments end. Seating and ending
+  happen in one order in the caller's name, so a holder keeps reading the mailbox throughout; the
+  caller needs `grant` on memberships and assignments at the room and the seat's rights there
+  (the tenant administrator has them). What would refuse that order is asked first and left as
+  it is, counted in `refused` by reason (`grant`, `rights`, `holder`, `mask`, `profileRooms`,
+  `owner_unknown`, `room`), the first in `firstRefusal` (its mailbox only when the caller reads
+  it). Holders already seated are not seated again, and a second run changes nothing. This
+  replaces the manual steps of the upgrade to 0.22 (operator guide); the backed-up `readers`
+  remain a decision of the operator. New named filter `withRoom`.
+- **`freezeReady` keeps its position when the kernel is busy.** A failure of its first query
+  sent the schedule back to the start whatever the cause. Only the kernel's refusal of the query
+  itself (`query.bad_after` and the other `query.*` errors) does so now; a busy kernel or a
+  timeout fails the run and keeps the stored position for the next one.
+- **Docs.** The operator guide names `mail-smtp` as the signed release asset it is since 0.22.1.
+  `skippedFor.waiting` of `freezeStock` is never set since 0.22.1 (an uncut mail is passed over as
+  not due); the key stays, always 0.
+
 ## 0.22.1 (2026-12-30)
 
 Fixes the stock runs and the schedule `freezeReady` on large tenants. Built against kernel
