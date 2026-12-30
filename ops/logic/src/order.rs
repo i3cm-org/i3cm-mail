@@ -346,7 +346,8 @@ fn drone_mail(host: &dyn Host, id: &str) -> Result<Value, String> {
 /// own). `eml` is the stored message (base64), sent unchanged; `rcpt` the envelope recipients
 /// (`to`, `cc` and `bcc` as fixed when the mail was placed, never the header lines); `sentCopy.wanted`
 /// is the mailbox's `appendSent` and not a mail of a mailing (`folder` null: the drone finds the
-/// server's sent folder). It writes nothing. The caller needs `write` on the order (else
+/// server's sent folder). It writes only when it answers `send: false` (the mail reported sent
+/// already, or an unreported attempt set unclear for a mailbox without SMTP server). The caller needs `write` on the order (else
 /// `mail.not_dispatcher`); a mail without one is `mail.not_waiting`, a retired mailbox
 /// `mail.mailbox_retired`, a mail of a cancelled campaign `mail.campaign_cancelled` and of a paused
 /// one `mail.campaign_paused` (the drone releases its lock and reports nothing). A refusal that is
@@ -428,7 +429,12 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if attr_str(&mb_attrs, "smtpServer").is_none()
         && let Some(s) = order.get("started").filter(|s| s.is_object())
     {
-        let attempt = s.get("attempt").and_then(Value::as_i64).unwrap_or(next);
+        // `beginAttempt` noted it under the next number; never count backwards
+        let attempt = s
+            .get("attempt")
+            .and_then(Value::as_i64)
+            .unwrap_or(next)
+            .max(next);
         let entry = entry_of(
             host,
             &json!({ "errorId": "mail.no_smtp", "message": "begun and never reported; the mailbox has no SMTP server now" }),

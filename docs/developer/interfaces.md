@@ -189,6 +189,10 @@ only by the module's operations below, as the carrier:
    `params.final: true`: report `recordAttempt {id, attempt, result: "failed", final: true}` under
    that number, without `beginAttempt` and without a report to the kernel; the order ends. A
    refusal without `final` (for example `mail.campaign_paused`): release the lock, report nothing.
+   An answer with `send: false` carries no message: release the lock, send nothing, report
+   nothing. It comes with `state` `sent` (the mail was reported sent already) or `unclear` (the
+   mailbox has no SMTP server and an earlier holder began an attempt it never reported; the module
+   recorded that attempt unclear, and a person decides).
 3. `mail:beginAttempt {id, attempt}` before talking to the server: the module notes the attempt at
    the order (`started`). A drone that finds `started` in the job and has no journal of its own
    that tells what became of that attempt reports it `unclear` (step 5) instead of sending.
