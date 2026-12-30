@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.22.1 (2026-12-29)
+## 0.22.1 (2026-12-30)
 
 Fixes the stock runs and the schedule `freezeReady` on large tenants. Built against kernel
 0.13.0-beta.5, as was 0.22.0-alpha.1; `minKernel` stays 0.13.0-beta.5.

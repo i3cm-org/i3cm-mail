@@ -386,7 +386,8 @@ it along, so a clone opens the cursors of the original.
 From 0.22.1 it also keeps where the schedule `freezeReady` goes on: `freezeAfter?: string`, the id
 of the last mail a run looked at (none: the next run begins at the start). Only the module's
 carrier writes it (it holds `write` on the type in the module room for that); a position the
-kernel no longer takes, or a deleted mail, sends the run back to the start.
+kernel no longer takes sends the run back to the start, and after a deleted or frozen mail the
+run goes on behind it.
 
 | Attribute | Type | Meaning |
 |---|---|---|
