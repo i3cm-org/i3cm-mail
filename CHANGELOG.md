@@ -11,7 +11,9 @@ A mailbox without an SMTP server sends nothing, on every way. Built against kern
   was removed (or queued by an earlier `sendRendered`) is refused with `mail.no_smtp`, final for
   the mail: the refusal carries `params.attempt` and `params.final: true`, and the drone reports
   the attempt `failed` and `final`, as for `mail.no_recipient`. Set the server and send the mail
-  again. A mail of a paused or cancelled campaign keeps its answer.
+  again. A mail of a paused or cancelled campaign keeps its answer. A mail whose earlier attempt
+  was begun and never reported may have gone out: `sendJob` records that attempt `unclear` (never
+  resent) and answers `{state: "unclear", send: false}`; a person decides.
 
 ## 0.22.2 (2026-12-30)
 

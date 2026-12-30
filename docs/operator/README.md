@@ -165,7 +165,9 @@ environment.
 The sender address is `sendFrom`, else `smtpAccount`, else `account`, and must be an address.
 `smtpServer` is the only way out: there is no default server. A mailbox without it sends nothing
 (`send` and `sendRendered` refuse it; a mail already queued when it was removed fails for good at
-the drone's next attempt). To keep a test instance from sending, point every mailbox at a catcher.
+the drone's next attempt; one begun and never reported is set unclear for a person instead). To
+pause a mailing's mails rather than fail them, pause the campaign before removing the server. To
+keep a test instance from sending, point every mailbox at a catcher.
 Addresses are ASCII; internationalized addresses are not supported yet.
 
 ## Limits

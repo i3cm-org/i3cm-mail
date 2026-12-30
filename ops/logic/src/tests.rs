@@ -15902,6 +15902,36 @@ fn send_job_gives_no_job_without_an_smtp_server_and_the_refusal_is_final() {
                 .any(|o| o["op"] == "detach" && o["type"] == crate::order::SEND_ORDER)
         );
     }
+    // an attempt begun and never reported may have gone out: recorded unclear (never resent, even
+    // with resendIfUnclear), the order kept for a person, nothing to send
+    let h = ordered_host();
+    set_smtp(&h, None);
+    set_d1(&h, 1, "resendIfUnclear", json!(true));
+    set_d1(
+        &h,
+        1,
+        "started",
+        json!({ "attempt": 1, "at": "2026-12-30T08:00:00Z" }),
+    );
+    let out = send_job(&h, &json!({ "id": "d1" })).unwrap();
+    assert_eq!(out["state"], "unclear");
+    assert_eq!(out["send"], false);
+    let ops = sys_ops(&h);
+    assert!(
+        !ops.iter()
+            .any(|o| o["op"] == "detach" && o["type"] == crate::order::SEND_ORDER),
+        "the order stays"
+    );
+    let order = op_of(&ops, "update", crate::order::SEND_ORDER).unwrap()["types"]
+        [crate::order::SEND_ORDER]
+        .clone();
+    assert!(order["unclearAt"].is_string());
+    assert!(order["started"].is_null());
+    assert!(order.get("resentAt").is_none());
+    assert_eq!(
+        op_of(&ops, "update", crate::order::SEND_LOG).unwrap()["types"][crate::order::SEND_LOG]["outcome"],
+        "unclear"
+    );
     // with a server the job names it
     let h = ordered_host();
     set_smtp(&h, Some("mailpit:1025"));

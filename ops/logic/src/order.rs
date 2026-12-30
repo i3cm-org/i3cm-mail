@@ -422,7 +422,27 @@ pub fn send_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     // no job without the mailbox's SMTP server (removed after the mail was queued, or queued by an
     // earlier version that did not ask): the drone has no default to fall back on, so the refusal
-    // is final and the drone reports the attempt failed
+    // is final and the drone reports the attempt failed. An attempt an earlier holder began and
+    // never reported may have gone out, though: that one is recorded unclear here, never resent,
+    // and waits for a person (failing it would invite sending the mail a second time)
+    if attr_str(&mb_attrs, "smtpServer").is_none()
+        && let Some(s) = order.get("started").filter(|s| s.is_object())
+    {
+        let attempt = s.get("attempt").and_then(Value::as_i64).unwrap_or(next);
+        let entry = entry_of(
+            host,
+            &json!({ "errorId": "mail.no_smtp", "message": "begun and never reported; the mailbox has no SMTP server now" }),
+            attempt,
+            "unclear",
+        );
+        let ops = vec![
+            close_log_op(host, &id, &sv, "unclear", Some(&entry), &[]),
+            json!({ "op": "update", "id": id, "types": { SEND_ORDER: { "started": null, "startedAt": null, "unclearAt": stamp(host.now()) } } }),
+        ];
+        order_expecting(host, &id, &sv, ops)?;
+        return Ok(json!({ "mail": id, "state": "unclear", "send": false,
+            "hint": "the mailbox has no SMTP server and an earlier attempt was begun but never reported: release the lock, send nothing; a person decides" }));
+    }
     if attr_str(&mb_attrs, "smtpServer").is_none() {
         return Err(error(
             "mail.no_smtp",
