@@ -178,6 +178,13 @@ pub fn report(host: &dyn Host, id: &str, room: &str) -> Result<Report, String> {
     })
 }
 
+/// Whether the caller holds the marker of the work room `room` (see `report`), whatever lies there:
+/// for a late report on an object that has left the work room.
+pub fn may_report(host: &dyn Host, room: &str) -> Result<bool, String> {
+    let rid = room_id(host, room)?;
+    host.may(&rid, MAY_REPORT)
+}
+
 /// The refusal of a report on an object that does not lie in the work room.
 pub fn not_waiting(id: &str, room: &str) -> String {
     error(

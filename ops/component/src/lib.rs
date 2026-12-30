@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 /// Every operation `run` dispatches, in the order of the match below (for the hint of an unknown
 /// name).
-const OPERATIONS: [&str; 67] = [
+const OPERATIONS: [&str; 68] = [
     "import",
     "createMailbox",
     "linkMailboxRoom",
@@ -42,6 +42,7 @@ const OPERATIONS: [&str; 67] = [
     "confirmDeposit",
     "deposit",
     "depositJob",
+    "beginDeposit",
     "deposited",
     "draftsFolderFound",
     "createConnectionMailbox",
@@ -380,6 +381,7 @@ impl Guest for Mail {
             "confirmDeposit" => mail_logic::confirm_deposit(&host, &params).map(|v| v.to_string()),
             "deposit" => mail_logic::deposit(&host, &params).map(|v| v.to_string()),
             "depositJob" => mail_logic::deposit_job(&host, &params).map(|v| v.to_string()),
+            "beginDeposit" => mail_logic::begin_deposit(&host, &params).map(|v| v.to_string()),
             "deposited" => mail_logic::deposited(&host, &params).map(|v| v.to_string()),
             "draftsFolderFound" => {
                 mail_logic::drafts_folder_found(&host, &params).map(|v| v.to_string())

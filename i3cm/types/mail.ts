@@ -671,8 +671,11 @@ export class ArchivePdf {
  * mailbox connection `connection`, `generation` and `address` instead of `credentialRef`);
  * `fingerprint` the sha256 over both. `depositPreview` makes it (`preview`), an account that
  * may write the draft confirms it (`confirmDeposit`: `confirmed`, `confirmedBy` the account id, `confirmedAt`), `deposit` queues it
- * (`queued`), and the depositing drone reports `deposited` (with `uid`, `uidValidity`, `folder`,
- * `depositedAt`) or `failed`; `retryAfter` after a `retry` report, `depositAttempts` the reports so
+ * (`queued`), and the depositing drone notes right before its append that it begins (`begun`,
+ * `beginDeposit`) and reports `deposited` (with `uid`, `uidValidity`, `folder`, `depositedAt`),
+ * `failed` (nothing was written) or `unclear` (an append was begun and the drone cannot tell
+ * whether the draft lies in the folder: the deposit ends and a person decides; a late `deposited`
+ * still settles it); `retryAfter` after a `retry` report, `depositAttempts` the reports so
  * far, `depositError` the last `{class, code}`, `pendingSince` the first `retry` of class `pending`. Part of its mail and in its room, at most one per
  * mail; written only by the module (no profile but the carrier's writes it, the drone through
  * `deposited`).
@@ -681,7 +684,7 @@ export class ArchivePdf {
 @ns("mail") @hasContent("message/rfc822") @notClonable
 export class Deposit {
   @partOf mail!: Ref<Mail, "deposit", "0..1">;
-  depositStatus!: Enum<"preview" | "confirmed" | "queued" | "deposited" | "failed">;
+  depositStatus!: Enum<"preview" | "confirmed" | "queued" | "deposited" | "failed" | "unclear">;
   fingerprint!: string;
   target!: string;
   access!: Enum<"imap-password" | "imap-oauth" | "graph" | "davmail">;
@@ -694,6 +697,11 @@ export class Deposit {
   depositAttempts?: Int;
   retryAfter?: DateTime;
   pendingSince?: DateTime;
+  /** The drone's note that it begins to append (`beginDeposit`), right before its `APPEND`. A
+   * `failed` report or a `retry` with `written: false` takes it off; a `retry` without it keeps
+   * it, and a deposit whose attempts run out with it ends `unclear`. A holder that finds it in
+   * `depositJob` searches the folder and never appends. */
+  begun?: Struct<{ at: DateTime }>;
   depositError?: string;
   folder?: string;
   uid?: Int;

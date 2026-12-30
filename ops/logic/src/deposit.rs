@@ -1,8 +1,8 @@
 //! Depositing a draft in the mailbox: `depositPreview` builds the message of a draft as it will lie
 //! in the drafts folder (with `Bcc`) and freezes it together with its target as `mail:Deposit`;
 //! `confirmDeposit` records which account confirmed exactly that; `deposit` queues it; a drone takes
-//! it (`depositJob`, filter `readyToDeposit` and the lists of its way module), appends it to the folder over
-//! IMAP and reports with `deposited`. The drone tells the module which drafts folder it found
+//! it (`depositJob`, filter `readyToDeposit` and the lists of its way module), notes that it begins
+//! (`beginDeposit`), appends it to the folder over IMAP and reports with `deposited`. The drone tells the module which drafts folder it found
 //! (`draftsFolderFound`). The module never talks IMAP itself, and a deposited draft sends nothing.
 //!
 //! Every write goes through these operations as the carrier `system`, after the module checked the
@@ -33,6 +33,9 @@ pub const CONFIRMATION_DAYS: i64 = 7;
 /// Minutes in which `retry` reports of the error class `pending` (the drone is not ready yet, for
 /// example right after a sign-in) do not count as attempts, from the first such report.
 pub const PENDING_MINUTES: i64 = 30;
+/// The right the depositing drone locks a deposit by (profile `mail-imap-proposal:depositor`, in
+/// the work room only; people hold no write on deposits).
+pub const MAY_LOCK: &str = "write@mail:Deposit";
 /// The type of a mailbox connection; mail reads it in the caller's identity and needs no module of it.
 pub const CONNECTION: &str = "postzugang:Connection";
 
@@ -586,7 +589,7 @@ pub fn deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
     u.insert("depositStatus".into(), json!("queued"));
     u.insert("queuedAt".into(), json!(stamp(now)));
     u.insert("depositAttempts".into(), json!(0));
-    for k in ["retryAfter", "depositError", "pendingSince"] {
+    for k in ["retryAfter", "depositError", "pendingSince", "begun"] {
         u.insert(k.into(), Value::Null);
     }
     system_update(host, &d, &dv, u)?;
@@ -613,16 +616,25 @@ fn tampered(id: &str) -> String {
     )
 }
 
+fn not_queued(id: &str, st: Option<String>) -> String {
+    error(
+        "mail.not_deposit_queued",
+        "the deposit is not queued",
+        json!({ "id": id, "depositStatus": st, "hint": "take deposits from the filter readyToDeposit" }),
+    )
+}
+
+fn not_depositor(id: &str) -> String {
+    error(
+        "mail.not_depositor",
+        "the deposit is not queued for you",
+        json!({ "id": id, "hint": "take deposits from the filter readyToDeposit, as the depositing drone" }),
+    )
+}
+
 /// A queued deposit the caller can read.
 fn queued(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), String> {
-    let not_q = |st: Option<String>| {
-        error(
-            "mail.not_deposit_queued",
-            "the deposit is not queued",
-            json!({ "id": id, "depositStatus": st, "hint": "take deposits from the filter readyToDeposit" }),
-        )
-    };
-    let view = host.get(id).map_err(|_| error("mail.not_depositor", "the deposit is not queued for you", json!({ "id": id, "hint": "take deposits from the filter readyToDeposit, as the depositing drone" })))?;
+    let view = host.get(id).map_err(|_| not_depositor(id))?;
     let a = part(&view, DEPOSIT).cloned().ok_or_else(|| {
         error(
             "mail.not_depositor",
@@ -632,14 +644,64 @@ fn queued(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), Stri
     })?;
     let st = attr_str(&a, "depositStatus");
     if st.as_deref() != Some("queued") {
-        return Err(not_q(st));
+        return Err(not_queued(id, st));
     }
     Ok((view, a))
 }
 
+/// A queued deposit that lies in the work room of the depositing drone, and the caller holds the
+/// marker `mail:Report` there.
+fn queued_for_drone(host: &dyn Host, id: &str) -> Result<(Value, Map<String, Value>), String> {
+    let (view, a) = queued(host, id)?;
+    match crate::work::report(host, id, crate::work::WORK_DEPOSIT)? {
+        crate::work::Report::Ok => Ok((view, a)),
+        crate::work::Report::NotWaiting => {
+            Err(crate::work::not_waiting(id, crate::work::WORK_DEPOSIT))
+        }
+        crate::work::Report::Denied => Err(not_depositor(id)),
+    }
+}
+
+/// The note of a begun append (`beginDeposit`), if any.
+fn begun_of(a: &Map<String, Value>) -> Option<Value> {
+    a.get("begun").filter(|b| b.is_object()).cloned()
+}
+
+/// `beginDeposit {id}`: the drone notes, right before its `APPEND`, that it begins to append the
+/// queued deposit `id` (`begun: {at}`, as the carrier). The same call again answers the note
+/// already there with `repeated: true` and writes nothing; the drone then does not append. Taken
+/// only for a queued deposit in the work room `mail-work/imap-proposal`, from a caller who holds
+/// the marker `mail:Report` there and the right the lock needs (`write@mail:Deposit`). The write
+/// expects the version read and runs with the locks of the calling order: a deposit another account
+/// holds locked is refused by the kernel (`lock.held`), one changed since it was read
+/// (`version.changed`). Module code cannot ask the kernel which locks the caller holds, so a call
+/// on a deposit nobody holds locked is not refused. Returns `{deposit, begun}`.
+pub fn begin_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = str_param(params, "id").ok_or_else(|| {
+        bad(
+            "id",
+            "id (the deposit) is required",
+            "give the id of the queued deposit you locked",
+        )
+    })?;
+    let (view, a) = queued_for_drone(host, &id)?;
+    if !host.may(&id, MAY_LOCK)? {
+        return Err(not_depositor(&id));
+    }
+    if let Some(b) = begun_of(&a) {
+        return Ok(json!({ "deposit": id, "begun": b, "repeated": true }));
+    }
+    let b = json!({ "at": stamp(host.now()) });
+    let mut u = Map::new();
+    u.insert("begun".into(), b.clone());
+    system_update(host, &id, &view, u)?;
+    Ok(json!({ "deposit": id, "begun": b }))
+}
+
 /// `depositJob {id}`: what the drone needs for one queued deposit: the message (`eml`, base64), the
 /// frozen target, `depositId`, `messageId`, the flags, and who confirmed it when (`confirmedBy`,
-/// `confirmedAt`). Reads only, in the caller's identity.
+/// `confirmedAt`), and `begun` when an append was begun (`beginDeposit`) and not settled by a
+/// report. Reads only, in the caller's identity.
 pub fn deposit_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
@@ -656,10 +718,14 @@ pub fn deposit_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if !intact(&a, &eml) {
         return Err(tampered(&id));
     }
-    Ok(json!({
+    let mut out = json!({
         "eml": B64.encode(&eml), "target": target, "mailbox": target["mailbox"], "depositId": attr_str(&a, "depositId"), "messageId": attr_str(&a, "messageId"),
         "flags": FLAGS, "fingerprint": attr_str(&a, "fingerprint"), "confirmedBy": attr_str(&a, "confirmedBy"), "confirmedAt": time_attr(&a, "confirmedAt").map(stamp),
-    }))
+    });
+    if let Some(b) = begun_of(&a) {
+        out["begun"] = b;
+    }
+    Ok(out)
 }
 
 /// A word of an error class or code: letters, digits, `.`, `_` and `-`, at most 100 characters.
@@ -672,15 +738,46 @@ fn word(v: Option<&Value>) -> Option<String> {
     .then(|| s.to_string())
 }
 
-/// `deposited {id, status, uid?, uidValidity?, folder, error?, retryAfter?, at?}`: what the drone
-/// reports for a queued deposit: `deposited`, `retry` (queued again after a wait: 1, 5, 15, then
-/// 60 minutes, or the drone's `retryAfter` in seconds when longer; failed from the 8th report; a
-/// `retry` with error class `pending` counts as no attempt for 30 minutes from the first one) or
-/// `failed`. A `folder` (or `uidValidity`) other than the target's makes it `failed`
-/// (`mail.folder_mismatch`). `error` is `{class, code}`, nothing else is kept. Written as the
-/// carrier after the deposit is found in the work room `mail-work/imap-proposal` and the caller may
-/// create the marker `mail:Report` in that work room (the depositing drone's profile of the way
-/// module).
+/// The deposit a `deposited` report is about, and whether it is a late report: a deposit reported
+/// `unclear` has left the work room, but a later `deposited` for it is still taken from a caller
+/// who holds the marker `mail:Report` in the work room. Otherwise the deposit is queued, lies in
+/// the work room and the caller holds the marker there.
+fn reported(
+    host: &dyn Host,
+    id: &str,
+    status: &str,
+) -> Result<(Value, Map<String, Value>, bool), String> {
+    if let Ok(sv) = host.get_as_system(id)
+        && let Some(a) = part(&sv, DEPOSIT).cloned()
+        && attr_str(&a, "depositStatus").as_deref() == Some("unclear")
+    {
+        if !crate::work::may_report(host, crate::work::WORK_DEPOSIT)? {
+            return Err(not_depositor(id));
+        }
+        if status != "deposited" {
+            return Err(not_queued(id, Some("unclear".into())));
+        }
+        return Ok((sv, a, true));
+    }
+    let (view, a) = queued_for_drone(host, id)?;
+    Ok((view, a, false))
+}
+
+/// `deposited {id, status, uid?, uidValidity?, folder, error?, retryAfter?, written?, at?}`: what
+/// the drone reports for a queued deposit: `deposited`, `retry` (queued again after a wait: 1, 5,
+/// 15, then 60 minutes, or the drone's `retryAfter` in seconds when longer; ended from the 8th
+/// report; a `retry` with error class `pending` counts as no attempt for 30 minutes from the first
+/// one), `failed` (certainly nothing was written) or `unclear` (an append was begun and the drone
+/// cannot tell whether the draft lies in the folder: the deposit ends and a person decides).
+/// `failed`, and a `retry` with `written: false`, clear the note of a begun append (`begun`); a
+/// `retry` without it keeps the note, and a deposit whose attempts run out with the note still set
+/// ends `unclear` instead of `failed`. A `folder` (or `uidValidity`) other than the target's makes
+/// it `failed` (`mail.folder_mismatch`), or `unclear` when the report is `unclear` or a `retry`
+/// that keeps the note, and the drafts folder recorded at the mailbox is forgotten. A late
+/// `deposited` for a deposit reported `unclear` still makes it `deposited`. `error` is
+/// `{class, code}`, nothing else is kept. Written as the carrier after the deposit is found in the
+/// work room `mail-work/imap-proposal` and the caller may create the marker `mail:Report` in that
+/// work room (the depositing drone's profile of the way module).
 pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
@@ -690,12 +787,23 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
         )
     })?;
     let status = match str_param(params, "status").as_deref() {
-        Some(s @ ("deposited" | "retry" | "failed")) => s.to_string(),
+        Some(s @ ("deposited" | "retry" | "failed" | "unclear")) => s.to_string(),
         _ => {
             return Err(bad(
                 "status",
-                "status must be deposited, retry or failed",
-                "report deposited, retry (trying again later) or failed (giving up)",
+                "status must be deposited, retry, failed or unclear",
+                "report deposited, retry (trying again later), failed (giving up, nothing was written) or unclear (an append was begun and it is not known whether the draft lies in the folder)",
+            ));
+        }
+    };
+    let written = match params.get("written") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(w)) => Some(*w),
+        Some(_) => {
+            return Err(bad(
+                "written",
+                "written must be true or false",
+                "give written: false with a retry when certainly nothing was written, else leave it out",
             ));
         }
     };
@@ -730,18 +838,7 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "give the UIDVALIDITY of the folder (and uid from APPENDUID when the server gives one)",
         ));
     }
-    let (view, a) = queued(host, &id)?;
-    let r = crate::work::report(host, &id, crate::work::WORK_DEPOSIT)?;
-    if r == crate::work::Report::NotWaiting {
-        return Err(crate::work::not_waiting(&id, crate::work::WORK_DEPOSIT));
-    }
-    if r != crate::work::Report::Ok {
-        return Err(error(
-            "mail.not_depositor",
-            "the deposit is not queued for you",
-            json!({ "id": id, "hint": "take deposits from the filter readyToDeposit, as the depositing drone" }),
-        ));
-    }
+    let (view, a, _) = reported(host, &id, &status)?;
     let target: Value = attr_str(&a, "target")
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
@@ -779,16 +876,31 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(v) = uid_validity {
         u.insert("uidValidity".into(), json!(v));
     }
-    let mut new_status = status.clone();
-    if mismatch {
-        new_status = "failed".into();
+    // a begun append whose outcome the drone does not know: the draft may lie in the folder
+    let begun = begun_of(&a).is_some();
+    let maybe_written = begun && status == "retry" && written != Some(false);
+    let new_status = if mismatch {
         u.insert(
             "depositError".into(),
             json!(json!({ "class": "target", "code": "mail.folder_mismatch" }).to_string()),
         );
-    } else if let Some(e) = &err {
-        u.insert("depositError".into(), json!(e.to_string()));
+        if status == "unclear" || maybe_written {
+            "unclear"
+        } else {
+            "failed"
+        }
+    } else {
+        if let Some(e) = &err {
+            u.insert("depositError".into(), json!(e.to_string()));
+        }
+        match status.as_str() {
+            "retry" if pending || attempts < MAX_DEPOSIT_ATTEMPTS => "retry",
+            "retry" if maybe_written => "unclear",
+            "retry" => "failed",
+            s => s,
+        }
     }
+    .to_string();
     match new_status.as_str() {
         "deposited" => {
             u.insert("depositStatus".into(), json!("deposited"));
@@ -796,7 +908,7 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
             u.insert("retryAfter".into(), Value::Null);
             u.insert("depositError".into(), Value::Null);
         }
-        "retry" if pending || attempts < MAX_DEPOSIT_ATTEMPTS => {
+        "retry" => {
             // the wait counts from now, not from `at`; the drone may ask for a longer one
             let own = retry_wait(attempts.max(1));
             let asked = params
@@ -806,11 +918,22 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 .map(|s| chrono::Duration::seconds(s.min(MAX_RETRY_AFTER)));
             let wait = asked.filter(|w| *w > own).unwrap_or(own);
             u.insert("retryAfter".into(), json!(stamp(host.now() + wait)));
+            // certainly nothing written: the next attempt appends as if none had begun
+            if begun && written == Some(false) {
+                u.insert("begun".into(), Value::Null);
+            }
+        }
+        "unclear" => {
+            // the deposit ends; the note of the begun append stays as the reason
+            u.insert("depositStatus".into(), json!("unclear"));
+            u.insert("retryAfter".into(), Value::Null);
         }
         _ => {
-            new_status = "failed".into();
             u.insert("depositStatus".into(), json!("failed"));
             u.insert("retryAfter".into(), Value::Null);
+            if begun {
+                u.insert("begun".into(), Value::Null);
+            }
         }
     }
     system_update(host, &id, &view, u)?;
@@ -944,7 +1067,7 @@ pub fn check_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
         error(
             "mail.deposit_fixed",
             "a deposit is written only by the module",
-            json!({ "id": id, "hint": "use depositPreview, confirmDeposit, deposit or deposited" }),
+            json!({ "id": id, "hint": "use depositPreview, confirmDeposit, deposit, beginDeposit or deposited" }),
         )
     };
     let id = str_param(params, "id").unwrap_or_default();

@@ -274,7 +274,7 @@ written only by the module.
 | Attribute | Type | Meaning |
 |---|---|---|
 | `mail` | `Ref<Mail, "deposit", "0..1">` | |
-| `depositStatus` | `Enum<"preview" \| "confirmed" \| "queued" \| "deposited" \| "failed">` | |
+| `depositStatus` | `Enum<"preview" \| "confirmed" \| "queued" \| "deposited" \| "failed" \| "unclear">` | `unclear`: an append was begun and the drone cannot tell whether the draft lies in the folder; the deposit ends and a person decides (a late `deposited` still settles it) |
 | `fingerprint` | `string` | `sha256:` over the message length, `:`, the message and `target` |
 | `target` | `string` | canonical JSON of where the message goes |
 | `access` | `Enum` as at the mailbox | |
@@ -283,6 +283,7 @@ written only by the module.
 | `confirmedBy?` | `string` | the account that confirmed |
 | `depositAttempts?`, `uid?`, `uidValidity?` | `Int` | |
 | `retryAfter?`, `pendingSince?` | `DateTime` | |
+| `begun?` | `Struct<{ at: DateTime }>` | the drone's note that it begins to append (`beginDeposit`); `failed` and a `retry` with `written: false` take it off; attempts running out with it set end the deposit `unclear` |
 | `depositError?` | `string` | `{class, code}` as JSON; server texts are never stored |
 | `folder?`, `letterheadName?` | `string` | |
 | `way?` | `string`, indexed | the way module that deposits it (`mail-imap-proposal` for a mailbox reached over IMAP or DavMail); set by `depositPreview` from `access`; not part of the fingerprint |

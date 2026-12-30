@@ -33,7 +33,7 @@
 //! * `work`: the work rooms of drones and workers, mails in the rooms of their mailboxes, the
 //!   lifecycle hook `setup`, `prepareStock` for what earlier versions stored, and the checks of
 //!   reports. `cancelSend` takes a queued mail out of the queue.
-//! * `depositPreview`, `confirmDeposit`, `deposit`, `depositJob`, `deposited` and
+//! * `depositPreview`, `confirmDeposit`, `deposit`, `depositJob`, `beginDeposit`, `deposited` and
 //!   `draftsFolderFound` put a draft, confirmed by an account that may write it, into the drafts
 //!   folder of its mailbox through a drone; the module itself never talks IMAP. `createConnectionMailbox` makes the
 //!   mailbox of a mailbox connection for the drone that reaches it.
@@ -81,8 +81,8 @@ pub use archive::{
 };
 pub use campaign::{delete_campaign, pause_campaign, resume_campaign};
 pub use deposit::{
-    check_deposit, confirm_deposit, deposit, deposit_job, deposit_preview, deposited,
-    drafts_folder_found,
+    begin_deposit, check_deposit, confirm_deposit, deposit, deposit_job, deposit_preview,
+    deposited, drafts_folder_found,
 };
 pub use forward::{check_forwarded, forward};
 pub use freeze::freeze_stock;

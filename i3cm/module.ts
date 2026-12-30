@@ -22,7 +22,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, RoomKind
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.22.3", minKernel: "0.13.0-beta.5", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.22.4", minKernel: "0.13.0-beta.5", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -929,8 +929,8 @@ export const filters: Record<string, FilterDef> = {
  *   queue (`failed`, `sendError` `cancelSend`) for a caller who may write it and send from its
  *   mailbox (`mail.not_sender`; `mail.not_queued` for any other mail);
  * - `depositPreview` records the way module of a deposit (`way`, from the mailbox's `access`);
- *   `deposit` refuses a deposit without a known way (`mail.no_deposit_way`); `deposited` and
- *   `draftsFolderFound` take the report of the depositing drone for a deposit or mailbox that lies
+ *   `deposit` refuses a deposit without a known way (`mail.no_deposit_way`); `beginDeposit`,
+ *   `deposited` and `draftsFolderFound` take the report of the depositing drone for a deposit or mailbox that lies
  *   in `mail-work/imap-proposal` from a caller who holds `mail:Report` there
  *   (`mail-imap-proposal:depositor`);
  * - `placeWork` (filter hooks) puts a waiting object into its work room and takes it out after;
@@ -1070,6 +1070,8 @@ export const operations: OperationDef[] = [
   { name: "confirmDeposit", impersonates: ["system"] },
   { name: "deposit", impersonates: ["system"] },
   { name: "depositJob" },
+  // the depositing drone notes that it begins to append, right before its APPEND
+  { name: "beginDeposit", impersonates: ["system"] },
   { name: "deposited", impersonates: ["system"] },
   { name: "draftsFolderFound", impersonates: ["system"] },
   { name: "createConnectionMailbox", impersonates: ["system"] },
