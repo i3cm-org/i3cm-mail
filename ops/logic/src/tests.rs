@@ -8414,10 +8414,12 @@ fn create_connection_mailbox_puts_the_room_below_the_connections_own_placement()
         ops.iter()
             .any(|o| o["reference"] == LINK_PARENT && o["from"] == "r" && o["to"] == "r-conn")
     );
-    // without a placement of its own: refused, not the first room it lies in
+    // without a placement of its own, or with two (an explicit `place` is one of its own as
+    // well): refused, not the first room it lies in
     for placements in [
         json!([{ "room": "r-tasks", "origin": "rule" }]),
         Value::Null,
+        json!([{ "room": "r-tasks", "origin": "own" }, { "room": "r-conn", "origin": "own" }]),
     ] {
         let h = connection_mailbox_host();
         {
@@ -8431,11 +8433,15 @@ fn create_connection_mailbox_puts_the_room_below_the_connections_own_placement()
                 p => c["placements"] = p.clone(),
             }
         }
+        let e = create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err();
+        assert_eq!(err_id(&e), "mail.connection_unplaced", "{placements}");
+        let v: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(v["params"]["connection"], "conn1");
         assert_eq!(
-            err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
-            "mail.order_result",
-            "{placements}"
+            v["params"]["hint"],
+            "the connection must lie in exactly one room of its own"
         );
+        assert_eq!(v["status"], 422);
         assert!(h.system_orders.borrow().is_empty());
     }
 }
@@ -14067,6 +14073,76 @@ fn add_source_takes_the_mails_own_import_as_a_source() {
     }
 }
 
+/// A mail imported into mailbox `mb1` of account `Pia@Example.org` (mixed case) over IMAP, with
+/// `folder` or without: the host with the stored mail as the import recorded it.
+fn imported_then(folder: Option<&str>) -> Fake {
+    let set_account = |h: &Fake| {
+        h.views.borrow_mut()[0].1["parts"][0]["attributes"]["account"] = json!("Pia@Example.org");
+    };
+    let h = Fake::new();
+    set_account(&h);
+    let mut p = json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL), "origin": "imap" });
+    if let Some(f) = folder {
+        p["folder"] = json!(f);
+    }
+    import(&h, &p).unwrap();
+    let values = sys_ops(&h)
+        .into_iter()
+        .find(|o| o["op"] == "attach" && o["type"] == "mail:Imported")
+        .unwrap()["values"]
+        .clone();
+    // the stored mail, read again by a later call
+    let h = Fake::new();
+    set_account(&h);
+    add_view(
+        &h,
+        "m1",
+        json!({ "id": "m1", "rooms": ["r1"], "parts": [ { "type": MAIL, "attributes": { "subject": "s" } },
+            { "type": "mail:Imported", "attributes": values } ], "references": { "mailbox": ["mb1"] } }),
+    );
+    h
+}
+
+#[test]
+fn add_source_after_a_repeated_import_records_nothing_new() {
+    // with a folder: the account in any case and the same folder are the mail's own import
+    let h = imported_then(Some("INBOX/Archiv"));
+    let out = add_source(
+        &h,
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": " INBOX/Archiv " }),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "mail": "m1", "source": null, "created": false })
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // another folder is a further source
+    let h = imported_then(Some("INBOX/Archiv"));
+    let out = add_source(
+        &h,
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "inbox/archiv" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], true);
+    // without a folder the import recorded the filename: the importer gives it again
+    let h = imported_then(None);
+    let out = add_source(
+        &h,
+        &json!({ "mail": "m1", "origin": "imap", "account": "PIA@example.org", "path": "mail.eml" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], false, "{out}");
+    // an absent path is not guessed
+    let h = imported_then(None);
+    let out = add_source(
+        &h,
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], true, "{out}");
+}
+
 // ---------------------------------------------------------------- review fixes
 
 #[test]
@@ -14659,11 +14735,11 @@ fn an_uncut_duplicate_names_no_original_the_caller_cannot_read() {
     let host = uncut_duplicate_host(&[], &["old"]);
     let out = import(&host, &json!({ "mailbox": "mb1", "upload": "huge" })).unwrap();
     assert_eq!(out["duplicateOf"], Value::Null, "{out}");
-    // the internal link stays: the kernel shows it only to a caller who reads the original
+    // neither named nor linked
     assert!(
-        sys_ops(&host)
+        !sys_ops(&host)
             .iter()
-            .any(|o| o["op"] == "link" && o["reference"] == LINK_DUPLICATE && o["to"] == "old")
+            .any(|o| o["op"] == "link" && o["reference"] == LINK_DUPLICATE)
     );
 }
 
@@ -17277,7 +17353,12 @@ fn stage_two_of_the_duplicate_check_skips_replaced_mails() {
     );
     let out = crate::cut::cut_mail(&h, &one_group()).unwrap();
     assert_eq!(out["duplicateOf"], "old1");
-    // the same, but the cutting drone does not read the other mail: linked, not named
+    assert!(
+        sys_ops(&h)
+            .iter()
+            .any(|o| o["reference"] == LINK_DUPLICATE && o["to"] == "old1")
+    );
+    // the same, but the cutting drone does not read the other mail: neither linked nor named
     let mut h = cut_host(json!({}));
     h.found.borrow_mut().push((
         "contentHash = '".into(),
@@ -17286,11 +17367,7 @@ fn stage_two_of_the_duplicate_check_skips_replaced_mails() {
     h.hidden.push("old1".into());
     let out = crate::cut::cut_mail(&h, &one_group()).unwrap();
     assert_eq!(out["duplicateOf"], Value::Null, "{out}");
-    assert!(
-        sys_ops(&h)
-            .iter()
-            .any(|o| o["reference"] == LINK_DUPLICATE && o["to"] == "old1")
-    );
+    assert!(!sys_ops(&h).iter().any(|o| o["reference"] == LINK_DUPLICATE));
     // the same mail, replaced by the one being cut: no duplicate
     let h = cut_host(json!({}));
     h.found.borrow_mut().push((

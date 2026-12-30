@@ -970,13 +970,16 @@ fn finish(
             None
         }
     };
+    // the duplicates were searched as the carrier: an original the caller (the cutting drone)
+    // does not read is neither linked nor named, so no id of another mail leaks
+    let duplicate = duplicate.filter(|o| host.get(o).is_ok());
     // a mail linked at its import (the same original in another room, stage 1) keeps that link
     let earlier = crate::freeze::refs(&view, "duplicateOf").into_iter().next();
     if let Some(o) = duplicate.as_ref().filter(|_| earlier.is_none()) {
         ops.push(json!({ "op": "link", "reference": LINK_DUPLICATE, "from": id, "to": o }));
     }
-    // the answer names the link the mail has, but only an original the caller reads: the mail
-    // was read and the duplicates searched as the carrier, so no id of another mail leaks
+    // the answer names the link the mail has, but only an original the caller reads (the mail
+    // was read as the carrier; a link of stage 1 names one the importer reads)
     let duplicate = earlier.or(duplicate).filter(|o| host.get(o).is_ok());
     let folder = get("folder");
     // the mail stays open: its TNEF attachments get their orders, else (no other inbox work left)

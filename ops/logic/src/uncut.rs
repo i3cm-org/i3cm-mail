@@ -107,31 +107,21 @@ fn record_ops(mail: &str, received_given: bool) -> Value {
     json!([{ "op": "attach", "id": mail, "type": CUT_RECORD, "values": record(received_given) }])
 }
 
-/// The outcome of stage 1 of the duplicate check for a mail stored in another room as well.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct SameOriginal {
-    /// The original the new mail is linked to (`duplicateOf`, written as the carrier): one the
-    /// caller reads when there is one, else the first one found. The kernel shows a reference
-    /// only to a caller who reads its target, so the link names no other mail to the caller.
-    pub link: Option<String>,
-    /// The original the answer names: only one the caller reads, so no id of another mail leaks.
-    pub answer: Option<String>,
-}
-
 /// Stage 1 of the duplicate check: another mail with the same original. In the same room the
 /// import is refused (`mail.duplicate`; the error aborts the operation, so nothing stays stored);
-/// elsewhere the mail is linked to an original, and the answer names one only when the caller
-/// reads it. Where a mail lies is read as the carrier; the mails are searched as the carrier with
-/// `system` (a fetching drone reads no mails), else as the caller.
+/// elsewhere the first original the caller reads is returned, to be linked (`duplicateOf`) and
+/// named in the answer; an original the caller does not read is neither linked nor named, so no
+/// id of another mail leaks. Where a mail lies is read as the carrier; the mails are searched as
+/// the carrier with `system` (a fetching drone reads no mails), else as the caller.
 pub fn same_original(
     host: &dyn Host,
     id: &str,
     sha256: &str,
     room: &str,
     system: bool,
-) -> Result<SameOriginal, String> {
+) -> Result<Option<String>, String> {
     if !sha256.chars().all(|c| c.is_ascii_hexdigit()) || sha256.is_empty() {
-        return Ok(SameOriginal::default());
+        return Ok(None);
     }
     let q =
         json!({ "where": format!("_content.sha256 = '{sha256}'"), "limit": crate::import::PAGE });
@@ -157,11 +147,9 @@ pub fn same_original(
             ));
         }
     }
-    // the caller's own read decides what the answer may name (a read that fails for any reason
-    // counts as not readable)
-    let answer = others.iter().find(|o| host.get(o).is_ok()).cloned();
-    let link = answer.clone().or_else(|| others.into_iter().next());
-    Ok(SameOriginal { link, answer })
+    // the caller's own read decides what may be linked and named (a read that fails for any
+    // reason counts as not readable)
+    Ok(others.into_iter().find(|o| host.get(o).is_ok()))
 }
 
 /// `import` of an uncut mail: stores it with `mail:Imported` (as `import` settles a mail), checks
@@ -211,11 +199,8 @@ pub fn import_uncut(host: &dyn Host, u: &Uncut<'_>, params: &Value) -> Result<Va
                 json!({ "mail": mail, "hint": "run the module on a kernel that reports content.sha256" }),
             )
         })?;
-    let SameOriginal {
-        link,
-        answer: duplicate,
-    } = same_original(host, &mail, &sha, u.room, u.system)?;
-    if let Some(o) = &link {
+    let duplicate = same_original(host, &mail, &sha, u.room, u.system)?;
+    if let Some(o) = &duplicate {
         host.order_as_system(
             &json!([{ "op": "link", "reference": LINK_DUPLICATE, "from": mail, "to": o }]),
         )?;

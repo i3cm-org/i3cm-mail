@@ -7,18 +7,21 @@ A small fix release. Built against kernel 0.13.0-beta.5; `minKernel` stays 0.13.
 - **Security: `duplicateOf` names only an original the caller reads.** An `import` into a mailbox
   that stored the mail uncut searched originals in other rooms as the module's carrier and named
   the first one found in its answer, whether or not the caller could read it. The answer now names
-  only an original the caller reads (else `null`); the internal `duplicateOf` link is still made
-  (to a readable original when there is one), and the kernel shows it only to callers who read the
-  original. The `cutMail` answer filters `duplicateOf` the same way.
+  and links only an original the caller reads; when it reads none, the answer carries `null` and
+  no `duplicateOf` link is written. Stage 2 at the end of a cut (`cutMail`) does the same for the
+  cutting drone.
 - **Fixed: the room of a connection's mailbox.** `createConnectionMailbox` put the mailbox's room
   below the first room the connection lies in, which could be a person's task folder. It now uses
-  the room of the connection's own placement (`origin` `own`) and refuses with
-  `mail.order_result` when there is none.
+  the room of the connection's own placement (`origin` `own`). A connection with no room of its
+  own, or with more than one, is refused with the new error `mail.connection_unplaced` (422,
+  class `stop`).
 - **Fixed: `addSource` after a retried import.** When an importer lost the answer to an import and
   tried again, it got `mail.duplicate` for its own mail and recorded the same provenance again as
   a source. `addSource` now writes nothing (`created: false`, `source: null`) when origin, account
   and path equal the mail's own `mail:Imported` values (`importedVia` `import`, `imap` or
-  `client`; `stock` and `recheck` never match).
+  `client`; `stock` and `recheck` never match), both sides cleaned alike and the account compared
+  without case. An absent `path` is not guessed: the importer gives the same folder it gave at the
+  import (without one, the filename). The `mail.bad_params` text of `origin` names `client`.
 - Docs: `mail.cannot_freeze` is checked on every import, `Trash` and `Drafts` included; an
   unreadable connection is `mail.connection_unavailable`; an unknown `origin` of `import` is taken
   as `import`; the ingest rooms of a connection mailbox are only `mail-private`.

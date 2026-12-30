@@ -666,19 +666,21 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
             )
         })?;
     // the mailbox's room lies below the connection's room: the room of its own placement, not one
-    // it lies in otherwise (a person's task folder, say, by a placement rule). Where the
-    // connection lies is read as the carrier (the caller's view lists only rooms whose room object
-    // it reads)
+    // it lies in otherwise (a person's task folder, say, by a placement rule). An explicit `place`
+    // is a placement of its own as well, and the kernel names them in no fixed order: only a
+    // connection with exactly one room of its own is taken. Where the connection lies is read as
+    // the carrier (the caller's view lists only rooms whose room object it reads)
     let placed = host.get_as_system(&conn).unwrap_or_else(|_| view.clone());
-    let conn_room = crate::relocate::own_rooms(&placed)
-        .and_then(|own| own.into_iter().next())
-        .ok_or_else(|| {
-            error(
-                "mail.order_result",
-                "the kernel did not say where the connection lies by a placement of its own",
-                json!({ "connection": conn, "hint": "report this to the operator of the instance" }),
-            )
-        })?;
+    let conn_room = match crate::relocate::own_rooms(&placed).as_deref() {
+        Some([one]) => one.clone(),
+        _ => {
+            return Err(error(
+                "mail.connection_unplaced",
+                "the mailbox connection does not lie in exactly one room of its own",
+                json!({ "connection": conn, "hint": "the connection must lie in exactly one room of its own" }),
+            ));
+        }
+    };
     // as the carrier: a mailbox of the connection the caller cannot see still counts
     if let Some(existing) =
         first_id(&host.query_as_system(MAILBOX, &json!({ "connection": conn }))?)

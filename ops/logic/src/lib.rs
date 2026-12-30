@@ -535,6 +535,7 @@ pub fn status(id: &str) -> u16 {
         | "mail.folder_mismatch"
         | "mail.deposit_fixed"
         | "mail.connection_mismatch"
+        | "mail.connection_unplaced"
         | "mail.mailbox_access"
         | "mail.connection_fixed"
         | "mail.no_smtp"

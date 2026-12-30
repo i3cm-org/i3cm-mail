@@ -25,13 +25,14 @@ fn bad(param: &str, description: &str, hint: &str) -> String {
     )
 }
 
+/// A value as `addSource` keeps it: one line, at most `MAX_FIELD` bytes; none when empty.
+fn cleaned(s: &str) -> Option<String> {
+    let s = clean::line(s);
+    (!s.is_empty()).then(|| clean::cut_bytes(&s, MAX_FIELD).to_string())
+}
+
 fn field(params: &Value, key: &str) -> Option<String> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .map(clean::line)
-        .filter(|s| !s.is_empty())
-        .map(|s| clean::cut_bytes(&s, MAX_FIELD).to_string())
+    params.get(key).and_then(Value::as_str).and_then(cleaned)
 }
 
 /// `addSource {mail, origin, account, path?}`: records where the mail was found as well (`origin`
@@ -41,8 +42,10 @@ fn field(params: &Value, key: &str) -> Option<String> {
 /// `mail.not_importer` otherwise. A source with the same origin, account and path is there
 /// already: nothing is written (`created: false`). So is the provenance the mail carries from its
 /// own import (`mail:Imported`: `importedVia` equal to `origin`, one of `import`, `imap`,
-/// `client`, and `importedAccount` and `importedPath` equal to `account` and `path`): nothing
-/// is written, `source` is `null`. Written as the carrier, in the room of the mail, also at a
+/// `client`, `importedAccount` equal to `account` without regard to case, and `importedPath`
+/// equal to `path`, both sides cleaned alike): nothing is written, `source` is `null`. The
+/// importer must give the same account and the folder it gave at the import (without a folder,
+/// the filename) for the repeat to be recognised. Written as the carrier, in the room of the mail, also at a
 /// frozen mail (the mail itself does not change). Returns `{mail, source, created}`.
 pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mail = field(params, "mail")
@@ -53,7 +56,7 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .ok_or_else(|| {
             bad(
                 "origin",
-                "origin must be imap, import, send or deposit",
+                "origin must be imap, import, send, deposit or client",
                 "give where the mail was found",
             )
         })?;
@@ -124,13 +127,16 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // the mail's own provenance (`mail:Imported`, written at its import) counts as a source: an
     // importer whose answer was lost gets `mail.duplicate` for its own mail when it tries again,
     // and records nothing new. Only the ways an importer names match (`stock` and `recheck` name
-    // no import and never equal an `origin`).
+    // no import and never equal an `origin`). The stored values are cleaned as the given ones;
+    // the account is compared without case (the mailbox's account as the import recorded it), the
+    // path as it is. An absent path is not guessed: the import recorded the folder, or without
+    // one the filename, and the importer must give the same.
     if let Some(i) = part(&sv, crate::inbox::IMPORTED) {
-        let same = |k: &str, want: Option<&str>| i.get(k).and_then(Value::as_str) == want;
+        let stored = |k: &str| i.get(k).and_then(Value::as_str).and_then(cleaned);
         if IMPORT_WAYS.contains(&origin.as_str())
-            && same("importedVia", Some(origin.as_str()))
-            && same("importedAccount", Some(account.as_str()))
-            && same("importedPath", path.as_deref())
+            && stored("importedVia").as_deref() == Some(origin.as_str())
+            && stored("importedAccount").is_some_and(|a| a.to_lowercase() == account.to_lowercase())
+            && stored("importedPath") == path
         {
             return Ok(json!({ "mail": mail, "source": null, "created": false }));
         }
