@@ -738,46 +738,91 @@ fn word(v: Option<&Value>) -> Option<String> {
     .then(|| s.to_string())
 }
 
-/// The deposit a `deposited` report is about, and whether it is a late report: a deposit reported
-/// `unclear` has left the work room, but a later `deposited` for it is still taken from a caller
-/// who holds the marker `mail:Report` in the work room. Otherwise the deposit is queued, lies in
-/// the work room and the caller holds the marker there.
+/// What a `deposited` report is about.
+enum Reported {
+    /// A queued deposit in the work room, reported by a caller who holds the marker there.
+    Queued(Value, Map<String, Value>),
+    /// A late `deposited` for a deposit reported `unclear`, which has left the work room.
+    Late(Value, Map<String, Value>),
+    /// The same report again on a deposit it settled already: answered, nothing written.
+    Repeated(Value),
+}
+
+/// Whether the values a report names are the ones stored at the deposit (a value the report
+/// leaves out counts as the same).
+fn same_values(
+    a: &Map<String, Value>,
+    folder: Option<&str>,
+    uid: Option<i64>,
+    uid_validity: Option<i64>,
+) -> bool {
+    folder.is_none_or(|f| attr_str(a, "folder").as_deref() == Some(clean::cut_bytes(f, 500)))
+        && uid.is_none_or(|u| a.get("uid").and_then(Value::as_i64) == Some(u))
+        && uid_validity.is_none_or(|v| a.get("uidValidity").and_then(Value::as_i64) == Some(v))
+}
+
+/// The deposit a `deposited` report is about. A deposit reported `unclear` or `deposited` has left
+/// the work room; from a caller who holds the marker `mail:Report` in the work room a late
+/// `deposited` for an unclear deposit is still taken, and the same report again on a deposit it
+/// settled (same status, same folder, uid and UIDVALIDITY) is answered `repeated`. Otherwise the
+/// deposit is queued, lies in the work room and the caller holds the marker there.
 fn reported(
     host: &dyn Host,
     id: &str,
     status: &str,
-) -> Result<(Value, Map<String, Value>, bool), String> {
+    folder: Option<&str>,
+    uid: Option<i64>,
+    uid_validity: Option<i64>,
+) -> Result<Reported, String> {
     if let Ok(sv) = host.get_as_system(id)
         && let Some(a) = part(&sv, DEPOSIT).cloned()
-        && attr_str(&a, "depositStatus").as_deref() == Some("unclear")
+        && let Some(st) =
+            attr_str(&a, "depositStatus").filter(|s| matches!(s.as_str(), "unclear" | "deposited"))
+        && crate::work::may_report(host, crate::work::WORK_DEPOSIT)?
     {
-        if !crate::work::may_report(host, crate::work::WORK_DEPOSIT)? {
-            return Err(not_depositor(id));
+        if st == status && same_values(&a, folder, uid, uid_validity) {
+            return Ok(Reported::Repeated(json!({
+                "deposit": id, "depositStatus": st, "depositAttempts": a.get("depositAttempts").cloned().unwrap_or(Value::Null),
+                "folderMismatch": false, "repeated": true,
+            })));
         }
-        if status != "deposited" {
-            return Err(not_queued(id, Some("unclear".into())));
+        if st == "unclear" && status == "deposited" {
+            return Ok(Reported::Late(sv, a));
         }
-        return Ok((sv, a, true));
+        return Err(not_queued(id, Some(st)));
+    }
+    if let Ok(sv) = host.get_as_system(id)
+        && part(&sv, DEPOSIT)
+            .and_then(|a| attr_str(a, "depositStatus"))
+            .as_deref()
+            == Some("unclear")
+    {
+        // an unclear deposit has left the work room: only the drone's marker reaches it
+        return Err(not_depositor(id));
     }
     let (view, a) = queued_for_drone(host, id)?;
-    Ok((view, a, false))
+    Ok(Reported::Queued(view, a))
 }
 
-/// `deposited {id, status, uid?, uidValidity?, folder, error?, retryAfter?, written?, at?}`: what
-/// the drone reports for a queued deposit: `deposited`, `retry` (queued again after a wait: 1, 5,
-/// 15, then 60 minutes, or the drone's `retryAfter` in seconds when longer; ended from the 8th
-/// report; a `retry` with error class `pending` counts as no attempt for 30 minutes from the first
-/// one), `failed` (certainly nothing was written) or `unclear` (an append was begun and the drone
-/// cannot tell whether the draft lies in the folder: the deposit ends and a person decides).
-/// `failed`, and a `retry` with `written: false`, clear the note of a begun append (`begun`); a
-/// `retry` without it keeps the note, and a deposit whose attempts run out with the note still set
-/// ends `unclear` instead of `failed`. A `folder` (or `uidValidity`) other than the target's makes
-/// it `failed` (`mail.folder_mismatch`), or `unclear` when the report is `unclear` or a `retry`
-/// that keeps the note, and the drafts folder recorded at the mailbox is forgotten. A late
-/// `deposited` for a deposit reported `unclear` still makes it `deposited`. `error` is
-/// `{class, code}`, nothing else is kept. Written as the carrier after the deposit is found in the
-/// work room `mail-work/imap-proposal` and the caller may create the marker `mail:Report` in that
-/// work room (the depositing drone's profile of the way module).
+/// `deposited {id, status, uid?, uidValidity?, folder, error?, retryAfter?, written?, begun?, at?}`:
+/// what the drone reports for a queued deposit: `deposited`, `retry` (queued again after a wait:
+/// 1, 5, 15, then 60 minutes, or the drone's `retryAfter` in seconds when longer; ended from the
+/// 8th report; a `retry` with error class `pending` counts as no attempt for 30 minutes from the
+/// first one), `failed` (certainly nothing was written) or `unclear` (an append was begun and the
+/// drone cannot tell whether the draft lies in the folder: the deposit ends and a person decides).
+/// The note of a begun append (`begun`, from `beginDeposit`) is cleared only by `failed` or a
+/// `retry` with `written: false` that echo its time (`begun`, the `at` the reporter's own
+/// `beginDeposit` wrote): a `retry` with `written: false` but without that echo counts as a plain
+/// `retry`, and a `failed` without it ends `unclear`. A `retry` that keeps the note and uses up
+/// the last attempt ends `unclear` instead of `failed`. A `folder` (or `uidValidity`) other than
+/// the target's makes it `failed` (`mail.folder_mismatch`), or `unclear` while the note may stand
+/// for a draft in the folder (it is kept), and the drafts folder recorded at the mailbox is
+/// forgotten. A late `deposited` for a deposit reported `unclear` still makes it `deposited` (with
+/// a mismatch it stays `unclear`). The same `unclear` or `deposited` report again answers
+/// `repeated: true` and writes nothing. `error` is `{class, code}`, nothing else is kept. Written
+/// as the carrier after the deposit is found in the work room `mail-work/imap-proposal` and the
+/// caller may create the marker `mail:Report` in that work room (the depositing drone's profile of
+/// the way module).
 pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
@@ -804,6 +849,28 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 "written",
                 "written must be true or false",
                 "give written: false with a retry when certainly nothing was written, else leave it out",
+            ));
+        }
+    };
+    // the time of the note the reporter's own beginDeposit wrote, echoed
+    let echo = match params.get("begun") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(t)) => Some(
+            DateTime::parse_from_rfc3339(t)
+                .map_err(|_| {
+                    bad(
+                        "begun",
+                        "begun is not an RFC 3339 time",
+                        "echo begun.at as beginDeposit answered it",
+                    )
+                })?
+                .with_timezone(&Utc),
+        ),
+        Some(_) => {
+            return Err(bad(
+                "begun",
+                "begun must be the time beginDeposit answered",
+                "echo begun.at as beginDeposit answered it, or leave it out",
             ));
         }
     };
@@ -838,7 +905,13 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "give the UIDVALIDITY of the folder (and uid from APPENDUID when the server gives one)",
         ));
     }
-    let (view, a, _) = reported(host, &id, &status)?;
+    let uid = params.get("uid").and_then(Value::as_i64);
+    let (view, a, late) = match reported(host, &id, &status, folder.as_deref(), uid, uid_validity)?
+    {
+        Reported::Repeated(out) => return Ok(out),
+        Reported::Queued(v, a) => (v, a, false),
+        Reported::Late(v, a) => (v, a, true),
+    };
     let target: Value = attr_str(&a, "target")
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
@@ -870,21 +943,36 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
         u.insert("folder".into(), json!(clean::cut_bytes(f, 500)));
     }
     // where the message may lie, also when the report fails it (for cleaning up)
-    if let Some(uid) = params.get("uid").and_then(Value::as_i64) {
+    if let Some(uid) = uid {
         u.insert("uid".into(), json!(uid));
     }
     if let Some(v) = uid_validity {
         u.insert("uidValidity".into(), json!(v));
     }
-    // a begun append whose outcome the drone does not know: the draft may lie in the folder
-    let begun = begun_of(&a).is_some();
-    let maybe_written = begun && status == "retry" && written != Some(false);
+    // a begun append whose outcome the drone does not know: the draft may lie in the folder. Only
+    // the holder whose own beginDeposit wrote the note (it echoes its time) may say nothing was
+    // written
+    let begun = begun_of(&a);
+    let echoed = begun.as_ref().is_some_and(|b| {
+        echo.is_some()
+            && b.get("at")
+                .and_then(Value::as_str)
+                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.with_timezone(&Utc))
+                == echo
+    });
+    let maybe_written = begun.is_some()
+        && match status.as_str() {
+            "retry" => !(written == Some(false) && echoed),
+            "failed" => !echoed,
+            _ => true,
+        };
     let new_status = if mismatch {
         u.insert(
             "depositError".into(),
             json!(json!({ "class": "target", "code": "mail.folder_mismatch" }).to_string()),
         );
-        if status == "unclear" || maybe_written {
+        if status == "unclear" || late || maybe_written {
             "unclear"
         } else {
             "failed"
@@ -895,7 +983,7 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         match status.as_str() {
             "retry" if pending || attempts < MAX_DEPOSIT_ATTEMPTS => "retry",
-            "retry" if maybe_written => "unclear",
+            "retry" | "failed" if maybe_written => "unclear",
             "retry" => "failed",
             s => s,
         }
@@ -919,7 +1007,7 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
             let wait = asked.filter(|w| *w > own).unwrap_or(own);
             u.insert("retryAfter".into(), json!(stamp(host.now() + wait)));
             // certainly nothing written: the next attempt appends as if none had begun
-            if begun && written == Some(false) {
+            if begun.is_some() && !maybe_written {
                 u.insert("begun".into(), Value::Null);
             }
         }
@@ -931,7 +1019,7 @@ pub fn deposited(host: &dyn Host, params: &Value) -> Result<Value, String> {
         _ => {
             u.insert("depositStatus".into(), json!("failed"));
             u.insert("retryAfter".into(), Value::Null);
-            if begun {
+            if begun.is_some() {
                 u.insert("begun".into(), Value::Null);
             }
         }

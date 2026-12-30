@@ -7660,7 +7660,7 @@ fn begin_deposit_only_for_the_drone_holding_a_queued_deposit() {
         err_id(&begin_deposit(&queued_deposit_host(), &json!({})).unwrap_err()),
         "mail.bad_params"
     );
-    // another holder's lock: the kernel refuses the carrier's write
+    // a lock the call does not present: the kernel refuses the carrier's write
     let mut h = queued_deposit_host();
     h.fail_system_order = Some(error(
         "lock.held",
@@ -7670,6 +7670,17 @@ fn begin_deposit_only_for_the_drone_holding_a_queued_deposit() {
     assert_eq!(
         err_id(&begin_deposit(&h, &json!({ "id": "dep1" })).unwrap_err()),
         "lock.held"
+    );
+    // a second caller that wrote first: the version read is stale
+    let mut h = queued_deposit_host();
+    h.fail_system_order = Some(error(
+        "version.changed",
+        "the object changed",
+        json!({ "id": "dep1" }),
+    ));
+    assert_eq!(
+        err_id(&begin_deposit(&h, &json!({ "id": "dep1" })).unwrap_err()),
+        "version.changed"
     );
 }
 
@@ -7760,7 +7771,7 @@ fn a_late_deposited_settles_an_unclear_deposit() {
     assert_eq!(u["uid"], 7);
     assert_eq!(h.system_orders.borrow()[0]["expectVersions"]["dep1"], 5);
     // any other report on it is refused, as on any deposit no longer queued
-    for st in ["retry", "failed", "unclear"] {
+    for st in ["retry", "failed"] {
         assert_eq!(
             err_id(&deposited(&h, &json!({ "id": "dep1", "status": st })).unwrap_err()),
             "mail.not_deposit_queued",
@@ -7798,7 +7809,7 @@ fn retry_keeps_the_begun_append_unless_nothing_was_written() {
     )
     .unwrap();
     assert!(dep_update(&h).get("begun").is_none());
-    // written: false: cleared, the next attempt appends
+    // written: false without the echo of the note: a plain retry, kept
     let h = queued_deposit_host();
     set_dep(&h, "begun", begun.clone());
     let out = deposited(
@@ -7807,9 +7818,40 @@ fn retry_keeps_the_begun_append_unless_nothing_was_written() {
     )
     .unwrap();
     assert_eq!(out["depositStatus"], "queued");
+    assert!(dep_update(&h).get("begun").is_none());
+    // with the echo of another note: kept
+    let h = queued_deposit_host();
+    set_dep(&h, "begun", begun.clone());
+    deposited(&h, &json!({ "id": "dep1", "status": "retry", "written": false, "begun": "2026-11-29T17:50:00Z" })).unwrap();
+    assert!(dep_update(&h).get("begun").is_none());
+    // written: false with the echo of its own note (the same instant in another notation):
+    // cleared, the next attempt appends
+    let h = queued_deposit_host();
+    set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00+00:00" }));
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "retry", "written": false, "begun": "2026-11-29T17:55:00.000Z" })).unwrap();
+    assert_eq!(out["depositStatus"], "queued");
     let u = dep_update(&h);
     assert_eq!(u["begun"], Value::Null);
     assert_eq!(u["retryAfter"], "2026-11-29T18:01:00Z");
+    // the echo must be a time
+    for bad_echo in [
+        json!("yesterday"),
+        json!(5),
+        json!({ "at": "2026-11-29T17:55:00Z" }),
+    ] {
+        let h = queued_deposit_host();
+        assert_eq!(
+            err_id(
+                &deposited(
+                    &h,
+                    &json!({ "id": "dep1", "status": "retry", "written": false, "begun": bad_echo })
+                )
+                .unwrap_err()
+            ),
+            "mail.bad_params",
+            "{bad_echo}"
+        );
+    }
     // written must be a boolean
     let h = queued_deposit_host();
     assert_eq!(
@@ -7823,12 +7865,42 @@ fn retry_keeps_the_begun_append_unless_nothing_was_written() {
         "mail.bad_params"
     );
     assert!(h.system_orders.borrow().is_empty());
-    // failed clears it
+    // failed with the echo of its own note clears it
     let h = queued_deposit_host();
     set_dep(&h, "begun", begun.clone());
-    let out = deposited(&h, &json!({ "id": "dep1", "status": "failed" })).unwrap();
+    let out = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "failed", "begun": "2026-11-29T17:55:00Z" }),
+    )
+    .unwrap();
     assert_eq!(out["depositStatus"], "failed");
     assert_eq!(dep_update(&h)["begun"], Value::Null);
+    // failed without it (a holder that found the note) ends unclear and keeps it
+    for p in [
+        json!({ "id": "dep1", "status": "failed" }),
+        json!({ "id": "dep1", "status": "failed", "begun": "2026-11-29T17:50:00Z" }),
+    ] {
+        let h = queued_deposit_host();
+        set_dep(&h, "begun", begun.clone());
+        let out = deposited(&h, &p).unwrap();
+        assert_eq!(out["depositStatus"], "unclear", "{p}");
+        let u = dep_update(&h);
+        assert_eq!(u["depositStatus"], "unclear");
+        assert!(u.get("begun").is_none(), "kept");
+    }
+    // a pending retry keeps the note and uses up no attempt
+    let h = queued_deposit_host();
+    set_dep(&h, "begun", begun.clone());
+    let out = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "retry", "error": { "class": "pending", "code": "x" } }),
+    )
+    .unwrap();
+    assert_eq!(
+        (out["depositStatus"].clone(), out["depositAttempts"].clone()),
+        (json!("queued"), json!(0))
+    );
+    assert!(dep_update(&h).get("begun").is_none());
 }
 
 #[test]
@@ -7839,7 +7911,7 @@ fn attempts_running_out_with_a_begun_append_end_unclear() {
         if begun {
             set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00Z" }));
         }
-        let mut p = json!({ "id": "dep1", "status": "retry" });
+        let mut p = json!({ "id": "dep1", "status": "retry", "begun": "2026-11-29T17:55:00Z" });
         if let Some(w) = written {
             p["written"] = json!(w);
         }
@@ -7858,6 +7930,125 @@ fn attempts_running_out_with_a_begun_append_end_unclear() {
     let (st, u) = last(false, None);
     assert_eq!(st, "failed");
     assert!(u.get("begun").is_none());
+}
+
+#[test]
+fn deposited_with_a_mismatch_while_an_append_may_lie_there_ends_unclear() {
+    // deposited with another UIDVALIDITY while the note is set: unclear, the note kept
+    let h = queued_deposit_host();
+    set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00Z" }));
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uid": 3, "uidValidity": 99 })).unwrap();
+    assert_eq!(out["depositStatus"], "unclear");
+    assert_eq!(out["folderMismatch"], true);
+    let orders = h.system_orders.borrow();
+    let u = &orders[0]["ops"][0]["types"][DEPOSIT];
+    assert_eq!(u["depositStatus"], "unclear");
+    assert!(u.get("begun").is_none(), "kept");
+    assert_eq!(
+        orders[1]["ops"][0]["types"][MAILBOX]["draftsFolderName"],
+        Value::Null
+    );
+    drop(orders);
+    // the late report on an unclear deposit with a mismatch: stays unclear
+    let mut h = deposit_host();
+    with_deposit(&mut h, "unclear");
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Drafts", "uid": 3, "uidValidity": 17 })).unwrap();
+    assert_eq!(out["depositStatus"], "unclear");
+    assert_eq!(
+        h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]["depositStatus"],
+        "unclear"
+    );
+    // without the note and on a queued deposit: failed, as before
+    let h = queued_deposit_host();
+    let out = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 99 }),
+    )
+    .unwrap();
+    assert_eq!(out["depositStatus"], "failed");
+}
+
+#[test]
+fn the_same_settling_report_again_is_answered() {
+    // unclear again on an unclear deposit, with the same values
+    let mut h = deposit_host();
+    with_deposit(&mut h, "unclear");
+    set_dep(&h, "folder", json!("Entwürfe"));
+    set_dep(&h, "uidValidity", json!(17));
+    set_dep(&h, "depositAttempts", json!(2));
+    let out = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "unclear", "folder": "Entwürfe", "uidValidity": 17 }),
+    )
+    .unwrap();
+    assert_eq!(out["repeated"], true);
+    assert_eq!(out["depositStatus"], "unclear");
+    assert_eq!(out["depositAttempts"], 2);
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "unclear" })).unwrap();
+    assert_eq!(out["repeated"], true);
+    assert!(h.system_orders.borrow().is_empty());
+    // other values: refused
+    assert_eq!(
+        err_id(
+            &deposited(
+                &h,
+                &json!({ "id": "dep1", "status": "unclear", "folder": "Drafts" })
+            )
+            .unwrap_err()
+        ),
+        "mail.not_deposit_queued"
+    );
+    // a late deposited accepted, then the same again
+    let mut h = deposit_host();
+    with_deposit(&mut h, "deposited");
+    set_dep(&h, "folder", json!("Entwürfe"));
+    set_dep(&h, "uidValidity", json!(17));
+    set_dep(&h, "uid", json!(7));
+    let late = json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uid": 7, "uidValidity": 17 });
+    assert_eq!(deposited(&h, &late).unwrap()["repeated"], true);
+    assert!(h.system_orders.borrow().is_empty());
+    // another uid: refused, as before
+    assert_eq!(
+        err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uid": 8, "uidValidity": 17 })).unwrap_err()),
+        "mail.not_deposit_queued"
+    );
+    // not from someone without the marker
+    h.grants
+        .push((ROOM_DEPOSIT.into(), "create@mail:Report".into(), false));
+    assert_ne!(
+        deposited(&h, &late)
+            .ok()
+            .and_then(|o| o.get("repeated").cloned()),
+        Some(json!(true))
+    );
+}
+
+#[test]
+fn freeze_stock_makes_a_begun_queued_deposit_unclear() {
+    let h = stock_host();
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "d2")
+        .unwrap()
+        .1["parts"][0]["attributes"]["begun"] = json!({ "at": "2026-11-29T17:55:00Z" });
+    freeze_stock(&h, &json!({})).unwrap();
+    let ops = sys_ops(&h);
+    let u = ops
+        .iter()
+        .find(|o| o["op"] == "update" && o["id"] == "d2")
+        .unwrap();
+    assert_eq!(u["types"][DEPOSIT]["depositStatus"], "unclear");
+    assert!(u["types"][DEPOSIT].get("begun").is_none(), "kept");
+    // without it: failed, as before
+    let h = stock_host();
+    freeze_stock(&h, &json!({})).unwrap();
+    let ops = sys_ops(&h);
+    let u = ops
+        .iter()
+        .find(|o| o["op"] == "update" && o["id"] == "d2")
+        .unwrap();
+    assert_eq!(u["types"][DEPOSIT]["depositStatus"], "failed");
 }
 
 #[test]

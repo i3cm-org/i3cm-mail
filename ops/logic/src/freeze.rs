@@ -551,7 +551,8 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// previous answer): a mailbox administrator's tool for the transition. Per mail, in this order:
 /// deposits in `preview` or `confirmed` are deleted (unless a live reference of another module
 /// points at one, asked of the kernel first: it stays and freezes with the mail, counted in
-/// `deposits.referenced`), `queued` ones become `failed` (and leave the
+/// `deposits.referenced`), `queued` ones become `failed`, or `unclear` when an append was begun
+/// (`begun`; counted in `deposits.failed` all the same) (and leave the
 /// depositing drone's work room); a link to a letterhead or a campaign is ended; the mail is
 /// frozen. A mail whose archive PDF is wanted and not made gets its archive order instead
 /// (`archiveOrders`); it freezes once the PDF is stored. Every folder freezes (`open` is always 0,
@@ -839,7 +840,12 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     del += 1;
                 }
                 Some("queued") => {
-                    ops.push(json!({ "op": "update", "id": d, "types": { crate::DEPOSIT: { "depositStatus": "failed", "retryAfter": null } } }));
+                    // an append begun and never reported may lie in the folder: unclear, not failed
+                    let begun = part(&dv, crate::DEPOSIT)
+                        .and_then(|a| a.get("begun"))
+                        .is_some_and(Value::is_object);
+                    let st = if begun { "unclear" } else { "failed" };
+                    ops.push(json!({ "op": "update", "id": d, "types": { crate::DEPOSIT: { "depositStatus": st, "retryAfter": null } } }));
                     if work::lies_in(&dv, &deposit_room) {
                         ops.push(json!({ "op": "remove", "id": d, "room": deposit_room }));
                     }
