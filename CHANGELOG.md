@@ -38,6 +38,9 @@ after roles. Built against kernel 0.13.0-beta.5; `minKernel` stays 0.13.0-beta.5
 - **Docs.** The operator guide names `mail-smtp` as the signed release asset it is since 0.22.1.
   `skippedFor.waiting` of `freezeStock` is never set since 0.22.1 (an uncut mail is passed over as
   not due); the key stays, always 0.
+  From kernel 0.13.0-beta.6 an object has at most one whole: the developer and tenant-admin
+  guides say that an attachment or mail is already part of its mail, so filing it into a `dms`
+  archive takes a reference (such as `concerns`) or a clone, not `container` (mail never sets it).
 
 ## 0.22.1 (2026-12-30)
 

@@ -219,6 +219,11 @@ Letterheads of earlier versions (`mail:Letterhead`, `mail:LetterheadFile`) are b
 
 ## Deleting and references
 
+**Filing into a `dms` archive.** An attachment or nested mail is already a part of its mail, and an
+object has at most one whole (kernel 0.13.0-beta.6). To file a mail or an attachment into an
+archive of `dms`, point to it with a reference (such as `concerns`) or file a clone, not
+`container`.
+
 From kernel 0.13.0-beta.1 a delete keeps the object's links, and a live reference protects its
 target: an order that deletes something a live object still points at is refused at its end
 (409 `object.referenced`, naming up to 100 such references in `params.blockers`). Frozen and

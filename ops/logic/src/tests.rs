@@ -30582,7 +30582,9 @@ fn err_params(e: &str) -> Value {
 
 /// An assignment of `profile` held by `holder` at `room`, as the kernel's query by room lists it.
 fn placed_assignment(h: &Fake, room: &str, id: &str, profile: &str, holder: &str, extra: Value) {
-    let mut attrs = json!({ "profile": profile, "profileRooms": [], "mask": null, "origin": "" });
+    // as the kernel answers it: `profileRooms` false for an assignment without fixed rooms
+    let mut attrs =
+        json!({ "profile": profile, "profileRooms": false, "mask": null, "origin": "" });
     if let Some(o) = extra.as_object() {
         for (k, v) in o {
             attrs[k] = v.clone();
@@ -30685,13 +30687,29 @@ fn prepare_stock_seats_moves_assignments_onto_the_seats_of_the_same_rights() {
         "seat:r1:informed",
         json!({}),
     );
+    // one the caller cannot see (the carrier can): it cannot end it, so it is refused
+    placed_assignment(&h, "r1", "a9", "mail:sender", "u1", json!({}));
+    h.hidden.push("a9".into());
+    // fixed rooms: moved by hand
+    placed_assignment(
+        &h,
+        "r1",
+        "a10",
+        "mail:reader",
+        "u2",
+        json!({ "profileRooms": true }),
+    );
     let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
     assert_eq!(out["phase"], "seats", "{out}");
     assert_eq!(out["done"], 1, "{out}");
     assert_eq!(out["skipped"], 0, "{out}");
     assert_eq!(out["seated"], 3, "{out}");
     assert_eq!(out["ended"], 4, "{out}");
-    assert_eq!(out["refused"], json!({ "mask": 1, "holder": 1 }), "{out}");
+    assert_eq!(
+        out["refused"],
+        json!({ "mask": 1, "holder": 1, "grant": 1, "profileRooms": 1 }),
+        "{out}"
+    );
     assert_eq!(
         out["firstRefusal"],
         json!({ "mailbox": "mb1", "reason": "mask" }),

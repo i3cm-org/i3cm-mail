@@ -74,6 +74,10 @@ other seats by whoever may grant memberships at the room and holds the seat's ri
 
 ## `mail:Mail` extends `dms:Document`
 
+mail never sets `container`, inherited from `dms:Document`. A nested mail is already a part of
+its mail, and an object has at most one whole (kernel 0.13.0-beta.6): file a mail into a `dms`
+archive by a reference (such as `concerns`) or a clone, not `container`.
+
 An e-mail. Content: the original message (`message/rfc822`). It lies in the room of its mailbox
 (and in a work room while a drone or worker has work on it). Nothing is declared unique per room,
 since work rooms hold mails of several mailboxes: `import` refuses a second mail with the same
@@ -151,6 +155,8 @@ versions are dropped: the kernel counts the archive work now (`mail:ArchiveOrder
 
 An attachment or inline part: content with its file name, texts, `concerns`. Part of its mail
 (`@partOf @inheritsRights`): deleted with it, read and written with the rights on the mail.
+
+An object has at most one whole (kernel 0.13.0-beta.6): an attachment, or a mail nested in another, is already part of its mail, and mail never sets the `container` it inherits from `dms:Document`. To file a mail or attachment into a `dms` archive, use a reference (such as `concerns`) or a clone, not `container`.
 
 | Attribute | Type | Meaning |
 |---|---|---|
