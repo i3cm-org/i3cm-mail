@@ -285,8 +285,8 @@ marker.
 | `confirmDeposit` (as system) | `id` (the draft), `fingerprint` | write on the draft (a person's or an agent's account); over a connection, reads it and it is still on the previewed sign-in | `{mail, deposit, depositStatus: "confirmed", confirmedBy, confirmedAt}` |
 | `deposit` (as system) | `id` (the draft), `fingerprint` | write on the draft; confirmed within 7 days; mailbox target unchanged; a known way (`mail.no_deposit_way` otherwise, for example for `access` `graph`) | `{mail, deposit, depositStatus: "queued"}`; the deposit then lies in the work room of its way |
 | `depositJob` | `id` (a queued deposit) | reads the deposit (`mail.not_depositor` otherwise) | `{eml, target, mailbox, depositId, messageId, flags, fingerprint}` (plus `confirmedBy`, `confirmedAt`, and `begun` when an append was begun and not settled by a report); the message comes from the deposit's own content, so the drone reads no mail; reads only |
-| `beginDeposit` (as system) | `id` (a queued deposit the caller locked) | as `deposited`, plus the right the lock needs (`write@mail:Deposit`, `mail.not_depositor` otherwise); the deposit is queued (`mail.not_deposit_queued`); writes expecting the version read and with the caller's locks (another account's lock: `lock.held`) | `{deposit, begun: {at}}`, noted at the deposit right before the drone's `APPEND`; the same call again writes nothing and answers the note already there with `repeated: true` |
-| `deposited` (as system) | `id` (the deposit), `status` (`deposited`, `retry`, `failed`, `unclear`), `folder` (required for `deposited`), `uid?`, `uidValidity?`, `error?` (`{class, code}`), `retryAfter?` (seconds), `written?` (boolean, for `retry`), `at?` | the deposit lies in `mail-work/imap-proposal` (`mail.not_waiting`) and the caller may create `mail:Report` in its work room (profile `mail-imap-proposal:depositor`, `mail.not_depositor` otherwise); for a deposit reported `unclear`, which has left the work room, only `deposited` is taken (the marker suffices), any other status is `mail.not_deposit_queued` | `{deposit, depositStatus, depositAttempts, folderMismatch}` |
+| `beginDeposit` (as system) | `id` (a queued deposit the caller locked) | as `deposited`, plus the right the lock needs (`write@mail:Deposit`, `mail.not_depositor` otherwise); the deposit is queued (`mail.not_deposit_queued`); writes expecting the version read and with the caller's locks (a lock the call does not present: `lock.held`) | `{deposit, begun: {at}}`, noted at the deposit right before the drone's `APPEND`; the same call again writes nothing and answers the note already there with `repeated: true` |
+| `deposited` (as system) | `id` (the deposit), `status` (`deposited`, `retry`, `failed`, `unclear`), `folder` (required for `deposited`), `uid?`, `uidValidity?`, `error?` (`{class, code}`), `retryAfter?` (seconds), `written?` (boolean, for `retry`), `begun?` (the `begun.at` of the reporter's own `beginDeposit`, echoed), `at?` | the deposit lies in `mail-work/imap-proposal` (`mail.not_waiting`) and the caller may create `mail:Report` in its work room (profile `mail-imap-proposal:depositor`, `mail.not_depositor` otherwise); for a deposit reported `unclear`, which has left the work room, only `deposited` is taken (the marker suffices), any other status is `mail.not_deposit_queued` | `{deposit, depositStatus, depositAttempts, folderMismatch}` |
 | `draftsFolderFound` (as system) | `mailbox`, `name`, `uidValidity` | reads the mailbox; it lies in `mail-work/imap-proposal` (filter `reachedOverImap`, `mail.not_waiting` otherwise) and the caller may create `mail:Report` in its work room (`mail.not_depositor` otherwise) | `{mailbox, draftsFolderName, draftsUidValidity, draftsResolvedAt}` |
 
 - The preview needs the drafts folder recorded at the mailbox. A mailbox with `connection` needs
@@ -295,22 +295,31 @@ marker.
   most a day); from the 8th report the deposit fails (or ends `unclear`, see below). A `retry` of error class `pending` uses up no
   attempt for 30 minutes. A folder or UIDVALIDITY other than the target's makes it `failed` and
   clears the recorded folder at the mailbox.
-- The note of a begun append (`begun`, from `beginDeposit`): `failed` and a `retry` with `written:
-  false` take it off (certainly nothing was written; the next attempt appends as usual); a `retry`
-  without `written` (or with `written: true`) keeps it, and `depositJob` hands it to the next
-  holder. A deposit whose attempts run out while the note is set ends `unclear`, not `failed`;
-  so does a folder or UIDVALIDITY mismatch on an `unclear` report or on a `retry` that keeps the
-  note (the recorded folder is cleared all the same). `deposited` and `unclear` leave the note as
-  it is.
+- The note of a begun append (`begun`, from `beginDeposit`): only the holder whose own
+  `beginDeposit` wrote it may take it off, by echoing its time (`begun`, the `at` it was answered;
+  compared as a point in time, an echo that is not a time is `mail.bad_params`). `failed` with the
+  echo, and a `retry` with `written: false` and the echo, take it off (certainly nothing was
+  written; the next attempt appends as usual). A `retry` with `written: false` but without a
+  matching echo counts as a plain `retry`; a `failed` without it ends `unclear`. A `retry` without
+  `written` (or with `written: true`) keeps the note, also a `pending` one, and `depositJob` hands
+  it to the next holder. A deposit whose attempts run out while the note is set ends `unclear`,
+  not `failed`. A folder or UIDVALIDITY mismatch ends `unclear` (the note kept, the recorded
+  folder cleared all the same) on an `unclear` report, on a late `deposited`, and on any report
+  while the note is set and not cleared by it; otherwise `failed` as before.
 - `unclear` ends the deposit (it leaves `needsDeposit`, `readyToDeposit` and the work room): the
   draft may or may not lie in the drafts folder. A person decides; a new deposit starts with
   `depositPreview`, which replaces an unclear deposit. A late `deposited` for an unclear deposit
-  still makes it `deposited`.
+  still makes it `deposited`. The same `unclear` report again on an unclear deposit, or the same
+  `deposited` report again on a deposited one (same folder, `uid` and `uidValidity`, as far as the
+  report names them), answers `repeated: true` and writes nothing; other reports on them are
+  `mail.not_deposit_queued`.
 - `beginDeposit` cannot see the caller's lock itself (module code has no way to ask the kernel for
-  locks): its write runs with the locks of the calling order and expects the version read, so a
-  deposit another account holds locked is refused (`lock.held`) and one changed since it was read
-  is refused (`version.changed`); a deposit nobody holds locked is not refused. mail does not
-  enforce the call: a drone that never calls it reports as before.
+  locks): its write runs with the locks of the calling order and expects the version read. The
+  kernel refuses it with `lock.held` while the deposit is locked by a lock the call does not
+  present (also the caller's own lock, not presented), and with `version.changed` when the
+  deposit changed since it was read (a second caller that wrote first); a deposit nobody holds
+  locked is not refused. mail does not enforce the call: a drone that never calls it reports as
+  before.
 
 ## Archive PDF and TNEF
 
@@ -383,7 +392,7 @@ marker.
   made is never frozen: it gets its `mail:ArchiveOrder` instead and freezes once the PDF is
   stored.
 - `freezeStock` per mail also deletes deposits in `preview` or `confirmed` and makes `queued` ones
-  `failed`, also at mails the caller cannot read (it may write their mailbox); the answer counts
+  `failed` (`unclear` when an append was begun, `begun`), also at mails the caller cannot read (it may write their mailbox); the answer counts
   them and names none. One call writes one order (none with
   `dryRun: true`). After the kernel's time limit, call again with the same `after` and a smaller
   `limit`. With `count: true` (a dry run; not with `dryRun: false`) it only counts, from the query page

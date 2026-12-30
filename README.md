@@ -358,7 +358,7 @@ operation takes an `upload`, it also takes `ticket`, the name kernels from 0.12 
 | `deposit` | `id` (the draft), `fingerprint` | `{"mail", "deposit", "depositStatus"}` (`queued`) |
 | `depositJob` | `id` (a queued deposit) | `{"eml", "target", "mailbox", "depositId", "messageId", "flags", "fingerprint", "confirmedBy", "confirmedAt", "begun"?}`: the frozen message (base64) and where it goes, and `begun` when an earlier holder began an append whose outcome was never settled (the drone then searches and never appends); reads only. Anyone who reads the queued deposit may call it (the drone, also a tenant administrator); the message holds `Bcc` |
 | `beginDeposit` | `id` (a queued deposit the caller locked) | `{"deposit", "begun": {"at"}}`: the drone's note, right before its `APPEND`, that it begins to append; the same call again writes nothing and answers `repeated: true` (then the drone does not append) |
-| `deposited` | `id` (the deposit), `status` (`deposited`, `retry`, `failed` or `unclear`), `folder` (required for `deposited`), `uid`?, `uidValidity`?, `error`? (`{class, code}`), `retryAfter`? (seconds), `written`? (boolean, for `retry`), `at`? (RFC 3339) | `{"deposit", "depositStatus", "depositAttempts", "folderMismatch"}` |
+| `deposited` | `id` (the deposit), `status` (`deposited`, `retry`, `failed` or `unclear`), `folder` (required for `deposited`), `uid`?, `uidValidity`?, `error`? (`{class, code}`), `retryAfter`? (seconds), `written`? (boolean, for `retry`), `begun`? (the `begun.at` of the reporter's own `beginDeposit`, echoed), `at`? (RFC 3339) | `{"deposit", "depositStatus", "depositAttempts", "folderMismatch"}` |
 | `checkDeposit` | as a hook only (`id`, a deposit) | `{}`; runs as a hook before every create or update of a `mail:Deposit` (only the module writes deposits) and at the end of every order that links or unlinks a deposit at `mail` (`mail.deposit_fixed`) |
 | `draftsFolderFound` | `mailbox` (id), `name`, `uidValidity` | `{"mailbox", "draftsFolderName", "draftsUidValidity", "draftsResolvedAt"}` |
 | `createConnectionMailbox` | `connection` (id of a mailbox connection) | `{"mailbox", "room", "created", "adopted"?, "stockPending"?, "hint"?}` (see Deposit) |
@@ -1050,7 +1050,7 @@ freeze last, once their work is done:
   mailbox administrator (`limit`, default 50, at most 100; a larger one counts as 100; `0` or not
   a number gives `mail.bad_params`; `after` the `next` of the previous answer; another parameter
   gives `mail.bad_params`). Per mail: deposits in `preview` or `confirmed` are deleted, `queued`
-  ones become `failed`; a mail with work left counts in `waiting`; a mail whose archive PDF is
+  ones become `failed` (`unclear` when an append was begun, `begun`); a mail with work left counts in `waiting`; a mail whose archive PDF is
   wanted and not made gets its archive order (`archiveOrders`); a link to a letterhead or a
   campaign is ended; the mail freezes. Every folder freezes (`open` is always 0); mails of
   mailboxes the caller may not write (a mail without a mailbox: one it may not read and write),
@@ -1274,14 +1274,18 @@ nothing.
   then 60 minutes, or after the drone's `retryAfter` in seconds when that is longer, at most a
   day; from the 8th report it fails), `failed` (certainly nothing was written) or `unclear`.
   Right before its `APPEND` the drone notes with `beginDeposit` that it begins (`begun` at the
-  deposit; the call runs with the drone's lock and expects the version read, so a deposit another
-  account holds locked is refused with `lock.held`). A holder that finds `begun` in `depositJob`
+  deposit; the call runs with the locks the drone presents and expects the version read, so a
+  deposit locked by a lock the call does not present is refused with `lock.held`, and one changed
+  since it was read with `version.changed`). A holder that finds `begun` in `depositJob`
   searches the folder by `X-I3cm-Deposit-Id` and never appends: found, it reports `deposited`;
   not found, `unclear`. `unclear` ends the deposit (it leaves the work lists): the draft may or
   may not lie in the folder, and a person decides with a new `depositPreview`; a late `deposited`
-  for it is still taken. `failed` and a `retry` with `written: false` clear `begun`; a `retry`
-  without `written` keeps it, and a deposit whose attempts run out with `begun` set ends
-  `unclear` instead of `failed`. mail does not enforce `beginDeposit`: a drone that never calls it
+  for it is still taken, and the same `unclear` or `deposited` report again answers `repeated`.
+  `failed` and a `retry` with `written: false` clear `begun` only when they echo its time
+  (`begun`, from the reporter's own `beginDeposit`); without the echo a `retry` counts as a plain
+  `retry` and `failed` ends `unclear`. A `retry` without `written` keeps `begun`, and a deposit
+  whose attempts run out with `begun` set ends `unclear` instead of `failed`; so does a folder
+  mismatch while `begun` is set, and on a late `deposited`. mail does not enforce `beginDeposit`: a drone that never calls it
   is served as before (see [interfaces.md](docs/developer/interfaces.md)). A `retry` with error class `pending` (the drone
   is not ready yet, for example right after a sign-in) uses up no attempt for 30 minutes from the
   first such report (`pendingSince`); later ones count again. A `folder` or `uidValidity` other than the

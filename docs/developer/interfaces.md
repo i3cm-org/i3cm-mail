@@ -365,9 +365,10 @@ or DavMail (filter `reachedOverImap`).
    3. Check the confirmation (at most 7 days old), over a connection its sign-in generation, and
       that the lock still runs long enough for the append.
    4. `mail:beginDeposit {id}`, right before the append. Without an answer (an error, a lost
-      connection): do not append; release the lock and report nothing, or report `retry` with
-      `written: false`. Answered `repeated: true` (a note was there already): do not append;
-      report `retry` without `written`, and search next time.
+      connection): do not append; release the lock and report nothing, or report `retry` without
+      `written` (the note may have been written). Answered `repeated: true` (a note was there
+      already): do not append; report `retry` without `written`, and search next time. Answered
+      with a new note: keep its `begun.at` for the report.
    5. Append the message unchanged to the target folder (`APPEND` with `\Draft`).
    6. Report with `mail:deposited`: `deposited` with `uid` and `uidValidity` from `APPENDUID`.
       Connection lost during the append: search again over a new connection; found: `deposited`;
@@ -375,13 +376,19 @@ or DavMail (filter `reachedOverImap`).
       holder decides by searching).
 4. Reports (`mail:deposited {id, status, …}`): `deposited`, `retry` (error class `pending` while
    not ready), `failed` or `unclear`. Only `class` and `code` of an error are kept.
-   - `failed` only when certainly nothing was written (the server refused the append clearly, or
-     no append was begun); otherwise `unclear`. `failed` clears the note of a begun append.
-   - `retry` with `written: false` (certainly nothing was written) clears the note; a `retry`
-     without `written` keeps it, and the next `depositJob` names it as `begun`. When the last
-     allowed attempt is used up while the note is set, the deposit ends `unclear`.
+   - `failed` and `retry` with `written: false` only from the holder whose own `beginDeposit`
+     wrote the note, and only when certainly nothing was written (the server refused the append
+     clearly); that holder echoes the note's time (`begun`, the `begun.at` it was answered). Only
+     then the note is cleared: a `retry` with `written: false` without a matching echo counts as a
+     plain `retry`, and a `failed` without it ends the deposit `unclear`. A holder that got
+     `begun` from `depositJob` and cannot search (mailbox unreachable, login refused) reports
+     `retry` without `written`, or `unclear`; never `failed` or `written: false`.
+   - A `retry` without `written` keeps the note, and the next `depositJob` names it as `begun`.
+     When the last allowed attempt is used up while the note is set, the deposit ends `unclear`.
    - `unclear` ends the deposit: it leaves the work lists and a person decides (a new
-     `depositPreview`). A `deposited` that comes later for that deposit is still taken.
+     `depositPreview`). A `deposited` that comes later for that deposit is still taken (with a
+     folder or UIDVALIDITY mismatch it stays `unclear`). The same `unclear` or `deposited` report
+     again answers `repeated: true`.
    - Contract duty: call `beginDeposit` before every append, and never append when `depositJob`
      names `begun` or `beginDeposit` gave no answer or answered `repeated: true`. mail does not
      enforce it (a drone that never calls it is served as before), so a drone that relies on
