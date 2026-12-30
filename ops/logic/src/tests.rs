@@ -1269,7 +1269,17 @@ impl Host for Fake {
                 })
                 .map(|(_, _, o)| o.clone())
                 .collect();
-            return Ok(json!({ "items": items, "next": null }));
+            // paged as the kernel: `limit`, and `after` the `next` of the page before (its last id)
+            let from = match filter.get("after").and_then(Value::as_str) {
+                Some(a) => items.iter().position(|o| o["id"] == a).map_or(0, |i| i + 1),
+                None => 0,
+            };
+            let limit = filter.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
+            let page: Vec<Value> = items.iter().skip(from).take(limit).cloned().collect();
+            let next = (from + page.len() < items.len())
+                .then(|| page.last().map(|o| o["id"].clone()))
+                .flatten();
+            return Ok(json!({ "items": page, "next": next }));
         }
         match type_ {
             MAIL => Ok(self.docs_page(filter, &self.hidden)),
@@ -12034,8 +12044,8 @@ fn prepare_stock_works_in_phases_and_batches() {
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "seats", "done": 0, "skipped": 0, "passed": 0, "next": "mailboxes:",
-            "seated": 0, "ended": 0, "refused": {} })
+        json!({ "phase": "seats", "done": 0, "skipped": 0, "passed": 0, "unchecked": 0,
+            "next": "mailboxes:", "seated": 0, "ended": 0, "refused": {} })
     );
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(
@@ -30760,12 +30770,15 @@ fn prepare_stock_seats_the_person_of_an_own_mailbox_on_owner() {
     placed_assignment(&h, "rT", "c1", "mail:reader", "p1", module.clone());
     placed_assignment(&h, "rT", "c2", "mail:reader", "p2", module.clone());
     let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
-    assert_eq!(out["done"], 2, "{out}");
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["skipped"], 1, "{out}");
     assert_eq!(out["refused"], json!({ "owner_unknown": 1 }), "{out}");
     assert_eq!(
         out["firstRefusal"],
         json!({ "mailbox": "mbT", "reason": "owner_unknown" })
     );
+    // one order per room; at rT the module's profiles stay until the owner is clear
+    assert_eq!(h.orders.borrow().len(), 1);
     assert_eq!(
         h.orders.borrow()[0],
         json!([
@@ -30774,10 +30787,6 @@ fn prepare_stock_seats_the_person_of_an_own_mailbox_on_owner() {
             { "op": "delete", "id": "b2" },
             { "op": "seat", "room": "rO", "seat": "informed", "holder": "u5" },
             { "op": "delete", "id": "b3" },
-            { "op": "seat", "room": "rT", "seat": "informed", "holder": "p1" },
-            { "op": "delete", "id": "c1" },
-            { "op": "seat", "room": "rT", "seat": "informed", "holder": "p2" },
-            { "op": "delete", "id": "c2" },
         ])
     );
     assert!(
@@ -30793,6 +30802,235 @@ fn prepare_stock_seats_the_person_of_an_own_mailbox_on_owner() {
     assert_eq!(out["passed"], 1, "{out}");
     assert_eq!(out["refused"], json!({ "owner_unknown": 1 }), "{out}");
     assert_eq!(h.orders.borrow().len(), 1);
+}
+
+/// `n` shared mailboxes `mb<i>` with rooms `r<i>`, each with `per` readers (`u<i>_<k>`), and the
+/// page of `@withRoom` naming them.
+fn many_seats(h: &Fake, n: usize, per: usize) {
+    let mut page = vec![];
+    for i in 0..n {
+        let room = format!("r{i:03}");
+        page.push(seats_mailbox(h, &format!("mb{i:03}"), &room, false));
+        for k in 0..per {
+            let u = format!("u{i:03}_{k:03}");
+            person(h, &u);
+            let id = format!("a{i:03}_{k:03}");
+            placed_assignment(h, &room, &id, "mail:reader", &u, json!({}));
+        }
+    }
+    h.found
+        .borrow_mut()
+        .push(("@withRoom".into(), json!({ "items": page, "next": null })));
+}
+
+/// Runs the phase until `next` leaves it; the answers.
+fn seats_to_the_end(h: &Fake) -> Vec<Value> {
+    let mut outs = vec![];
+    let mut after = json!("seats:");
+    for _ in 0..100 {
+        let out = prepare_stock(h, &json!({ "after": after })).unwrap();
+        drop_deleted(h);
+        after = out["next"].clone();
+        outs.push(out);
+        if !after.as_str().is_some_and(|n| n.starts_with("seats:")) {
+            return outs;
+        }
+    }
+    panic!("no end: {outs:?}");
+}
+
+#[test]
+fn prepare_stock_seats_keeps_to_its_operations_and_rooms_per_call() {
+    let mut h = Fake::new();
+    h.may = true;
+    // 30 rooms of 2 readers, 4 operations each; at most 90 per call: 22 rooms and half of the
+    // 23rd, which the next call takes up again
+    many_seats(&h, 30, 2);
+    let outs = seats_to_the_end(&h);
+    let first = &outs[0];
+    assert_eq!(first["done"], 23, "{first}");
+    assert_eq!(first["seated"], 45, "{first}");
+    assert_eq!(first["next"], "seats:mb021", "{first}");
+    let ops: Vec<usize> = h
+        .orders
+        .borrow()
+        .iter()
+        .map(|o| o.as_array().unwrap().len())
+        .collect();
+    assert!(ops.iter().all(|n| *n <= 4), "one order per room: {ops:?}");
+    assert_eq!(ops.iter().sum::<usize>(), 120);
+    let total: u64 = outs.iter().map(|o| o["ended"].as_u64().unwrap()).sum();
+    assert_eq!(total, 60);
+    assert!(h.placed_grants.borrow().is_empty());
+    // at most 25 rooms per call, whatever `limit` asks
+    let mut h = Fake::new();
+    h.may = true;
+    many_seats(&h, 2, 0);
+    prepare_stock(&h, &json!({ "after": "seats:", "limit": 200 })).unwrap();
+    let q = h.queries.borrow();
+    let (_, f) = q
+        .iter()
+        .find(|(t, f)| t == "system:mail:Mailbox" && f["where"] == "@withRoom")
+        .unwrap();
+    assert_eq!(f["limit"], 25);
+}
+
+#[test]
+fn prepare_stock_seats_goes_on_in_a_room_its_operations_did_not_reach() {
+    let mut h = Fake::new();
+    h.may = true;
+    // one room of 100 readers: 200 operations in three calls, each next call begins with the room
+    many_seats(&h, 1, 100);
+    let outs = seats_to_the_end(&h);
+    let ended: Vec<u64> = outs.iter().map(|o| o["ended"].as_u64().unwrap()).collect();
+    assert_eq!(ended, vec![45, 45, 10], "{outs:?}");
+    assert_eq!(outs[0]["next"], "seats:", "{:?}", outs[0]);
+    assert!(
+        h.orders
+            .borrow()
+            .iter()
+            .all(|o| o.as_array().unwrap().len() <= 90)
+    );
+    assert!(h.placed_grants.borrow().is_empty());
+    let informed = h
+        .seats
+        .borrow()
+        .iter()
+        .filter(|(r, s, _, _)| r == "r000" && s == "informed")
+        .count();
+    assert_eq!(informed, 100);
+}
+
+#[test]
+fn prepare_stock_seats_pages_past_assignments_it_does_not_move() {
+    let mut h = Fake::new();
+    h.may = true;
+    many_seats(&h, 1, 0);
+    // 250 with a mask first (more than one page), then one to move
+    for k in 0..250 {
+        let id = format!("k{k:03}");
+        placed_assignment(
+            &h,
+            "r000",
+            &id,
+            "mail:reader",
+            "u1",
+            json!({ "mask": "read" }),
+        );
+    }
+    person(&h, "u2");
+    placed_assignment(&h, "r000", "z1", "mail:drafter", "u2", json!({}));
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["ended"], 1, "{out}");
+    assert_eq!(out["refused"]["mask"], 250, "{out}");
+    // the time ran out after the first page: the room is reported, not passed
+    let mut h = Fake::new();
+    h.may = true;
+    h.tick_ms = 5000;
+    many_seats(&h, 1, 0);
+    for k in 0..250 {
+        let id = format!("k{k:03}");
+        placed_assignment(
+            &h,
+            "r000",
+            &id,
+            "mail:reader",
+            "u1",
+            json!({ "mask": "read" }),
+        );
+    }
+    placed_assignment(&h, "r000", "z1", "mail:drafter", "u2", json!({}));
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["passed"], 0, "{out}");
+    assert_eq!(out["refused"]["more"], 1, "{out}");
+    assert!(h.orders.borrow().is_empty());
+}
+
+#[test]
+fn prepare_stock_seats_stops_when_its_time_is_spent() {
+    let mut h = Fake::new();
+    h.may = true;
+    // the clock moves 5 s per reading: the budget (4 s) is spent after the first room
+    h.tick_ms = 5000;
+    many_seats(&h, 3, 1);
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["next"], "seats:mb000", "{out}");
+    assert_eq!(h.orders.borrow().len(), 1);
+}
+
+#[test]
+fn prepare_stock_seats_does_not_count_rooms_as_done_where_the_caller_may_not_grant() {
+    let mut h = Fake::new();
+    h.may = true;
+    many_seats(&h, 2, 1);
+    let own = seats_mailbox(&h, "mbO", "rO", true);
+    let mut page = h.found.borrow()[0].1["items"].as_array().unwrap().clone();
+    page.push(own);
+    h.found.borrow_mut().clear();
+    h.found
+        .borrow_mut()
+        .push(("@withRoom".into(), json!({ "items": page, "next": null })));
+    person(&h, "p1");
+    let module = json!({ "origin": "module:mail" });
+    placed_assignment(&h, "rO", "b1", "mail:reader", "p1", module);
+    for r in ["r000", "r001", "rO"] {
+        h.grants
+            .push((r.into(), "create@base:Assignment".into(), false));
+    }
+    // the caller sees the assignment at r000, none at r001 nor at the own mailbox's room
+    h.hidden.push("a001_000".into());
+    h.hidden.push("b1".into());
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["passed"], 0, "{out}");
+    assert_eq!(out["skipped"], 1, "{out}");
+    assert_eq!(out["unchecked"], 2, "{out}");
+    // no owner guessed where the caller cannot look
+    assert_eq!(out["refused"], json!({ "grant": 1 }), "{out}");
+    let reason = out["reason"].as_str().unwrap();
+    assert!(reason.contains("not examined"), "{out}");
+    assert!(h.orders.borrow().is_empty());
+}
+
+#[test]
+fn prepare_stock_seats_leaves_the_owners_profiles_when_it_cannot_seat_them() {
+    let mut h = Fake::new();
+    h.may = true;
+    let own = seats_mailbox(&h, "mbO", "rO", true);
+    let grp = seats_mailbox(&h, "mbG", "rG", true);
+    h.found.borrow_mut().push((
+        "@withRoom".into(),
+        json!({ "items": [own, grp], "next": null }),
+    ));
+    person(&h, "p1");
+    person(&h, "u5");
+    add_view(
+        &h,
+        "g1",
+        json!({ "id": "g1", "parts": [ { "type": "base:Group", "attributes": { "name": "Office" } } ] }),
+    );
+    let module = json!({ "origin": "module:mail" });
+    placed_assignment(&h, "rO", "b1", "mail:reader", "p1", module.clone());
+    placed_assignment(&h, "rO", "b2", "mail:importer", "p1", module.clone());
+    placed_assignment(&h, "rO", "b3", "mail:reader", "u5", json!({}));
+    // the caller may not hand on `owner` at rO
+    h.grants
+        .push(("rO".into(), "create@mail:Mail".into(), false));
+    // the single person of rG is a group: `holder`, not `owner_unknown`
+    placed_assignment(&h, "rG", "g2", "mail:reader", "g1", module);
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["refused"], json!({ "rights": 1, "holder": 1 }), "{out}");
+    // only u5 moves; p1's profiles from the module stay, as do the group's
+    assert_eq!(
+        h.orders.borrow().clone(),
+        vec![json!([
+            { "op": "seat", "room": "rO", "seat": "informed", "holder": "u5" },
+            { "op": "delete", "id": "b3" },
+        ])]
+    );
 }
 
 #[test]

@@ -55,7 +55,7 @@ The room of every mailbox is of the room kind `mailbox` (`roomKinds` in `module.
 features `room-kinds` and `seats`): it serves `mail:Mailbox` over `room`, and is a folder that
 shows only mails (`folder: {types: ["mail:Mail"]}`). New rooms get the kind when they are created
 (with `base:Folder` in the same create); rooms of earlier versions get it from the lifecycle hook
-`setup`. Its seats name roles (from 0.22.2; 0.22.0 and 0.22.1 named them `reader`, `drafter` and
+`setup`. Its seats name roles (from 0.22.2; 0.22.0-alpha.1 and 0.22.1 named them `reader`, `drafter` and
 `sender`); the rights behind them are those of the profiles:
 
 | Seat | Title | Profiles | `single` | `fill` |

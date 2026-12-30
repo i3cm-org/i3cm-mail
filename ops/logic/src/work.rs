@@ -1098,8 +1098,11 @@ fn mailbox_of(
 /// touched (others count in `skipped`); the tenant administrator may write all. The phase `seats`
 /// (after `channel`) moves the assignments of `mail:reader`, `mail:drafter` and `mail:sender` at
 /// mailbox rooms onto the seats `informed`, `handler` and `responsible`, and seats the person of
-/// an own mailbox on `owner`, in the caller's name (`seats::seats_page`). Running it again changes
-/// nothing. A cursor that names an object the caller cannot read
+/// an own mailbox on `owner`, in the caller's name, one order per room (`seats::seats_page`). It
+/// goes by the caller's grant at each room, not by the mailbox's `write`, counts rooms, not
+/// objects (`unchecked`: rooms where the caller may not grant and sees nothing, not examined),
+/// and takes at most 25 rooms and 90 operations per call; it is meant for the tenant
+/// administrator. Running it again changes nothing. A cursor that names an object the caller cannot read
 /// is handed out sealed (`crate::cursor`), documents left unaligned only when the caller reads
 /// them (`alignLeft`, the others counted in `alignLeftOthers`).
 pub fn prepare_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {

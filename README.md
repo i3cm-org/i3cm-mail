@@ -142,8 +142,8 @@ and the kernel ends the link (see the tenant administration guide, Deleting and 
 - `createMailbox` refuses a `parent` outside `mail` (`mail.bad_parent`); `deposit` refuses a deposit
   no way module takes (`mail.no_deposit_way`); `createConnectionMailbox` is open to whoever may
   create a mailbox in the connection's room (`rights.denied` otherwise), puts the mailbox into
-  `mail-private` with its room below the connection's room, and makes nobody its reader (no
-  `reader` in the answer).
+  `mail-private` with its room below the connection's room, and makes nobody one of its readers
+  (no `readers` in the answer).
 - Call `prepareStock` until `next` is `null` to bring what earlier versions stored into the rooms.
   Its first phase `folders` renames localized or prefixed drafts and trash folders of open received
   mails (`Entwürfe`, `INBOX.Drafts`, `Papierkorb`, …) to `Drafts` and `Trash` (since 0.16 they

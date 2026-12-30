@@ -104,6 +104,8 @@ runs hooks on place and remove.
 The profiles `mail:reader`, `mail:drafter` and `mail:sender` assigned at a mailbox's room keep
 working; seats are the way for new readers. The phase `seats` of `prepareStock` moves such
 assignments onto the seats `informed`, `handler` and `responsible` (see the operator guide).
+Run it as the tenant administrator: a caller who may not grant at a mailbox's room gets that room
+counted in `unchecked`, which means not done.
 
 **`mail-private`.** The mailboxes of mailbox connections, and their mails, lie in `mail-private`
 as well as in the mailbox's own room below the connection's room. No profile of a person names

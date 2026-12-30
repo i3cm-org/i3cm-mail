@@ -239,18 +239,27 @@ The upgrade itself seats nobody and ends no assignment: assignments of `mail:rea
      `mail.own_mailbox_unseated`; a former owner who no longer reads their old own mailbox is not
      refused and gets a new own mailbox, so run the phase before the users call it.
 
-   The phase runs in the caller's name and needs `grant` on group memberships and on assignments
-   at each mailbox room and the seats' rights there (the tenant administrator has them). Holders
-   already seated are not seated again; a second run changes nothing. The answer counts `done`
-   (rooms changed), `passed` (nothing to do), `skipped` (refused, nothing changed), `seated`,
-   `ended` and `refused` by reason: `grant` (the caller may not grant at the room), `rights` (the
+   Run it as the tenant administrator: the phase runs in the caller's name and needs `grant` on
+   group memberships and on assignments at each mailbox room and the seats' rights there. Each
+   room is written in an order of its own; a call handles at most 25 rooms and 90 operations and
+   stops within its time budget, and the next call goes on where it stopped (also inside a room).
+   Holders already seated are not seated again; a second run changes nothing. The answer counts
+   rooms, not assignments: `done` (rooms changed), `passed` (nothing to do), `skipped` (refused,
+   nothing changed), `unchecked` (the caller may not grant at the room and sees nothing to move
+   there: not examined), and `seated`, `ended` (holders and assignments) and `refused` by reason:
+   `grant` (the caller may not grant at the room), `rights` (the
    caller lacks the seat's rights there), `holder` (no account or group the caller reads, or an
    agent a person invited), `mask` or `profileRooms` (an assignment with a mask or fixed rooms),
    `owner_unknown` (an own mailbox whose person is not clear: no such assignment, or several
-   people), `room` (a room the module cannot read or without the room kind); `firstRefusal`
+   people; their assignments from `createOwnMailbox` stay as they are, as when the owner's seat
+   is refused), `room` (a room the module cannot read, without the room kind, or whose seats it
+   cannot read), `more` (more assignments at a room than a call could look at, none moved: run
+   it again); `firstRefusal`
    names the first one (`mailbox` null when the caller cannot read it). Move what is refused by
    hand: `POST /v1/rooms/{room}/seats/{seat}/holders` with `{"holder": "<id>"}`, then end the
    assignment. Assignments of `mail:importer` (other than the owner's) and `mail:clerk` stay.
+   The phase is done only when a run to `next: null` counts `unchecked` 0 in every call: rooms
+   counted there were not looked at, and the tenant administrator must run it.
 3. Names in the saved `readers` without a seat or an assignment: decide per name whether to seat
    them.
 4. Mailboxes from before module 0.7 that never pointed to a room: their room did not get the kind

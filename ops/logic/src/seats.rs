@@ -11,11 +11,14 @@
 //!   assignment `createOwnMailbox` of an earlier version made there (`origin` `module:mail`, of
 //!   `mail:reader` or `mail:importer`); those assignments end, since the seat gives what they gave.
 //!
-//! Seating and ending happen in one order of the caller, so the holder never loses the mailbox
-//! between the two. The kernel checks that order in the caller's name (`grant` on memberships
-//! and on assignments at the room, and the limits of granting), and a refused order would abort
-//! the whole call: everything that could refuse it is asked first, and what fails a check is left
-//! as it is and counted in `refused` by reason. A second run finds nothing left to do.
+//! Seating and ending happen in one order of the caller per room, so the holder never loses the
+//! mailbox between the two. The kernel checks that order in the caller's name (`grant` on
+//! memberships and on assignments at the room, and the limits of granting), and a refused order
+//! would abort the call: everything that could refuse it is asked first, and what fails a check
+//! is left as it is and counted in `refused` by reason. These checks stand in for the kernel's
+//! own; the phase is meant for the tenant administrator, who passes them all. A caller who may not
+//! grant at a room sees there only what it reads: a room where it sees nothing is `unchecked`,
+//! not done. A second run finds nothing left to do.
 
 use serde_json::{Map, Value, json};
 
@@ -34,11 +37,14 @@ pub const FILTER: &str = "@withRoom";
 /// `may` knows no art `grant`: asked as the create of an assignment at the room, the kernel
 /// answers with that grant right (as `MAY_SEAT` for memberships).
 const MAY_END: &str = "create@base:Assignment";
-/// Most operations one call writes (two per assignment moved): the order stays small, and the
-/// call ends after the mailbox that reaches it.
-const OPS_MAX: usize = 400;
-/// Most assignments read at one room per call; a room with more is taken up again by the next
-/// call while this one moved some.
+/// Most operations one call writes (two per assignment moved), over all its rooms: the orders
+/// stay short and the call well within the kernel's limit. A room that would need more is taken
+/// up again by the next call.
+const OPS_MAX: usize = 90;
+/// Most rooms one call looks at (each costs several reads and its own order).
+const ROOMS_MAX: usize = 25;
+/// Assignments read at one room per query; further pages follow while the call has room for
+/// their moves.
 const ASSIGNMENTS_PAGE: u32 = 200;
 /// The origin the kernel gives an assignment made by this module's code.
 const ORIGIN_MODULE: &str = "module:mail";
@@ -58,7 +64,9 @@ const OWN_PROFILES: [&str; 2] = ["mail:reader", "mail:importer"];
 const MAY_OWNER: &str = "create@mail:Mail";
 
 /// Why the phase left something as it is (`refused` in the answer, counted per reason).
-pub const REASON: &str = "what the phase left as it is, by reason: grant (the caller may not grant memberships and assignments at the mailbox's room; whoever may grant there runs the phase), rights (the caller does not hold the seat's rights there itself), holder (no account or group the caller reads, or one that may not hold a seat, such as an agent a person invited), mask or profileRooms (an assignment with a mask or fixed rooms; moved by hand), owner_unknown (an own mailbox whose person is not clear; seat them on owner by hand), room (a room the module cannot read or without the room kind)";
+pub const REASON: &str = "what the phase left as it is, by reason: grant (the caller may not grant memberships and assignments at the mailbox's room; whoever may grant there runs the phase), rights (the caller does not hold the seat's rights there itself), holder (no account or group the caller reads, or one that may not hold a seat, such as an agent a person invited), mask or profileRooms (an assignment with a mask or fixed rooms; moved by hand), owner_unknown (an own mailbox whose person is not clear; seat them on owner by hand), room (a room the module cannot read, without the room kind, or whose seats it cannot read), more (more assignments at the room than one call could look at, none of them moved: run the phase again, else move them by hand)";
+/// Why rooms counted in `unchecked` are not done.
+pub const UNCHECKED: &str = "unchecked: rooms where the caller may not grant memberships and assignments and sees no assignment to move; they were not examined, and whoever may grant there (the tenant administrator) must run the phase";
 
 /// What one mailbox room needs: the operations of the caller's order and what they do.
 #[derive(Default)]
@@ -67,32 +75,39 @@ struct Plan {
     seated: usize,
     ended: usize,
     refused: Vec<&'static str>,
-    /// more assignments at the room than one page: the next call takes the room up again
-    more: bool,
+    /// something at the room is left for a later call (the call's operations ran out, or pages
+    /// of assignments were not read): the next call takes the room up again if this one moved some
+    left: bool,
+    /// the caller may not grant at the room and sees nothing to move there: not examined
+    unchecked: bool,
 }
 
 /// One page of the phase `seats` of `prepareStock`: mailboxes with a room after `after`, at most
-/// `limit` per call and within the time budget. Answers `{phase, done, skipped, passed, next,
-/// seated, ended, refused, firstRefusal?, reason?}`: `done` the rooms changed, `skipped` the rooms
-/// where something was refused and nothing changed, `passed` the rooms with nothing to do,
-/// `seated` the holders seated, `ended` the assignments ended, `refused` the count per reason
-/// (`REASON`), and `firstRefusal` `{mailbox, reason}` of the first one (`mailbox` null when the
-/// caller cannot read it).
+/// `limit` (and `ROOMS_MAX`) per call, `OPS_MAX` operations and the time budget. Each room is
+/// written by its own order right after it was planned. Answers `{phase, done, skipped, passed,
+/// unchecked, next, seated, ended, refused, firstRefusal?, reason?}`: `done` the rooms changed,
+/// `skipped` the rooms where something was refused and nothing changed, `passed` the rooms with
+/// nothing to do (only for a caller who may grant there), `unchecked` the rooms not examined
+/// (`UNCHECKED`), `seated` the holders seated, `ended` the assignments ended, `refused` the count
+/// per reason (`REASON`), and `firstRefusal` `{mailbox, reason}` of the first one (`mailbox` null
+/// when the caller cannot read it).
 pub(crate) fn seats_page(
     host: &dyn Host,
     after: &str,
     limit: usize,
     following: Option<&str>,
 ) -> Result<Value, String> {
+    let budget = Budget::start(host);
     let private = room_id(host, PRIVATE_ROOM)?;
+    let limit = limit.min(ROOMS_MAX);
     let mut q = json!({ "where": FILTER, "limit": limit, "references": true });
     if !after.is_empty() {
         q["after"] = json!(after);
     }
     let (page, next) = items(&host.query_as_system(MAILBOX, &q)?);
-    let budget = Budget::start(host);
-    let mut ops: Vec<Value> = vec![];
-    let (mut done, mut skipped, mut passed, mut seated, mut ended) = (0, 0, 0, 0, 0);
+    let mut written = 0;
+    let (mut done, mut skipped, mut passed, mut unchecked, mut seated, mut ended) =
+        (0, 0, 0, 0, 0, 0);
     let mut refused: Map<String, Value> = Map::new();
     let mut first: Option<(String, &'static str)> = None;
     let mut last: Option<String> = None;
@@ -101,7 +116,7 @@ pub(crate) fn seats_page(
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
         };
-        if last.is_some() && (budget.spent(host) || ops.len() >= OPS_MAX) {
+        if last.is_some() && (budget.spent(host) || written + 2 > OPS_MAX) {
             stopped = true;
             break;
         }
@@ -110,7 +125,7 @@ pub(crate) fn seats_page(
             passed += 1;
             continue;
         };
-        let plan = plan_room(host, id, item, &room, &private)?;
+        let plan = plan_room(host, id, item, &room, &private, OPS_MAX - written, &budget)?;
         for r in &plan.refused {
             let n = refused.get(*r).and_then(Value::as_u64).unwrap_or(0);
             refused.insert((*r).into(), json!(n + 1));
@@ -118,26 +133,27 @@ pub(crate) fn seats_page(
         }
         let changed = !plan.ops.is_empty();
         if changed {
+            // in the caller's name: the kernel checks the caller's grant rights and their limits;
+            // one order per room, so what is written stays written when a later room fails
+            written += plan.ops.len();
+            host.order(&Value::Array(plan.ops))?;
             done += 1;
             seated += plan.seated;
             ended += plan.ended;
-            ops.extend(plan.ops);
+        } else if plan.unchecked {
+            unchecked += 1;
         } else if plan.refused.is_empty() {
             passed += 1;
         } else {
             skipped += 1;
         }
-        // a room with more assignments than one page: the next call begins with it again, as
+        // a room with more left than this call reached: the next call begins with it again, as
         // long as this one moved some (never `next` without progress)
-        if plan.more && changed {
+        if plan.left && changed {
             last = before;
             stopped = true;
             break;
         }
-    }
-    if !ops.is_empty() {
-        // in the caller's name: the kernel checks the caller's grant rights and their limits
-        host.order(&Value::Array(ops))?;
     }
     let next = match (stopped, last, next) {
         (true, Some(id), _) | (false, _, Some(id)) => Some(format!("seats:{id}")),
@@ -145,12 +161,20 @@ pub(crate) fn seats_page(
         _ => following.map(|p| format!("{p}:")),
     };
     let mut out = json!({ "phase": "seats", "done": done, "skipped": skipped, "passed": passed,
-        "next": next, "seated": seated, "ended": ended, "refused": refused });
+        "unchecked": unchecked, "next": next, "seated": seated, "ended": ended,
+        "refused": refused });
+    let mut reasons: Vec<&str> = vec![];
     if let Some((mb, reason)) = first {
         // the carrier reads every mailbox: only one the caller can read is named
         let named = host.get(&mb).is_ok().then_some(mb);
         out["firstRefusal"] = json!({ "mailbox": named, "reason": reason });
-        out["reason"] = json!(REASON);
+        reasons.push(REASON);
+    }
+    if unchecked > 0 {
+        reasons.push(UNCHECKED);
+    }
+    if !reasons.is_empty() {
+        out["reason"] = json!(reasons.join("; "));
     }
     Ok(out)
 }
@@ -217,15 +241,18 @@ fn old_assignments(assignments: &[Value], own: bool) -> Vec<Old> {
 }
 
 /// The operations that move the assignments of earlier versions at the room `room` of mailbox
-/// `mailbox` (`item`, the query's object with references and parts) onto its seats, and what is
-/// refused there. Reads the room and its seats as the carrier, the assignments and holders in the
-/// caller's view (the order runs in the caller's name and finds only what the caller reads).
+/// `mailbox` (`item`, the query's object with references and parts) onto its seats, at most `cap`
+/// of them, and what is refused there. Reads the room and its seats as the carrier, the
+/// assignments and holders in the caller's view (the order runs in the caller's name and finds
+/// only what the caller reads).
 fn plan_room(
     host: &dyn Host,
     mailbox: &str,
     item: &Value,
     room: &str,
     private: &str,
+    cap: usize,
+    budget: &Budget,
 ) -> Result<Plan, String> {
     let mut plan = Plan::default();
     // a room without the kind has no seats (`seat.unknown` would abort the order)
@@ -237,26 +264,59 @@ fn plan_room(
         plan.refused.push("room");
         return Ok(plan);
     }
+    // the caller grants at the room, memberships and assignments alike
+    let grant = host.may(room, MAY_SEAT)? && host.may(room, MAY_END)?;
     let own = part(item, MAILBOX)
         .and_then(|a| a.get("server"))
         .and_then(Value::as_str)
         == Some(SERVER_CLIENT)
         && within(host, room, private)?;
-    // what lies at the room, as the caller reads it
-    let found = host.query(
-        ASSIGNMENT,
-        &json!({ "room": room, "references": true, "limit": ASSIGNMENTS_PAGE }),
-    )?;
-    let (assignments, more) = items(&found);
-    plan.more = more.is_some();
+    // what lies at the room, as the caller reads it: page on while the call has room for the
+    // moves found (a caller who may not grant needs only to know whether there is any)
+    let mut assignments: Vec<Value> = vec![];
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut f = json!({ "room": room, "references": true, "limit": ASSIGNMENTS_PAGE });
+        if let Some(c) = &cursor {
+            f["after"] = json!(c);
+        }
+        let (page, next) = items(&host.query(ASSIGNMENT, &f)?);
+        assignments.extend(page);
+        cursor = next;
+        let movable = old_assignments(&assignments, own)
+            .iter()
+            .filter(|o| o.kept.is_none())
+            .count();
+        if cursor.is_none() || !grant || 2 * movable >= cap || budget.spent(host) {
+            break;
+        }
+    }
     let old = old_assignments(&assignments, own);
-    // the direct holders of each seat, as the carrier reads them (none known for a room it cannot
-    // read: then a holder is seated again, which changes nothing at the kernel)
-    let holders = seat_holders(host, room);
+    if !grant {
+        // whoever may grant there runs the phase; with nothing in sight, the room is not examined
+        if old.is_empty() && cursor.is_none() {
+            plan.unchecked = true;
+        } else {
+            plan.refused.push("grant");
+        }
+        return Ok(plan);
+    }
+    plan.left = cursor.is_some();
+    // the direct holders of each seat, as the carrier reads them; seats it cannot read leave
+    // the room as it is (a holder seated again would change nothing, but the owner is judged by
+    // who holds `owner`)
+    let Some(holders) = seat_holders(host, room) else {
+        plan.refused.push("room");
+        plan.left = false;
+        return Ok(plan);
+    };
     // the owner of an own mailbox: the one seated, else the one account `createOwnMailbox` of
     // an earlier version gave its profiles there
     let mut owner: Option<String> = None;
     let mut seat_owner = false;
+    // the people `createOwnMailbox` gave its profiles to, while none of them is the seated owner:
+    // their profiles stay until the owner is clear (moved by hand), so nobody is half converted
+    let mut candidates: Vec<String> = vec![];
     if own {
         owner = holders
             .iter()
@@ -279,16 +339,14 @@ fn plan_room(
                     owner = Some(one.to_string());
                     seat_owner = true;
                 }
+                // one, but not an account the caller reads
+                [_] => plan.refused.push("holder"),
                 _ => plan.refused.push("owner_unknown"),
             }
+            candidates = people.into_iter().map(String::from).collect();
         }
     }
     if old.is_empty() && !seat_owner {
-        return Ok(plan);
-    }
-    // the caller grants at the room, memberships and assignments alike
-    if !host.may(room, MAY_SEAT)? || !host.may(room, MAY_END)? {
-        plan.refused.push("grant");
         return Ok(plan);
     }
     if seat_owner {
@@ -309,17 +367,29 @@ fn plan_room(
             plan.refused.push(r);
             continue;
         }
+        let owners = OWN_PROFILES.contains(&o.profile.as_str());
         // the owner's profiles of an earlier version: the seat `owner` gives what they gave
-        if owner.as_deref() == Some(o.holder.as_str()) && OWN_PROFILES.contains(&o.profile.as_str())
-        {
+        if owners && owner.as_deref() == Some(o.holder.as_str()) {
+            if plan.ops.len() + 1 > cap {
+                plan.left = true;
+                break;
+            }
             plan.ops.push(json!({ "op": "delete", "id": o.id }));
             plan.ended += 1;
+            continue;
+        }
+        // those of a person not seated on `owner` stay (see `candidates`)
+        if owners && o.origin == ORIGIN_MODULE && candidates.contains(&o.holder) {
             continue;
         }
         let Some((_, seat, art)) = MOVED.iter().find(|(p, _, _)| *p == o.profile) else {
             // `mail:importer` of anyone but the owner stays
             continue;
         };
+        if plan.ops.len() + 2 > cap {
+            plan.left = true;
+            break;
+        }
         let allowed = match may_seat.get(*seat) {
             Some(v) => v.as_bool() == Some(true),
             None => {
@@ -352,16 +422,19 @@ fn plan_room(
         plan.ops.push(json!({ "op": "delete", "id": o.id }));
         plan.ended += 1;
     }
+    // left, and nothing moved: the call could not reach the assignments behind
+    if plan.left && plan.ops.is_empty() {
+        plan.refused.push("more");
+        plan.left = false;
+    }
     Ok(plan)
 }
 
-/// The direct holders of the seats of `room`, `(seat, holder)`, as the carrier reads them; none
+/// The direct holders of the seats of `room`, `(seat, holder)`, as the carrier reads them; `None`
 /// when it cannot read them.
-fn seat_holders(host: &dyn Host, room: &str) -> Vec<(String, String)> {
-    let Ok(seats) = host.seat_holders_as_system(room, None) else {
-        return vec![];
-    };
-    seats
+fn seat_holders(host: &dyn Host, room: &str) -> Option<Vec<(String, String)>> {
+    let seats = host.seat_holders_as_system(room, None).ok()?;
+    let list: Vec<(String, String)> = seats
         .get("seats")
         .and_then(Value::as_array)
         .into_iter()
@@ -380,5 +453,6 @@ fn seat_holders(host: &dyn Host, room: &str) -> Vec<(String, String)> {
                 .map(|h| (name.clone(), h.to_string()))
                 .collect::<Vec<_>>()
         })
-        .collect()
+        .collect();
+    Some(list)
 }

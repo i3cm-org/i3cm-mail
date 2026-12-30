@@ -17,18 +17,22 @@ after roles. Built against kernel 0.13.0-beta.5; `minKernel` stays 0.13.0-beta.5
   version has no migration for rooms they set up. Holders they seated on `reader`, `drafter` or
   `sender` stay on those seats only as far as the kernel keeps a seat the module no longer
   declares; such holders no longer count in `readers`. Upgrade from 0.21 or earlier.
-- **`prepareStock` has a new phase `seats`** (after `channel`, before the mailboxes and mails):
-  per mailbox room, in pages within the call's budget, each assignment of `mail:reader`,
+- **`prepareStock` has a new phase `seats`** (after `channel`, before the mailboxes and mails),
+  meant for the tenant administrator: per mailbox room, in pages within the call's budget (at
+  most 25 rooms and 90 operations per call, each room in an order of its own; a room the call
+  does not finish is taken up again by the next one), each assignment of `mail:reader`,
   `mail:drafter` or `mail:sender` there has its holder seated on `informed`, `handler` or
   `responsible` and then ends; at an own mailbox (`server` `client`, below `mail-private`) whose
   seat `owner` nobody holds, the one account holding the assignments `createOwnMailbox` of an
-  earlier version made there is seated on `owner`, and those assignments end. Seating and ending
-  happen in one order in the caller's name, so a holder keeps reading the mailbox throughout; the
+  earlier version made there is seated on `owner`, and those assignments end (while the owner is
+  not clear or cannot be seated, they stay as they are). Seating and ending of a room happen in
+  one order in the caller's name, so a holder keeps reading the mailbox throughout; the
   caller needs `grant` on memberships and assignments at the room and the seat's rights there
   (the tenant administrator has them). What would refuse that order is asked first and left as
   it is, counted in `refused` by reason (`grant`, `rights`, `holder`, `mask`, `profileRooms`,
-  `owner_unknown`, `room`), the first in `firstRefusal` (its mailbox only when the caller reads
-  it). Holders already seated are not seated again, and a second run changes nothing. This
+  `owner_unknown`, `room`, `more`), the first in `firstRefusal` (its mailbox only when the caller
+  reads it). The counts are of rooms; rooms where the caller may not grant and sees nothing to
+  move count in `unchecked` (not examined, not done). Holders already seated are not seated again, and a second run changes nothing. This
   replaces the manual steps of the upgrade to 0.22 (operator guide); the backed-up `readers`
   remain a decision of the operator. New named filter `withRoom`.
 - **`freezeReady` keeps its position when the kernel is busy.** A failure of its first query

@@ -278,6 +278,13 @@ fn freeze_one(
     })
 }
 
+/// Whether the kernel refused a query for its parameters (a stored `after` it does not take): an
+/// error of the query itself (`query.bad_after`, `query.bad_filter`, …, status 400). A busy
+/// kernel, a timeout or a failure of the store is none of them.
+pub(crate) fn position_refused(e: &str) -> bool {
+    crate::mailbox::error_id(e).is_some_and(|id| id.starts_with("query."))
+}
+
 /// `freezeReady` (schedule, every 10 minutes, as the carrier; nobody else may run it,
 /// `mail.module_only`): freezes up to `FREEZE_PAGE` mails of the filter `readyToFreeze`, each in a
 /// transaction of its own (`tx::alone`), paging through `freezeCandidate` and passing over the
@@ -300,13 +307,6 @@ fn freeze_one(
 ///
 /// Answers `{frozen, archiveOrders, failed, firstFailure, more}` (`more`: stopped by the budget or
 /// the count with candidates left); refusals are also written to the module's log (stderr).
-/// Whether the kernel refused a query for its parameters (a stored `after` it does not take): an
-/// error of the query itself (`query.bad_after`, `query.bad_filter`, …, status 400). A busy
-/// kernel, a timeout or a failure of the store is none of them.
-pub(crate) fn position_refused(e: &str) -> bool {
-    crate::mailbox::error_id(e).is_some_and(|id| id.starts_with("query."))
-}
-
 pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     if !host.is_system()? {
         return Err(error(
