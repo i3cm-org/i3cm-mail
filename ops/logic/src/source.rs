@@ -12,6 +12,8 @@ use crate::{Host, LINK_SOURCE_MAIL, MAIL, SOURCE, clean, error};
 
 /// Where a mail can come from.
 pub const ORIGINS: [&str; 5] = ["imap", "import", "send", "deposit", "client"];
+/// The ways of an import recorded in `mail:Imported` (`importedVia`) that an `origin` can match.
+const IMPORT_WAYS: [&str; 3] = ["import", "imap", "client"];
 /// Longest `account` and `path` kept, in bytes.
 const MAX_FIELD: usize = 1000;
 
@@ -37,9 +39,11 @@ fn field(params: &Value, key: &str) -> Option<String> {
 /// `path` the folder or file). The caller must be allowed to store mails in the mail's mailbox
 /// (`importer` or `fetcher`; for a mail without mailbox, to create mails beside it),
 /// `mail.not_importer` otherwise. A source with the same origin, account and path is there
-/// already: nothing is written (`created: false`). Written as the carrier, in the room of the
-/// mail, also at a frozen mail (the mail itself does not change). Returns `{mail, source,
-/// created}`.
+/// already: nothing is written (`created: false`). So is the provenance the mail carries from its
+/// own import (`mail:Imported`: `importedVia` equal to `origin`, one of `import`, `imap`,
+/// `client`, and `importedAccount` and `importedPath` equal to `account` and `path`): nothing
+/// is written, `source` is `null`. Written as the carrier, in the room of the mail, also at a
+/// frozen mail (the mail itself does not change). Returns `{mail, source, created}`.
 pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mail = field(params, "mail")
         .or_else(|| field(params, "id"))
@@ -116,6 +120,20 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let sv = read.ok_or_else(not_a_mail)?;
     if part(&sv, MAIL).is_none() {
         return Err(not_a_mail());
+    }
+    // the mail's own provenance (`mail:Imported`, written at its import) counts as a source: an
+    // importer whose answer was lost gets `mail.duplicate` for its own mail when it tries again,
+    // and records nothing new. Only the ways an importer names match (`stock` and `recheck` name
+    // no import and never equal an `origin`).
+    if let Some(i) = part(&sv, crate::inbox::IMPORTED) {
+        let same = |k: &str, want: Option<&str>| i.get(k).and_then(Value::as_str) == want;
+        if IMPORT_WAYS.contains(&origin.as_str())
+            && same("importedVia", Some(origin.as_str()))
+            && same("importedAccount", Some(account.as_str()))
+            && same("importedPath", path.as_deref())
+        {
+            return Ok(json!({ "mail": mail, "source": null, "created": false }));
+        }
     }
     for s in refs(&sv, "sources") {
         let Ok(v) = host.get_as_system(&s) else {

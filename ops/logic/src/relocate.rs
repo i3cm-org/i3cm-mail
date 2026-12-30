@@ -103,7 +103,7 @@ pub const ROOT_TYPES: [&str; 23] = [
 
 /// The rooms an object lies in by a placement of its own (`placements` with `origin` `own`); none
 /// when the view names no placements.
-fn own_rooms(view: &Value) -> Option<Vec<String>> {
+pub(crate) fn own_rooms(view: &Value) -> Option<Vec<String>> {
     let list = view.get("placements")?.as_array()?;
     let mut out: Vec<String> = vec![];
     for p in list {

@@ -76,7 +76,10 @@ only as a transition from earlier importers ([ops.md](ops.md#import)). `mail.dup
 already stored in the mailbox's room; `params.existing` names only its id. An original in another
 mailbox (`duplicateOf`) is found only among the mails the caller reads, so a fetcher gets none.
 After `mail.duplicate` the importer records where it found the mail as well with `addSource {mail,
-origin, account, path?}` (also at a frozen mail; the same origin twice writes nothing).
+origin, account, path?}` (also at a frozen mail; the same origin twice writes nothing, nor does
+the provenance the mail's own import recorded: an importer that lost the answer of an import and
+tries again gets `mail.duplicate` for its own mail, and `addSource` answers `created: false`,
+`source: null`).
 
 A stored mail stays open (`frozen: false`) and is frozen later by the module's schedule, once its
 work is done. `waiting` names what it waits for: `cut` (the cutting drone), `tnef` (the TNEF
@@ -396,7 +399,9 @@ or DavMail (filter `reachedOverImap`).
 5. For a mailbox connection: `mail:createConnectionMailbox {connection}` makes its mailbox after
    the first sign-in; the caller must read the connection and may create a `mail:Mailbox` with
    its `dms:Channel` part in the connection's room (`create@mail:Mailbox+dms:Channel`, create on
-   both types; `rights.denied` otherwise). Answer `{mailbox, room, created, adopted?,
+   both types; `rights.denied` otherwise; a connection the caller cannot read at all is
+   `mail.connection_unavailable`). The mailbox's room goes below the room of the connection's own
+   placement (not a room it lies in by a placement rule, such as a person's task folder). Answer `{mailbox, room, created, adopted?,
    stockPending?, hint?}`. With `stockPending: true` (a mailbox of the same address was taken
    over) its mails still lie in the old room: report it to the tenant administrator, who calls
    `prepareStock` with `after` `"rooms:"` until `next` no longer starts with `rooms:`. On
@@ -483,7 +488,8 @@ records whose failure hangs or that wait after a failed attempt; poll it as well
     `mail.part_mismatch`. Each MIME path stands once: twice in one report, or a part at the path of
     a nested mail stored before, is `mail.bad_params` (`nested.path`, `parts.path`).
   - The group with `more` absent or `false` is the last: the stored parts must match `totals`
-    (`mail.cut_incomplete`). It writes the key, the duplicate of stage 2, ends the waiting and
+    (`mail.cut_incomplete`). It writes the key, the duplicate of stage 2 (the answer's
+    `duplicateOf` names it only when the drone reads that mail, else `null`), ends the waiting and
     settles the mail as `import` does (`mail:Imported`, TNEF orders, else the archive order); the
     mail stays open (`frozen: false`) and freezes later.
 - `failCut {id, status: "restart", errorId?, description?, error?}` starts a new round (the

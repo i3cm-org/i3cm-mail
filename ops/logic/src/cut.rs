@@ -975,8 +975,9 @@ fn finish(
     if let Some(o) = duplicate.as_ref().filter(|_| earlier.is_none()) {
         ops.push(json!({ "op": "link", "reference": LINK_DUPLICATE, "from": id, "to": o }));
     }
-    // the answer names the link the mail has
-    let duplicate = earlier.or(duplicate);
+    // the answer names the link the mail has, but only an original the caller reads: the mail
+    // was read and the duplicates searched as the carrier, so no id of another mail leaks
+    let duplicate = earlier.or(duplicate).filter(|o| host.get(o).is_ok());
     let folder = get("folder");
     // the mail stays open: its TNEF attachments get their orders, else (no other inbox work left)
     // its archive order; the module's schedule freezes it when its work is done

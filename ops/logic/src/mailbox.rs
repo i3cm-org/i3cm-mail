@@ -665,16 +665,17 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
                 json!({ "connection": conn, "hint": "call it after the first sign-in" }),
             )
         })?;
-    // the mailbox's room lies below the connection's room; where the connection lies is read as the
-    // carrier (the caller's view lists only rooms whose room object it reads)
+    // the mailbox's room lies below the connection's room: the room of its own placement, not one
+    // it lies in otherwise (a person's task folder, say, by a placement rule). Where the
+    // connection lies is read as the carrier (the caller's view lists only rooms whose room object
+    // it reads)
     let placed = host.get_as_system(&conn).unwrap_or_else(|_| view.clone());
-    let conn_room = crate::work::rooms_of(&placed)
-        .into_iter()
-        .next()
+    let conn_room = crate::relocate::own_rooms(&placed)
+        .and_then(|own| own.into_iter().next())
         .ok_or_else(|| {
             error(
                 "mail.order_result",
-                "the kernel did not say where the connection lies",
+                "the kernel did not say where the connection lies by a placement of its own",
                 json!({ "connection": conn, "hint": "report this to the operator of the instance" }),
             )
         })?;

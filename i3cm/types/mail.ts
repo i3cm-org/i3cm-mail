@@ -35,8 +35,8 @@ import { Template } from "@i3cm/tpl";
  * object): the module creates it with its channel part (`name`, `kind`, `state` only) and then lets
  * `dms` adopt it (`dms:adoptChannel`), which links the channel's room (`channelRoom`, the mailbox's
  * own room) and sets what an importer must be allowed to create (`ingestTypes`: mails and
- * attachments) and where (`ingestRooms`: the mailbox's room, and `mail-private` for a mailbox of a
- * mailbox connection). The channel's `state` decides whether `import` takes mails (`paused`,
+ * attachments) and where (`ingestRooms`: the mailbox's room, or only `mail-private` for a mailbox
+ * of a mailbox connection, whose mails the carrier then places in the mailbox's room as well). The channel's `state` decides whether `import` takes mails (`paused`,
  * `retired` refused) and whether mails are sent (`retired` refused). The mailbox keeps its own ends
  * `room` and `readers`; the channel's are `channelRoom` and `channelReaders`, which the module
  * leaves empty (`channelReaders` names no one: who reads the mailbox comes from the seats). The
