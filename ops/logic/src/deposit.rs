@@ -74,46 +74,27 @@ fn no_way(id: &str, mailbox: &str, access: Option<String>, reason: &str) -> Stri
     )
 }
 
-/// What ending a queued deposit of a mailbox that may no longer be deposited in did.
-#[derive(Debug, PartialEq)]
-pub enum Ended {
-    /// written: `failed`, or `unclear` while an append may have begun
-    Done,
-    /// the mailbox may be deposited in, or the deposit is no longer queued: nothing to do
-    Passed,
-    /// the kernel refused the write (a lock the drone holds, a changed version): left for a later
-    /// run; the error
-    Refused(String),
-    /// the kernel has no room for another transaction now
-    Busy,
-}
-
-/// Ends the queued deposit `id` (`view`, read as the carrier) when its mailbox may no longer be
-/// deposited in (`deposit_refusal`): the drone no longer sees it, so mail ends it. Without a
-/// begun append (`begun`) it is `failed` (`depositError` `{class: "target", code:
+/// The order that ends the queued deposit `id` (`view`, read as the carrier) when its mailbox may
+/// no longer be deposited in (`deposit_refusal`): the drone no longer sees it, so mail ends it.
+/// Without a begun append (`begun`) it is `failed` (`depositError` `{class: "target", code:
 /// "mail.no_deposit_way"}`); with one the draft may lie in the folder, so it is `unclear` (a
-/// person decides), the note kept. Written as the carrier in a transaction of its own expecting
-/// the version read, so a refusal (the drone's lock) aborts only that.
-pub(crate) fn end_if_denied(
-    host: &dyn Host,
-    id: &str,
-    view: &Value,
-    budget: &crate::work::Budget,
-) -> Result<Ended, String> {
+/// person decides), the note kept. The order expects the version read. `None` when the deposit is
+/// not queued or its mailbox may be deposited in.
+fn end_order(host: &dyn Host, id: &str, view: &Value) -> Result<Option<Value>, String> {
     let Some(a) = part(view, DEPOSIT) else {
-        return Ok(Ended::Passed);
+        return Ok(None);
     };
     if attr_str(a, "depositStatus").as_deref() != Some("queued") {
-        return Ok(Ended::Passed);
+        return Ok(None);
     }
     let Some(mb) = frozen_target(a)["mailbox"].as_str().map(String::from) else {
-        return Ok(Ended::Passed);
+        return Ok(None);
     };
     let Ok((_, mb_attrs)) = mailbox_by_id(host, &mb) else {
-        return Ok(Ended::Passed);
+        return Ok(None);
     };
     if deposit_refusal(&mb_attrs).is_none() {
-        return Ok(Ended::Passed);
+        return Ok(None);
     }
     let mut u = Map::new();
     let begun = begun_of(a).is_some();
@@ -127,7 +108,36 @@ pub(crate) fn end_if_denied(
         json!(json!({ "class": "target", "code": "mail.no_deposit_way" }).to_string()),
     );
     let ops = json!([{ "op": "update", "id": id, "types": { DEPOSIT: u } }]);
-    let order = json!({ "ops": ops, "expectVersions": { id: need_version(view)? } });
+    Ok(Some(
+        json!({ "ops": ops, "expectVersions": { id: need_version(view)? } }),
+    ))
+}
+
+/// What ending a queued deposit in the phase `depositRights` did.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    /// written: `failed`, or `unclear` while an append may have begun
+    Done,
+    /// the mailbox may be deposited in, or the deposit is no longer queued: nothing to do
+    Passed,
+    /// the kernel refused the write (a lock the drone holds, a changed version): left for a later
+    /// run; the error
+    Refused(String),
+    /// the kernel has no room for another transaction now
+    Busy,
+}
+
+/// `end_order` written as the carrier in a transaction of its own, so a refusal (the drone's
+/// lock) aborts only that deposit (the phase `depositRights`, a run of its own).
+fn end_if_denied(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+    budget: &crate::work::Budget,
+) -> Result<Ended, String> {
+    let Some(order) = end_order(host, id, view)? else {
+        return Ok(Ended::Passed);
+    };
     Ok(match crate::tx::alone(host, &order, budget) {
         Ok(_) => Ended::Done,
         Err(e) if crate::tx::busy(&e) => Ended::Busy,
@@ -135,11 +145,18 @@ pub(crate) fn end_if_denied(
     })
 }
 
+/// Most deposits `endDeposits` ends in the order of one update; the rest the phase
+/// `depositRights` of `prepareStock` ends.
+const HOOK_MAX: usize = 20;
+
 /// `endDeposits` (hook, phase `after` of `update` on `mail:Mailbox`): when the update writes
 /// `access`, `depositWithPassword` or `connection` and the mailbox may no longer be deposited in
-/// (`deposit_refusal`), its queued deposits are ended (`end_if_denied`), as many as the time budget
-/// allows (about 2 s); what is left, or refused (a lock the drone holds), the phase
-/// `depositRights` of `prepareStock` ends later. Answers `{ended, left}`, which reaches no caller.
+/// (`deposit_refusal`), its queued deposits are ended (`end_order`) in the order of the update, as
+/// `fillWindow` writes: a dry run or an aborted update ends nothing. At most 20 deposits, within
+/// about 2 s; the rest the phase `depositRights` of `prepareStock` ends. A deposit the drone holds
+/// locked refuses the write and with it the update (`lock.held`): stop the drone first, or update
+/// again later. Answers `{ended, left}`, which reaches no caller (`left` counts the deposits seen
+/// and left, and one more when pages were left unread).
 pub fn end_deposits(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let writes = params
         .get("op")
@@ -180,22 +197,21 @@ pub fn end_deposits(host: &dyn Host, params: &Value) -> Result<Value, String> {
             if !of_mailbox {
                 continue;
             }
-            if budget.spent(host) {
+            if ended >= HOOK_MAX || budget.spent(host) {
                 left += 1;
                 continue;
             }
-            match end_if_denied(host, id, &view, &budget)? {
-                Ended::Done => ended += 1,
-                Ended::Passed => {}
-                Ended::Refused(e) => {
-                    eprintln!("mail: the deposit {id} of mailbox {mb} was left queued ({e})");
-                    left += 1;
-                }
-                Ended::Busy => left += 1,
+            if let Some(order) = end_order(host, id, &view)? {
+                host.order_as_system(&order)?;
+                ended += 1;
             }
         }
         match next {
-            Some(n) if after.as_deref() != Some(n.as_str()) && !budget.spent(host) => {
+            Some(n)
+                if after.as_deref() != Some(n.as_str())
+                    && ended < HOOK_MAX
+                    && !budget.spent(host) =>
+            {
                 after = Some(n)
             }
             Some(_) => {
@@ -991,7 +1007,8 @@ pub fn begin_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// `depositJob {id}`: what the drone needs for one queued deposit: the message (`eml`, base64), the
 /// frozen target, `depositId`, `messageId`, the flags, and who confirmed it when (`confirmedBy`,
 /// `confirmedAt`), and `begun` when an append was begun (`beginDeposit`) and not settled by a
-/// report. Reads only, in the caller's identity.
+/// report. Reads only, in the caller's identity. A deposit without `begun` whose mailbox may no
+/// longer be deposited in (`deposit_refusal`) is refused with `mail.no_deposit_way`.
 pub fn deposit_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
@@ -1001,6 +1018,19 @@ pub fn deposit_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
         )
     })?;
     let (_, a) = queued(host, &id)?;
+    // a mailbox that may no longer be deposited in hands out no job, so that a drone that skips
+    // `beginDeposit` does not append either; with a begun append the job is handed out as before,
+    // so that the drone searches and reports
+    // (the mailbox read in the caller's identity: the drone reads the mailboxes; one it cannot
+    // read is left to `beginDeposit`, which reads it as the carrier)
+    if begun_of(&a).is_none()
+        && let Some(mb) = frozen_target(&a)["mailbox"].as_str()
+        && let Ok(mv) = host.get(mb)
+        && let Some(mb_attrs) = part(&mv, MAILBOX)
+        && let Some(reason) = deposit_refusal(mb_attrs)
+    {
+        return Err(no_way(&id, mb, attr_str(mb_attrs, "access"), reason));
+    }
     let target: Value = attr_str(&a, "target")
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
@@ -1107,10 +1137,13 @@ fn reported(
             == Some("unclear")
     {
         // an unclear deposit has left the work room: only the drone's marker reaches it. A
-        // protection of the work room takes the marker away: the drone gets `room.protected`
+        // protection of the work room takes the marker away: the drone gets `room.protected`,
+        // only when it reads the deposit (else the answer would tell that the id is an unclear
+        // deposit)
         let rid = crate::work::room_id(host, crate::work::WORK_DEPOSIT)?;
-        if let Some(e) =
-            crate::protect::refusal_at_work_room(host, &rid, id, crate::work::MAY_REPORT)
+        if host.get(id).is_ok()
+            && let Some(e) =
+                crate::protect::refusal_at_work_room(host, &rid, id, crate::work::MAY_REPORT)
         {
             return Err(e);
         }

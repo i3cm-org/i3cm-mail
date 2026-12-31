@@ -64,8 +64,11 @@ Markdown text becomes a text and an HTML part, optionally framed by a letterhead
 (`mail:Letterhead` up to 0.16; from 0.17 a template series of `tpl`, see Letterheads). `sendRendered` queues mails rendered elsewhere (a mailing) for the sending
 drone, and a mailbox names how many mails per minute it sends (`sendRate`).
 
-**Upgrading to 0.23:** install kernel 0.13.0-beta.6 or later first; nothing is migrated (see the
-operator guide, Upgrading to module 0.23).
+**Upgrading to 0.23:** install kernel 0.13.0-beta.6 or later first. Depositing with a mailbox's
+IMAP password then needs the new switch `depositWithPassword`, and `imap-oauth` mailboxes are no
+longer deposited in: stop the depositing drone before the upgrade, set the switches, run
+`prepareStock`, then start the drone again; otherwise queued deposits of password mailboxes may
+end `failed` (see the operator guide, Upgrading to module 0.23).
 
 **Upgrading to 0.22:** install kernel 0.13.0-beta.5 or later first (it has the features
 `room-kinds`, `seats` and `query-room`). The

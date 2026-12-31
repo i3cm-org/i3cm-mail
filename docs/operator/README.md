@@ -223,13 +223,26 @@ them in `refused` (`holder`) until they are switched on again or moved by hand.
 
 Depositing drafts with a mailbox's IMAP password now needs `depositWithPassword: true` at the
 mailbox (off when missing), and mailboxes with `access` `imap-oauth` are no longer deposited in.
-After the upgrade, a mailbox administrator sets the switch on each mailbox reached with a password
-where drafts are still to be deposited; DavMail and mailbox connections need nothing. Then the
-tenant administrator calls `prepareStock` (from `after` `"deniedMailboxes:"` is enough) until
-`next` is null: the phase `deniedMailboxes` takes the other mailboxes out of
-`mail-work/imap-proposal`, and the phase `depositRights` ends their queued deposits (`failed`, or
-`unclear` when an append was begun). Set the switch first, or deposits that were meant to go
-through end as well.
+DavMail and mailbox connections need nothing. The switch exists only from 0.23.0 on, so it can be
+set only after the upgrade, and from then on the module refuses a deposit of a password mailbox
+without it (`depositJob` and `beginDeposit` answer `mail.no_deposit_way`; the drone reports such a
+deposit `failed`). In this order:
+
+1. Stop the depositing drone (the deposits it holds locked are released when their locks end).
+2. Upgrade the kernel, then mail.
+3. A mailbox administrator sets `depositWithPassword: true` on each mailbox reached with a
+   password where drafts are still to be deposited.
+4. The tenant administrator calls `prepareStock` (from `after` `"deniedMailboxes:"` is enough)
+   until `next` is null: the phase `deniedMailboxes` takes the other mailboxes out of
+   `mail-work/imap-proposal`, and the phase `depositRights` ends their queued deposits (`failed`
+   with `mail.no_deposit_way`, or `unclear` when an append was begun).
+5. Start the depositing drone again.
+
+A drone left running across the upgrade, or a switch set late, makes the queued deposits of
+password mailboxes end `failed` (people preview and deposit them again); nothing is appended
+without the switch. Turning the switch off later, or changing `access`, ends the mailbox's queued
+deposits in the same update (at most 20; the rest `prepareStock` ends); a deposit the drone holds
+locked then refuses the update with `lock.held`: stop the drone first, or update again later.
 
 ## Upgrading to module 0.22: kernel 0.13.0-beta.5 first
 

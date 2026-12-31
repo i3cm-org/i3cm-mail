@@ -760,7 +760,7 @@ type TryOne<'a> =
 /// mail through `try_one` (as before bundling: a refused mail counts in `failed` and is passed
 /// over), while the budget lasts; when the kernel has no room for another transaction the walk
 /// stops before the bundle. What was gathered when the budget is spent is still written as one
-/// bundle; its mails are tried alone only in a later call. Returns as `walk`: `None` when the
+/// bundle; when that is refused only its first mail is tried alone, the others in a later call. Returns as `walk`: `None` when the
 /// filter ended, else `Some(cursor)`, the id to go on after, so that a mail not written is never
 /// passed by the cursor (the cursor keeps its form: one of 0.22 goes on the same).
 fn walk_imported(
@@ -801,8 +801,22 @@ fn walk_imported(
             match imported_ops(host, m, item) {
                 None => {}
                 Some(Ok(ops)) => bundle.push((m.to_string(), ops)),
-                // the operations could not be made: counted as failed, nothing to write
+                // the operations could not be made: counted as failed, nothing to write. The
+                // bundle gathered before it is written first, so that the cursor passes the mail
+                // only together with it and a later call does not count the mail again
                 Some(Err(e)) => {
+                    if !flush_imported(
+                        host,
+                        budget,
+                        &mut bundle,
+                        &mut upto,
+                        &seen,
+                        done,
+                        try_one,
+                        true,
+                    )? {
+                        return Ok(Some(upto));
+                    }
                     if let Step::Stop = try_one(m, Err(e), done)? {
                         flush_imported(
                             host,
@@ -908,8 +922,8 @@ fn imported_ops(host: &dyn Host, m: &str, item: &Value) -> Option<Result<Vec<Val
 /// on: written, `upto` moves to `seen` and the mails count in `done`; the kernel without room for
 /// another transaction (`tx::busy`) stops the walk before the bundle; any other refusal writes the
 /// mails one by one through `try_one` when `alone` is set and the budget lasts (a bundle of one is
-/// that mail's own refusal, counted at once), and else stops before the bundle, which a later call
-/// takes up again.
+/// that mail's own refusal, counted at once), and else tries only the first mail alone and stops
+/// after it, so that a later call takes up the rest again.
 #[allow(clippy::too_many_arguments)]
 fn flush_imported(
     host: &dyn Host,
@@ -945,6 +959,13 @@ fn flush_imported(
         return Ok(true);
     }
     if !alone {
+        // the budget is spent: at least the first mail is tried alone, so that a call whose
+        // budget gathering takes up whole still moves on past a mail the kernel refuses
+        if let Some((id, ops)) = items.into_iter().next()
+            && let Step::Go = try_one(&id, Ok(ops), done)?
+        {
+            *upto = Some(id);
+        }
         return Ok(false);
     }
     // one of them was refused: each on its own, as before bundling

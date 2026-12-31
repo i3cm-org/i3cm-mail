@@ -311,6 +311,9 @@ struct Fake {
     /// rooms protected against writing (kernel 0.13.0-beta.6): `may` answers `false` for every
     /// art but reading on them and on what lies in them, `room-protection` names them
     protected: Vec<String>,
+    /// as the kernel answers `room-protection` to a caller who neither reads the room nor may
+    /// protect it: `room.unknown` (the carrier still reads it)
+    protection_hidden: bool,
     clock_ms: std::cell::Cell<i64>,
     tick_ms: i64,
     /// the local names the orders of the running operation created (the kernel keeps them for the
@@ -456,6 +459,7 @@ impl Fake {
             system_may: true,
             system_denied: vec![],
             protected: vec![],
+            protection_hidden: false,
             clock_ms: std::cell::Cell::new(0),
             tick_ms: 0,
             local_refs: RefCell::new(vec![]),
@@ -1915,14 +1919,21 @@ impl Host for Fake {
     }
 
     fn room_protection(&self, room: &str) -> Result<Value, String> {
+        if self.protection_hidden {
+            return Err(error(
+                "room.unknown",
+                "no such room",
+                json!({ "room": room }),
+            ));
+        }
+        self.room_protection_as_system(room)
+    }
+
+    fn room_protection_as_system(&self, room: &str) -> Result<Value, String> {
         let on = self.protected.iter().any(|r| r == room);
         Ok(
             json!({ "id": room, "protected": on, "protectedBy": if on { json!(room) } else { Value::Null } }),
         )
-    }
-
-    fn room_protection_as_system(&self, room: &str) -> Result<Value, String> {
-        self.room_protection(room)
     }
 
     fn may_as_system(&self, id: &str, art: &str) -> Result<bool, String> {
@@ -7746,6 +7757,11 @@ fn deposit_refuses_once_the_switch_is_off_and_no_append_begins() {
     let e = begin_deposit(&h, &json!({ "id": "dep1" })).unwrap_err();
     assert_eq!(err_id(&e), "mail.no_deposit_way");
     assert!(h.system_orders.borrow().is_empty(), "nothing noted");
+    // nor does it get the job (a drone that skips `beginDeposit`)
+    assert_eq!(
+        err_id(&deposit_job(&h, &json!({ "id": "dep1" })).unwrap_err()),
+        "mail.no_deposit_way"
+    );
     // a note already there is answered as before (the append may lie in the folder)
     let h = queued_deposit_host();
     set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00+00:00" }));
@@ -7754,6 +7770,8 @@ fn deposit_refuses_once_the_switch_is_off_and_no_append_begins() {
         begin_deposit(&h, &json!({ "id": "dep1" })).unwrap()["repeated"],
         true
     );
+    // and the job is handed out, so that the drone searches and reports
+    assert!(deposit_job(&h, &json!({ "id": "dep1" })).unwrap()["begun"].is_object());
 }
 
 /// The hook parameters of an update of mb1 that writes `types`.
@@ -7788,8 +7806,8 @@ fn switching_off_ends_the_queued_deposits_of_the_mailbox() {
         json!({ "class": "target", "code": "mail.no_deposit_way" })
     );
     assert!(
-        h.tx_log.borrow().iter().any(|l| l.starts_with("begin:")),
-        "in a transaction of its own"
+        !h.tx_log.borrow().iter().any(|l| l.starts_with("begin:")),
+        "in the order of the update, no transaction of its own: a dry run ends nothing"
     );
     // an append begun: unclear, the note kept
     let h = queued_deposit_host();
@@ -7852,15 +7870,39 @@ fn ending_deposits_after_an_update_keeps_to_its_budget_and_leaves_the_refused() 
     let out = end_deposits(&h, &mb_update(json!({ "depositWithPassword": false }))).unwrap();
     assert_eq!(out, json!({ "ended": 0, "left": 1 }));
     assert!(dep1_update(&h).is_none());
-    // the drone's lock: left queued for the stock run, the update goes through
-    let h = queued_deposit_host();
+    // the drone's lock refuses the write, and with it the update
+    let mut h = queued_deposit_host();
     h.found
         .borrow_mut()
         .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
-    h.tx_refusals.borrow_mut().push("lock.held".into());
+    h.fail_system_order = Some(error("lock.held", "locked", json!({ "id": "dep1" })));
     set_mb(&h, "depositWithPassword", Value::Null);
+    let e = end_deposits(&h, &mb_update(json!({ "depositWithPassword": false }))).unwrap_err();
+    assert_eq!(err_id(&e), "lock.held");
+    // at most 20 in one update: the rest is left to `prepareStock`
+    let h = queued_deposit_host();
+    set_mb(&h, "depositWithPassword", Value::Null);
+    let dep = h
+        .views
+        .borrow()
+        .iter()
+        .find(|(i, _)| i == "dep1")
+        .unwrap()
+        .1
+        .clone();
+    let mut ids = vec![json!({ "id": "dep1" })];
+    for n in 2..=25 {
+        let id = format!("dep{n}");
+        let mut v = dep.clone();
+        v["id"] = json!(id);
+        add_view(&h, &id, v);
+        ids.push(json!({ "id": id }));
+    }
+    h.found
+        .borrow_mut()
+        .push(("@needsDeposit".into(), json!(ids)));
     let out = end_deposits(&h, &mb_update(json!({ "depositWithPassword": false }))).unwrap();
-    assert_eq!(out, json!({ "ended": 0, "left": 1 }));
+    assert_eq!(out, json!({ "ended": 20, "left": 5 }));
 }
 
 #[test]
@@ -17722,6 +17764,42 @@ fn stage_two_of_the_duplicate_check_skips_replaced_mails() {
         !ops.iter()
             .any(|o| o["op"] == "update" && o["types"][MAIL].get("contentHash").is_some()),
         "no key beside the twin: {ops:?}"
+    );
+    // a mail linked at its import (stage 1, another room) also links the twin in its room, and
+    // the answer names the link of stage 1
+    let h = cut_host(json!({}));
+    h.found.borrow_mut().push((
+        "contentHash = '".into(),
+        json!([{ "id": "old1", "room": "r1", "rooms": ["r1"] }]),
+    ));
+    add_view(
+        &h,
+        "old1",
+        json!({ "id": "old1", "rooms": ["r1"], "parts": [ { "type": MAIL, "attributes": {} } ], "references": {} }),
+    );
+    add_view(
+        &h,
+        "far",
+        json!({ "id": "far", "rooms": ["r9"], "parts": [ { "type": MAIL, "attributes": {} } ], "references": {} }),
+    );
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "u1")
+        .unwrap()
+        .1["references"]["duplicateOf"] = json!(["far"]);
+    let out = crate::cut::cut_mail(&h, &one_group()).unwrap();
+    assert_eq!(out["duplicateOf"], "far", "{out}");
+    let ops = sys_ops(&h);
+    assert!(
+        ops.iter()
+            .any(|o| o["reference"] == LINK_DUPLICATE && o["to"] == "old1"),
+        "{ops:?}"
+    );
+    assert!(
+        !ops.iter()
+            .any(|o| o["reference"] == LINK_DUPLICATE && o["to"] == "far"),
+        "the link of stage 1 is not written again"
     );
     // the same mail, replaced by the one being cut: no duplicate
     let h = cut_host(json!({}));
@@ -32426,6 +32504,67 @@ fn import_into_a_protected_mailbox_room_answers_room_protected() {
 }
 
 #[test]
+fn a_caller_who_cannot_ask_about_a_module_room_still_learns_of_its_protection() {
+    // the fetcher reads the mailbox but not its room: the kernel answers it `room.unknown`, so the
+    // protection of a room below `mail-private` (a module room) is read as the carrier
+    let mut h = Fake::new();
+    h.offers = true;
+    h.protected = vec!["r1".into()];
+    h.protection_hidden = true;
+    add_view(
+        &h,
+        "r1",
+        json!({ "id": "r1", "parts": [ { "type": ROOM, "attributes": { "name": "Office" } } ], "references": { "parent": [ROOM_PRIVATE] } }),
+    );
+    assert_protected(&import_eml(&h, PLAIN).unwrap_err(), "r1", "create");
+    // a room outside the module's own rooms stays unknown to it: the module's refusal
+    let mut h = Fake::new();
+    h.offers = true;
+    h.protected = vec!["r1".into()];
+    h.protection_hidden = true;
+    add_view(
+        &h,
+        "r1",
+        json!({ "id": "r1", "parts": [ { "type": ROOM, "attributes": { "name": "Office" } } ], "references": { "parent": ["elsewhere"] } }),
+    );
+    assert_eq!(
+        err_id(&import_eml(&h, PLAIN).unwrap_err()),
+        "mail.not_importer"
+    );
+    // a clerk assigned in the module room sends a draft of a protected mailbox room
+    let mut h = sending_host();
+    h.may = true;
+    add_view(&h, "d1", draft_view("draft"));
+    add_view(
+        &h,
+        "r1",
+        json!({ "id": "r1", "parts": [ { "type": ROOM, "attributes": { "name": "Office" } } ], "references": { "parent": [ROOM_PRIVATE] } }),
+    );
+    h.protected = vec!["r1".into()];
+    h.protection_hidden = true;
+    assert_protected(
+        &send(&h, &json!({ "id": "d1" })).unwrap_err(),
+        "r1",
+        "write",
+    );
+}
+
+#[test]
+fn import_into_a_connection_mailbox_asks_mail_private_as_well() {
+    // the mails of a connection's mailbox are created in `mail-private`: its protection counts
+    let mut h = Fake::new();
+    h.offers = true;
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["connection"] = json!("conn1");
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["access"] = json!("davmail");
+    h.protected = vec![ROOM_PRIVATE.into()];
+    // no right of its own at the mailbox's room, and `mail-private` protected
+    h.grants
+        .push(("r1".into(), "create@mail:Mail".into(), false));
+    let e = import_eml(&h, PLAIN).unwrap_err();
+    assert_protected(&e, ROOM_PRIVATE, "create");
+}
+
+#[test]
 fn send_of_a_draft_in_a_protected_room_answers_room_protected() {
     let mut h = sending_host();
     h.may = true;
@@ -32476,6 +32615,27 @@ fn drone_reports_under_a_protection_answer_room_protected() {
     let e = begin_deposit(&h, &json!({ "id": "dep1" })).unwrap_err();
     assert_protected(&e, ROOM_DEPOSIT, "create");
     assert!(h.system_orders.borrow().is_empty());
+    // a caller who does not read the deposit learns nothing of the work room's protection (else
+    // it could tell which ids lie there, or are unclear deposits)
+    let mut h = queued_deposit_host();
+    h.protected = vec![ROOM_DEPOSIT.into()];
+    h.hidden.push("dep1".into());
+    let e = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 }),
+    )
+    .unwrap_err();
+    assert_ne!(err_id(&e), "room.protected", "{e}");
+    let mut h = queued_deposit_host();
+    set_dep(&h, "depositStatus", json!("unclear"));
+    h.protected = vec![ROOM_DEPOSIT.into()];
+    h.hidden.push("dep1".into());
+    let e = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 }),
+    )
+    .unwrap_err();
+    assert_ne!(err_id(&e), "room.protected", "{e}");
     // the archiving worker: `storeArchivePdf` on the open PDF and on the archive order
     let mut h = archive_host(true);
     h.protected = vec!["r1".into()];
@@ -32647,6 +32807,23 @@ fn upgrade_stock_imported_writes_what_it_gathered_when_the_budget_runs_out() {
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 1, "one bundle: {orders:?}");
     assert_eq!(mails_in(&orders[0], &ids), ids[..n].to_vec());
+}
+
+#[test]
+fn upgrade_stock_imported_tries_the_first_mail_alone_when_the_budget_ends_on_a_refused_bundle() {
+    // the budget is spent while gathering, and the bundle is refused for m00: m00 is tried alone
+    // and passed over, so that the next call does not gather and fail the same bundle again
+    let (mut h, _) = imported_stock_host(6);
+    h.tick_ms = 700;
+    h.refuse_end_ids.borrow_mut().push("m00".into());
+    let out =
+        crate::inbox::upgrade_inbox(&h, true, Some("imported:"), &crate::work::Budget::start(&h))
+            .unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(out["imported"], 0, "{out}");
+    assert_eq!(out["failed"], 1, "{out}");
+    assert_eq!(out["firstFailure"]["id"], "m00", "{out}");
+    assert_eq!(out["next"], "imported:m00", "{out}");
 }
 
 // ---------------------------------------------------------------- review of the deposit (0.23.0)

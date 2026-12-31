@@ -157,11 +157,16 @@ check of a right would have refused instead (`import`, `send`, `cancelSend`, the
 drones and workers: `sent`, `beginAttempt`, `recordAttempt`, `beginDeposit`, `deposited`,
 `storeArchivePdf`, `addTnefParts`, `cutMail`, `failCut`, the re-check reports, `attachArchivePdf`):
 it reads the protection of the object's rooms (`room-protection`, in the caller's identity; of a
-work room as the module's carrier) and answers `room.protected` instead of `mail.not_importer`,
+work room, and of a room of the module's own below `mail` or `mail-private` the caller cannot ask
+about, as the module's carrier; for a mailbox of a mailbox connection also `mail-private`, where
+its mails are created) and answers `room.protected` instead of `mail.not_importer`,
 `mail.not_a_mail`, `mail.not_dispatcher` and the like. Only a caller who reads the object (the
-mailbox for `import`) learns of it; one who does not gets the module's refusal as before. A write
-the module makes as its carrier into a protected room fails with the kernel's `room.protected`,
-unchanged. For every caller the class is `wait`: transient, report again later, never redo the
+mailbox for `import`) learns of it; one who does not gets the module's refusal as before. Its
+`params` are the module's `{room, art, id, hint}`, not the kernel's (`type`, `op_index`). Unlike
+the kernel, which gives a caller who would lack the right anyway its usual refusal, the module
+cannot tell that case apart: such a caller gets `room.protected` too, so under a protection both
+answers may be transient. A write the module makes as its carrier into a protected room fails
+with the kernel's own `room.protected`. For every caller the class is `wait`: transient, report again later, never redo the
 work outside (a fetch, an append, a send) because of it.
 
 Since version 0.14 `import` refuses no message for its content: one the module cannot read or cut
@@ -392,12 +397,13 @@ switch is a safe default, not a statement about the server: it keeps the mailbox
 from being used to deposit until a mailbox administrator decides so. When a mailbox may no longer
 be deposited in (the switch turned off, `access` changed), mail ends its queued deposits itself:
 `failed` with `depositError` `{class: "target", code: "mail.no_deposit_way"}`, or `unclear` when an
-append was begun (`begun`), right after the update (hook `endDeposits`, about 2 s) and otherwise in
-the phase `depositRights` of `prepareStock`; the mailbox leaves the work room (filter
+append was begun (`begun`), in the order of the update (hook `endDeposits`, at most 20; a dry run
+ends nothing) and otherwise in the phase `depositRights` of `prepareStock`; the mailbox leaves the work room (filter
 `reachedOverImap`, and the phase `deniedMailboxes` for mailboxes earlier versions placed there). A
-deposit the drone holds locked meanwhile stays queued until its lock ends; `beginDeposit` refuses
-it with `mail.no_deposit_way`, and the drone then does not append and reports it `failed` with
-that code.
+deposit the drone holds locked refuses that update (`lock.held`): stop the drone first, or update
+again later. `depositJob` (for a deposit without `begun`) and `beginDeposit` refuse a deposit of
+such a mailbox with `mail.no_deposit_way`; the drone then does not append and reports it `failed`
+with that code. With `begun`, `depositJob` answers as before, so that the drone searches.
 
 1. For mailboxes in its work room whose drafts folder is not recorded yet (a list of the way
    module), find the drafts folder (`draftsFolder`, else the folder marked `\Drafts`) and record

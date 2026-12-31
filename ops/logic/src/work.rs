@@ -177,8 +177,11 @@ pub fn report(host: &dyn Host, id: &str, room: &str) -> Result<Report, String> {
         return Ok(Report::Ok);
     }
     // a protection of the work room (or a room above it) takes the marker away: the kernel's
-    // `room.protected` reaches the drone, not a refusal of the module
-    if let Some(e) = crate::protect::refusal_at_work_room(host, &rid, id, MAY_REPORT) {
+    // `room.protected` reaches the drone, not a refusal of the module; only a drone that reads
+    // the object learns of it (else the answer would tell that the id lies in the work room)
+    if host.get(id).is_ok()
+        && let Some(e) = crate::protect::refusal_at_work_room(host, &rid, id, MAY_REPORT)
+    {
         return Err(e);
     }
     Ok(Report::Denied)

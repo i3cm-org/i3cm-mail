@@ -11,11 +11,17 @@
 //!
 //! Only a caller who reads the object learns of the protection: one who does not gets the
 //! module's refusal as before, which tells it nothing. The protection is read in the caller's
-//! identity, so a room the caller neither reads nor may protect counts as not protected. Like the
-//! kernel, the module cannot tell whether the caller would hold the right without the
+//! identity; the kernel answers it only to a caller who reads the room or may protect it, and a
+//! drone or a clerk assigned without a room reads the mailbox but not its room. So for a room of
+//! the module's own (below `mail` or `mail-private`) that the caller cannot ask about, the
+//! module reads the protection as its carrier: whoever reads the object learns no more than the
+//! kernel's own refusal of the write would tell. Any other room the caller cannot ask about counts
+//! as not protected. Unlike the kernel, which gives a caller who would lack the right anyway its
+//! usual refusal, the module cannot tell whether the caller would hold the right without the
 //! protection: a caller who reads the object and lacks the right as well gets `room.protected`
-//! too. `room.protected` is transient: the drone reports again once the protection is lifted, and
-//! never redoes the work outside (the append, the send, the rendering) because of it.
+//! too. Its `params` are the module's (`room`, `art`, `id`, `hint`), not the kernel's
+//! (`type`, `op_index`). `room.protected` is transient: the drone reports again once the protection
+//! is lifted, and never redoes the work outside (the append, the send, the rendering) because of it.
 
 use serde_json::{Value, json};
 
@@ -71,7 +77,13 @@ fn refused_at(
         let p = if as_system {
             host.room_protection_as_system(room)
         } else {
-            host.room_protection(room)
+            host.room_protection(room).or_else(|e| {
+                if module_own(host, room) {
+                    host.room_protection_as_system(room)
+                } else {
+                    Err(e)
+                }
+            })
         }
         .ok()?;
         (p.get("protected").and_then(Value::as_bool) == Some(true)).then(|| {
@@ -87,6 +99,18 @@ fn refused_at(
             )
         })
     })
+}
+
+/// Whether `room` is one of the module's own rooms: `mail`, `mail-private` or a room below them,
+/// read as the carrier.
+fn module_own(host: &dyn Host, room: &str) -> bool {
+    [crate::work::MODULE_ROOM, crate::work::PRIVATE_ROOM]
+        .iter()
+        .any(|name| {
+            crate::work::room_id(host, name)
+                .and_then(|r| crate::work::within(host, room, &r))
+                .unwrap_or(false)
+        })
 }
 
 /// The module's refusal `refused`, or `room.protected` when `refusal` finds a protection.

@@ -799,8 +799,9 @@ export const filters: Record<string, FilterDef> = {
  *   paused nor cancelled and its mailing is `approved` (or has no `status`);
  * - `endDeposits` (hook): after `access`, `depositWithPassword` or `connection` of a mailbox is
  *   written and the mailbox may no longer be deposited in, its queued deposits end (`failed`, or
- *   `unclear` while an append may have begun), as many as about 2 s allow; the phase
- *   `depositRights` of `prepareStock` ends the rest;
+ *   `unclear` while an append may have begun) in the order of the update (a dry run ends nothing),
+ *   at most 20 within about 2 s; the phase `depositRights` of `prepareStock` ends the rest. A
+ *   deposit the drone holds locked refuses the update (`lock.held`);
  * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
  *   mailbox take the free places;
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`

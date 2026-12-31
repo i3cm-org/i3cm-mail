@@ -49,8 +49,20 @@ seat, and deadlines for the requests of module transactions. Built against kerne
   deposits of a mailbox that may no longer be deposited in are ended by the module: `failed` with
   `depositError` `{class: "target", code: "mail.no_deposit_way"}`, or `unclear` when an append was
   begun; right after an update that writes `access`, `depositWithPassword` or `connection` (new
-  hook `endDeposits`, about 2 s), and otherwise by the new phases `deniedMailboxes` (the mailbox
+  hook `endDeposits`, in the order of the update, at most 20; a deposit the drone holds locked
+  refuses the update with `lock.held`), and otherwise by the new phases `deniedMailboxes` (the mailbox
   out of the work room) and `depositRights` of `prepareStock`.
+- **Upgrade with the depositing drone stopped.** The switch can be set only after the upgrade:
+  stop the depositing drone, upgrade, set the switches, run `prepareStock`, start the drone.
+  Otherwise queued deposits of password mailboxes end `failed`. `depositJob` hands out no job for a
+  mailbox that may not be deposited in (unless an append was begun, so that the drone searches).
+- **`room.protected` for drones and clerks assigned without a room.** The protection of a room of
+  the module's own (below `mail`, `mail-private`) is read as the carrier when the caller reads the
+  object but cannot ask about its room, so the fetching drone and a clerk assigned at `mail` get
+  `room.protected`, not `mail.not_importer` or `mail.not_a_mail`. For a mailbox of a mailbox
+  connection `import` also asks `mail-private`, where its mails are created. A drone that does not
+  read the object it reports on gets the module's refusal (no probing whether an id lies in a work
+  room).
 - **Deposits.** A late `deposited` for an unclear deposit that froze with its mail is refused with
   `mail.not_deposit_queued` (`frozen: true`) instead of the kernel's `object.frozen`. A repeated
   report (`repeated: true`) answers `folderMismatch` from the stored values against the target

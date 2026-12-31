@@ -380,11 +380,13 @@ the free places in the window, as the carrier. See
 
 After an update of a mailbox that writes `access`, `depositWithPassword` or `connection`, when the
 mailbox may no longer be deposited in (from 0.23.0: `imap-oauth`, or an IMAP password without
-`depositWithPassword: true`), its queued deposits end as the carrier, each in a transaction of its
-own expecting the version read: `failed` with `depositError` `{class: "target", code:
-"mail.no_deposit_way"}`, or `unclear` when an append was begun. It stops after about 2 s and
-answers `{ended, left}`, which reaches no caller; a deposit the drone holds locked, and what is
-left, the phase `depositRights` of `prepareStock` ends. See [ops.md](ops.md#deposit).
+`depositWithPassword: true`), its queued deposits end as the carrier, in the order of the update
+(as `fillWindow` writes: a dry run or an aborted order ends nothing), each expecting the version
+read: `failed` with `depositError` `{class: "target", code: "mail.no_deposit_way"}`, or `unclear`
+when an append was begun. At most 20 deposits within about 2 s; the rest the phase
+`depositRights` of `prepareStock` ends. A deposit the drone holds locked refuses the write and so
+the update (`lock.held`): stop the drone first, or update again later. It answers `{ended, left}`,
+which reaches no caller. See [ops.md](ops.md#deposit).
 
 ## `checkLetterheadSeries`
 
