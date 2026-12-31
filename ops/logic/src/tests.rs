@@ -314,6 +314,8 @@ struct Fake {
     /// as the kernel answers `room-protection` to a caller who neither reads the room nor may
     /// protect it: `room.unknown` (the carrier still reads it)
     protection_hidden: bool,
+    /// rooms whose protection the kernel cannot tell now (`room-protection` fails)
+    protection_fails: Vec<String>,
     clock_ms: std::cell::Cell<i64>,
     tick_ms: i64,
     /// the local names the orders of the running operation created (the kernel keeps them for the
@@ -460,6 +462,7 @@ impl Fake {
             system_denied: vec![],
             protected: vec![],
             protection_hidden: false,
+            protection_fails: vec![],
             clock_ms: std::cell::Cell::new(0),
             tick_ms: 0,
             local_refs: RefCell::new(vec![]),
@@ -736,6 +739,38 @@ impl Fake {
         ))
     }
 
+    /// The protected room that protects `room`: itself or a room above it (by `parent`), as the
+    /// kernel inherits a protection.
+    fn protecting(&self, room: &str) -> Option<String> {
+        let mut at = room.to_string();
+        for _ in 0..32 {
+            if self.protected.contains(&at) {
+                return Some(at);
+            }
+            let parent = self
+                .views
+                .borrow()
+                .iter()
+                .rfind(|(i, _)| *i == at)
+                .and_then(|(_, v)| crate::freeze::refs(v, "parent").into_iter().next())?;
+            at = parent;
+        }
+        None
+    }
+
+    /// The protected room that protects a write on `id`: the room itself, or a room the object
+    /// lies in.
+    fn protecting_object(&self, id: &str) -> Option<String> {
+        if self.protected.is_empty() {
+            return None;
+        }
+        let mut rooms = vec![id.to_string()];
+        if let Some((_, v)) = self.views.borrow().iter().rfind(|(i, _)| i == id) {
+            rooms.extend(crate::work::rooms_of(v));
+        }
+        rooms.iter().find_map(|r| self.protecting(r))
+    }
+
     /// What the kernel does with an order of the carrier (`order_as_system` without the abort).
     fn system_order(&self, ops: &Value) -> Result<Value, String> {
         let r = self.system_order_checked(ops)?;
@@ -751,18 +786,29 @@ impl Fake {
             }
             return Err(e.clone());
         }
-        // as the kernel: a write into a protected room (an op on the room itself, or a create there)
+        // as the kernel: a write into a protected room (by itself or a room above it): an op on
+        // the room, on an object lying there, or a create there
         let list = ops.get("ops").unwrap_or(ops);
         for op in list.as_array().into_iter().flatten() {
-            let target = op
-                .get("id")
-                .or_else(|| op.get("room"))
-                .and_then(Value::as_str);
-            if let Some(r) = target.filter(|r| self.protected.iter().any(|p| p == r)) {
+            let kind = op.get("op").and_then(Value::as_str).unwrap_or("");
+            let art = match kind {
+                "create" => "create",
+                "delete" | "detach" => "delete",
+                "place" | "remove" => kind,
+                _ => "write",
+            };
+            let by = match (kind, op.get("room").and_then(Value::as_str)) {
+                ("create", Some(room)) => self.protecting(room),
+                _ => op
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| self.protecting_object(id)),
+            };
+            if let Some(r) = by {
                 return Err(error(
                     "room.protected",
                     "the room is protected against writing",
-                    json!({ "room": r }),
+                    json!({ "room": r, "art": art }),
                 ));
             }
         }
@@ -1945,9 +1991,12 @@ impl Host for Fake {
     }
 
     fn room_protection_as_system(&self, room: &str) -> Result<Value, String> {
-        let on = self.protected.iter().any(|r| r == room);
+        if self.protection_fails.iter().any(|r| r == room) {
+            return Err(error("server.busy", "cannot read now", json!({})));
+        }
+        let by = self.protecting(room);
         Ok(
-            json!({ "id": room, "protected": on, "protectedBy": if on { json!(room) } else { Value::Null } }),
+            json!({ "id": room, "protected": by.is_some(), "protectedBy": by.map_or(Value::Null, |b| json!(b)) }),
         )
     }
 
@@ -1956,8 +2005,13 @@ impl Host for Fake {
         if self.refuse_ids.borrow().iter().any(|i| i == id) || self.system_denied.contains(&art) {
             return Ok(false);
         }
-        // as the kernel: a protected room says no to every write, the carrier's too
-        if !art.starts_with("read") && self.protected.iter().any(|r| r == id) {
+        // as the kernel: a protected room says no to every write, the carrier's too (reading,
+        // the history, deriving and protecting stay)
+        if !["read", "history", "derive", "protect"]
+            .iter()
+            .any(|a| art.starts_with(a))
+            && self.protecting_object(id).is_some()
+        {
             return Ok(false);
         }
         // as the kernel: `read@T` asks for the part `T` of the object itself, so it is `false` on
@@ -30064,6 +30118,81 @@ fn setup_passes_over_protected_rooms_and_counts_them() {
     let second = setup(&h, &json!({ "state": first["state"], "section": 1 })).unwrap();
     assert_eq!(second["roomKinds"], 2, "{second}");
     assert_eq!(second["more"], false, "{second}");
+}
+
+#[test]
+fn setup_passes_over_a_room_whose_protection_cannot_be_read_or_lies_above_it() {
+    // kr1: its protection cannot be read now: passed over and counted, the others get the kind
+    let mut h = kindless_host(3);
+    h.protection_fails = vec!["kr1".into()];
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["roomKinds"], 2, "{out}");
+    assert_eq!(out["protectedRooms"], 1, "{out}");
+    assert_eq!(kind_updates(&h), vec!["kr0".to_string(), "kr2".to_string()]);
+    // kr2 lies below a protected room: the protection is inherited, the room is passed over (the
+    // kernel would refuse its update)
+    let mut h = kindless_host(3);
+    add_view(
+        &h,
+        "kr2",
+        json!({ "id": "kr2", "parts": [ { "type": ROOM, "attributes": { "name": "n" } } ], "references": { "roomMailbox": ["kmb2"], "parent": ["archive"] } }),
+    );
+    h.protected = vec!["archive".into()];
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["roomKinds"], 2, "{out}");
+    assert_eq!(out["protectedRooms"], 1, "{out}");
+    assert_eq!(kind_updates(&h), vec!["kr0".to_string(), "kr1".to_string()]);
+    // the fake refuses that update as the kernel does, so the check is what lets setup through
+    let e = h
+        .order_as_system(
+            &json!([{ "op": "update", "id": "kr2", "types": { ROOM: { "kind": ROOM_KIND } } }]),
+        )
+        .unwrap_err();
+    assert_eq!(err_id(&e), "room.protected");
+    assert_eq!(err_params(&e)["art"], "write");
+}
+
+#[test]
+fn setup_is_idempotent_and_a_later_run_only_catches_up() {
+    // the upgrade passed over the protected kr1; kr0 and kr2 got their kind
+    let mut h = kindless_host(3);
+    h.protected = vec!["kr1".into()];
+    let params = json!({ "from": "0.23.1", "to": "0.23.1" });
+    setup(&h, &params).unwrap();
+    for r in ["kr0", "kr2"] {
+        h.views
+            .borrow_mut()
+            .iter_mut()
+            .filter(|(i, _)| i == r)
+            .for_each(|(_, v)| v["parts"][0]["attributes"]["kind"] = json!(ROOM_KIND));
+    }
+    // the protection lifted, the hook again in the same version: only kr1 gets its kind,
+    // nothing else is written again
+    h.protected.clear();
+    h.system_orders.borrow_mut().clear();
+    let out = setup(&h, &params).unwrap();
+    assert_eq!(out["roomKinds"], 1, "{out}");
+    assert_eq!(out["protectedRooms"], 0, "{out}");
+    assert_eq!(kind_updates(&h), vec!["kr1".to_string()]);
+    // (the fake keeps no key it was given, so the hook makes one again here: on a kernel that
+    // keeps it, `ensure_key_in_order` finds it and writes nothing)
+    let others = |h: &Fake| -> Vec<Value> {
+        sys_ops(h)
+            .into_iter()
+            .filter(|o| o["types"].get(crate::cursor::CURSOR_KEY).is_none())
+            .collect()
+    };
+    assert_eq!(others(&h).len(), 1, "only kr1: {:?}", others(&h));
+    // and once more: nothing left to do
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .filter(|(i, _)| i == "kr1")
+        .for_each(|(_, v)| v["parts"][0]["attributes"]["kind"] = json!(ROOM_KIND));
+    h.system_orders.borrow_mut().clear();
+    let out = setup(&h, &params).unwrap();
+    assert_eq!(out["roomKinds"], 0, "{out}");
+    assert!(others(&h).is_empty(), "{:?}", others(&h));
 }
 
 #[test]

@@ -215,8 +215,11 @@ caller who manages no mailbox, as before.
 
 From 0.23.1 an upgrade does not hang under a room protected against writing: the lifecycle hook
 `setup` passes over a mailbox room that is protected (it would refuse the room kind) and counts it
-in `protectedRooms`; once the protection is lifted, the next upgrade or activation of the module
-gives the room its kind.
+in `protectedRooms`; until the room has its kind the phase `seats` of `prepareStock` refuses it
+with the reason `room`, and nobody can be seated there. **Lift the protection of mailbox rooms
+before the upgrade**, and protect them again afterwards. A room skipped because it was protected
+gets its kind with a later module version, which catches up in `prepareStock` once the kernel
+allows it (kernel 0.13.0-beta.7).
 
 Upgrade the kernel to 0.13.0-beta.6 or later first (with the feature `host-room-protection`
 beside those of 0.22); an earlier kernel refuses the module by its `minKernel`. Under a room protected against writing, imports, sends and the reports of drones and

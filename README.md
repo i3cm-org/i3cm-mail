@@ -804,9 +804,13 @@ or depositing drone has work on an object, the object lies in its work room as w
   placements of an object are its own and a wrong remove would abort the order; whoever reads that
   room still reads these attachments after their mail has moved. The loose objects of `dms` (page images, unpacked parts) of a
   moved mail's attachments follow it: the module calls `dms:alignRooms` for them afterwards.
-- `setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock (the kernel runs
-  it as one order within 10 s and holds the module back until it succeeds); it answers
-  `{"linked": 0, "created": 0, "skipped": [], "more": false, "pendingMailboxRooms", "pendingChannels"}`, never `more` (the kernel would call it again at once); `pendingMailboxRooms` true when a mailbox without a
+- `setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock but the phase
+  `roomKinds` (the rooms of mailboxes made before 0.22 get the room kind, at most 50 per section;
+  from 0.23.1 a room protected against writing is passed over and counted) and the tenant's key
+  of the sealed cursors (the kernel runs each section as one order within 10 s and holds the
+  module back until it succeeds); it answers `{"linked": 0, "created": 0, "skipped": [], "more",
+  "state"?, "roomKinds", "protectedRooms", "pendingMailboxRooms", "pendingChannels",
+  "cursorKey"?}`, with `more: true` and `state` only after progress while mailboxes are left; `pendingMailboxRooms` true when a mailbox without a
   `room` and without a connection is left for the phase `mailboxRooms` of `prepareStock`,
   `pendingChannels` true when a mailbox with a room is no channel of `dms` yet (phase `channel`).
 - `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, as the

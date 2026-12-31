@@ -294,9 +294,9 @@ and rooms another live mailbox points to as well are passed over (a deleted mail
 but does not count). From 0.23.1 so is a room protected against writing (kernel 0.13.0-beta.6:
 by itself or a room above it, its protection read as the carrier, `room-protection`), whose update
 the kernel would refuse with `room.protected`: it is counted in `protectedRooms` and logged, the
-cursor moves on, and the room gets its kind at the next activation or upgrade of the module after
-the protection is lifted (only a lifecycle hook may give the kind; until then `prepareStock` reports
-it as before). A room whose protection cannot be read is passed over the same way. Nobody is
+cursor moves on. Until the room has its kind the phase `seats` of `prepareStock` refuses it with
+the reason `room`. Lift the protection of mailbox rooms before the upgrade. A room skipped because it was protected gets its kind with a later module version, which catches up in `prepareStock` once the kernel allows it (kernel 0.13.0-beta.7). `setup` is idempotent: a later run passes over rooms with a kind and
+an existing key, and gives the kind only to rooms still without one. A room whose protection cannot be read is passed over the same way. Nobody is
 seated and no assignment ends. All updates of a section go in one
 order, so a room the kernel refuses holds back the whole section. A section takes at most 50 mailboxes and stops when its time budget is spent; while
 mailboxes are left it answers `more: true` with `state: {"roomKinds": <cursor>}`, and the kernel

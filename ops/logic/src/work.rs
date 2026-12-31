@@ -783,8 +783,9 @@ fn give_room(
 /// `prepareStock` (mailboxes without a `room`: filter `roomToGive`, phase `mailboxRooms`;
 /// mailboxes that are no channel of `dms` yet: filter `channelToAdopt`, phase `channel`), and a
 /// mailbox becomes a channel too when it is created or moved to another room. Answers `{linked:
-/// 0, created: 0, skipped: [], more, state?, roomKinds, pendingMailboxRooms, pendingChannels}`
-/// (`roomKinds`: the rooms given their kind in this section):
+/// 0, created: 0, skipped: [], more, state?, roomKinds, protectedRooms, pendingMailboxRooms,
+/// pendingChannels}` (`roomKinds`: the rooms given their kind in this section; `protectedRooms`:
+/// those passed over for a protection, or one that could not be read):
 /// `pendingMailboxRooms` is true when a mailbox without a `room` and without a connection is left
 /// for `prepareStock` (one outside the module room, which `prepareStock` leaves, counts too);
 /// `pendingChannels` when a mailbox with a room is no channel yet. The only write: the tenant's
@@ -913,9 +914,10 @@ pub const KINDS_MAX: usize = 50;
 /// points to as well is passed over. So is a room protected against writing (kernel
 /// 0.13.0-beta.6; its protection read as the carrier, which reads the room), whose update the
 /// kernel would refuse with `room.protected` and so hold back the whole upgrade: it is counted
-/// (`protected`) and gets its kind at the next `activate` or `upgrade` of the module after the
-/// protection is lifted (only a lifecycle hook may give the kind), and `prepareStock` reports it
-/// as before. A room whose protection cannot be read is passed over the same way. Returns
+/// (`protected`); until it has its kind the phase `seats` of `prepareStock` refuses it with the
+/// reason `room`. A later module version gives it the kind in `prepareStock` once the kernel lets
+/// the carrier do so outside the lifecycle hook (kernel 0.13.0-beta.7). The hook is idempotent: a
+/// later run gives the kind only to rooms still without one. A room whose protection cannot be read is passed over the same way. Returns
 /// `Section`: the rooms given their kind, those passed over for a protection, and the last
 /// mailbox looked at when more are left (`None` when the phase is through). The cursor moves on
 /// with every call that returns one, so a section never asks for another without progress.
@@ -984,7 +986,7 @@ fn room_kinds_section(host: &dyn Host, after: Option<&str>) -> Result<Section, S
                 ),
             };
             eprintln!(
-                "mail: setup passed over the room {room} of mailbox {id}: {why}; it gets its kind at the next upgrade"
+                "mail: setup passed over the room {room} of mailbox {id}: {why}; lift the protection of mailbox rooms before the upgrade; a later module version gives it its kind in prepareStock once the kernel allows it (kernel 0.13.0-beta.7)"
             );
             protected += 1;
             kinded.push(room);

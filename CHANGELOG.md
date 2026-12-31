@@ -9,9 +9,9 @@ A fix release. Built against kernel 0.13.0-beta.6; `minKernel` stays 0.13.0-beta
   against writing refused that update with `room.protected`, the whole section failed, and the
   tenant waited with `module.upgrade_pending`. The hook now reads the protection of each room as
   its carrier and passes over a protected one (or one whose protection cannot be read): it is
-  counted in the new answer field `protectedRooms` and logged, the cursor moves on, and the room
-  gets its kind at the next activation or upgrade after the protection is lifted. `prepareStock`
-  reports it as before. The key of the sealed cursors in a protected module room was already
+  counted in the new answer field `protectedRooms` and logged, and the cursor moves on; until the
+  room has its kind the phase `seats` of `prepareStock` refuses it with the reason `room`.
+  Lift the protection of mailbox rooms before the upgrade. A room skipped because it was protected gets its kind with a later module version, which catches up in `prepareStock` once the kernel allows it (kernel 0.13.0-beta.7). The key of the sealed cursors in a protected module room was already
   asked for first and is passed over (`cursorKey: {error}`).
 
 ## 0.23.0 (2026-12-31)
