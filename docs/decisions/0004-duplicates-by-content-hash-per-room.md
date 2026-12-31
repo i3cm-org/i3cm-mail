@@ -38,6 +38,9 @@ Into a mailbox the duplicate in its room is looked for as the module's carrier; 
 another room is linked and named only when the caller reads it, so no id of another mail leaks
 (since 0.22.5 also for a mail stored uncut, whose original is looked for as the carrier, and for
 stage 2 at the end of its cut; a mail whose original nobody calling reads gets no `duplicateOf`).
+Since 0.23.0 stage 2 links a twin in the same room even when the cutting drone does not read it,
+without naming it: the mail cannot hold the key beside its twin, so the link is its only record
+of it, and the kernel shows a link only to those who read its target.
 
 Repeating an import is safe. `send` stores the key of the message it built, so a later import of
 the sent copy into the same mailbox is a duplicate. Two concurrent imports into different

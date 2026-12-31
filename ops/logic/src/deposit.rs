@@ -461,6 +461,15 @@ fn frozen_target(a: &Map<String, Value>) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Whether a deposit (`view`, `a` its attributes, read as the carrier) is frozen, itself or with
+/// the mail it was made for: no write reaches it any more.
+fn frozen_with_mail(host: &dyn Host, view: &Value, a: &Map<String, Value>) -> bool {
+    crate::freeze::is_frozen(view)
+        || target_mail(a)
+            .and_then(|m| host.get_as_system(&m).ok())
+            .is_some_and(|mv| crate::freeze::is_frozen(&mv))
+}
+
 /// The mail a deposit was made for, from its frozen target.
 fn target_mail(a: &Map<String, Value>) -> Option<String> {
     frozen_target(a)
@@ -701,7 +710,10 @@ pub fn begin_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if let Some(b) = begun_of(&a) {
         return Ok(json!({ "deposit": id, "begun": b, "repeated": true }));
     }
-    let b = json!({ "at": stamp(host.now()) });
+    // to the millisecond, so that a note another holder wrote in the same second is not taken for
+    // the reporter's own (the echo is compared as an instant: a note of 0.22.4 in whole seconds
+    // still matches its echo)
+    let b = json!({ "at": host.now().to_rfc3339_opts(SecondsFormat::Millis, true) });
     let mut u = Map::new();
     u.insert("begun".into(), b.clone());
     system_update(host, &id, &view, u)?;
@@ -791,12 +803,31 @@ fn reported(
         && crate::work::may_report(host, crate::work::WORK_DEPOSIT)?
     {
         if st == status && same_values(&a, folder, uid, uid_validity) {
+            // the report names the values stored: whether they differ from the target, as the
+            // first report answered
+            let target = frozen_target(&a);
+            let stored_folder = attr_str(&a, "folder");
+            let mismatch = stored_folder
+                .as_deref()
+                .is_some_and(|f| target["folder"].as_str() != Some(f))
+                || a.get("uidValidity")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|u| target["uidValidity"].as_i64().is_some_and(|t| t != u));
             return Ok(Reported::Repeated(json!({
                 "deposit": id, "depositStatus": st, "depositAttempts": a.get("depositAttempts").cloned().unwrap_or(Value::Null),
-                "folderMismatch": false, "repeated": true,
+                "folderMismatch": mismatch, "repeated": true,
             })));
         }
         if st == "unclear" && status == "deposited" {
+            // a deposit that froze with its mail meanwhile takes no report any more: the
+            // module's refusal, not the kernel's `object.frozen` at the write
+            if frozen_with_mail(host, &sv, &a) {
+                return Err(error(
+                    "mail.not_deposit_queued",
+                    "the deposit froze with its mail and takes no report any more",
+                    json!({ "id": id, "depositStatus": st, "frozen": true, "hint": "nothing to report: the deposit stays unclear; a person checks the drafts folder" }),
+                ));
+            }
             return Ok(Reported::Late(sv, a));
         }
         return Err(not_queued(id, Some(st)));

@@ -964,20 +964,24 @@ fn finish(
     }
     // stage 2 of the duplicate check, on the key; a replaced mail (the old one of a re-check that
     // found a difference, which this mail may replace) counts no more
-    let duplicate = match duplicates_unreplaced(host, &key, home, true)? {
-        Duplicates::SameRoom(o) => Some(o),
+    let (duplicate, same_room) = match duplicates_unreplaced(host, &key, home, true)? {
+        Duplicates::SameRoom(o) => (Some(o), true),
         Duplicates::Elsewhere(o) => {
             upd.insert("contentHash".into(), json!(key));
-            o
+            (o, false)
         }
         Duplicates::None => {
             upd.insert("contentHash".into(), json!(key));
-            None
+            (None, false)
         }
     };
-    // the duplicates were searched as the carrier: an original the caller (the cutting drone)
-    // does not read is neither linked nor named, so no id of another mail leaks
-    let duplicate = duplicate.filter(|o| host.get(o).is_ok());
+    // the duplicates were searched as the carrier: an original elsewhere that the caller (the
+    // cutting drone) does not read is not linked (the mail keeps the key, which finds it again).
+    // The twin in the same room is linked all the same: the mail cannot hold the key beside it
+    // (unique in the room), so the link is its only record of the twin; it is written as the
+    // carrier, and the kernel shows it only to those who read the twin. The answer names it
+    // only when the caller reads it, so no id of another mail leaks
+    let duplicate = duplicate.filter(|o| same_room || host.get(o).is_ok());
     // a mail linked at its import (the same original in another room, stage 1) keeps that link
     let earlier = crate::freeze::refs(&view, "duplicateOf").into_iter().next();
     if let Some(o) = duplicate.as_ref().filter(|_| earlier.is_none()) {

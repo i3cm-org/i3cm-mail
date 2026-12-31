@@ -516,9 +516,11 @@ records whose failure hangs or that wait after a failed attempt; poll it as well
     `mail.part_mismatch`. Each MIME path stands once: twice in one report, or a part at the path of
     a nested mail stored before, is `mail.bad_params` (`nested.path`, `parts.path`).
   - The group with `more` absent or `false` is the last: the stored parts must match `totals`
-    (`mail.cut_incomplete`). It writes the key, the duplicate of stage 2 (an original the drone
-    does not read is neither linked nor named: the answer's `duplicateOf` is then `null`; a link
-    made at the import is named only when the drone reads its target), ends the waiting and
+    (`mail.cut_incomplete`). It writes the key, the duplicate of stage 2 (an original in another
+    room the drone does not read is neither linked nor named: the answer's `duplicateOf` is then
+    `null`; a twin in the same room is linked all the same from 0.23.0, since the mail cannot hold
+    the key beside it, and named only when the drone reads it; a link made at the import is named
+    only when the drone reads its target), ends the waiting and
     settles the mail as `import` does (`mail:Imported`, TNEF orders, else the archive order); the
     mail stays open (`frozen: false`) and freezes later.
 - `failCut {id, status: "restart", errorId?, description?, error?}` starts a new round (the

@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.23.0 (2026-12-31)
+
+Follows kernel 0.13.0-beta.6: rooms protected against writing, deactivated accounts that take no
+seat, and deadlines for the requests of module transactions. Built against kernel
+0.13.0-beta.6; **`minKernel` rises to 0.13.0-beta.6**, with the new kernel feature
+`host-room-protection` in `kernelFeatures`.
+
+- **`room.protected` reaches the caller.** Kernel 0.13.0-beta.6 protects rooms against writing
+  (403 `room.protected`), and `may` answers `false` there. The module asks `may` before it
+  writes, so under a protection `import` answered `mail.not_importer`, `send`
+  `mail.not_a_mail`, and the drones' reports `mail.not_dispatcher`, `mail.not_depositor` and the
+  like. Where such a check refuses a caller who reads the object, the module now reads the
+  protection of the object's rooms (`room-protection`, WIT `i3cm:module@0.13.0` of kernel
+  0.13.0-beta.6; the protection of a work room as the module's carrier) and answers the kernel's
+  `room.protected` instead: `import`, `send`, `cancelSend`, `sent`, `beginAttempt`,
+  `recordAttempt`, `withdrawSending`, `beginDeposit`, `deposited`, `storeArchivePdf`,
+  `attachArchivePdf`, `addTnefParts`, `cutMail`, `failCut` and the re-check reports. A caller
+  who does not read the object gets the module's refusal as before. `room.protected` is
+  transient: report again later, never redo the work outside. A drone that loses its journal
+  while a report waits for a protection, and reports the attempt `unclear` at last, may make an
+  order with `resendIfUnclear` send twice.
+- **Deactivated accounts are not seated.** Kernel 0.13.0-beta.6 refuses to seat a deactivated
+  account (`seat.holder_invalid`, reason `deactivated`), which would abort the whole call.
+  `createMailbox` returns such a reader in `readers.notSeated`; the phase `seats` of
+  `prepareStock` keeps the old assignment of such a holder and counts it in `refused` (`holder`),
+  as other holders that cannot be seated.
+- **`upgradeStock` is faster in the phase `imported`.** It wrote each mail in a transaction of
+  its own (about seven mails a call); it now writes up to ten in one. A bundle the kernel refuses
+  is written again mail by mail, as before; `tx.too_many` and `server.busy` stop the call before
+  the bundle. The answer and the cursor keep their form: an `inboxAfter` of 0.22 goes on the same.
+  `freezeStock` still writes each mail in a transaction of its own (each expects the version it
+  read).
+- **A request that runs into the deadline ends the run.** Since kernel 0.13.0-beta.6 a write of a
+  module transaction that waits for a row lock is cancelled at the deadline of the module code
+  (`module.timeout`) instead of after 5 s. The runs that write each item in a transaction of its
+  own (`freezeReady`, `freezeStock`, `convertStock`, `upgradeStock`, the letterhead phases) now stop
+  there as for a busy kernel and answer with their `next`, instead of passing over the item.
+- **Deposits.** A late `deposited` for an unclear deposit that froze with its mail is refused with
+  `mail.not_deposit_queued` (`frozen: true`) instead of the kernel's `object.frozen`. A repeated
+  report (`repeated: true`) answers `folderMismatch` from the stored values against the target
+  (it always said `false`). `beginDeposit` writes `begun.at` to the millisecond; the echo is
+  compared as an instant, so a note in whole seconds of 0.22.4 still matches. A `retry` or
+  `failed` after `unclear` stays `mail.not_deposit_queued` (now documented).
+- **Duplicates.** Stage 2 at the end of a cut links a twin in the same room even when the cutting
+  drone does not read it (without naming it): the mail cannot hold the key beside its twin, so
+  without the link it kept no record of it. The filter by the caller's reading is documented: a
+  later reader may find a duplicate without `duplicateOf`, but with its key.
+- Docs: the table of answers for importers names `room.protected`,
+  `mail.connection_unavailable` and `mail.connection_unplaced`; the lock waits follow kernel
+  0.13.0-beta.6; an upgrade note for 0.23.
+
 ## 0.22.5 (2026-12-30)
 
 A small fix release. Built against kernel 0.13.0-beta.5; `minKernel` stays 0.13.0-beta.5.

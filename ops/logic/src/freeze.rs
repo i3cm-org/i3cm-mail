@@ -698,7 +698,9 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut first: Option<Value> = None;
     // each mail is written as the carrier in a transaction of its own (`tx::alone`): a mail whose
     // order the kernel refuses (a part the carrier may not freeze, an object it may not change, a
-    // lock another holds, a hook) is skipped (`cannotFreeze`) while the others go on. A dry run
+    // lock another holds, a hook) is skipped (`cannotFreeze`) while the others go on; a write that
+    // waited for a row another order holds until the code's deadline (`module.timeout`, kernel
+    // 0.13.0-beta.6) ends the run as a busy kernel does (`tx::busy`). A dry run
     // writes nothing and asks the carrier's rights instead (`refused_by_carrier`)
     let write = |ops: Vec<Value>| -> Result<Written, String> {
         if dry {

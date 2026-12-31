@@ -34,7 +34,9 @@ queue and reports back. Received and sent mails are frozen: they can no longer b
 deleted. An archiving worker (also a separate program) makes a PDF/A copy of each frozen mail,
 which the module stores beside the mail. The module does not fetch or send mail itself.
 
-From 0.22 it needs kernel 0.13.0-beta.5 (`minKernel`) with room kinds and seats (the kernel
+From 0.23 it needs kernel 0.13.0-beta.6 (`minKernel`, with the feature `host-room-protection`:
+a write refused under a room protected against writing answers the kernel's `room.protected`).
+From 0.22 it needed kernel 0.13.0-beta.5 with room kinds and seats (the kernel
 features `room-kinds`, `seats` and `query-room`, besides `module-transactions`, `failures` and
 `weak-references`): the room of every mailbox is of the room kind `mail:mailbox`, with the seats `informed`,
 `handler`, `responsible` and `owner`, and a mailbox's `readers` are derived from them. From 0.21 it
@@ -61,6 +63,9 @@ From 0.12 every message the module writes is built by the `compose` feature of `
 Markdown text becomes a text and an HTML part, optionally framed by a letterhead
 (`mail:Letterhead` up to 0.16; from 0.17 a template series of `tpl`, see Letterheads). `sendRendered` queues mails rendered elsewhere (a mailing) for the sending
 drone, and a mailbox names how many mails per minute it sends (`sendRate`).
+
+**Upgrading to 0.23:** install kernel 0.13.0-beta.6 or later first; nothing is migrated (see the
+operator guide, Upgrading to module 0.23).
 
 **Upgrading to 0.22:** install kernel 0.13.0-beta.5 or later first (it has the features
 `room-kinds`, `seats` and `query-room`). The

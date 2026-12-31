@@ -7643,14 +7643,15 @@ fn dep_update(h: &Fake) -> Value {
 fn begin_deposit_notes_the_begun_append_once() {
     let h = queued_deposit_host();
     let out = begin_deposit(&h, &json!({ "id": "dep1" })).unwrap();
-    assert_eq!(out["begun"], json!({ "at": "2026-11-29T18:00:00Z" }));
+    // to the millisecond (in whole seconds before 0.23.0)
+    assert_eq!(out["begun"], json!({ "at": "2026-11-29T18:00:00.000Z" }));
     assert!(out.get("repeated").is_none());
     let o = h.system_orders.borrow()[0].clone();
     assert_eq!(o["expectVersions"]["dep1"], 5, "expects the version read");
     assert_eq!(o["ops"][0]["id"], "dep1");
     assert_eq!(
         o["ops"][0]["types"][DEPOSIT],
-        json!({ "begun": { "at": "2026-11-29T18:00:00Z" } }),
+        json!({ "begun": { "at": "2026-11-29T18:00:00.000Z" } }),
         "writes the note only"
     );
     // the same call again: the note there, nothing written
@@ -17405,7 +17406,10 @@ fn stage_two_of_the_duplicate_check_skips_replaced_mails() {
             .iter()
             .any(|o| o["reference"] == LINK_DUPLICATE && o["to"] == "old1")
     );
-    // the same, but the cutting drone does not read the other mail: neither linked nor named
+    // the same, but the cutting drone does not read the other mail: not named. The twin in the
+    // same room is linked all the same (as the carrier; the kernel shows the link only to its
+    // readers): the mail cannot hold the key beside it, so without the link it would keep no
+    // record of the twin
     let mut h = cut_host(json!({}));
     h.found.borrow_mut().push((
         "contentHash = '".into(),
@@ -17414,7 +17418,17 @@ fn stage_two_of_the_duplicate_check_skips_replaced_mails() {
     h.hidden.push("old1".into());
     let out = crate::cut::cut_mail(&h, &one_group()).unwrap();
     assert_eq!(out["duplicateOf"], Value::Null, "{out}");
-    assert!(!sys_ops(&h).iter().any(|o| o["reference"] == LINK_DUPLICATE));
+    let ops = sys_ops(&h);
+    assert!(
+        ops.iter()
+            .any(|o| o["reference"] == LINK_DUPLICATE && o["to"] == "old1"),
+        "{ops:?}"
+    );
+    assert!(
+        !ops.iter()
+            .any(|o| o["op"] == "update" && o["types"][MAIL].get("contentHash").is_some()),
+        "no key beside the twin: {ops:?}"
+    );
     // the same mail, replaced by the one being cut: no duplicate
     let h = cut_host(json!({}));
     h.found.borrow_mut().push((
@@ -32339,4 +32353,101 @@ fn upgrade_stock_imported_writes_what_it_gathered_when_the_budget_runs_out() {
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 1, "one bundle: {orders:?}");
     assert_eq!(mails_in(&orders[0], &ids), ids[..n].to_vec());
+}
+
+// ---------------------------------------------------------------- review of the deposit (0.23.0)
+
+#[test]
+fn a_repeated_deposit_report_names_a_mismatch_of_the_stored_values() {
+    // unclear after a folder mismatch: the stored folder is not the target's
+    let mut h = deposit_host();
+    with_deposit(&mut h, "unclear");
+    set_dep(&h, "folder", json!("Drafts"));
+    set_dep(&h, "uidValidity", json!(17));
+    let out = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "unclear", "folder": "Drafts", "uidValidity": 17 }),
+    )
+    .unwrap();
+    assert_eq!(out["repeated"], true, "{out}");
+    assert_eq!(out["folderMismatch"], true, "{out}");
+    // another UIDVALIDITY than the target's
+    set_dep(&h, "folder", json!("Entwürfe"));
+    set_dep(&h, "uidValidity", json!(99));
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "unclear" })).unwrap();
+    assert_eq!(out["folderMismatch"], true, "{out}");
+    // the target's values: no mismatch
+    set_dep(&h, "uidValidity", json!(17));
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "unclear" })).unwrap();
+    assert_eq!(out["folderMismatch"], false, "{out}");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn a_late_deposited_on_a_frozen_deposit_is_refused_by_the_module() {
+    let late =
+        json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 });
+    // the deposit itself frozen
+    let mut h = deposit_host();
+    with_deposit(&mut h, "unclear");
+    set_view(&h, "dep1", &["frozen"], json!(true));
+    let e = deposited(&h, &late).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_deposit_queued", "{e}");
+    assert_eq!(err_status(&e), 409);
+    assert_eq!(err_params(&e)["frozen"], true, "{e}");
+    assert_eq!(err_params(&e)["depositStatus"], "unclear", "{e}");
+    assert!(h.system_orders.borrow().is_empty());
+    // frozen with its mail
+    let mut h = deposit_host();
+    with_deposit(&mut h, "unclear");
+    set_view(&h, "d1", &["frozen"], json!(true));
+    let e = deposited(&h, &late).unwrap_err();
+    assert_eq!(err_id(&e), "mail.not_deposit_queued", "{e}");
+    assert!(h.system_orders.borrow().is_empty());
+    // not frozen: taken as before
+    let mut h = deposit_host();
+    with_deposit(&mut h, "unclear");
+    assert_eq!(deposited(&h, &late).unwrap()["depositStatus"], "deposited");
+}
+
+#[test]
+fn a_begun_note_in_whole_seconds_still_matches_its_echo() {
+    // a note of 0.22.4 (whole seconds), echoed with milliseconds: the same instant
+    let h = queued_deposit_host();
+    set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00Z" }));
+    let out = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "failed", "begun": "2026-11-29T17:55:00.000Z" }),
+    )
+    .unwrap();
+    assert_eq!(out["depositStatus"], "failed", "{out}");
+    // a note of another holder in the same second, but not the same millisecond, is not cleared
+    let h = queued_deposit_host();
+    set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00.700Z" }));
+    let out = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "failed", "begun": "2026-11-29T17:55:00.200Z" }),
+    )
+    .unwrap();
+    assert_eq!(out["depositStatus"], "unclear", "{out}");
+}
+
+#[test]
+fn a_transaction_that_ran_into_the_deadline_ends_the_run() {
+    assert!(crate::tx::busy(&error(
+        "module.timeout",
+        "timeout",
+        json!({})
+    )));
+    assert!(!crate::tx::busy(&error("lock.held", "held", json!({}))));
+    // the write of the bundle waited for a row until the code's deadline: the run stops before
+    // it, passes nothing over and counts nothing as failed
+    let (h, _) = imported_stock_host(3);
+    h.tx_refusals.borrow_mut().push("module.timeout".into());
+    let out =
+        crate::inbox::upgrade_inbox(&h, true, Some("imported:"), &crate::work::Budget::start(&h))
+            .unwrap();
+    assert_eq!(out["failed"], 0, "{out}");
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(out["next"], "imported:", "{out}");
 }

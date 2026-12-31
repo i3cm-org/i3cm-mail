@@ -58,7 +58,8 @@ marker.
   kernel's 10 s limit included, aborts the whole import: nothing partial remains. The bounces of a
   delivery status notification are the exception: they are written after the import in a
   transaction of their own (see `dsn` above), attempted only within 2 s after an import that
-  took at most 4 s (a lock wait can add up to 5 s), and stay recorded even if the import's order
+  took at most 4 s (a write that waits for a lock waits at most until the deadline of the module
+  call, kernel 0.13.0-beta.6, then `module.timeout` refuses that transaction alone), and stay recorded even if the import's order
   fails later; on a host without transactions they are written in the open order, where a
   refusal aborts the import. The mail stays
   open (`frozen: false`) and gets `mail:Imported` (`importedVia` the `origin`, the mailbox account,
@@ -102,7 +103,14 @@ marker.
   named and linked only when the caller reads it (a mail stored uncut looks for it as the
   carrier, a cut one among the mails the caller reads), so no id of another mail leaks: a
   fetcher, which reads no mails, gets no `duplicateOf`. The same holds for stage 2 at the end of
-  the cut (`cutMail`): an original the cutting drone does not read is neither linked nor named.
+  the cut (`cutMail`): an original in another room the cutting drone does not read is neither
+  linked nor named (the mail keeps the key, which finds it again). From 0.23.0 a twin in the
+  same room is linked all the same, as the carrier, and named only when the drone reads it: the
+  mail cannot hold the key beside it, so without the link it kept no record of the twin. The
+  filter goes by the caller alone: whether the link is made depends on what the importer or the
+  cutting drone reads, not on what later readers read, so a reader who reads both mails may find
+  a duplicate without `duplicateOf` (it still has the key, `contentHash`, and the search by key
+  finds the original); the kernel shows a link only to those who read its target.
 - Imports into one mailbox are **not** serialised: two imports of the same mail at the same moment
   can both be stored (the key is not declared unique per room, because work rooms hold mails of
   several mailboxes). An importer should not fetch the same message twice in parallel.
@@ -294,7 +302,7 @@ marker.
 | `confirmDeposit` (as system) | `id` (the draft), `fingerprint` | write on the draft (a person's or an agent's account); over a connection, reads it and it is still on the previewed sign-in | `{mail, deposit, depositStatus: "confirmed", confirmedBy, confirmedAt}` |
 | `deposit` (as system) | `id` (the draft), `fingerprint` | write on the draft; confirmed within 7 days; mailbox target unchanged; a known way (`mail.no_deposit_way` otherwise, for example for `access` `graph`) | `{mail, deposit, depositStatus: "queued"}`; the deposit then lies in the work room of its way |
 | `depositJob` | `id` (a queued deposit) | reads the deposit (`mail.not_depositor` otherwise) | `{eml, target, mailbox, depositId, messageId, flags, fingerprint}` (plus `confirmedBy`, `confirmedAt`, and `begun` when an append was begun and not settled by a report); the message comes from the deposit's own content, so the drone reads no mail; reads only |
-| `beginDeposit` (as system) | `id` (a queued deposit the caller locked) | as `deposited`, plus the right the lock needs (`write@mail:Deposit`, `mail.not_depositor` otherwise); the deposit is queued (`mail.not_deposit_queued`); writes expecting the version read and with the caller's locks (a lock the call does not present: `lock.held`) | `{deposit, begun: {at}}`, noted at the deposit right before the drone's `APPEND`; the same call again writes nothing and answers the note already there with `repeated: true` |
+| `beginDeposit` (as system) | `id` (a queued deposit the caller locked) | as `deposited`, plus the right the lock needs (`write@mail:Deposit`, `mail.not_depositor` otherwise); the deposit is queued (`mail.not_deposit_queued`); writes expecting the version read and with the caller's locks (a lock the call does not present: `lock.held`) | `{deposit, begun: {at}}`, noted at the deposit right before the drone's `APPEND`; the same call again writes nothing and answers the note already there with `repeated: true`; `at` is written to the millisecond from 0.23.0 (in whole seconds before), and the echo of `deposited` is compared as an instant, so a note of an earlier version still matches its echo |
 | `deposited` (as system) | `id` (the deposit), `status` (`deposited`, `retry`, `failed`, `unclear`), `folder` (required for `deposited`), `uid?`, `uidValidity?`, `error?` (`{class, code}`), `retryAfter?` (seconds), `written?` (boolean, for `retry`), `begun?` (the `begun.at` of the reporter's own `beginDeposit`, echoed), `at?` | the deposit lies in `mail-work/imap-proposal` (`mail.not_waiting`) and the caller may create `mail:Report` in its work room (profile `mail-imap-proposal:depositor`, `mail.not_depositor` otherwise); for a deposit reported `unclear`, which has left the work room, only `deposited` is taken (the marker suffices), any other status is `mail.not_deposit_queued` | `{deposit, depositStatus, depositAttempts, folderMismatch}` |
 | `draftsFolderFound` (as system) | `mailbox`, `name`, `uidValidity` | reads the mailbox; it lies in `mail-work/imap-proposal` (filter `reachedOverImap`, `mail.not_waiting` otherwise) and the caller may create `mail:Report` in its work room (`mail.not_depositor` otherwise) | `{mailbox, draftsFolderName, draftsUidValidity, draftsResolvedAt}` |
 
@@ -320,8 +328,15 @@ marker.
   `depositPreview`, which replaces an unclear deposit. A late `deposited` for an unclear deposit
   still makes it `deposited`. The same `unclear` report again on an unclear deposit, or the same
   `deposited` report again on a deposited one (same folder, `uid` and `uidValidity`, as far as the
-  report names them), answers `repeated: true` and writes nothing; other reports on them are
-  `mail.not_deposit_queued`.
+  report names them), answers `repeated: true` and writes nothing; from 0.23.0 its
+  `folderMismatch` says whether the stored folder or UIDVALIDITY differs from the target, as the
+  first report answered (before, always `false`). Other reports on them are
+  `mail.not_deposit_queued`: a `retry` or `failed` after `unclear` (or after `deposited`) is not
+  taken, since only a person decides an unclear deposit; the drone drops it (no repeat, no new
+  append). Unifying these answers would change what a drone reads, so they stay as they are. A
+  late `deposited` for an unclear deposit that froze with its mail meanwhile is
+  `mail.not_deposit_queued` with `frozen: true` from 0.23.0 (before, the kernel's
+  `object.frozen` at the write): nothing is recorded, the deposit stays `unclear`.
 - `beginDeposit` cannot see the caller's lock itself (module code has no way to ask the kernel for
   locks): its write runs with the locks of the calling order and expects the version read. The
   kernel refuses it with `lock.held` while the deposit is locked by a lock the call does not
@@ -380,9 +395,14 @@ marker.
   runs inside a caller's transaction (`?transaction=`), whose rollback does not undo it. An item
   the caller's transaction (the open order) already wrote is refused by the kernel
   (`tx.written_in_order`) and counted like any refused item (`skippedFor.cannotFreeze`, `failed`,
-  `passed`). An end that runs into a lock (`order.retry`, after the kernel waited for it) is tried
+  `passed`). An end that runs into a lock (`order.retry`, after the kernel waited for it; the end
+  is the kernel's own work, not cut off by the deadline of the module call) is tried
   again once, and only while the call's time budget lasts; otherwise the item is rolled back,
-  counted and passed over, and the run goes on.
+  counted and passed over, and the run goes on. A write of an item's order that waits for a row
+  another order holds waits until the deadline of the module call (kernel 0.13.0-beta.6; before,
+  5 s) and is refused with `module.timeout`: from 0.23.0 the run stops there, as when the kernel
+  has no room for another transaction (`tx.too_many`, `server.busy`), and answers with its `next`
+  while it still can, instead of passing over the item.
 - `freezeReady` and `freezeStock` freeze the mails of `readyToFreeze` (paging through
   `freezeCandidate` and checking `importedAt`, `outcome`, `bounceUntil` and `bouncedAll`, and for
   `_freezable` the work types (`mail:SendOrder`, `mail:ArchiveOrder`, `mail:RecheckOrder`,

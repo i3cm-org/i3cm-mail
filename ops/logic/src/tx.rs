@@ -28,14 +28,24 @@ pub const TTL_SECS: u64 = 60;
 
 /// How often an end answered with `order.retry` (a lock the end ran into after waiting for it; the
 /// transaction stays open) is tried again before the item is rolled back and left for a later run:
-/// once, and only while the run's time budget lasts. The kernel waits up to 5 s for a lock before
-/// it answers `order.retry`, so every further end can cost that much of the 10 s of module code.
+/// once, and only while the run's time budget lasts. The end is the kernel's own work, which the
+/// deadline of module code does not cut off: it waits for a lock before it answers `order.retry`,
+/// so every further end can cost that wait of the 10 s of module code. (The writes of an order in
+/// the transaction wait for a lock only until that deadline since kernel 0.13.0-beta.6, then
+/// `module.timeout`; see `TIMED_OUT`.)
 const END_RETRIES: usize = 1;
 
 /// Errors that say the kernel has no room for another transaction now (too many open ones of the
 /// carrier, no slot for side requests): a run stops there and goes on later, instead of passing
 /// over every item that follows.
 const BUSY: [&str; 2] = ["tx.too_many", "server.busy"];
+
+/// The refusal of a request in a transaction of module code that ran into the deadline of the
+/// code (kernel 0.13.0-beta.6: a write waiting for a row lock is cancelled then, instead of after
+/// a lock wait of 5 s as before). The code has no time left for a further item: a run stops there
+/// as for `BUSY` and answers with its `next`, while it still can, instead of passing over the
+/// item and running into the deadline with the next one.
+const TIMED_OUT: &str = "module.timeout";
 
 /// Refusals the kernel answers when what an operation would act on changed while the hooks ran
 /// (kernel 0.13.0-beta.5): a part linked to a whole being deleted, or the links a `link` with
@@ -48,9 +58,10 @@ pub fn changed_meanwhile(e: &str) -> bool {
     crate::mailbox::error_id(e).is_some_and(|id| CHANGED_MEANWHILE.contains(&id.as_str()))
 }
 
-/// Whether an error of `alone` means the kernel is busy and the run should stop (see `BUSY`).
+/// Whether an error of `alone` means the kernel is busy, or the code's time is up, and the run
+/// should stop (see `BUSY`, `TIMED_OUT`).
 pub fn busy(e: &str) -> bool {
-    crate::mailbox::error_id(e).is_some_and(|id| BUSY.contains(&id.as_str()))
+    crate::mailbox::error_id(e).is_some_and(|id| BUSY.contains(&id.as_str()) || id == TIMED_OUT)
 }
 
 /// The refusal of a host that offers no transactions.
@@ -70,8 +81,11 @@ pub(crate) fn not_offered() -> String {
 /// time budget) is not spent; otherwise the transaction is rolled back and `order.retry` comes
 /// back, which the caller counts as a refused item and passes over while the run goes on. A
 /// refusal the kernel marks as safe to repeat (`CHANGED_MEANWHILE`) is tried once more in a new
-/// transaction while `budget` lasts. A host without transactions (`Host::transactions`) writes in
-/// the open order instead, where a refusal aborts the request.
+/// transaction while `budget` lasts. A write of the order that waits for a row another order holds
+/// (not a lock of the kernel's lock list, which `lock.held` refuses at once) waits until the
+/// deadline of the module code (kernel 0.13.0-beta.6; before, 5 s) and comes back as
+/// `module.timeout`, which `busy` takes as the end of the run. A host without transactions
+/// (`Host::transactions`) writes in the open order instead, where a refusal aborts the request.
 pub fn alone(host: &dyn Host, ops: &Value, budget: &Budget) -> Result<Value, String> {
     if !host.transactions() {
         return host.order_as_system(ops);
