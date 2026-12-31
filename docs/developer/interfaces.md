@@ -143,7 +143,7 @@ Every answer of `import` falls into one class, which tells an importer what to d
 | `mail.order_result` | 400 | `retry` | no | tries again later: the kernel answered the module unexpectedly |
 | `dms.channel_paused` (from 0.15) | | `wait` | no | waits and tries again later; nothing is lost |
 | `dms.channel_retired` (from 0.15) | | `stop` | yes | stops for this mailbox for good |
-| `room.protected` (kernel, from kernel 0.13.0-beta.6; passed on from mail 0.23.0) | 403 | `wait` | no | transient: the mailbox's room (or a room above it) is protected against writing; reports again later, once the protection is lifted, and never redoes the work outside because of it (no second fetch, append or send) |
+| `room.protected` (kernel, from kernel 0.13.0-beta.6; passed on from mail 0.23.0) | 400 (403 from a later kernel) | `wait` | no | transient: the mailbox's room (or a room above it) is protected against writing; reports again later, once the protection is lifted, and never redoes the work outside because of it (no second fetch, append or send); tell it by the id, not by the status: through a module operation kernel 0.13.0-beta.6 answers it with 400 |
 | `mail.connection_unavailable` (`createConnectionMailbox`) | 404 | `stop` | yes | stops for this connection: the caller cannot read it |
 | `mail.connection_unplaced` (`createConnectionMailbox`) | 422 | `stop` | yes | stops for this connection: it lies in no room of its own or in more than one; not worth a retry until it is placed in exactly one |
 | any other `error_id` | | by status | | 5xx `retry`, anything else `skip`; an unknown id is never a reason to stop |

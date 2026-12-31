@@ -215,7 +215,7 @@ caller who manages no mailbox, as before.
 
 Upgrade the kernel to 0.13.0-beta.6 or later first (with the feature `host-room-protection`
 beside those of 0.22); an earlier kernel refuses the module by its `minKernel`. Under a room protected against writing, imports, sends and the reports of drones and
-workers now answer the kernel's `room.protected` (403) instead of a refusal of the module
+workers now answer the kernel's `room.protected` (HTTP 400 through module operations on kernel 0.13.0-beta.6, 403 from a later kernel; tell it by the id) instead of a refusal of the module
 (`mail.not_importer`, `mail.not_a_mail`, …); the drones report again once the protection is
 lifted. Deactivated accounts are no longer seated: `createMailbox` returns them in
 `readers.notSeated`, and the phase `seats` of `prepareStock` keeps their old assignments and counts
