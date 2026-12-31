@@ -113,6 +113,14 @@ fn module_own(host: &dyn Host, room: &str) -> bool {
         })
 }
 
+/// Whether `room` is protected against writing (by itself or a room above it), read as the
+/// carrier: for a write of the module's own, such as a lifecycle hook's, that would otherwise be
+/// refused by the kernel and abort its order. `Err` when the protection cannot be read.
+pub(crate) fn protected_as_system(host: &dyn Host, room: &str) -> Result<bool, String> {
+    host.room_protection_as_system(room)
+        .map(|p| p.get("protected").and_then(Value::as_bool) == Some(true))
+}
+
 /// The module's refusal `refused`, or `room.protected` when `refusal` finds a protection.
 pub(crate) fn or_refused(host: &dyn Host, id: &str, art: &str, refused: String) -> String {
     refusal(host, id, art).unwrap_or(refused)

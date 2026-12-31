@@ -751,6 +751,21 @@ impl Fake {
             }
             return Err(e.clone());
         }
+        // as the kernel: a write into a protected room (an op on the room itself, or a create there)
+        let list = ops.get("ops").unwrap_or(ops);
+        for op in list.as_array().into_iter().flatten() {
+            let target = op
+                .get("id")
+                .or_else(|| op.get("room"))
+                .and_then(Value::as_str);
+            if let Some(r) = target.filter(|r| self.protected.iter().any(|p| p == r)) {
+                return Err(error(
+                    "room.protected",
+                    "the room is protected against writing",
+                    json!({ "room": r }),
+                ));
+            }
+        }
         let text = ops.to_string();
         if let Some(id) = self
             .refuse_ids
@@ -1939,6 +1954,10 @@ impl Host for Fake {
     fn may_as_system(&self, id: &str, art: &str) -> Result<bool, String> {
         // an object whose orders the kernel refuses (`refuse_ids`): asked first, it says no
         if self.refuse_ids.borrow().iter().any(|i| i == id) || self.system_denied.contains(&art) {
+            return Ok(false);
+        }
+        // as the kernel: a protected room says no to every write, the carrier's too
+        if !art.starts_with("read") && self.protected.iter().any(|r| r == id) {
             return Ok(false);
         }
         // as the kernel: `read@T` asks for the part `T` of the object itself, so it is `false` on
@@ -13696,7 +13715,7 @@ fn setup_does_no_work_over_the_stock() {
     let out = setup(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "roomKinds": 0, "pendingMailboxRooms": true, "pendingChannels": true })
+        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "roomKinds": 0, "protectedRooms": 0, "pendingMailboxRooms": true, "pendingChannels": true })
     );
     assert_only_the_cursor_key(&h);
     h.mailboxes = vec![];
@@ -30008,6 +30027,54 @@ fn setup_gives_existing_mailbox_rooms_the_kind_in_sections() {
         .filter(|o| o["types"].get(crate::cursor::CURSOR_KEY).is_some())
         .count();
     assert!(keys <= 1);
+}
+
+#[test]
+fn setup_passes_over_protected_rooms_and_counts_them() {
+    // kr1 protected: the upgrade goes through, the others get the kind, kr1 is counted
+    let mut h = kindless_host(3);
+    h.protected = vec!["kr1".into()];
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["roomKinds"], 2, "{out}");
+    assert_eq!(out["protectedRooms"], 1, "{out}");
+    assert_eq!(out["more"], false, "{out}");
+    assert_eq!(kind_updates(&h), vec!["kr0".to_string(), "kr2".to_string()]);
+    // without the check the kernel would refuse the section's order: the room is really written
+    // nowhere
+    assert!(!sys_ops(&h).iter().any(|o| o["id"] == "kr1"));
+    // the next upgrade after the protection is lifted gives it the kind
+    let mut h = kindless_host(3);
+    h.protected = vec!["kr1".into()];
+    setup(&h, &json!({})).unwrap();
+    h.protected.clear();
+    h.system_orders.borrow_mut().clear();
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["protectedRooms"], 0, "{out}");
+    assert!(kind_updates(&h).contains(&"kr1".to_string()));
+    // a section of protected rooms only still moves on: never more without progress
+    let n = crate::work::KINDS_MAX + 2;
+    let mut h = kindless_host(n);
+    h.protected = (0..crate::work::KINDS_MAX)
+        .map(|i| format!("kr{i}"))
+        .collect();
+    let first = setup(&h, &json!({})).unwrap();
+    assert_eq!(first["roomKinds"], 0, "{first}");
+    assert_eq!(first["protectedRooms"], crate::work::KINDS_MAX, "{first}");
+    assert_eq!(first["more"], true, "{first}");
+    let second = setup(&h, &json!({ "state": first["state"], "section": 1 })).unwrap();
+    assert_eq!(second["roomKinds"], 2, "{second}");
+    assert_eq!(second["more"], false, "{second}");
+}
+
+#[test]
+fn setup_goes_through_with_the_module_room_protected() {
+    // the key of the sealed cursors cannot be made in a protected `mail` (asked first): reported,
+    // the hook goes on
+    let mut h = kindless_host(1);
+    h.protected = vec!["room-mail".into()];
+    let out = setup(&h, &json!({})).unwrap();
+    assert_eq!(out["cursorKey"]["error"], "mail.no_cursor_key", "{out}");
+    assert_eq!(out["roomKinds"], 1, "{out}");
 }
 
 #[test]

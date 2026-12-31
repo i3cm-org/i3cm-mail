@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.23.1 (2026-12-31)
+
+A fix release. Built against kernel 0.13.0-beta.6; `minKernel` stays 0.13.0-beta.6.
+
+- **Fixed: an upgrade under a protected room no longer hangs.** The lifecycle hook `setup` gives
+  the rooms of mailboxes made before 0.22 the room kind in one order per section. A room protected
+  against writing refused that update with `room.protected`, the whole section failed, and the
+  tenant waited with `module.upgrade_pending`. The hook now reads the protection of each room as
+  its carrier and passes over a protected one (or one whose protection cannot be read): it is
+  counted in the new answer field `protectedRooms` and logged, the cursor moves on, and the room
+  gets its kind at the next activation or upgrade after the protection is lifted. `prepareStock`
+  reports it as before. The key of the sealed cursors in a protected module room was already
+  asked for first and is passed over (`cursorKey: {error}`).
+
 ## 0.23.0 (2026-12-31)
 
 Follows kernel 0.13.0-beta.6: rooms protected against writing, deactivated accounts that take no

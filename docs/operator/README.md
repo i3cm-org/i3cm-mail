@@ -213,6 +213,11 @@ caller who manages no mailbox, as before.
 
 ## Upgrading to module 0.23: kernel 0.13.0-beta.6 first
 
+From 0.23.1 an upgrade does not hang under a room protected against writing: the lifecycle hook
+`setup` passes over a mailbox room that is protected (it would refuse the room kind) and counts it
+in `protectedRooms`; once the protection is lifted, the next upgrade or activation of the module
+gives the room its kind.
+
 Upgrade the kernel to 0.13.0-beta.6 or later first (with the feature `host-room-protection`
 beside those of 0.22); an earlier kernel refuses the module by its `minKernel`. Under a room protected against writing, imports, sends and the reports of drones and
 workers now answer the kernel's `room.protected` (HTTP 400 through module operations on kernel 0.13.0-beta.6, 403 from a later kernel; tell it by the id) instead of a refusal of the module

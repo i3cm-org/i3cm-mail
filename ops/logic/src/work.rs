@@ -822,7 +822,11 @@ pub(crate) fn setup_with(
     } else {
         None
     };
-    let (given, cursor) = room_kinds_section(host, after.as_deref())?;
+    let Section {
+        given,
+        protected,
+        cursor,
+    } = room_kinds_section(host, after.as_deref())?;
     // a reference in a query of module code only through a named filter alone
     let pending = |filter: &str| -> Result<bool, String> {
         let (page, _) =
@@ -830,7 +834,7 @@ pub(crate) fn setup_with(
         Ok(!page.is_empty())
     };
     let mut out = json!({ "linked": 0, "created": 0, "skipped": [], "more": cursor.is_some(),
-        "roomKinds": given,
+        "roomKinds": given, "protectedRooms": protected,
         "pendingMailboxRooms": pending("@roomToGive")?, "pendingChannels": pending("@channelToAdopt")? });
     if let Some(c) = cursor {
         out["state"] = json!({ "roomKinds": c });
@@ -906,13 +910,16 @@ pub const KINDS_MAX: usize = 50;
 /// changes: nobody is seated and no assignment ends. Pages through `@roomWithoutKind` after the
 /// mailbox `after`, at most `KINDS_MAX` mailboxes and within the time budget. A room that is a
 /// module room, that the carrier cannot read, that has a kind already or that another mailbox
-/// points to as well is passed over. Returns `(given, cursor)`: the rooms given their kind, and the
-/// last mailbox looked at when more are left (`None` when the phase is through). The cursor moves
-/// on with every call that returns one, so a section never asks for another without progress.
-fn room_kinds_section(
-    host: &dyn Host,
-    after: Option<&str>,
-) -> Result<(usize, Option<String>), String> {
+/// points to as well is passed over. So is a room protected against writing (kernel
+/// 0.13.0-beta.6; its protection read as the carrier, which reads the room), whose update the
+/// kernel would refuse with `room.protected` and so hold back the whole upgrade: it is counted
+/// (`protected`) and gets its kind at the next `activate` or `upgrade` of the module after the
+/// protection is lifted (only a lifecycle hook may give the kind), and `prepareStock` reports it
+/// as before. A room whose protection cannot be read is passed over the same way. Returns
+/// `Section`: the rooms given their kind, those passed over for a protection, and the last
+/// mailbox looked at when more are left (`None` when the phase is through). The cursor moves on
+/// with every call that returns one, so a section never asks for another without progress.
+fn room_kinds_section(host: &dyn Host, after: Option<&str>) -> Result<Section, String> {
     let mut q = json!({ "where": "@roomWithoutKind", "limit": KINDS_MAX });
     if let Some(a) = after {
         q["after"] = json!(a);
@@ -931,6 +938,7 @@ fn room_kinds_section(
         .unwrap_or_default();
     let budget = Budget::start(host);
     let mut given = 0;
+    let mut protected = 0;
     let mut last: Option<String> = None;
     let mut stopped = false;
     let mut ops: Vec<Value> = vec![];
@@ -964,6 +972,24 @@ fn room_kinds_section(
         {
             continue;
         }
+        // a protected room (or one below a protected room) is passed over: its update would be
+        // refused and abort the section's order
+        let protection = crate::protect::protected_as_system(host, &room);
+        if protection != Ok(false) {
+            let why = match protection {
+                Ok(_) => "protected against writing".to_string(),
+                Err(e) => format!(
+                    "its protection cannot be read ({})",
+                    crate::mailbox::error_id(&e).unwrap_or_default()
+                ),
+            };
+            eprintln!(
+                "mail: setup passed over the room {room} of mailbox {id}: {why}; it gets its kind at the next upgrade"
+            );
+            protected += 1;
+            kinded.push(room);
+            continue;
+        }
         ops.push(json!({ "op": "update", "id": room, "types": { crate::ROOM: { "kind": crate::ROOM_KIND } } }));
         kinded.push(room);
         given += 1;
@@ -977,7 +1003,21 @@ fn room_kinds_section(
     // behind it
     // (stopped by the budget: behind the last mailbox looked at; else where the kernel's page ends)
     let cursor = if stopped { last } else { next }.filter(|c| after != Some(c.as_str()));
-    Ok((given, cursor))
+    Ok(Section {
+        given,
+        protected,
+        cursor,
+    })
+}
+
+/// What one section of the phase `roomKinds` did (`room_kinds_section`).
+struct Section {
+    /// rooms given their kind
+    given: usize,
+    /// rooms passed over for a protection against writing (or one that could not be read)
+    protected: usize,
+    /// the last mailbox looked at when more are left
+    cursor: Option<String>,
 }
 
 /// Whether the carrier reads `id` as a live object (a deleted mailbox keeps its links).

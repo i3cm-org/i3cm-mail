@@ -24,7 +24,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, RoomKind
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.23.0", minKernel: "0.13.0-beta.6", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room", "host-room-protection"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.23.1", minKernel: "0.13.0-beta.6", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room", "host-room-protection"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -953,8 +953,10 @@ export const filters: Record<string, FilterDef> = {
  *   `roomKinds`: the room of each mailbox made before the room kind gets the kind
  *   `mail:mailbox` (an `update` as the carrier; the kernel lets only a lifecycle hook do that),
  *   at most 50 mailboxes per section, answering `more: true` with `state` while some are left and
- *   only after progress; nobody is seated and no assignment ends; it answers `{linked: 0,
- *   created: 0, skipped: [], more, state?, roomKinds, pendingMailboxRooms, pendingChannels}`, the
+ *   only after progress; a room protected against writing is passed over and counted
+ *   (`protectedRooms`), and gets its kind at a later activation or upgrade; nobody is seated and
+ *   no assignment ends; it answers `{linked: 0, created: 0, skipped: [], more, state?, roomKinds,
+ *   protectedRooms, pendingMailboxRooms, pendingChannels}`, the
  *   two flags true while mailboxes are left for the phases `mailboxRooms` and `channel` of `prepareStock`;
  *   `prepareStock {limit?, after?}` brings what earlier versions stored into these rooms, in
  *   batches and phases (`mailboxRooms` for mailboxes without a room, except those of connections,

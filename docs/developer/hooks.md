@@ -291,7 +291,13 @@ placements, assignments and mails. Setting the kind also empties the mailbox's `
 kernel derives them from the room's seats at once, and the room has none yet (operators back up
 `readers` before the upgrade). Module rooms, rooms the carrier cannot read, rooms with a kind
 and rooms another live mailbox points to as well are passed over (a deleted mailbox keeps its link
-but does not count). Nobody is seated and no assignment ends. All updates of a section go in one
+but does not count). From 0.23.1 so is a room protected against writing (kernel 0.13.0-beta.6:
+by itself or a room above it, its protection read as the carrier, `room-protection`), whose update
+the kernel would refuse with `room.protected`: it is counted in `protectedRooms` and logged, the
+cursor moves on, and the room gets its kind at the next activation or upgrade of the module after
+the protection is lifted (only a lifecycle hook may give the kind; until then `prepareStock` reports
+it as before). A room whose protection cannot be read is passed over the same way. Nobody is
+seated and no assignment ends. All updates of a section go in one
 order, so a room the kernel refuses holds back the whole section. A section takes at most 50 mailboxes and stops when its time budget is spent; while
 mailboxes are left it answers `more: true` with `state: {"roomKinds": <cursor>}`, and the kernel
 calls it again with that `state` and `section`. The cursor is the last mailbox the section looked
@@ -314,8 +320,8 @@ by named filters: mailboxes with a room that are no channel of `dms` yet (filter
 `channelToAdopt`) are adopted by the phase `channel` of `prepareStock`, which passes over and
 reports any that `dms:adoptChannel` would refuse (`mail.channel_not_adoptable`), and a mailbox
 becomes a channel when it is created or moved. It answers `{linked: 0, created: 0, skipped: [],
-more, state?, roomKinds, pendingMailboxRooms, pendingChannels}` (`roomKinds`: the rooms given the
-kind in this section): `pendingChannels` true when such a mailbox
+more, state?, roomKinds, protectedRooms, pendingMailboxRooms, pendingChannels}` (`roomKinds`: the
+rooms given the kind in this section; `protectedRooms`: those passed over for a protection): `pendingChannels` true when such a mailbox
 is left; `pendingMailboxRooms` true when a mailbox without a `room` and without a connection is
 left; the phase `mailboxRooms` of `prepareStock` gives those
 their rooms, in pieces (a mailbox that still lies in the room `createMailbox` made with it is
