@@ -7762,6 +7762,22 @@ fn deposit_refuses_once_the_switch_is_off_and_no_append_begins() {
         err_id(&deposit_job(&h, &json!({ "id": "dep1" })).unwrap_err()),
         "mail.no_deposit_way"
     );
+    // also for a mailbox the drone no longer reads (read as the carrier)
+    let mut h = queued_deposit_host();
+    set_mb(&h, "depositWithPassword", Value::Null);
+    h.hidden.push("mb1".into());
+    assert_eq!(
+        err_id(&deposit_job(&h, &json!({ "id": "dep1" })).unwrap_err()),
+        "mail.no_deposit_way"
+    );
+    // a caller who does not read the deposit learns nothing of the mailbox
+    let mut h = queued_deposit_host();
+    set_mb(&h, "depositWithPassword", Value::Null);
+    h.hidden.push("dep1".into());
+    assert_eq!(
+        err_id(&deposit_job(&h, &json!({ "id": "dep1" })).unwrap_err()),
+        "mail.not_depositor"
+    );
     // a note already there is answered as before (the append may lie in the folder)
     let h = queued_deposit_host();
     set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00+00:00" }));
@@ -17765,8 +17781,8 @@ fn stage_two_of_the_duplicate_check_skips_replaced_mails() {
             .any(|o| o["op"] == "update" && o["types"][MAIL].get("contentHash").is_some()),
         "no key beside the twin: {ops:?}"
     );
-    // a mail linked at its import (stage 1, another room) also links the twin in its room, and
-    // the answer names the link of stage 1
+    // a mail linked at its import (stage 1, another room) gets no second link: `duplicateOf`
+    // holds one original; the answer names the link of stage 1
     let h = cut_host(json!({}));
     h.found.borrow_mut().push((
         "contentHash = '".into(),
@@ -17792,14 +17808,8 @@ fn stage_two_of_the_duplicate_check_skips_replaced_mails() {
     assert_eq!(out["duplicateOf"], "far", "{out}");
     let ops = sys_ops(&h);
     assert!(
-        ops.iter()
-            .any(|o| o["reference"] == LINK_DUPLICATE && o["to"] == "old1"),
-        "{ops:?}"
-    );
-    assert!(
-        !ops.iter()
-            .any(|o| o["reference"] == LINK_DUPLICATE && o["to"] == "far"),
-        "the link of stage 1 is not written again"
+        !ops.iter().any(|o| o["reference"] == LINK_DUPLICATE),
+        "no second link: {ops:?}"
     );
     // the same mail, replaced by the one being cut: no duplicate
     let h = cut_host(json!({}));

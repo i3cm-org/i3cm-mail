@@ -444,7 +444,9 @@ with that code. With `begun`, `depositJob` answers as before, so that the drone 
    - `unclear` ends the deposit: it leaves the work lists and a person decides (a new
      `depositPreview`). A `deposited` that comes later for that deposit is still taken (with a
      folder or UIDVALIDITY mismatch it stays `unclear`). The same `unclear` or `deposited` report
-     again answers `repeated: true`.
+     again answers `repeated: true`. A drone that no longer reads the unclear deposit (it has left
+     the work room, and the drone reads deposits only there) gets `mail.not_depositor` for such a
+     late report: the deposit stays `unclear`, a person decides, and the drone drops its note.
    - Contract duty: call `beginDeposit` before every append, and never append when `depositJob`
      names `begun` or `beginDeposit` gave no answer or answered `repeated: true`. mail does not
      enforce it (a drone that never calls it is served as before), so a drone that relies on

@@ -1085,7 +1085,7 @@ export const operations: OperationDef[] = [
   { name: "depositPreview", impersonates: ["system"] },
   { name: "confirmDeposit", impersonates: ["system"] },
   { name: "deposit", impersonates: ["system"] },
-  { name: "depositJob" },
+  { name: "depositJob", impersonates: ["system"] },
   // the depositing drone notes that it begins to append, right before its APPEND
   { name: "beginDeposit", impersonates: ["system"] },
   { name: "deposited", impersonates: ["system"] },

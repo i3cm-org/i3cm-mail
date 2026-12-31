@@ -1007,8 +1007,9 @@ pub fn begin_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// `depositJob {id}`: what the drone needs for one queued deposit: the message (`eml`, base64), the
 /// frozen target, `depositId`, `messageId`, the flags, and who confirmed it when (`confirmedBy`,
 /// `confirmedAt`), and `begun` when an append was begun (`beginDeposit`) and not settled by a
-/// report. Reads only, in the caller's identity. A deposit without `begun` whose mailbox may no
-/// longer be deposited in (`deposit_refusal`) is refused with `mail.no_deposit_way`.
+/// report. Reads only: the deposit in the caller's identity (`mail.not_depositor` when it cannot),
+/// then its mailbox as the carrier; a deposit without `begun` whose mailbox may no longer be
+/// deposited in (`deposit_refusal`) is refused with `mail.no_deposit_way`.
 pub fn deposit_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
@@ -1021,15 +1022,15 @@ pub fn deposit_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // a mailbox that may no longer be deposited in hands out no job, so that a drone that skips
     // `beginDeposit` does not append either; with a begun append the job is handed out as before,
     // so that the drone searches and reports
-    // (the mailbox read in the caller's identity: the drone reads the mailboxes; one it cannot
-    // read is left to `beginDeposit`, which reads it as the carrier)
+    // (the mailbox read as the carrier, after the caller's own read of the queued deposit above,
+    // so that the gate holds also for a mailbox the drone no longer reads; the deposit's target
+    // names the mailbox already, so a caller learns nothing it could not read)
     if begun_of(&a).is_none()
         && let Some(mb) = frozen_target(&a)["mailbox"].as_str()
-        && let Ok(mv) = host.get(mb)
-        && let Some(mb_attrs) = part(&mv, MAILBOX)
-        && let Some(reason) = deposit_refusal(mb_attrs)
+        && let Ok((_, mb_attrs)) = mailbox_by_id(host, mb)
+        && let Some(reason) = deposit_refusal(&mb_attrs)
     {
-        return Err(no_way(&id, mb, attr_str(mb_attrs, "access"), reason));
+        return Err(no_way(&id, mb, attr_str(&mb_attrs, "access"), reason));
     }
     let target: Value = attr_str(&a, "target")
         .and_then(|t| serde_json::from_str(&t).ok())

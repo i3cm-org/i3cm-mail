@@ -982,15 +982,12 @@ fn finish(
     // carrier, and the kernel shows it only to those who read the twin. The answer names it
     // only when the caller reads it, so no id of another mail leaks
     let duplicate = duplicate.filter(|o| same_room || host.get(o).is_ok());
-    // a mail linked at its import (the same original in another room, stage 1) keeps that link;
-    // a twin in the same room is linked beside it (`duplicateOf` holds many), by the same reason:
-    // the link is the mail's only record of that twin
-    let linked = crate::freeze::refs(&view, "duplicateOf");
-    let earlier = linked.first().cloned();
-    if let Some(o) = duplicate
-        .as_ref()
-        .filter(|o| earlier.is_none() || (same_room && !linked.contains(o)))
-    {
+    // a mail linked at its import (the same original in another room, stage 1) keeps that link
+    // and gets no second one: `duplicateOf` holds at most one original (`dms`: the end
+    // `duplicates` takes many, `duplicateOf` one). A twin in the same room is then left without
+    // a record at this mail; the link of stage 1 names the original
+    let earlier = crate::freeze::refs(&view, "duplicateOf").into_iter().next();
+    if let Some(o) = duplicate.as_ref().filter(|_| earlier.is_none()) {
         ops.push(json!({ "op": "link", "reference": LINK_DUPLICATE, "from": id, "to": o }));
     }
     // the answer names the link the mail has, but only an original the caller reads (the mail
