@@ -629,6 +629,7 @@ reads, and an error a run ends with leaves out parameters naming objects it cann
 | `mail.no_smtp` | 422 | `send` or `sendRendered` from a mailbox without `smtpServer`; from `sendJob` with `params.attempt` and `params.final: true` |
 | `mail.no_deposit_way` | 422 | `deposit` of a deposit no way module deposits (for example `access` `graph`) |
 | `mail.bad_parent` | 422 | `createMailbox` with a `parent` outside `mail` |
+| `room.protected` | 403 | from 0.23.0 (kernel 0.13.0-beta.6): where the module's own check of a right refused a caller who reads the object, and a room of the object (for `import` the mailbox's room, for a report of a drone its work room) is protected against writing; `params` `{room, art, id, hint}` as the kernel's (`room` the protecting room); transient: report again later, never redo the work outside (see [interfaces.md](interfaces.md#what-an-importer-does-with-each-answer-of-import)) |
 
 Kernel errors pass through unchanged, for example `rights.denied`, `object.not_found`,
 `room.unknown`, `upload.not_found`, `upload.consumed`, `integrity.not_unique`, `version.changed`,

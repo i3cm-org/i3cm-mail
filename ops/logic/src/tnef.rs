@@ -137,10 +137,15 @@ fn check_worker(
         return Err(not_waiting(id, attrs));
     }
     if !host.may(id, MAY_LOCK)? {
-        return Err(error(
-            "mail.not_tnef_worker",
-            "the attachment does not wait for parts from you",
-            json!({ "id": id, "hint": "report only attachments taken from the filter readyToTnef, as the TNEF worker" }),
+        return Err(crate::protect::or_refused(
+            host,
+            id,
+            MAY_LOCK,
+            error(
+                "mail.not_tnef_worker",
+                "the attachment does not wait for parts from you",
+                json!({ "id": id, "hint": "report only attachments taken from the filter readyToTnef, as the TNEF worker" }),
+            ),
         ));
     }
     Ok(())

@@ -36,7 +36,7 @@ pub const WORK_ROOMS: [&str; 4] = [WORK_SMTP, WORK_DEPOSIT, WORK_TNEF, WORK_ARCH
 /// The marker type of the work rooms: a drone or worker holds `create` on it in its work room.
 pub const REPORT: &str = "mail:Report";
 /// What `may` is asked at the work room of the object reported on.
-const MAY_REPORT: &str = "create@mail:Report";
+pub(crate) const MAY_REPORT: &str = "create@mail:Report";
 
 /// The way module that deposits drafts over IMAP or DavMail.
 pub const DEPOSIT_WAY: &str = "mail-imap-proposal";
@@ -171,11 +171,15 @@ pub fn report(host: &dyn Host, id: &str, room: &str) -> Result<Report, String> {
     if !lies_in(&view, &rid) {
         return Ok(Report::NotWaiting);
     }
-    Ok(if host.may(&rid, MAY_REPORT)? {
-        Report::Ok
-    } else {
-        Report::Denied
-    })
+    if host.may(&rid, MAY_REPORT)? {
+        return Ok(Report::Ok);
+    }
+    // a protection of the work room (or a room above it) takes the marker away: the kernel's
+    // `room.protected` reaches the drone, not a refusal of the module
+    if let Some(e) = crate::protect::refusal_at_work_room(host, &rid, id, MAY_REPORT) {
+        return Err(e);
+    }
+    Ok(Report::Denied)
 }
 
 /// Whether the caller holds the marker of the work room `room` (see `report`), whatever lies there:

@@ -705,6 +705,15 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
                     && crate::work::may_create_at_mailbox(host, mb, "create@mail:MailAttachment")?
             };
             if !allowed {
+                // a reader refused by a protection of the mailbox's room gets the kernel's
+                // `room.protected`, not `mail.not_importer`
+                if readable
+                    && let Some(home) = crate::work::mailbox_home(host, mb, &view)
+                    && let Some(e) =
+                        crate::protect::refusal_at(host, &[home], mb, "create@mail:Mail")
+                {
+                    return Err(e);
+                }
                 return Err(refused());
             }
             crate::channel::refuse_import(mb, crate::channel::state(&view).as_deref())?;

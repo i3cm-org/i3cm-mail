@@ -166,7 +166,7 @@ fn check_of(host: &dyn Host, id: &str) -> Result<Check, String> {
     let view = host.get_as_system(id).map_err(|_| not_waiting(id))?;
     if part(&view, MAIL).is_some() && part(&view, RECHECK_ORDER).is_some() {
         if !host.may(id, &format!("write@{RECHECK_ORDER}"))? {
-            return Err(not_cutter(id));
+            return Err(refused(host, id, RECHECK_ORDER));
         }
         return Ok(Check {
             id: id.to_string(),
@@ -180,7 +180,7 @@ fn check_of(host: &dyn Host, id: &str) -> Result<Check, String> {
         return Err(not_waiting(id));
     }
     if !host.may(id, &format!("write@{RECHECK}"))? {
-        return Err(not_cutter(id));
+        return Err(refused(host, id, RECHECK));
     }
     let mail = refs(&view, "mail")
         .into_iter()
@@ -194,6 +194,12 @@ fn check_of(host: &dyn Host, id: &str) -> Result<Check, String> {
         mail_view,
         order: false,
     })
+}
+
+/// `not_cutter`, or the kernel's `room.protected` when a room of `id` is protected against writing
+/// (`protect::refusal`; `type_` the type the write was asked for).
+fn refused(host: &dyn Host, id: &str, type_: &str) -> String {
+    crate::protect::or_refused(host, id, &format!("write@{type_}"), not_cutter(id))
 }
 
 fn not_cutter(id: &str) -> String {
@@ -217,7 +223,7 @@ fn make_stock(host: &dyn Host, id: &str) -> Result<Option<String>, String> {
         return Ok(Some(r));
     }
     if !host.may(id, &format!("write@{RECHECK}"))? {
-        return Err(not_cutter(id));
+        return Err(refused(host, id, RECHECK));
     }
     let Some(ops) = stock_ops(host, id, &view, "rc")? else {
         return Ok(None);

@@ -143,9 +143,26 @@ Every answer of `import` falls into one class, which tells an importer what to d
 | `mail.order_result` | 400 | `retry` | no | tries again later: the kernel answered the module unexpectedly |
 | `dms.channel_paused` (from 0.15) | | `wait` | no | waits and tries again later; nothing is lost |
 | `dms.channel_retired` (from 0.15) | | `stop` | yes | stops for this mailbox for good |
+| `room.protected` (kernel, from kernel 0.13.0-beta.6; passed on from mail 0.23.0) | 403 | `wait` | no | transient: the mailbox's room (or a room above it) is protected against writing; reports again later, once the protection is lifted, and never redoes the work outside because of it (no second fetch, append or send) |
+| `mail.connection_unavailable` (`createConnectionMailbox`) | 404 | `stop` | yes | stops for this connection: the caller cannot read it |
+| `mail.connection_unplaced` (`createConnectionMailbox`) | 422 | `stop` | yes | stops for this connection: it lies in no room of its own or in more than one; not worth a retry until it is placed in exactly one |
 | any other `error_id` | | by status | | 5xx `retry`, anything else `skip`; an unknown id is never a reason to stop |
 
 The class decides, not the status: where the status is left open, it is the kernel's or `dms`'s.
+
+**Protected rooms.** From kernel 0.13.0-beta.6 a room can be protected against writing; every
+write there is refused with `room.protected` (403, `params.room` the protecting room, `params.art`
+the art), and `may` answers `false` there. From 0.23.0 the module passes it on wherever its own
+check of a right would have refused instead (`import`, `send`, `cancelSend`, the reports of the
+drones and workers: `sent`, `beginAttempt`, `recordAttempt`, `beginDeposit`, `deposited`,
+`storeArchivePdf`, `addTnefParts`, `cutMail`, `failCut`, the re-check reports, `attachArchivePdf`):
+it reads the protection of the object's rooms (`room-protection`, in the caller's identity; of a
+work room as the module's carrier) and answers `room.protected` instead of `mail.not_importer`,
+`mail.not_a_mail`, `mail.not_dispatcher` and the like. Only a caller who reads the object (the
+mailbox for `import`) learns of it; one who does not gets the module's refusal as before. A write
+the module makes as its carrier into a protected room fails with the kernel's `room.protected`,
+unchanged. For every caller the class is `wait`: transient, report again later, never redo the
+work outside (a fetch, an append, a send) because of it.
 
 Since version 0.14 `import` refuses no message for its content: one the module cannot read or cut
 (`mail.unparsable`, `mail.too_many_parts`, too deep a nesting, a MIME limit) is stored uncut and cut
@@ -223,7 +240,11 @@ only by the module's operations below, as the carrier:
      order for a person (`resolveUnclear`), and it leaves `needsSend`. An order sends again at
      once only once: a second unclear attempt of the same order always waits for a person. While
      it waits, a drone whose journal later shows that the server took the mail may report `sent`
-     for that same attempt: the module takes it as `resolveUnclear` with `sent` would.
+     for that same attempt: the module takes it as `resolveUnclear` with `sent` would. A report
+     refused with `room.protected` (see *Protected rooms* above) is not recorded: the drone keeps
+     it in its journal and reports again later. A drone that loses that journal meanwhile, and
+     reports the attempt `unclear` at last, may make an order with `resendIfUnclear` send the mail
+     a second time.
    - `not_sent` with `errorId` `setup.*` (for example `setup.login`, `setup.connect`): the attempt
      ended before the mail was handed over (no `DATA`). The module records the entry (it replaces a
      `not_sent` entry before it and counts `repeats`), takes `started` and the send log's `begun`

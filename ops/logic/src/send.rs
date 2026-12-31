@@ -1124,10 +1124,16 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let carrier = campaign_carrier(host, &sv, attrs, mb.as_deref())?;
     // only the module puts a mail into `queued` (as the carrier), for a caller who may write it
     if !host.may(&id, "write@mail:Mail")? || (!carrier && !host.may(&id, "write@dms:Document")?) {
-        return Err(error(
-            "mail.not_a_mail",
-            "the mail cannot be written",
-            json!({ "id": id, "hint": "give the id of a draft you may write" }),
+        // a protected room answers as the kernel would, `room.protected`
+        return Err(crate::protect::or_refused(
+            host,
+            &id,
+            "write@mail:Mail",
+            error(
+                "mail.not_a_mail",
+                "the mail cannot be written",
+                json!({ "id": id, "hint": "give the id of a draft you may write" }),
+            ),
         ));
     }
     // asked at the room of the mailbox, not beside it (every room it lies in, its work room too):
@@ -1135,7 +1141,12 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // the caller cannot see is read as the carrier, and a mail of no mailbox is not sent
     let mb = mb.ok_or_else(|| no_mailbox(&id))?;
     if !carrier && !may_send_from(host, &mb, true)? {
-        return Err(not_sender(&mb));
+        return Err(crate::protect::or_refused(
+            host,
+            &mb,
+            SEND_RIGHT,
+            not_sender(&mb),
+        ));
     }
     // the carrier stands in for the sender only for a released campaign: a caller who is not the
     // mailing's dispatcher learns that first, before anything about the mailbox
@@ -1652,10 +1663,15 @@ pub(crate) fn cancel_send_stock(host: &dyn Host, params: &Value) -> Result<Value
         )
     })?;
     if !host.may(&id, "write@mail:Mail")? {
-        return Err(error(
-            "mail.not_a_mail",
-            "the mail cannot be written",
-            json!({ "id": id, "hint": "give the id of a queued mail you may write" }),
+        return Err(crate::protect::or_refused(
+            host,
+            &id,
+            "write@mail:Mail",
+            error(
+                "mail.not_a_mail",
+                "the mail cannot be written",
+                json!({ "id": id, "hint": "give the id of a queued mail you may write" }),
+            ),
         ));
     }
     let current = attr_str(attrs, "sendStatus");

@@ -318,9 +318,17 @@ fn order_expecting(host: &dyn Host, id: &str, view: &Value, ops: Vec<Value>) -> 
 fn drone_mail(host: &dyn Host, id: &str) -> Result<Value, String> {
     let at_mail = host.may(id, MAY_LOCK)?;
     if !at_mail {
+        // the right at the mail taken away by a protection of its room: the kernel's
+        // `room.protected` reaches the drone, which reports again later
+        if let Some(e) = crate::protect::refusal(host, id, MAY_LOCK) {
+            return Err(e);
+        }
         let room = crate::work::room_id(host, crate::work::WORK_SMTP)?;
         if !host.may(&room, REPORT_MARKER)? {
-            return Err(not_dispatcher(id));
+            return Err(
+                crate::protect::refusal_at_work_room(host, &room, id, REPORT_MARKER)
+                    .unwrap_or_else(|| not_dispatcher(id)),
+            );
         }
     }
     let sv = host.get_as_system(id).map_err(|_| not_dispatcher(id))?;
@@ -921,16 +929,26 @@ fn sender_mail(host: &dyn Host, id: &str) -> Result<(Value, String), String> {
         ));
     }
     if !host.may(id, "write@mail:Mail")? {
-        return Err(error(
-            "mail.not_a_mail",
-            "the mail cannot be written",
-            json!({ "id": id, "hint": "give the id of a mail you may write" }),
+        return Err(crate::protect::or_refused(
+            host,
+            id,
+            "write@mail:Mail",
+            error(
+                "mail.not_a_mail",
+                "the mail cannot be written",
+                json!({ "id": id, "hint": "give the id of a mail you may write" }),
+            ),
         ));
     }
     let mb = crate::send::mailbox_of_mail(host, id, &view)?
         .ok_or_else(|| crate::send::no_mailbox(id))?;
     if !crate::send::may_send_from(host, &mb, false)? {
-        return Err(crate::send::not_sender(&mb));
+        return Err(crate::protect::or_refused(
+            host,
+            &mb,
+            crate::send::SEND_RIGHT,
+            crate::send::not_sender(&mb),
+        ));
     }
     let sv = host.get_as_system(id)?;
     Ok((sv, mb))

@@ -301,6 +301,15 @@ impl mail_logic::Host for Kernel<'_> {
                 .seat_holders(room, seat)?,
         )
     }
+
+    // protected rooms (kernel feature `host-room-protection`), in the caller's identity
+    fn room_protection(&self, room: &str) -> Result<Value, String> {
+        parse(self.0.room_protection(room)?)
+    }
+
+    fn room_protection_as_system(&self, room: &str) -> Result<Value, String> {
+        parse(self.0.impersonate("mail:system")?.room_protection(room)?)
+    }
 }
 
 impl Guest for Mail {

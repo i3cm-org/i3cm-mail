@@ -165,10 +165,15 @@ fn waiting_mail(host: &dyn Host, id: &str) -> Result<Value, String> {
     if host.may(id, &format!("write@{CUT_RECORD}"))? {
         Ok(view)
     } else {
-        Err(error(
-            "mail.not_cutter",
-            "the mail does not wait for a report from you",
-            json!({ "id": id, "hint": "report only mails taken from the filter readyToCut, as the cutting drone" }),
+        Err(crate::protect::or_refused(
+            host,
+            id,
+            &format!("write@{CUT_RECORD}"),
+            error(
+                "mail.not_cutter",
+                "the mail does not wait for a report from you",
+                json!({ "id": id, "hint": "report only mails taken from the filter readyToCut, as the cutting drone" }),
+            ),
         ))
     }
 }

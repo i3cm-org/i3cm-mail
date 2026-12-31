@@ -153,14 +153,20 @@ fn target(host: &dyn Host, id: &str) -> Result<Target, String> {
 /// The caller must be the archiving worker of the work: `write` on the order at the mail, or on
 /// the open archive PDF (profile `archiver`, which holds it only to lock them).
 fn check_archiver(host: &dyn Host, t: &Target) -> Result<(), String> {
-    let ok = match t {
-        Target::Order { mail, .. } => host.may(mail, &format!("write@{ARCHIVE_ORDER}"))?,
-        Target::Stock { pdf, .. } => host.may(pdf, &format!("write@{ARCHIVE}"))?,
+    let (id, art) = match t {
+        Target::Order { mail, .. } => (mail.as_str(), format!("write@{ARCHIVE_ORDER}")),
+        Target::Stock { pdf, .. } => (pdf.as_str(), format!("write@{ARCHIVE}")),
     };
-    if ok {
+    if host.may(id, &art)? {
         Ok(())
     } else {
-        Err(not_archiver(t.mail()))
+        // a protected room answers as the kernel would, `room.protected`
+        Err(crate::protect::or_refused(
+            host,
+            id,
+            &art,
+            not_archiver(t.mail()),
+        ))
     }
 }
 
@@ -217,7 +223,12 @@ pub fn archive_job(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 return Err(e);
             }
             if !host.may(&id, &format!("write@{ARCHIVE}"))? {
-                return Err(not_archiver(&id));
+                return Err(crate::protect::or_refused(
+                    host,
+                    &id,
+                    &format!("write@{ARCHIVE}"),
+                    not_archiver(&id),
+                ));
             }
             let room = crate::freeze::room_of_mail(host, &sv).ok_or_else(|| no_work(&id))?;
             let p = crate::local_name("pdf", &id);
@@ -628,10 +639,15 @@ pub fn attach_archive_pdf(host: &dyn Host, params: &Value) -> Result<Value, Stri
         ));
     }
     if !host.may(&mail, "create@mail:Mail")? {
-        return Err(error(
-            "mail.not_importer",
-            "you may not import into the room of this mail",
-            json!({ "id": mail, "hint": "ask for the profile importer in the room of the mailbox" }),
+        return Err(crate::protect::or_refused(
+            host,
+            &mail,
+            "create@mail:Mail",
+            error(
+                "mail.not_importer",
+                "you may not import into the room of this mail",
+                json!({ "id": mail, "hint": "ask for the profile importer in the room of the mailbox" }),
+            ),
         ));
     }
     let b = brought_pdf(&json!({ "archivePdf": { "ticket": params.get("ticket"), "sha256": params.get("sha256") } }))?

@@ -59,6 +59,7 @@ pub mod letterhead;
 pub mod mailbox;
 pub mod order;
 pub mod original;
+pub mod protect;
 pub mod recheck;
 pub mod release;
 pub mod relocate;
@@ -425,6 +426,28 @@ pub trait Host {
             json!({ "hint": "run the module on a kernel with the feature seats" }),
         ))
     }
+    /// The protection of room `room` against writing, read in the caller's identity (kernel
+    /// feature `host-room-protection`, `room-protection`): `{id, protected, protectedAt,
+    /// protectedBy, _may: {protect}}`, `protectedBy` the nearest protected room on its path, `null`
+    /// when it is not protected. A room the caller neither reads nor may protect is
+    /// `room.unknown`. Asked only after a check of the module refused a write, to tell a protected
+    /// room from a missing right (`protect::refusal`).
+    fn room_protection(&self, room: &str) -> Result<Value, String> {
+        Err(error(
+            "room.unknown",
+            "this host does not know protected rooms",
+            json!({ "room": room }),
+        ))
+    }
+    /// `room_protection` read as the carrier `system`, which holds `protect` on the module's own
+    /// rooms: for the work rooms, which a drone reporting there need not read.
+    fn room_protection_as_system(&self, room: &str) -> Result<Value, String> {
+        Err(error(
+            "room.unknown",
+            "this host does not know protected rooms",
+            json!({ "room": room }),
+        ))
+    }
 }
 
 /// Kernels from 0.12 call an upload's pickup ticket `ticket`: wherever an operation takes `upload`
@@ -522,6 +545,8 @@ pub fn status(id: &str) -> u16 {
         | "mail.not_sender"
         | "mail.not_campaign_dispatcher"
         | "mail.not_cutter" => 404,
+        // as the kernel: a write into a room protected against writing (kernel 0.13.0-beta.6)
+        "room.protected" => 403,
         "mail.too_large"
         | "mail.no_content"
         | "mail.not_a_pdf"

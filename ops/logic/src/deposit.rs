@@ -127,7 +127,12 @@ fn writable_draft(host: &dyn Host, id: &str) -> Result<Value, String> {
     let view = host.get(id).map_err(|_| not_found())?;
     let attrs = part(&view, MAIL).ok_or_else(not_found)?;
     if !host.may(id, "write@mail:Mail")? {
-        return Err(not_found());
+        return Err(crate::protect::or_refused(
+            host,
+            id,
+            "write@mail:Mail",
+            not_found(),
+        ));
     }
     let status = attr_str(attrs, "sendStatus");
     if status.as_deref() != Some("draft") {
@@ -686,7 +691,12 @@ pub fn begin_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
     })?;
     let (view, a) = queued_for_drone(host, &id)?;
     if !host.may(&id, MAY_LOCK)? {
-        return Err(not_depositor(&id));
+        return Err(crate::protect::or_refused(
+            host,
+            &id,
+            MAY_LOCK,
+            not_depositor(&id),
+        ));
     }
     if let Some(b) = begun_of(&a) {
         return Ok(json!({ "deposit": id, "begun": b, "repeated": true }));
@@ -797,7 +807,14 @@ fn reported(
             .as_deref()
             == Some("unclear")
     {
-        // an unclear deposit has left the work room: only the drone's marker reaches it
+        // an unclear deposit has left the work room: only the drone's marker reaches it. A
+        // protection of the work room takes the marker away: the drone gets `room.protected`
+        let rid = crate::work::room_id(host, crate::work::WORK_DEPOSIT)?;
+        if let Some(e) =
+            crate::protect::refusal_at_work_room(host, &rid, id, crate::work::MAY_REPORT)
+        {
+            return Err(e);
+        }
         return Err(not_depositor(id));
     }
     let (view, a) = queued_for_drone(host, id)?;

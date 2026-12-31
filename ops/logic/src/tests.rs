@@ -308,6 +308,9 @@ struct Fake {
     system_may: bool,
     /// arts `may_as_system` answers no to whatever `system_may` says (`read@base:Group`, `delete`)
     system_denied: Vec<&'static str>,
+    /// rooms protected against writing (kernel 0.13.0-beta.6): `may` answers `false` for every
+    /// art but reading on them and on what lies in them, `room-protection` names them
+    protected: Vec<String>,
     clock_ms: std::cell::Cell<i64>,
     tick_ms: i64,
     /// the local names the orders of the running operation created (the kernel keeps them for the
@@ -452,6 +455,7 @@ impl Fake {
                 .collect(),
             system_may: true,
             system_denied: vec![],
+            protected: vec![],
             clock_ms: std::cell::Cell::new(0),
             tick_ms: 0,
             local_refs: RefCell::new(vec![]),
@@ -1842,6 +1846,17 @@ impl Host for Fake {
                 json!({ "art": "grant" }),
             ));
         }
+        // as the kernel: a protected room on the path of a placement lets it count for reading
+        // only (here: the room itself, or a room the object's view names)
+        if !self.protected.is_empty() && !art.starts_with("read") {
+            let mut rooms = vec![id.to_string()];
+            if let Some((_, v)) = self.views.borrow().iter().rfind(|(i, _)| i == id) {
+                rooms.extend(crate::work::rooms_of(v));
+            }
+            if rooms.iter().any(|r| self.protected.contains(r)) {
+                return Ok(false);
+            }
+        }
         // as the kernel: `read@T` asks the object's part of the type T; a room that carries no
         // such type (it is a room and a folder) gives `false`
         if let Some(t) = art.strip_prefix("read@")
@@ -1897,6 +1912,17 @@ impl Host for Fake {
 
     fn me(&self) -> Result<String, String> {
         Ok(self.me.clone())
+    }
+
+    fn room_protection(&self, room: &str) -> Result<Value, String> {
+        let on = self.protected.iter().any(|r| r == room);
+        Ok(
+            json!({ "id": room, "protected": on, "protectedBy": if on { json!(room) } else { Value::Null } }),
+        )
+    }
+
+    fn room_protection_as_system(&self, room: &str) -> Result<Value, String> {
+        self.room_protection(room)
     }
 
     fn may_as_system(&self, id: &str, art: &str) -> Result<bool, String> {
@@ -17832,6 +17858,7 @@ const MODULE_SOURCES: &[(&str, &str)] = &[
     ("order", include_str!("order.rs")),
     ("original", include_str!("original.rs")),
     ("recheck", include_str!("recheck.rs")),
+    ("protect", include_str!("protect.rs")),
     ("release", include_str!("release.rs")),
     ("relocate", include_str!("relocate.rs")),
     ("dsn", include_str!("dsn.rs")),
@@ -20289,7 +20316,7 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
     let m = include_str!("../../../i3cm/module.ts");
     let t = include_str!("../../../i3cm/types/mail.ts");
     assert!(m.contains(
-        "minKernel: \"0.13.0-beta.5\", kernelFeatures: [\"module-transactions\", \"failures\", \"weak-references\", \"room-kinds\", \"seats\", \"query-room\"]"
+        "minKernel: \"0.13.0-beta.6\", kernelFeatures: [\"module-transactions\", \"failures\", \"weak-references\", \"room-kinds\", \"seats\", \"query-room\", \"host-room-protection\"]"
     ));
     assert!(t.contains("@ns(\"mail\") @requires(Mail) @noFreeze @retries(5) @failureContext(\"send\")\nexport class SendOrder"));
     assert!(t.contains("export class SendLog"));
@@ -28210,7 +28237,9 @@ fn the_readers_of_a_mailbox_protect_no_account_or_group() {
     // letterhead series and edition a mail is built in) or are the module's own
     assert_eq!(t.matches("@weak ").count(), 1);
     let m = include_str!("../../../i3cm/module.ts");
-    assert!(m.contains("\"weak-references\", \"room-kinds\", \"seats\", \"query-room\"]"));
+    assert!(m.contains(
+        "\"weak-references\", \"room-kinds\", \"seats\", \"query-room\", \"host-room-protection\"]"
+    ));
 }
 
 #[test]
@@ -29330,7 +29359,7 @@ fn the_module_declares_the_room_kind_mailbox_with_four_seats() {
         assert!(line.contains("fill: \"grant\""), "{line}");
         assert_eq!(line.contains("single: true"), seat == "owner", "{line}");
     }
-    assert!(m.contains("\"room-kinds\", \"seats\", \"query-room\"]"));
+    assert!(m.contains("\"room-kinds\", \"seats\", \"query-room\", \"host-room-protection\"]"));
     assert_eq!(crate::ROOM_KIND, "mail:mailbox");
     // the seat profiles name no room: they act at the room of the seat
     for p in ["seatReader", "seatDrafter", "seatSender", "seatOwner"] {
@@ -32049,4 +32078,123 @@ fn prepare_stock_seats_leaves_an_own_mailbox_of_a_deactivated_person() {
     assert_eq!(out["ended"], 0, "{out}");
     assert_eq!(out["refused"], json!({ "holder": 1 }), "{out}");
     assert!(deleted_by_caller(&h).is_empty());
+}
+
+// ---------------------------------------------------------------- rooms protected against writing
+
+/// The kernel's `room.protected` with the protecting room and the art (`params.room`, `params.art`).
+fn assert_protected(e: &str, room: &str, art: &str) {
+    assert_eq!(err_id(e), "room.protected", "{e}");
+    assert_eq!(err_status(e), 403, "{e}");
+    let p = err_params(e);
+    assert_eq!(p["room"], room, "{e}");
+    assert_eq!(p["art"], art, "{e}");
+}
+
+#[test]
+fn import_into_a_protected_mailbox_room_answers_room_protected() {
+    let mut h = Fake::new();
+    h.offers = true;
+    h.protected = vec!["r1".into()];
+    let e = import_eml(&h, PLAIN).unwrap_err();
+    assert_protected(&e, "r1", "create");
+    assert!(h.system_orders.borrow().is_empty());
+    // a channel of `dms`: mayIngest says no under the protection, the reader learns why
+    let mut h = channel_host(false, true, Some("active"));
+    h.protected = vec!["r1".into()];
+    assert_protected(&import_eml(&h, PLAIN).unwrap_err(), "r1", "create");
+    // a caller who cannot read the mailbox learns nothing, as before
+    let mut h = channel_host(false, false, Some("active"));
+    h.protected = vec!["r1".into()];
+    assert_eq!(
+        err_id(&import_eml(&h, PLAIN).unwrap_err()),
+        "mail.not_a_mailbox"
+    );
+    // a protection elsewhere changes nothing
+    let mut h = Fake::new();
+    h.offers = true;
+    h.protected = vec!["r9".into()];
+    assert!(import_eml(&h, PLAIN).is_ok());
+}
+
+#[test]
+fn send_of_a_draft_in_a_protected_room_answers_room_protected() {
+    let mut h = sending_host();
+    h.may = true;
+    add_view(&h, "d1", draft_view("draft"));
+    h.protected = vec!["r1".into()];
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_protected(&e, "r1", "write");
+    assert!(h.system_orders.borrow().is_empty());
+    // without the protection the module's own refusal stays
+    let mut h = sending_host();
+    h.may = true;
+    add_view(&h, "d1", draft_view("draft"));
+    h.grants
+        .push(("d1".into(), "write@mail:Mail".into(), false));
+    assert_eq!(
+        err_id(&send(&h, &json!({ "id": "d1" })).unwrap_err()),
+        "mail.not_a_mail"
+    );
+}
+
+#[test]
+fn drone_reports_under_a_protection_answer_room_protected() {
+    // the sending drone's work room protected (or a room above it): `sent`
+    let mut h = queued_host(true);
+    h.protected = vec![ROOM_SMTP.into()];
+    let e = sent(&h, &json!({ "id": "d1", "status": "sent" })).unwrap_err();
+    assert_protected(&e, ROOM_SMTP, "create");
+    assert!(h.system_orders.borrow().is_empty());
+    // the mail's room protected: `recordAttempt`
+    let mut h = ordered_host();
+    h.protected = vec!["r1".into()];
+    let e = record_attempt(
+        &h,
+        &json!({ "id": "d1", "attempt": 1, "result": "sent", "at": "2026-11-29T18:05:00Z" }),
+    )
+    .unwrap_err();
+    assert_protected(&e, "r1", "write");
+    assert!(h.system_orders.borrow().is_empty());
+    // the depositing drone's work room: `deposited` and `beginDeposit`
+    let mut h = queued_deposit_host();
+    h.protected = vec![ROOM_DEPOSIT.into()];
+    let e = deposited(
+        &h,
+        &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 }),
+    )
+    .unwrap_err();
+    assert_protected(&e, ROOM_DEPOSIT, "create");
+    let e = begin_deposit(&h, &json!({ "id": "dep1" })).unwrap_err();
+    assert_protected(&e, ROOM_DEPOSIT, "create");
+    assert!(h.system_orders.borrow().is_empty());
+    // the archiving worker: `storeArchivePdf` on the open PDF and on the archive order
+    let mut h = archive_host(true);
+    h.protected = vec!["r1".into()];
+    for id in ["k1", "o1"] {
+        let e = store_archive_pdf(&h, &json!({ "id": id, "status": "done", "upload": "pdf1" }))
+            .unwrap_err();
+        assert_protected(&e, "r1", "write");
+    }
+    assert!(h.system_orders.borrow().is_empty());
+    // the TNEF worker: `addTnefParts`
+    let mut h = tnef_host(true);
+    h.protected = vec!["r1".into()];
+    let e = add_tnef_parts(&h, &json!({ "id": "t1", "status": "done", "sha256": "cd".repeat(32), "outcome": "ok", "parts": [] })).unwrap_err();
+    assert_protected(&e, "r1", "write");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn a_protection_reaches_only_a_caller_who_reads_the_object() {
+    // the worker cannot read the open PDF: it gets the module's refusal, which tells it nothing
+    let mut h = archive_host(true);
+    h.protected = vec!["r1".into()];
+    h.hidden.push("k1".into());
+    let e = store_archive_pdf(
+        &h,
+        &json!({ "id": "k1", "status": "done", "upload": "pdf1" }),
+    )
+    .unwrap_err();
+    assert_ne!(err_id(&e), "room.protected", "{e}");
 }

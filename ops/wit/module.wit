@@ -1,7 +1,7 @@
-// Copied from i3cm-org/i3cm-base, branch feat/rooms-seats (commit 2524332cdb2d0227c6bc9184892fa60119c25b9a),
-// wit/module.wit (unchanged below); the module is built against it. It adds `seat-holders`,
-// `seats-of` and `may-caller` to the WIT of 0.13.0-beta.3: a component built against it needs a
-// kernel with the feature `seats`.
+// Copied from i3cm-org/i3cm-base, tag v0.13.0-beta.6 (commit 8ca93a00b16a02bda35ad0f4b942d95c3f2cd4ca),
+// wit/module.wit (unchanged below); the module is built against it. Of what it adds to the WIT of
+// 0.13.0-beta.3 the component imports `seat-holders` and `seats-of` (kernel feature `seats`) and
+// `room-protection` (kernel feature `host-room-protection`), not `may-caller` or `get-with`.
 package i3cm:module@0.13.0;
 
 /// What the kernel offers module code: a handle on the open order, nothing more.
@@ -9,8 +9,10 @@ package i3cm:module@0.13.0;
 /// 0.13.0 (kernel 0.13) adds explicit transactions for module code: `begin-transaction`,
 /// `end-transaction`, `rollback-transaction`, `transaction-lock` and `transactions`, and `order` takes
 /// `"transaction": "<id>"`; it also adds `fail`, a failed attempt of processing work, and
-/// `may-with`, `may` with options (`exceptOwn`), and `blockers`, what would stand in the way of a
-/// delete; with the kernel feature `seats` also `seat-holders`, `seats-of` and `may-caller`. The kernel
+/// `may-with`, `may` with options (`exceptOwn`), `blockers`, what would stand in the way of a
+/// delete, `get-with`, `get` with a choice of reference ends, and `room-protection`, whether a
+/// room is protected against writing; with the kernel feature `seats`
+/// also `seat-holders`, `seats-of` and `may-caller`. The kernel
 /// still runs components built against 0.12 (`wit/compat/module-0.12.0.wit`), 0.11, 0.10, 0.9,
 /// 0.8, 0.7 and 0.6.
 ///
@@ -367,6 +369,21 @@ interface host {
     /// report another attempt, take the lock anew. Answers `{"attempts", "retries", "failed",
     /// "counted", "failureType", "retryAfter"}`. Not on a read-only handle.
     fail: func(id: string, request: string) -> result<string, string>;
+    /// `get` with options (0.13.0, added after 0.13.0-beta.4): `options` is JSON
+    /// `{"ends": ["<end>", ...]}` (an empty string is `{}`). `ends` names the reference ends
+    /// `references` reports: only those (each as `get` reports it, at most 100 targets; a name
+    /// the object does not have is left out), none for an empty list; without `ends`, all filled
+    /// ends as `get`. Malformed options are `module.bad_get_options`. Naming fewer ends reads
+    /// less: each end costs its targets' read checks.
+    get-with: func(id: string, options: string) -> result<string, string>;
+    /// The protection of room `room` against writing (0.13.0, added after 0.13.0-beta.5.2), as
+    /// `GET /v1/rooms/{id}` answers it for the handle's identity: `{"id", "protected",
+    /// "protectedAt", "protectedBy", "_may": {"protect"}}`; `protectedBy` is the nearest protected
+    /// room on its path (the room itself first), `null` when it is not protected. Read in the
+    /// open order: a `protect` or `unprotect` it ran already counts. A room the identity cannot
+    /// read and may not protect is `room.unknown` (a module's carrier
+    /// holds `protect` on the module's own rooms). Lets a module skip its protected rooms in repair work.
+    room-protection: func(room: string) -> result<string, string>;
   }
 }
 

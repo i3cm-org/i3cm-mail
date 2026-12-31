@@ -5,16 +5,18 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, RoomKind
  * letterheads are template series of `tpl` of kind `letterhead` (0.5.0-alpha.3 or later), so it
  * requires that one too. It is
  * mandatory: every tenant has it. `version` is the module's own version (the lifecycle hook runs
- * when it rises). Requires kernel 0.13.0-beta.5 (`minKernel`; a pre-release that kernel reads as
- * SemVer: the first release with room kinds and seats, the hook parameters `new` and
- * `deletedWith`, and seat groups that end with their room) with the features `module-transactions`, `failures`, `weak-references`, `room-kinds`,
- * `seats` and `query-room` (`kernelFeatures`; a weak reference does not keep its target from being
+ * when it rises). Requires kernel 0.13.0-beta.6 (`minKernel`; a pre-release that kernel reads as
+ * SemVer: room kinds and seats, the hook parameters `new` and `deletedWith`, and seat groups
+ * that end with their room came with 0.13.0-beta.5, rooms protected against writing and
+ * `room-protection` with 0.13.0-beta.6) with the features `module-transactions`, `failures`, `weak-references`, `room-kinds`,
+ * `seats`, `query-room` and `host-room-protection` (`kernelFeatures`; a weak reference does not keep its target from being
  * deleted, and an older kernel would ignore the mark; the rooms of mailboxes are of the room kind
  * `mail:mailbox` with seats, which a kernel without the two features refuses; `query` with the
  * filter key `room` finds the groups, assignments and memberships placed in a room, which
  * `dropMailboxRoom` looks at before it deletes the room of a deleted mailbox): the
- * component is built against WIT `i3cm:module@0.13.0` with `seat-holders`, `seats-of` and
- * `may-caller` (kernel feature `seats`), whose explicit
+ * component is built against WIT `i3cm:module@0.13.0` with `seat-holders` and `seats-of` (kernel
+ * feature `seats`) and `room-protection` (kernel feature `host-room-protection`: where a check
+ * of a right refuses, the module tells a protected room, `room.protected`, from a missing right), whose explicit
  * transactions let a run over many mails write each one alone, whose `fail` reports work to
  * the kernel's failure list, and whose `blockers` tells what would stand in the way of a delete
  * (a component that imports it does not link on earlier kernels). Sending is an order on the mail (`mail:SendOrder`, a processing type
@@ -22,7 +24,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, RoomKind
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.22.5", minKernel: "0.13.0-beta.5", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.22.5", minKernel: "0.13.0-beta.6", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room", "host-room-protection"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
