@@ -297,7 +297,10 @@ fn seatable(host: &dyn Host, holder: &str) -> bool {
 /// What `holder` is as a holder of a seat, read in the caller's view as `seatable` reads it:
 /// `Some(Holder::Group)` for a group that is no seat group, `Some(Holder::Account)` for a live
 /// account no person invited as an agent, `None` for anything the kernel would not seat (or the
-/// caller cannot read). A seat with `single` (the seat `owner`) takes an account only.
+/// caller cannot read). A seat with `single` (the seat `owner`) takes an account only. A
+/// deactivated account (`deactivated: true` on any of its parts) is `None`: the kernel refuses
+/// to seat it (`seat.holder_invalid`, reason `deactivated`), which would abort the whole order.
+/// Asked only for a holder that does not hold the seat yet (seating it again changes nothing).
 pub(crate) fn holder_kind(host: &dyn Host, holder: &str) -> Option<Holder> {
     let Ok(view) = host.get(holder) else {
         return None;
@@ -319,7 +322,20 @@ pub(crate) fn holder_kind(host: &dyn Host, holder: &str) -> Option<Holder> {
     let account = types
         .iter()
         .any(|t| *t == "base:PersonAccount" || *t == "base:DroneAccount");
-    (account && link_ends(&view, "delegation").is_empty()).then_some(Holder::Account)
+    (account && !deactivated(&view) && link_ends(&view, "delegation").is_empty())
+        .then_some(Holder::Account)
+}
+
+/// Whether an account's view says it is switched off: `deactivated: true` on any part the caller
+/// reads (the attribute belongs to `base:Account`, which the view may name apart or within the
+/// account's own part).
+fn deactivated(view: &Value) -> bool {
+    view.get("parts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.get("attributes"))
+        .any(|a| a.get("deactivated").and_then(Value::as_bool) == Some(true))
 }
 
 /// The two kinds of holders of a seat (`holder_kind`).

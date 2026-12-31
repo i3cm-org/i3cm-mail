@@ -161,7 +161,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   (`mail.mailbox_exists`). A `parent` outside `mail` is refused (`mail.bad_parent`).
 - `readers` are accounts or groups, seated on the seat `informed` of the new room in the caller's
   name: only when the caller may grant memberships at the room and read the new mailbox. Names that
-  could not be seated (no such account or group, a seat group, an agent account other than a drone's, which may be an agent a person invited, or a caller who may not grant there)
+  could not be seated (no such account or group, a seat group, an agent account other than a drone's, which may be an agent a person invited, a deactivated account, or a caller who may not grant there)
   come back in `readers.notSeated` and are stored nowhere; seat them later as shown under Seats.
   The kernel still checks that the caller holds the seat's rights and may refuse the whole call
   (`grant.beyond_own`).

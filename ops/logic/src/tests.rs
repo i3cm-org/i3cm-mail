@@ -560,6 +560,27 @@ impl Fake {
                     json!({ "holder": holder, "reason": "carrier" }),
                 ));
             }
+            // a deactivated account takes no seat it does not hold yet (kernel 0.13.0-beta.6)
+            let off = self.carrier_object(holder).is_some_and(|v| {
+                v["parts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|p| p["attributes"]["deactivated"].as_bool() == Some(true))
+            });
+            let held = self.seats.borrow().iter().any(|x| {
+                Some(x.0.as_str()) == op["room"].as_str()
+                    && Some(x.1.as_str()) == op["seat"].as_str()
+                    && x.2 == holder
+                    && x.3.is_none()
+            });
+            if kind == "seat" && off && !held {
+                return Err(error(
+                    "seat.holder_invalid",
+                    "a deactivated account takes no seat",
+                    json!({ "holder": holder, "reason": "deactivated" }),
+                ));
+            }
         }
         Ok(())
     }
@@ -31915,4 +31936,117 @@ fn prepare_stock_seats_refuses_what_the_caller_may_not_grant() {
     // the page went to its end: the next call goes on after it
     let next = out["next"].as_str().unwrap();
     assert!(next.starts_with("seats:"), "{next}");
+}
+
+// ---------------------------------------------------------------- deactivated accounts and seats
+
+/// A person's account that is switched off (`deactivated: true`), in the part `base:Account` when
+/// `apart`, else in the account's own part.
+fn deactivated_person(h: &Fake, id: &str, apart: bool) {
+    let parts = if apart {
+        json!([ { "type": "base:Account", "attributes": { "login": id, "deactivated": true } }, { "type": "base:PersonAccount", "attributes": {} } ])
+    } else {
+        json!([ { "type": "base:PersonAccount", "attributes": { "login": id, "deactivated": true } } ])
+    };
+    add_view(h, id, json!({ "id": id, "parts": parts }));
+}
+
+#[test]
+fn create_mailbox_leaves_a_deactivated_reader_unseated() {
+    let mut h = admin(Fake::new());
+    may_seat(&mut h);
+    person(&h, "u2");
+    deactivated_person(&h, "u3", false);
+    deactivated_person(&h, "u4", true);
+    // an account switched on again is seated as before
+    add_view(
+        &h,
+        "u5",
+        json!({ "id": "u5", "parts": [ { "type": "base:PersonAccount", "attributes": { "login": "u5", "deactivated": false } } ] }),
+    );
+    let out = create_mailbox(&h, &json!({ "name": "Accounting inbox", "server": "imap.example.org:993", "account": "acc", "credentialRef": "secret-1", "readers": ["u3", "u2", "u4", "u5"], "parent": "room-mail" })).unwrap();
+    // the kernel would refuse the deactivated ones and abort the call: they come back unseated
+    assert_eq!(out["seated"], json!(["u2", "u5"]), "{out}");
+    assert_eq!(out["readers"]["notSeated"], json!(["u3", "u4"]), "{out}");
+}
+
+#[test]
+fn prepare_stock_seats_counts_a_deactivated_holder_as_refused_and_keeps_its_assignment() {
+    let mut h = Fake::new();
+    h.may = true;
+    let mb = seats_mailbox(&h, "mb1", "r1", false);
+    h.found
+        .borrow_mut()
+        .push(("@withRoom".into(), json!({ "items": [mb], "next": null })));
+    person(&h, "u1");
+    deactivated_person(&h, "u2", false);
+    deactivated_person(&h, "u3", true);
+    // u3 holds `informed` already: seating it again would change nothing, its assignment ends
+    h.seats
+        .borrow_mut()
+        .push(("r1".into(), "informed".into(), "u3".into(), None));
+    placed_assignment(&h, "r1", "a1", "mail:reader", "u1", json!({}));
+    placed_assignment(&h, "r1", "a2", "mail:drafter", "u2", json!({}));
+    placed_assignment(&h, "r1", "a3", "mail:reader", "u3", json!({}));
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["phase"], "seats", "{out}");
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["seated"], 1, "{out}");
+    assert_eq!(out["ended"], 2, "{out}");
+    assert_eq!(out["refused"], json!({ "holder": 1 }), "{out}");
+    assert_eq!(
+        out["firstRefusal"],
+        json!({ "mailbox": "mb1", "reason": "holder" }),
+        "{out}"
+    );
+    assert!(
+        out["reason"].as_str().unwrap().contains("deactivated"),
+        "{out}"
+    );
+    // the deactivated holder keeps its old assignment: nothing is lost silently
+    let gone = deleted_by_caller(&h);
+    assert!(gone.contains(&"a1".to_string()) && gone.contains(&"a3".to_string()));
+    assert!(!gone.contains(&"a2".to_string()), "{gone:?}");
+    // a second run moves nothing more and reports the same refusal, never hanging
+    drop_deleted(&h);
+    h.found
+        .borrow_mut()
+        .push(("@withRoom".into(), json!({ "items": [mb], "next": null })));
+    let again = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(again["done"], 0, "{again}");
+    assert_eq!(again["skipped"], 1, "{again}");
+    assert_eq!(again["refused"], json!({ "holder": 1 }), "{again}");
+    assert_eq!(again["next"], "mailboxes:", "{again}");
+}
+
+#[test]
+fn prepare_stock_seats_leaves_an_own_mailbox_of_a_deactivated_person() {
+    let mut h = Fake::new();
+    h.may = true;
+    let mb = seats_mailbox(&h, "mb1", "r1", true);
+    h.found
+        .borrow_mut()
+        .push(("@withRoom".into(), json!({ "items": [mb], "next": null })));
+    deactivated_person(&h, "u1", false);
+    placed_assignment(
+        &h,
+        "r1",
+        "a1",
+        "mail:reader",
+        "u1",
+        json!({ "origin": "module:mail" }),
+    );
+    placed_assignment(
+        &h,
+        "r1",
+        "a2",
+        "mail:importer",
+        "u1",
+        json!({ "origin": "module:mail" }),
+    );
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["seated"], 0, "{out}");
+    assert_eq!(out["ended"], 0, "{out}");
+    assert_eq!(out["refused"], json!({ "holder": 1 }), "{out}");
+    assert!(deleted_by_caller(&h).is_empty());
 }

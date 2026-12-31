@@ -659,7 +659,7 @@ export const filters: Record<string, FilterDef> = {
  *   `mail:mailbox`, created with `base:Folder`), and
  *   points the mailbox to that room; then `dms:adoptChannel` (as the carrier) links the channel's
  *   room and its ingest lists (mails and attachments, in the mailbox's room); a `parent` outside `mail` is refused (`mail.bad_parent`);
- *   then each of `readers` (groups and the accounts of persons and drones; no seat group, no other agent account, which may be an agent a person invited) is seated on the seat `informed` of the
+ *   then each of `readers` (groups and the accounts of persons and drones; no seat group, no other agent account, which may be an agent a person invited, no deactivated account) is seated on the seat `informed` of the
  *   room in an order of the caller, when the caller may grant memberships at the room and read
  *   mails there (`seated`); the others come back in `readers.notSeated` with the seat, the room
  *   and a hint, and are stored nowhere (the kernel still checks the limits of granting on
