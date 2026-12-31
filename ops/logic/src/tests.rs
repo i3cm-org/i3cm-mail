@@ -32198,3 +32198,145 @@ fn a_protection_reaches_only_a_caller_who_reads_the_object() {
     .unwrap_err();
     assert_ne!(err_id(&e), "room.protected", "{e}");
 }
+
+// ---------------------------------------------------------------- bundles of the phase `imported`
+
+/// A host with `n` open received mails of an earlier version (`m00`, `m01`, …) on one page of
+/// `@importedCandidate` (only their ids, so each is read).
+fn imported_stock_host(n: usize) -> (Fake, Vec<String>) {
+    let mut h = Fake::new();
+    h.system = true;
+    let ids: Vec<String> = (0..n).map(|i| format!("m{i:02}")).collect();
+    for id in &ids {
+        add_view(
+            &h,
+            id,
+            json!({ "id": id, "room": "r1", "parts": [ { "type": MAIL, "attributes": { "folder": "INBOX" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "message/rfc822" } }),
+        );
+    }
+    let items: Vec<Value> = ids.iter().map(|i| json!({ "id": i })).collect();
+    h.found.borrow_mut().push((
+        "@importedCandidate".into(),
+        json!({ "items": items, "next": null }),
+    ));
+    (h, ids)
+}
+
+/// The ids of the mails among `ids` an order names.
+fn mails_in(order: &Value, ids: &[String]) -> Vec<String> {
+    let text = order.to_string();
+    ids.iter()
+        .filter(|i| text.contains(&format!("\"{i}\"")))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn upgrade_stock_imported_writes_ten_mails_per_transaction() {
+    let (h, ids) = imported_stock_host(12);
+    let out =
+        crate::inbox::upgrade_inbox(&h, true, Some("imported:"), &crate::work::Budget::start(&h))
+            .unwrap();
+    assert_eq!(out["imported"], 12, "{out}");
+    assert_eq!(out["failed"], 0, "{out}");
+    assert_eq!(out["more"], false, "{out}");
+    assert_eq!(out["next"], Value::Null, "{out}");
+    assert_eq!(
+        h.tx_log.borrow().clone(),
+        ["begin:tx1", "end:tx1", "begin:tx2", "end:tx2"]
+    );
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 2, "{orders:?}");
+    assert_eq!(mails_in(&orders[0], &ids), ids[..10].to_vec());
+    assert_eq!(mails_in(&orders[1], &ids), ids[10..].to_vec());
+}
+
+#[test]
+fn upgrade_stock_imported_writes_a_refused_bundle_mail_by_mail() {
+    let (h, ids) = imported_stock_host(5);
+    // the kernel refuses m03 at the end of its transaction, alone or in the bundle
+    h.refuse_end_ids.borrow_mut().push("m03".into());
+    let out =
+        crate::inbox::upgrade_inbox(&h, true, Some("imported:"), &crate::work::Budget::start(&h))
+            .unwrap();
+    assert_eq!(out["imported"], 4, "{out}");
+    assert_eq!(out["failed"], 1, "{out}");
+    assert_eq!(out["firstFailure"]["id"], "m03", "{out}");
+    assert_eq!(out["more"], false, "{out}");
+    let log = h.tx_log.borrow().clone();
+    assert_eq!(&log[..2], ["begin:tx1", "abort:tx1"], "{log:?}");
+    let begun = log.iter().filter(|l| l.starts_with("begin:")).count();
+    assert_eq!(begun, 1 + 5, "the bundle, then each mail alone: {log:?}");
+    let orders = h.system_orders.borrow().clone();
+    let written: Vec<String> = orders.iter().flat_map(|o| mails_in(o, &ids)).collect();
+    assert_eq!(written, ["m00", "m01", "m02", "m04"]);
+    // a bundle of one refused is that mail's own refusal: no second try
+    let (h, _) = imported_stock_host(1);
+    h.refuse_end_ids.borrow_mut().push("m00".into());
+    let out =
+        crate::inbox::upgrade_inbox(&h, true, Some("imported:"), &crate::work::Budget::start(&h))
+            .unwrap();
+    assert_eq!(out["failed"], 1, "{out}");
+    assert_eq!(
+        h.tx_log.borrow().clone(),
+        ["begin:tx1", "abort:tx1", "rollback:tx1"]
+    );
+}
+
+#[test]
+fn upgrade_stock_imported_stops_before_a_bundle_the_kernel_has_no_room_for() {
+    let (h, _) = imported_stock_host(3);
+    h.tx_refusals.borrow_mut().push("tx.too_many".into());
+    let out =
+        crate::inbox::upgrade_inbox(&h, true, Some("imported:"), &crate::work::Budget::start(&h))
+            .unwrap();
+    assert_eq!(out["imported"], 0, "{out}");
+    assert_eq!(out["failed"], 0, "{out}");
+    assert_eq!(out["more"], true, "{out}");
+    // the cursor stays before the bundle: no mail is passed by
+    assert_eq!(out["next"], "imported:", "{out}");
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn upgrade_stock_imported_takes_a_cursor_of_earlier_versions() {
+    // `imported:<id>` as 0.22 answered it goes on after that mail
+    let (h, ids) = imported_stock_host(4);
+    let rest: Vec<Value> = ids[2..].iter().map(|i| json!({ "id": i })).collect();
+    h.found.borrow_mut().insert(
+        0,
+        (
+            "@importedCandidate after=m01".into(),
+            json!({ "items": rest, "next": null }),
+        ),
+    );
+    let out = crate::inbox::upgrade_inbox(
+        &h,
+        true,
+        Some("imported:m01"),
+        &crate::work::Budget::start(&h),
+    )
+    .unwrap();
+    assert_eq!(out["imported"], 2, "{out}");
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 1, "{orders:?}");
+    assert_eq!(mails_in(&orders[0], &ids), ["m02", "m03"]);
+}
+
+#[test]
+fn upgrade_stock_imported_writes_what_it_gathered_when_the_budget_runs_out() {
+    let (mut h, ids) = imported_stock_host(6);
+    // the clock moves on at every reading: the budget is spent after a few mails
+    h.tick_ms = 700;
+    let out =
+        crate::inbox::upgrade_inbox(&h, true, Some("imported:"), &crate::work::Budget::start(&h))
+            .unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    let n = out["imported"].as_u64().unwrap() as usize;
+    assert!((1..6).contains(&n), "{out}");
+    // the cursor names the last mail written, never one only gathered
+    assert_eq!(out["next"], format!("imported:{}", ids[n - 1]), "{out}");
+    let orders = h.system_orders.borrow().clone();
+    assert_eq!(orders.len(), 1, "one bundle: {orders:?}");
+    assert_eq!(mails_in(&orders[0], &ids), ids[..n].to_vec());
+}

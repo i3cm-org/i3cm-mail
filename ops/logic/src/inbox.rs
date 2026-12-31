@@ -745,6 +745,222 @@ enum Step {
     Stop,
 }
 
+/// Most mails the phase `imported` writes in one transaction. Each transaction costs about half a
+/// second whatever it holds (opened, ended, its hooks), so a transaction per mail gave about
+/// seven mails a call; ten in one give many times that.
+pub const IMPORTED_BUNDLE: usize = 10;
+
+/// One item `try_order` of `upgrade_inbox` writes on its own (or counts as failed).
+type TryOne<'a> =
+    dyn FnMut(&str, Result<Vec<Value>, String>, &mut usize) -> Result<Step, String> + 'a;
+
+/// The phase `imported` of `upgrade_inbox`: pages through `IMPORTED_STOCK` as `walk` does, from
+/// `start`, and writes the operations of up to `IMPORTED_BUNDLE` mails in one transaction
+/// (`tx::alone`), counting them in `done`. A bundle the kernel refuses is written again mail by
+/// mail through `try_one` (as before bundling: a refused mail counts in `failed` and is passed
+/// over), while the budget lasts; when the kernel has no room for another transaction the walk
+/// stops before the bundle. What was gathered when the budget is spent is still written as one
+/// bundle; its mails are tried alone only in a later call. Returns as `walk`: `None` when the
+/// filter ended, else `Some(cursor)`, the id to go on after, so that a mail not written is never
+/// passed by the cursor (the cursor keeps its form: one of 0.22 goes on the same).
+fn walk_imported(
+    host: &dyn Host,
+    budget: &crate::work::Budget,
+    start: Option<String>,
+    done: &mut usize,
+    try_one: &mut TryOne<'_>,
+) -> Result<Option<Option<String>>, String> {
+    // the page cursor; everything up to `upto` is handled; `seen` the last mail looked at
+    let mut after = start.clone();
+    let mut upto = start;
+    let mut seen = upto.clone();
+    let mut bundle: Vec<(String, Vec<Value>)> = vec![];
+    loop {
+        let mut q = json!({ "where": IMPORTED_STOCK, "limit": UPGRADE_PAGE });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let (items, next) = crate::import::items(&host.query_as_system(MAIL, &q)?);
+        for (m, item) in items
+            .iter()
+            .filter_map(|i| Some((i.get("id").and_then(Value::as_str)?, i)))
+        {
+            if budget.spent(host) {
+                flush_imported(
+                    host,
+                    budget,
+                    &mut bundle,
+                    &mut upto,
+                    &seen,
+                    done,
+                    try_one,
+                    false,
+                )?;
+                return Ok(Some(upto));
+            }
+            match imported_ops(host, m, item) {
+                None => {}
+                Some(Ok(ops)) => bundle.push((m.to_string(), ops)),
+                // the operations could not be made: counted as failed, nothing to write
+                Some(Err(e)) => {
+                    if let Step::Stop = try_one(m, Err(e), done)? {
+                        flush_imported(
+                            host,
+                            budget,
+                            &mut bundle,
+                            &mut upto,
+                            &seen,
+                            done,
+                            try_one,
+                            false,
+                        )?;
+                        return Ok(Some(upto));
+                    }
+                }
+            }
+            seen = Some(m.to_string());
+            if bundle.is_empty() {
+                upto = seen.clone();
+            }
+            if bundle.len() >= IMPORTED_BUNDLE
+                && !flush_imported(
+                    host,
+                    budget,
+                    &mut bundle,
+                    &mut upto,
+                    &seen,
+                    done,
+                    try_one,
+                    true,
+                )?
+            {
+                return Ok(Some(upto));
+            }
+        }
+        match next {
+            // a cursor that does not move on ends the walk (with items left)
+            Some(n) if after.as_deref() == Some(n.as_str()) => {
+                flush_imported(
+                    host,
+                    budget,
+                    &mut bundle,
+                    &mut upto,
+                    &seen,
+                    done,
+                    try_one,
+                    true,
+                )?;
+                return Ok(Some(upto));
+            }
+            Some(n) => after = Some(n),
+            None => {
+                return Ok(
+                    if flush_imported(
+                        host,
+                        budget,
+                        &mut bundle,
+                        &mut upto,
+                        &seen,
+                        done,
+                        try_one,
+                        true,
+                    )? {
+                        None
+                    } else {
+                        Some(upto)
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// The operations of the phase `imported` for candidate `m` (`item`, its object on the page):
+/// `None` for a mail that is no stock (told from the page when it holds whole objects, else read
+/// as the carrier) or needs nothing, else its operations or the error that kept them from being
+/// made.
+fn imported_ops(host: &dyn Host, m: &str, item: &Value) -> Option<Result<Vec<Value>, String>> {
+    if item.get("parts").is_some() && !imported_stock(item) {
+        return None;
+    }
+    let mv = host.get_as_system(m).ok()?;
+    if !imported_stock(&mv) {
+        return None;
+    }
+    let ops = inbox_pending(host, m, &mv, &[]).map(|others| {
+        let mut ops = vec![imported_op(
+            host,
+            m,
+            "stock",
+            None,
+            crate::freeze::mail_attr(&mv, "folder"),
+        )];
+        ops.extend(inbox_done_ops(host, m, &mv, others));
+        ops
+    });
+    match ops {
+        Ok(o) if o.is_empty() => None,
+        r => Some(r),
+    }
+}
+
+/// Writes the gathered `bundle` in one transaction and empties it. Answers whether the walk goes
+/// on: written, `upto` moves to `seen` and the mails count in `done`; the kernel without room for
+/// another transaction (`tx::busy`) stops the walk before the bundle; any other refusal writes the
+/// mails one by one through `try_one` when `alone` is set and the budget lasts (a bundle of one is
+/// that mail's own refusal, counted at once), and else stops before the bundle, which a later call
+/// takes up again.
+#[allow(clippy::too_many_arguments)]
+fn flush_imported(
+    host: &dyn Host,
+    budget: &crate::work::Budget,
+    bundle: &mut Vec<(String, Vec<Value>)>,
+    upto: &mut Option<String>,
+    seen: &Option<String>,
+    done: &mut usize,
+    try_one: &mut TryOne<'_>,
+    alone: bool,
+) -> Result<bool, String> {
+    let items = std::mem::take(bundle);
+    if items.is_empty() {
+        *upto = seen.clone();
+        return Ok(true);
+    }
+    let ops: Vec<Value> = items.iter().flat_map(|(_, o)| o.iter().cloned()).collect();
+    let e = match crate::tx::alone(host, &Value::Array(ops), budget) {
+        Ok(_) => {
+            *done += items.len();
+            *upto = seen.clone();
+            return Ok(true);
+        }
+        Err(e) if crate::tx::busy(&e) => return Ok(false),
+        Err(e) => e,
+    };
+    if items.len() == 1 {
+        let (id, _) = &items[0];
+        if let Step::Stop = try_one(id, Err(e), done)? {
+            return Ok(false);
+        }
+        *upto = seen.clone();
+        return Ok(true);
+    }
+    if !alone {
+        return Ok(false);
+    }
+    // one of them was refused: each on its own, as before bundling
+    for (id, ops) in items {
+        if budget.spent(host) {
+            return Ok(false);
+        }
+        if let Step::Stop = try_one(&id, Ok(ops), done)? {
+            return Ok(false);
+        }
+        *upto = Some(id);
+    }
+    *upto = seen.clone();
+    Ok(true)
+}
+
 /// The longest message of a failed attempt the kernel takes, in characters (`failure.bad_message`
 /// beyond it).
 const MAX_FAILURE_MESSAGE: usize = 1000;
@@ -938,37 +1154,12 @@ pub fn upgrade_inbox(
         stopped = w.map(|c| (1, c));
     }
     if imported && stopped.is_none() && phase0 <= 2 {
-        let w = walk(
+        let w = walk_imported(
             host,
             budget,
-            MAIL,
-            IMPORTED_STOCK,
             start_of(2),
-            |m, item| {
-                // a candidate that is no stock, told from the page (whole objects), is passed over
-                // unread
-                if item.get("parts").is_some() && !imported_stock(item) {
-                    return Ok(Step::Go);
-                }
-                let Ok(mv) = host.get_as_system(m) else {
-                    return Ok(Step::Go);
-                };
-                if !imported_stock(&mv) {
-                    return Ok(Step::Go);
-                }
-                let ops = inbox_pending(host, m, &mv, &[]).map(|others| {
-                    let mut ops = vec![imported_op(
-                        host,
-                        m,
-                        "stock",
-                        None,
-                        crate::freeze::mail_attr(&mv, "folder"),
-                    )];
-                    ops.extend(inbox_done_ops(host, m, &mv, others));
-                    ops
-                });
-                try_order(m, ops, &mut done_imported)
-            },
+            &mut done_imported,
+            &mut try_order,
         )?;
         stopped = w.map(|c| (2, c));
     }

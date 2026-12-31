@@ -260,7 +260,12 @@ marker.
   `upgradeStock` (run once by an administrator after the upgrade) gives an open received mail
   without `mail:Imported` the marker (`importedVia` `stock`) and its archive order when no other
   work is left; mails of this version never match (an import attaches the marker, a draft has
-  `sendStatus` `draft`). Last, `upgradeStock` reports every uncut mail an earlier version gave up
+  `sendStatus` `draft`). From 0.23.0 this phase writes up to 10 mails in one transaction (a
+  transaction costs about half a second whatever it holds, so one per mail reached about seven
+  mails a call); a bundle the kernel refuses is written again mail by mail as before (a refused
+  mail counts in `failed` and is passed over), while the time budget lasts, else the next call
+  takes the bundle up again; `tx.too_many` and `server.busy` stop the call before the bundle. The
+  answer and the cursor keep their form: an `inboxAfter` of 0.22 goes on the same. Last, `upgradeStock` reports every uncut mail an earlier version gave up
   (`cutStatus` `failed`) to the kernel as a final failure of its `mail:CutRecord` (`fail`, the
   record's `cutError` as the message; `cutFailures` counts them) and opens its record again as
   `retryCut` does: the mail then shows in the kernel's failure list like a cut of this version,
