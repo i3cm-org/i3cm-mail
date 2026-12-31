@@ -61,6 +61,11 @@ export class Mailbox {
   sendFrom?: string;
   appendSent?: boolean;
   access?: Enum<"imap-password" | "imap-oauth" | "graph" | "davmail" | "client">;
+  /** Whether drafts may be deposited in the mailbox with its IMAP password (`access`
+   * `imap-password` or none); off when missing. Set by a mailbox administrator (`mailboxAdmin`,
+   * the only profile that writes mailboxes). Without it `depositPreview` and `deposit` answer
+   * `mail.no_deposit_way` and the depositing drone does not reach the mailbox. */
+  depositWithPassword?: boolean;
   draftsFolder?: string;
   draftsFolderName?: string;
   draftsUidValidity?: Int;

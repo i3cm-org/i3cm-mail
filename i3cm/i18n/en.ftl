@@ -60,6 +60,7 @@ mail-mailbox--label-tool = Made with
 mail-mailbox--label-toolVersion = Version
 mail-mailbox--label-pages = Pages
 mail-mailbox--label-pdfA = PDF/A level
+mail-mailbox--label-depositWithPassword = Deposit drafts with the password
 
 ## Aspect recipients
 mail-recipients--label-_name = Mails by recipient

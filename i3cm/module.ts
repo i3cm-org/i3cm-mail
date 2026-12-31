@@ -151,7 +151,8 @@ export const profiles: ProfileDef[] = [
    * and `upgradeStock`. It reads no mails: `freezeStock` freezes the mails of the mailboxes it may
    * write all the same (the module freezes as its carrier). It does not name readers: `readers` of
    * a mailbox is derived from the seats of its room, and whoever may grant there seats people
-   * (`createMailbox {readers}` seats them in the caller's name). */
+   * (`createMailbox {readers}` seats them in the caller's name). It is the only profile that writes
+ * mailboxes, so only it (and the tenant administrator) switches `depositWithPassword`. */
   { name: "mailboxAdmin",
     selfService: "writing mailboxes (their servers, accounts and sending settings) is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
@@ -614,9 +615,14 @@ export const filters: Record<string, FilterDef> = {
   /** The candidates the phase `recheck` pages through: `recheckStock` without `cutRound` (an
    * attribute of the attached `mail:CutRecord`); the module passes over the uncut ones. */
   recheckCandidate: { type: "mail:Mail", where: "carrier.empty() and _content.size > 16777216 and sendStatus.empty() and replaces.empty()" },
-  /** Mailboxes the depositing drone reaches (IMAP or DavMail): they lie in the work room
+  /** Mailboxes the depositing drone may deposit drafts in (DavMail, or IMAP with the password only
+   * when `depositWithPassword` is set; never `imap-oauth`): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
-  reachedOverImap: { type: "mail:Mailbox", where: "access.empty() or access = 'imap-password' or access = 'imap-oauth' or access = 'davmail'" },
+  reachedOverImap: { type: "mail:Mailbox", where: "access = 'davmail' or (depositWithPassword = true and (access.empty() or access = 'imap-password'))" },
+  /** For the phase `deniedMailboxes` of `prepareStock`: mailboxes (not of a connection) the
+   * depositing drone may not deposit in (`imap-oauth`, or an IMAP password without
+   * `depositWithPassword`), which earlier versions placed in its work room. */
+  notDepositable: { type: "mail:Mailbox", where: "connection.empty() and (access = 'imap-oauth' or ((access.empty() or access = 'imap-password') and (depositWithPassword.empty() or depositWithPassword = false)))" },
   /** For the phase `letterheads` of `prepareStock`: the letterheads of earlier versions (one
    * brought over, `convertedTo`, is looked at again until its series is published). */
   stockLetterhead: { type: "mail:Letterhead", where: "name.exists()" },
@@ -791,6 +797,10 @@ export const filters: Record<string, FilterDef> = {
  *   cancelling its mails as for a cancelled mailing;
  * - waiting mails of a campaign move into the send window only while its campaign is neither
  *   paused nor cancelled and its mailing is `approved` (or has no `status`);
+ * - `endDeposits` (hook): after `access`, `depositWithPassword` or `connection` of a mailbox is
+ *   written and the mailbox may no longer be deposited in, its queued deposits end (`failed`, or
+ *   `unclear` while an append may have begun), as many as about 2 s allow; the phase
+ *   `depositRights` of `prepareStock` ends the rest;
  * - `fillWindow` (hook): after `sendWindow` of a mailbox is written, the oldest waiting mails of the
  *   mailbox take the free places;
  * - `sendJob {id}` gives the sending drone a queued mail: `{eml, rcpt, mailbox, messageId, sendRate, copy?}`
@@ -954,9 +964,12 @@ export const filters: Record<string, FilterDef> = {
  *   one account `createOwnMailbox` of an earlier version assigned there) is seated on `owner`,
  *   in one order of the caller per call, which needs `grant` on memberships and assignments at
  *   the room and the seat's rights there (asked first; what fails counts in `refused` by reason,
- *   `firstRefusal` naming only a mailbox the caller reads; answer adds `seated`, `ended`), then mailboxes, mails (at
+ *   `firstRefusal` naming only a mailbox the caller reads; answer adds `seated`, `ended`), then mailboxes
+ *   (into the drone's work room, and those it may not deposit in out of it: `deniedMailboxes`), mails (at
  *   most 50 per call; pages whose mails all lie in place are passed over, up to 40 pages per call
- *   within its budget), work rooms, ways and deposits, and last `recheck`, the re-checks of mails
+ *   within its budget), work rooms, ways, the queued deposits of mailboxes that may not be
+ *   deposited in ended (`depositRights`: `failed`, or `unclear` when an append was begun; adds
+ *   `failed` and `firstFailure`) and deposits, and last `recheck`, the re-checks of mails
  *   stored from a stripped copy; `{phase, done, skipped, passed, next}`, where `passed` counts
  *   objects passed over that need nothing), for mailboxes the caller may write; the phases
  *   `mailboxRooms` and `channel` add `failed` (mailboxes passed over and reported) and
@@ -1093,6 +1106,7 @@ export const operations: OperationDef[] = [
   { name: "deleteCampaign", impersonates: ["system"] },
   // fills a mailbox's send window as the carrier
   { name: "fillWindow", impersonates: ["system"], hookOnly: true },
+  { name: "endDeposits", impersonates: ["system"], hookOnly: true },
   // filter hooks: put an object into its work room while it has work there, and take it out after
   { name: "placeWork", impersonates: ["system"], hookOnly: true },
   // a mail lies in the room of its mailbox; relinked, it moves along
@@ -1128,6 +1142,7 @@ export const hooks: HookDef[] = [
   { type: "mail:Mailbox", on: "update", phase: "before", op: "checkMailboxRoom" },
   // a changed sendWindow fills the window again
   { type: "mail:Mailbox", on: "update", phase: "after", op: "fillWindow" },
+  { type: "mail:Mailbox", on: "update", phase: "after", op: "endDeposits" },
   // a second room beside the one a mailbox points to is refused at once (the module unlinks first)
   { type: "mail:Mailbox", on: "link", end: "room", phase: "before", op: "checkMailboxRoom" },
   { type: "mail:Mailbox", on: "link", end: "room", phase: "commit", op: "checkMailboxRoom" },

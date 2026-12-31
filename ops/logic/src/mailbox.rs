@@ -89,7 +89,8 @@ fn first_id(found: &Value) -> Option<String> {
 }
 
 /// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
-/// smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}`; without
+/// smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, depositWithPassword?,
+/// sendRate?, sendWindow?}`; without
 /// `parent` the room goes below the module room `mail`. The room gets the name of the mailbox and
 /// the room kind `mail:mailbox`; readers named twice count once. The caller must be allowed to
 /// create a mailbox in `parent` (`rights.denied` otherwise); the mailbox is created by the carrier
@@ -202,15 +203,17 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
         }
         attrs.insert("smtpSecurity".into(), json!(sec));
     }
-    if let Some(b) = params.get("appendSent") {
-        let b = b.as_bool().ok_or_else(|| {
-            error(
-                "mail.bad_params",
-                "appendSent must be true or false",
-                json!({ "param": "appendSent", "hint": "give a boolean" }),
-            )
-        })?;
-        attrs.insert("appendSent".into(), json!(b));
+    for key in ["appendSent", "depositWithPassword"] {
+        if let Some(b) = params.get(key) {
+            let b = b.as_bool().ok_or_else(|| {
+                error(
+                    "mail.bad_params",
+                    &format!("{key} must be true or false"),
+                    json!({ "param": key, "hint": "give a boolean" }),
+                )
+            })?;
+            attrs.insert(key.into(), json!(b));
+        }
     }
     for (key, max, unit, code, default) in [
         (

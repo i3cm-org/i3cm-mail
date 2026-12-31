@@ -5592,6 +5592,18 @@ fn addresses_once_per_list_and_smtp_at_create_mailbox() {
     assert_eq!(mb["smtpServer"], "smtp.example.org:465");
     assert_eq!(mb["smtpSecurity"], "tls");
     assert_eq!(mb["appendSent"], true);
+    assert!(mb.get("depositWithPassword").is_none(), "off unless given");
+    let f = admin(Fake::new());
+    create_mailbox(&f, &json!({ "name": "Office", "server": "imap.example.org:993", "account": "office@example.org", "parent": "p",
+        "depositWithPassword": true })).unwrap();
+    assert_eq!(
+        create(&f.ops(), "mb")["types"][MAILBOX]["depositWithPassword"],
+        true
+    );
+    let g = admin(Fake::new());
+    let e = create_mailbox(&g, &json!({ "name": "O", "server": "s", "account": "a", "parent": "p", "depositWithPassword": "yes" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    assert!(e.contains("depositWithPassword"), "{e}");
     let g = admin(Fake::new());
     assert_eq!(err_id(&create_mailbox(&g, &json!({ "name": "O", "server": "s", "account": "a", "parent": "p", "smtpSecurity": "ssl" })).unwrap_err()), "mail.bad_params");
 }
@@ -6966,7 +6978,7 @@ fn same_name_finds_cut_and_numbered_names() {
 fn deposit_host() -> Fake {
     let mut h = sending_host();
     h.may = true;
-    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Entwürfe", "draftsUidValidity": 17, "smtpServer": "smtp.example.org" } } ] });
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Entwürfe", "draftsUidValidity": 17, "smtpServer": "smtp.example.org", "depositWithPassword": true } } ] });
     add_view(&h, "d1", draft_view("draft"));
     add_view(
         &h,
@@ -7661,6 +7673,286 @@ fn begin_deposit_notes_the_begun_append_once() {
     assert_eq!(out["repeated"], true);
     assert_eq!(out["begun"], json!({ "at": "2026-11-29T17:55:00+00:00" }));
     assert!(h.system_orders.borrow().is_empty());
+}
+
+/// Sets an attribute of the mailbox mb1 of `deposit_host` (null removes it).
+fn set_mb(h: &Fake, key: &str, v: Value) {
+    let mut views = h.views.borrow_mut();
+    let a = &mut views.iter_mut().find(|(i, _)| i == "mb1").unwrap().1["parts"][0]["attributes"];
+    if v.is_null() {
+        a.as_object_mut().unwrap().remove(key);
+    } else {
+        a[key] = v;
+    }
+}
+
+#[test]
+fn deposit_needs_the_switch_for_a_password_and_never_takes_oauth() {
+    // an IMAP password (named or not) without the switch, or with it off
+    for (access, switch) in [
+        (Value::Null, Value::Null),
+        (json!("imap-password"), Value::Null),
+        (json!("imap-password"), json!(false)),
+    ] {
+        let h = deposit_host();
+        set_mb(&h, "access", access.clone());
+        set_mb(&h, "depositWithPassword", switch.clone());
+        let e = deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err();
+        assert_eq!(err_id(&e), "mail.no_deposit_way", "{access} {switch}");
+        assert!(
+            e.contains("depositWithPassword"),
+            "the hint names the switch: {e}"
+        );
+        assert!(e.contains("\"reason\":\"password\""), "{e}");
+        assert!(sys_ops(&h).is_empty(), "nothing frozen");
+    }
+    // OAuth: never, the switch or not
+    for switch in [Value::Null, json!(true)] {
+        let h = deposit_host();
+        set_mb(&h, "access", json!("imap-oauth"));
+        set_mb(&h, "depositWithPassword", switch);
+        let e = deposit_preview(&h, &json!({ "id": "d1" })).unwrap_err();
+        assert_eq!(err_id(&e), "mail.no_deposit_way");
+        assert!(e.contains("\"reason\":\"oauth\""), "{e}");
+    }
+    assert_eq!(crate::work::way_for_access(Some("imap-oauth")), None);
+    // with the switch: as before
+    let h = deposit_host();
+    set_mb(&h, "access", json!("imap-password"));
+    deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
+    // DavMail needs no switch
+    let h = deposit_host();
+    set_mb(&h, "access", json!("davmail"));
+    set_mb(&h, "depositWithPassword", Value::Null);
+    deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
+    assert_eq!(
+        create(&sys_ops(&h), "d")["types"][DEPOSIT]["way"],
+        "mail-imap-proposal"
+    );
+}
+
+#[test]
+fn deposit_refuses_once_the_switch_is_off_and_no_append_begins() {
+    // previewed and confirmed with the switch, switched off before the deposit
+    let mut h = deposit_host();
+    let (fp, _) = with_deposit(&mut h, "confirmed");
+    set_mb(&h, "depositWithPassword", json!(false));
+    let e = deposit(&h, &json!({ "id": "d1", "fingerprint": fp })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.no_deposit_way");
+    assert!(sys_ops(&h).is_empty(), "not queued");
+    // queued, switched off: the drone begins no append
+    let h = queued_deposit_host();
+    set_mb(&h, "depositWithPassword", Value::Null);
+    let e = begin_deposit(&h, &json!({ "id": "dep1" })).unwrap_err();
+    assert_eq!(err_id(&e), "mail.no_deposit_way");
+    assert!(h.system_orders.borrow().is_empty(), "nothing noted");
+    // a note already there is answered as before (the append may lie in the folder)
+    let h = queued_deposit_host();
+    set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00+00:00" }));
+    set_mb(&h, "depositWithPassword", Value::Null);
+    assert_eq!(
+        begin_deposit(&h, &json!({ "id": "dep1" })).unwrap()["repeated"],
+        true
+    );
+}
+
+/// The hook parameters of an update of mb1 that writes `types`.
+fn mb_update(types: Value) -> Value {
+    json!({ "phase": "after", "on": "update", "type": MAILBOX, "id": "mb1",
+        "op": { "op": "update", "types": { MAILBOX: types } } })
+}
+
+/// The update of dep1 among the carrier's orders.
+fn dep1_update(h: &Fake) -> Option<Value> {
+    sys_ops(h)
+        .into_iter()
+        .find(|o| o["op"] == "update" && o["id"] == "dep1")
+}
+
+#[test]
+fn switching_off_ends_the_queued_deposits_of_the_mailbox() {
+    let h = queued_deposit_host();
+    h.found
+        .borrow_mut()
+        .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+    set_mb(&h, "depositWithPassword", json!(false));
+    let out = end_deposits(&h, &mb_update(json!({ "depositWithPassword": false }))).unwrap();
+    assert_eq!(out, json!({ "ended": 1, "left": 0 }));
+    let u = dep1_update(&h).unwrap();
+    assert_eq!(u["types"][DEPOSIT]["depositStatus"], "failed");
+    assert_eq!(u["types"][DEPOSIT]["retryAfter"], Value::Null);
+    let err: Value =
+        serde_json::from_str(u["types"][DEPOSIT]["depositError"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        err,
+        json!({ "class": "target", "code": "mail.no_deposit_way" })
+    );
+    assert!(
+        h.tx_log.borrow().iter().any(|l| l.starts_with("begin:")),
+        "in a transaction of its own"
+    );
+    // an append begun: unclear, the note kept
+    let h = queued_deposit_host();
+    h.found
+        .borrow_mut()
+        .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+    set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00+00:00" }));
+    set_mb(&h, "access", json!("imap-oauth"));
+    end_deposits(&h, &mb_update(json!({ "access": "imap-oauth" }))).unwrap();
+    let u = dep1_update(&h).unwrap();
+    assert_eq!(u["types"][DEPOSIT]["depositStatus"], "unclear");
+    assert!(u["types"][DEPOSIT].get("begun").is_none(), "the note stays");
+    // an update that writes none of the three, or leaves the mailbox depositable: nothing
+    for (types, off) in [
+        (json!({ "name": "x" }), true),
+        (json!({ "depositWithPassword": true }), false),
+        (json!({ "access": "davmail" }), false),
+    ] {
+        let h = queued_deposit_host();
+        h.found
+            .borrow_mut()
+            .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+        if off {
+            set_mb(&h, "depositWithPassword", Value::Null);
+        } else if types.get("access").is_some() {
+            set_mb(&h, "access", json!("davmail"));
+        }
+        assert_eq!(
+            end_deposits(&h, &mb_update(types.clone())).unwrap(),
+            json!({}),
+            "{types}"
+        );
+        assert!(dep1_update(&h).is_none(), "{types}");
+    }
+    // a deposit of another mailbox stays queued
+    let h = queued_deposit_host();
+    h.found
+        .borrow_mut()
+        .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+    set_mb(&h, "depositWithPassword", Value::Null);
+    let mut p = mb_update(json!({ "depositWithPassword": false }));
+    p["id"] = json!("mb2");
+    assert_eq!(
+        end_deposits(&h, &p).unwrap(),
+        json!({}),
+        "mb2 is no mailbox here"
+    );
+    assert!(dep1_update(&h).is_none());
+}
+
+#[test]
+fn ending_deposits_after_an_update_keeps_to_its_budget_and_leaves_the_refused() {
+    // the clock moves 3 s per reading: the budget (2 s) is spent at the first deposit
+    let mut h = queued_deposit_host();
+    h.tick_ms = 3000;
+    h.found
+        .borrow_mut()
+        .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+    set_mb(&h, "depositWithPassword", Value::Null);
+    let out = end_deposits(&h, &mb_update(json!({ "depositWithPassword": false }))).unwrap();
+    assert_eq!(out, json!({ "ended": 0, "left": 1 }));
+    assert!(dep1_update(&h).is_none());
+    // the drone's lock: left queued for the stock run, the update goes through
+    let h = queued_deposit_host();
+    h.found
+        .borrow_mut()
+        .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+    h.tx_refusals.borrow_mut().push("lock.held".into());
+    set_mb(&h, "depositWithPassword", Value::Null);
+    let out = end_deposits(&h, &mb_update(json!({ "depositWithPassword": false }))).unwrap();
+    assert_eq!(out, json!({ "ended": 0, "left": 1 }));
+}
+
+#[test]
+fn prepare_stock_ends_the_queued_deposits_of_mailboxes_that_may_not_deposit() {
+    let h = queued_deposit_host();
+    set_mb(&h, "depositWithPassword", Value::Null);
+    h.found.borrow_mut().push((
+        "@needsDeposit".into(),
+        json!({ "items": [{ "id": "dep1" }], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "depositRights:" })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "phase": "depositRights", "done": 1, "skipped": 0, "passed": 0, "failed": 0,
+            "next": "deposits:" })
+    );
+    assert_eq!(
+        dep1_update(&h).unwrap()["types"][DEPOSIT]["depositStatus"],
+        "failed"
+    );
+    // run again: the deposit is no longer queued, nothing written
+    let h = queued_deposit_host();
+    set_mb(&h, "depositWithPassword", json!(true));
+    h.found
+        .borrow_mut()
+        .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+    let out = prepare_stock(&h, &json!({ "after": "depositRights:" })).unwrap();
+    assert_eq!(out["passed"], 1);
+    assert!(dep1_update(&h).is_none());
+    // a mailbox the caller may not write: skipped
+    let mut h = queued_deposit_host();
+    set_mb(&h, "depositWithPassword", Value::Null);
+    h.grants
+        .push(("mb1".into(), "write@mail:Mailbox".into(), false));
+    h.found
+        .borrow_mut()
+        .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+    let out = prepare_stock(&h, &json!({ "after": "depositRights:" })).unwrap();
+    assert_eq!(out["skipped"], 1);
+    assert!(dep1_update(&h).is_none());
+    // the drone's lock: counted in failed, tried again by the next run
+    let h = queued_deposit_host();
+    set_mb(&h, "depositWithPassword", Value::Null);
+    h.tx_refusals.borrow_mut().push("lock.held".into());
+    h.found
+        .borrow_mut()
+        .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+    let out = prepare_stock(&h, &json!({ "after": "depositRights:" })).unwrap();
+    assert_eq!(out["failed"], 1);
+    assert_eq!(out["firstFailure"]["deposit"], "dep1");
+    // the budget spent: the phase goes on at the same place
+    let mut h = queued_deposit_host();
+    h.tick_ms = 30_000;
+    set_mb(&h, "depositWithPassword", Value::Null);
+    h.found
+        .borrow_mut()
+        .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+    let out = prepare_stock(&h, &json!({ "after": "depositRights:" })).unwrap();
+    assert_eq!(out["done"], 0);
+    assert_eq!(out["next"], "depositRights:");
+}
+
+#[test]
+fn prepare_stock_takes_mailboxes_that_may_not_deposit_out_of_the_work_room() {
+    let h = rooms_host();
+    add_view(
+        &h,
+        "mbO",
+        json!({ "id": "mbO", "rooms": ["rO", ROOM_DEPOSIT], "parts": [ { "type": MAILBOX, "attributes": { "name": "O", "server": "s", "account": "o", "access": "imap-oauth" } } ], "references": { "room": ["rO"] } }),
+    );
+    h.found.borrow_mut().push((
+        "@notDepositable".into(),
+        json!([{ "id": "mbO" }, { "id": "mbA" }]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "deniedMailboxes:" })).unwrap();
+    assert_eq!(out["phase"], "deniedMailboxes");
+    assert_eq!(out["next"], "rooms:");
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "remove", "id": "mbO", "room": ROOM_DEPOSIT }]),
+        "mbA does not lie there"
+    );
+    // the filters: OAuth out, a password only with the switch, DavMail as before
+    let m = include_str!("../../../i3cm/module.ts");
+    let reached = m.split("reachedOverImap: {").nth(1).unwrap();
+    let reached = &reached[..reached.find('}').unwrap()];
+    assert!(!reached.contains("imap-oauth"), "{reached}");
+    assert!(reached.contains("depositWithPassword = true"), "{reached}");
+    assert!(reached.contains("davmail"), "{reached}");
+    assert!(m.contains(
+        "{ type: \"mail:Mailbox\", on: \"update\", phase: \"after\", op: \"endDeposits\" }"
+    ));
 }
 
 #[test]
@@ -9333,7 +9625,7 @@ fn remote_images_only_without_a_letterhead() {
 fn deposit_preview_names_the_letterhead_and_the_warnings() {
     let mut h = letterhead_host("Hello");
     h.may = true;
-    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Drafts", "smtpServer": "smtp.example.org" } } ] });
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Drafts", "smtpServer": "smtp.example.org", "depositWithPassword": true } } ] });
     let out = deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
     assert_eq!(out["letterheadName"], "Club");
     assert!(out["warnings"].is_array());
@@ -12642,7 +12934,7 @@ fn prepare_stock_works_in_phases_and_batches() {
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(
         out,
-        json!({ "phase": "mailboxes", "done": 1, "skipped": 0, "passed": 0, "next": "rooms:" })
+        json!({ "phase": "mailboxes", "done": 1, "skipped": 0, "passed": 0, "next": "deniedMailboxes:" })
     );
     assert_eq!(
         last_sys(&h),
@@ -12690,11 +12982,13 @@ fn prepare_stock_works_in_phases_and_batches() {
         .borrow_mut()
         .push(("way.empty()".into(), json!([{ "id": "dep9" }])));
     let out = prepare_stock(&h, &json!({ "after": "ways:" })).unwrap();
-    assert_eq!(out["next"], "deposits:");
+    assert_eq!(out["next"], "depositRights:");
     assert_eq!(
         last_sys(&h),
         json!([{ "op": "update", "id": "dep9", "types": { DEPOSIT: { "way": "mail-imap-proposal" } } }])
     );
+    let out = prepare_stock(&h, &json!({ "after": "depositRights:" })).unwrap();
+    assert_eq!(out["next"], "deposits:");
     // the last phase ends
     let out = prepare_stock(&h, &json!({ "after": "deposits:" })).unwrap();
     assert_eq!(out["next"], "recheck:");

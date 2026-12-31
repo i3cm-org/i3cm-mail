@@ -374,8 +374,30 @@ A drone account with the profile `mail-imap-proposal:depositor` of the way modul
 `mail-imap-proposal` (not part of this repository), assigned without a room (plus `mail:fetcher`
 when it also fetches). It reads mailboxes in `mail` and `mail-private`, and reads and writes the
 deposits in the work room `mail-work/imap-proposal`; it reads no mails or attachments. The module
-puts there every queued deposit of the way `mail-imap-proposal` and every mailbox reached over IMAP
-or DavMail (filter `reachedOverImap`).
+puts there every queued deposit of the way `mail-imap-proposal` and every mailbox the drone may
+deposit in (filter `reachedOverImap`).
+
+Which mailboxes those are (from 0.23.0):
+
+| `access` of the mailbox | Deposit |
+|---|---|
+| `davmail` (also a mailbox of a mailbox connection) | yes |
+| `imap-password`, or none | only with `depositWithPassword: true` at the mailbox (off when missing) |
+| `imap-oauth` | no |
+| `graph`, `client` | no (no way module reaches them) |
+
+`depositPreview` and `deposit` refuse the others with `mail.no_deposit_way` (`params` `{id,
+mailbox, access, reason, hint}`, `reason` `password` or `oauth`; the hint names the switch). The
+switch is a safe default, not a statement about the server: it keeps the mailbox's IMAP password
+from being used to deposit until a mailbox administrator decides so. When a mailbox may no longer
+be deposited in (the switch turned off, `access` changed), mail ends its queued deposits itself:
+`failed` with `depositError` `{class: "target", code: "mail.no_deposit_way"}`, or `unclear` when an
+append was begun (`begun`), right after the update (hook `endDeposits`, about 2 s) and otherwise in
+the phase `depositRights` of `prepareStock`; the mailbox leaves the work room (filter
+`reachedOverImap`, and the phase `deniedMailboxes` for mailboxes earlier versions placed there). A
+deposit the drone holds locked meanwhile stays queued until its lock ends; `beginDeposit` refuses
+it with `mail.no_deposit_way`, and the drone then does not append and reports it `failed` with
+that code.
 
 1. For mailboxes in its work room whose drafts folder is not recorded yet (a list of the way
    module), find the drafts folder (`draftsFolder`, else the folder marked `\Drafts`) and record

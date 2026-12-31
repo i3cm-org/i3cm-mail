@@ -157,7 +157,7 @@ environment.
 | Sending | `smtpServer?` (`host:port`), `smtpSecurity?` (`tls`, `starttls`), `smtpAccount?` (default `account`), `smtpCredentialRef?` (default `credentialRef`), `sendFrom?` (sender address when the login is not one), `appendSent?` (store sent mails in the IMAP sent folder) |
 | Pace | `sendRate?` (mails per minute, 1 to 600, default 30), `sendWindow?` (queued mails the drone sees at once, 1 to 1000, default 10) |
 | Freezing | `bounceWait?` (days a sent mail waits for bounces before it freezes, 1 to 365, default 30) |
-| Depositing drafts | `access?` (`imap-password` default, `imap-oauth`, `graph`, `davmail`), `draftsFolder?` (instead of the server's `\Drafts`); `draftsFolderName`, `draftsUidValidity`, `draftsResolvedAt` are recorded by the drone (clear `draftsFolderName` to let it look again) |
+| Depositing drafts | `access?` (`imap-password` default, `imap-oauth`, `graph`, `davmail`), `depositWithPassword?` (from 0.23.0, off when missing: drafts are deposited with the IMAP password only when it is `true`; `imap-oauth` is not deposited in, `davmail` needs no switch), `draftsFolder?` (instead of the server's `\Drafts`); `draftsFolderName`, `draftsUidValidity`, `draftsResolvedAt` are recorded by the drone (clear `draftsFolderName` to let it look again) |
 | Connection | `connection` (set only by `createConnectionMailbox`) |
 | Readers | `readers` (derived by the kernel from the seats `informed`, `handler`, `responsible` and `owner` of the mailbox's room; nobody writes it; empty at a mailbox of a mailbox connection, whose readers come from the connection's room) |
 | Queue | `queueSeq` (counted up by `sendRendered`, written only by the module) |
@@ -214,13 +214,22 @@ caller who manages no mailbox, as before.
 ## Upgrading to module 0.23: kernel 0.13.0-beta.6 first
 
 Upgrade the kernel to 0.13.0-beta.6 or later first (with the feature `host-room-protection`
-beside those of 0.22); an earlier kernel refuses the module by its `minKernel`. Nothing is
-migrated. Under a room protected against writing, imports, sends and the reports of drones and
+beside those of 0.22); an earlier kernel refuses the module by its `minKernel`. Under a room protected against writing, imports, sends and the reports of drones and
 workers now answer the kernel's `room.protected` (403) instead of a refusal of the module
 (`mail.not_importer`, `mail.not_a_mail`, …); the drones report again once the protection is
 lifted. Deactivated accounts are no longer seated: `createMailbox` returns them in
 `readers.notSeated`, and the phase `seats` of `prepareStock` keeps their old assignments and counts
 them in `refused` (`holder`) until they are switched on again or moved by hand.
+
+Depositing drafts with a mailbox's IMAP password now needs `depositWithPassword: true` at the
+mailbox (off when missing), and mailboxes with `access` `imap-oauth` are no longer deposited in.
+After the upgrade, a mailbox administrator sets the switch on each mailbox reached with a password
+where drafts are still to be deposited; DavMail and mailbox connections need nothing. Then the
+tenant administrator calls `prepareStock` (from `after` `"deniedMailboxes:"` is enough) until
+`next` is null: the phase `deniedMailboxes` takes the other mailboxes out of
+`mail-work/imap-proposal`, and the phase `depositRights` ends their queued deposits (`failed`, or
+`unclear` when an append was begun). Set the switch first, or deposits that were meant to go
+through end as well.
 
 ## Upgrading to module 0.22: kernel 0.13.0-beta.5 first
 

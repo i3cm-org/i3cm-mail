@@ -67,6 +67,7 @@ mail-mailbox--label-tool = Erzeugt mit
 mail-mailbox--label-toolVersion = Version
 mail-mailbox--label-pages = Seiten
 mail-mailbox--label-pdfA = PDF/A-Stufe
+mail-mailbox--label-depositWithPassword = Entwürfe mit Passwort ablegen
 
 ## Sicht recipients
 mail-recipients--label-_name = Mails nach Empfänger

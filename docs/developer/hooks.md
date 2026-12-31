@@ -13,7 +13,7 @@ exists.
 |---|---|---|---|
 | `mail:Mailbox` | create | before, commit | `checkMailboxRoom` |
 | `mail:Mailbox` | update | before | `checkMailboxRoom` |
-| `mail:Mailbox` | update | after | `fillWindow` |
+| `mail:Mailbox` | update | after | `fillWindow`, `endDeposits` |
 | `mail:Mailbox` | delete | after | `dropMailboxRoom` |
 | `mail:Mailbox` | link, unlink at `room` | commit | `checkMailboxRoom` |
 | `mail:Mail` | create, update | before | `checkForwarded`, `checkMail` |
@@ -375,6 +375,16 @@ wanted, and deletes the room. Detaching the mailbox type leaves the room.
 After an update of a mailbox that writes `sendWindow`, the oldest waiting mails of the mailbox take
 the free places in the window, as the carrier. See
 [architecture.md](../architecture.md#send-window).
+
+## `endDeposits`
+
+After an update of a mailbox that writes `access`, `depositWithPassword` or `connection`, when the
+mailbox may no longer be deposited in (from 0.23.0: `imap-oauth`, or an IMAP password without
+`depositWithPassword: true`), its queued deposits end as the carrier, each in a transaction of its
+own expecting the version read: `failed` with `depositError` `{class: "target", code:
+"mail.no_deposit_way"}`, or `unclear` when an append was begun. It stops after about 2 s and
+answers `{ended, left}`, which reaches no caller; a deposit the drone holds locked, and what is
+left, the phase `depositRights` of `prepareStock` ends. See [ops.md](ops.md#deposit).
 
 ## `checkLetterheadSeries`
 

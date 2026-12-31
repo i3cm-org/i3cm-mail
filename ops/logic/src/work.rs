@@ -62,10 +62,12 @@ pub fn room_id(host: &dyn Host, name: &str) -> Result<String, String> {
         })
 }
 
-/// The way of a mailbox reached as `access` (none: an IMAP password); none for `graph`.
+/// The way of a mailbox reached as `access` (none: an IMAP password); none for `graph`, and from
+/// 0.23.0 none for `imap-oauth`, which no way module deposits over. Whether a mailbox reached with
+/// an IMAP password may be deposited in is a switch of the mailbox (`deposit::deposit_refusal`).
 pub fn way_for_access(access: Option<&str>) -> Option<&'static str> {
     match access {
-        None | Some("imap-password" | "imap-oauth" | "davmail") => Some(DEPOSIT_WAY),
+        None | Some("imap-password" | "davmail") => Some(DEPOSIT_WAY),
         _ => None,
     }
 }
@@ -1006,7 +1008,7 @@ const ROOMS_PAGES: usize = 40;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 14] = [
+const PHASES: [(&str, &str, &str); 16] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("channel", MAILBOX, "@withoutChannel"),
@@ -1014,12 +1016,19 @@ const PHASES: [(&str, &str, &str); 14] = [
     // their owner seated (`seats::seats_page`), once every mailbox has its room
     ("seats", MAILBOX, crate::seats::FILTER),
     ("mailboxes", MAILBOX, "@reachedOverImap"),
+    // mailboxes the depositing drone may no longer deposit in (`deposit::deposit_refusal`) leave
+    // its work room
+    ("deniedMailboxes", MAILBOX, "@notDepositable"),
     ("rooms", MAIL, "@inMailbox"),
     // mailboxes linked to another room whose mails are not through yet (`movedFrom`): their mails
     // follow them as in `linkMailboxRoom` (`mailbox::pass_mails`)
     ("movedMailboxes", MAILBOX, "@mailsMoving"),
     ("smtp", MAIL, "@reportable"),
     ("ways", DEPOSIT, "way.empty()"),
+    // queued deposits of mailboxes that may no longer be deposited in end (from 0.23.0:
+    // `imap-oauth`, and an IMAP password without `depositWithPassword`), before the rest go to
+    // the work room (`deposit::rights_page`)
+    ("depositRights", DEPOSIT, "@needsDeposit"),
     ("deposits", DEPOSIT, "@needsDeposit"),
     // the candidates of `recheckStock` (the uncut ones are passed over)
     ("recheck", MAIL, "@recheckCandidate"),
@@ -1096,14 +1105,16 @@ fn mailbox_of(
 /// mailboxes without a room get one; mailboxes without `dms:Channel` become channels of `dms`
 /// (phase `channel`: `dms:adoptChannel` with their room and the rooms their import creates in;
 /// those without a room are skipped and counted); mailboxes the depositing drone reaches
-/// into `mail-work/imap-proposal`; mails into the room of their mailbox (out of `mail`; those of
+/// into `mail-work/imap-proposal`, and those it may not deposit in (`deposit::deposit_refusal`) out
+/// of it (phase `deniedMailboxes`); mails into the room of their mailbox (out of `mail`; those of
 /// mailbox connections into `mail-private` as well), at most 50 per call (the loose `dms`
 /// objects of their attachments are aligned with `dms:alignRooms`), and out of the rooms their
 /// mailbox lay in before, with their followers and the parts and images of `dms` (`relocate`; a
 /// chain of `dms:alignRooms` the budget leaves half done goes on in the next call, its state in
 /// the sealed cursor `rooms:<id>|<state>`); mails in `reportable`, `needsArchivePdf` and TNEF attachments in `needsTnef` (of received
 /// or sent mails) into their work rooms; `way` on deposits from the `access` they were made for;
-/// queued deposits into the work room of their way. It handles up to `limit` objects (default 50,
+/// queued deposits of mailboxes that may not be deposited in end (phase `depositRights`,
+/// `deposit::rights_page`); queued deposits into the work room of their way. It handles up to `limit` objects (default 50,
 /// at most 200) of one phase per call and answers `{next, phase, done, skipped}`; call it again
 /// with `after` = `next` until `next` is null. Only objects of mailboxes the caller may write are
 /// touched (others count in `skipped`); the tenant administrator may write all. The phase `seats`
@@ -1194,6 +1205,9 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     }
     if phase == "seats" {
         return crate::seats::seats_page(host, after, limit, following);
+    }
+    if phase == "depositRights" {
+        return crate::deposit::rights_page(host, after, limit, following);
     }
     let limit = if phase == "rooms" {
         limit.min(ROOMS_MAX)
@@ -1517,6 +1531,12 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                 }
             }
             "mailboxes" => place(WORK_DEPOSIT)?,
+            "deniedMailboxes" => {
+                let rid = room_id(host, WORK_DEPOSIT)?;
+                if lies_in(&view, &rid) {
+                    ops.push(json!({ "op": "remove", "id": id, "room": rid }));
+                }
+            }
             "rooms" => match mailbox_room(host, &mb) {
                 Some((room, private)) => {
                     let marked: Vec<String> = match marks.get(&mb) {

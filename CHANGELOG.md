@@ -37,6 +37,20 @@ seat, and deadlines for the requests of module transactions. Built against kerne
   (`module.timeout`) instead of after 5 s. The runs that write each item in a transaction of its
   own (`freezeReady`, `freezeStock`, `convertStock`, `upgradeStock`, the letterhead phases) now stop
   there as for a busy kernel and answer with their `next`, instead of passing over the item.
+- **Depositing with a password needs a switch; OAuth is not deposited in.** The new mailbox
+  attribute `depositWithPassword` (boolean, off when missing; `createMailbox` takes it) decides
+  whether drafts are deposited with the mailbox's IMAP password (`access` `imap-password` or
+  none). Without it, and always for `access` `imap-oauth`, `depositPreview`, `deposit` and
+  `beginDeposit` answer `mail.no_deposit_way` (`reason` `password` or `oauth`; the hint names the
+  switch), and the filter `reachedOverImap` leaves the mailbox out of the drone's work room.
+  DavMail and mailboxes of a mailbox connection are deposited in as before. The switch is a safe
+  default only; it says nothing about which servers a password may go to. **Mailboxes reached with
+  an IMAP password stop depositing until a mailbox administrator sets the switch.** Queued
+  deposits of a mailbox that may no longer be deposited in are ended by the module: `failed` with
+  `depositError` `{class: "target", code: "mail.no_deposit_way"}`, or `unclear` when an append was
+  begun; right after an update that writes `access`, `depositWithPassword` or `connection` (new
+  hook `endDeposits`, about 2 s), and otherwise by the new phases `deniedMailboxes` (the mailbox
+  out of the work room) and `depositRights` of `prepareStock`.
 - **Deposits.** A late `deposited` for an unclear deposit that froze with its mail is refused with
   `mail.not_deposit_queued` (`frozen: true`) instead of the kernel's `object.frozen`. A repeated
   report (`repeated: true`) answers `folderMismatch` from the stored values against the target

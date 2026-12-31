@@ -36,6 +36,255 @@ pub const PENDING_MINUTES: i64 = 30;
 /// The right the depositing drone locks a deposit by (profile `mail-imap-proposal:depositor`, in
 /// the work room only; people hold no write on deposits).
 pub const MAY_LOCK: &str = "write@mail:Deposit";
+/// The switch of a mailbox that lets drafts be deposited with its IMAP password (`access`
+/// `imap-password` or none). Off by default: a password goes to the server only when a mailbox
+/// administrator chose so.
+pub const WITH_PASSWORD: &str = "depositWithPassword";
+
+/// Why drafts may not be deposited in a mailbox (its attributes, read as the carrier), as the
+/// refusal `mail.no_deposit_way` names it (`reason`): `oauth` (`access` `imap-oauth`: no way
+/// module deposits over it), `password` (`access` `imap-password` or none without
+/// `depositWithPassword: true`); `None` when it may. `davmail`, a mailbox of a connection and the
+/// accesses no way module reaches at all (`graph`, `client`, told by `way_for_access`) are not
+/// judged here.
+pub fn deposit_refusal(mb: &Map<String, Value>) -> Option<&'static str> {
+    if attr_str(mb, "connection").is_some() {
+        return None;
+    }
+    match attr_str(mb, "access").as_deref() {
+        Some("imap-oauth") => Some("oauth"),
+        None | Some("imap-password") => {
+            (mb.get(WITH_PASSWORD).and_then(Value::as_bool) != Some(true)).then_some("password")
+        }
+        _ => None,
+    }
+}
+
+/// The refusal `mail.no_deposit_way` for a mailbox `deposit_refusal` refuses (`reason`).
+fn no_way(id: &str, mailbox: &str, access: Option<String>, reason: &str) -> String {
+    let hint = if reason == "oauth" {
+        "no way module deposits drafts over IMAP with OAuth; send the mail instead"
+    } else {
+        "drafts are deposited with the mailbox's IMAP password only when a mailbox administrator sets depositWithPassword: true at the mailbox; else send the mail"
+    };
+    error(
+        "mail.no_deposit_way",
+        "no way module deposits drafts in this mailbox",
+        json!({ "id": id, "mailbox": mailbox, "access": access, "reason": reason, "hint": hint }),
+    )
+}
+
+/// What ending a queued deposit of a mailbox that may no longer be deposited in did.
+#[derive(Debug, PartialEq)]
+pub enum Ended {
+    /// written: `failed`, or `unclear` while an append may have begun
+    Done,
+    /// the mailbox may be deposited in, or the deposit is no longer queued: nothing to do
+    Passed,
+    /// the kernel refused the write (a lock the drone holds, a changed version): left for a later
+    /// run; the error
+    Refused(String),
+    /// the kernel has no room for another transaction now
+    Busy,
+}
+
+/// Ends the queued deposit `id` (`view`, read as the carrier) when its mailbox may no longer be
+/// deposited in (`deposit_refusal`): the drone no longer sees it, so mail ends it. Without a
+/// begun append (`begun`) it is `failed` (`depositError` `{class: "target", code:
+/// "mail.no_deposit_way"}`); with one the draft may lie in the folder, so it is `unclear` (a
+/// person decides), the note kept. Written as the carrier in a transaction of its own expecting
+/// the version read, so a refusal (the drone's lock) aborts only that.
+pub(crate) fn end_if_denied(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+    budget: &crate::work::Budget,
+) -> Result<Ended, String> {
+    let Some(a) = part(view, DEPOSIT) else {
+        return Ok(Ended::Passed);
+    };
+    if attr_str(a, "depositStatus").as_deref() != Some("queued") {
+        return Ok(Ended::Passed);
+    }
+    let Some(mb) = frozen_target(a)["mailbox"].as_str().map(String::from) else {
+        return Ok(Ended::Passed);
+    };
+    let Ok((_, mb_attrs)) = mailbox_by_id(host, &mb) else {
+        return Ok(Ended::Passed);
+    };
+    if deposit_refusal(&mb_attrs).is_none() {
+        return Ok(Ended::Passed);
+    }
+    let mut u = Map::new();
+    let begun = begun_of(a).is_some();
+    u.insert(
+        "depositStatus".into(),
+        json!(if begun { "unclear" } else { "failed" }),
+    );
+    u.insert("retryAfter".into(), Value::Null);
+    u.insert(
+        "depositError".into(),
+        json!(json!({ "class": "target", "code": "mail.no_deposit_way" }).to_string()),
+    );
+    let ops = json!([{ "op": "update", "id": id, "types": { DEPOSIT: u } }]);
+    let order = json!({ "ops": ops, "expectVersions": { id: need_version(view)? } });
+    Ok(match crate::tx::alone(host, &order, budget) {
+        Ok(_) => Ended::Done,
+        Err(e) if crate::tx::busy(&e) => Ended::Busy,
+        Err(e) => Ended::Refused(e),
+    })
+}
+
+/// `endDeposits` (hook, phase `after` of `update` on `mail:Mailbox`): when the update writes
+/// `access`, `depositWithPassword` or `connection` and the mailbox may no longer be deposited in
+/// (`deposit_refusal`), its queued deposits are ended (`end_if_denied`), as many as the time budget
+/// allows (about 2 s); what is left, or refused (a lock the drone holds), the phase
+/// `depositRights` of `prepareStock` ends later. Answers `{ended, left}`, which reaches no caller.
+pub fn end_deposits(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    let writes = params
+        .get("op")
+        .and_then(|o| o.get("types"))
+        .and_then(|t| t.get(MAILBOX))
+        .is_some_and(|m| {
+            ["access", WITH_PASSWORD, "connection"]
+                .iter()
+                .any(|k| m.get(*k).is_some())
+        });
+    let Some(mb) = params.get("id").and_then(Value::as_str).filter(|_| writes) else {
+        return Ok(json!({}));
+    };
+    let Ok((_, attrs)) = mailbox_by_id(host, mb) else {
+        return Ok(json!({}));
+    };
+    if deposit_refusal(&attrs).is_none() {
+        return Ok(json!({}));
+    }
+    let budget = crate::work::Budget::start_with(host, HOOK_BUDGET_MS);
+    let (mut ended, mut left) = (0, 0);
+    let mut after: Option<String> = None;
+    loop {
+        let mut q = json!({ "where": "@needsDeposit", "limit": 50 });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let (page, next) = crate::import::items(&host.query_as_system(DEPOSIT, &q)?);
+        for item in &page {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(view) = host.get_as_system(id) else {
+                continue;
+            };
+            let of_mailbox = part(&view, DEPOSIT)
+                .is_some_and(|a| frozen_target(a)["mailbox"].as_str() == Some(mb));
+            if !of_mailbox {
+                continue;
+            }
+            if budget.spent(host) {
+                left += 1;
+                continue;
+            }
+            match end_if_denied(host, id, &view, &budget)? {
+                Ended::Done => ended += 1,
+                Ended::Passed => {}
+                Ended::Refused(e) => {
+                    eprintln!("mail: the deposit {id} of mailbox {mb} was left queued ({e})");
+                    left += 1;
+                }
+                Ended::Busy => left += 1,
+            }
+        }
+        match next {
+            Some(n) if after.as_deref() != Some(n.as_str()) && !budget.spent(host) => {
+                after = Some(n)
+            }
+            Some(_) => {
+                left += 1;
+                break;
+            }
+            None => break,
+        }
+    }
+    Ok(json!({ "ended": ended, "left": left }))
+}
+
+/// The time budget of `endDeposits`, in milliseconds: it runs in the order of the update.
+const HOOK_BUDGET_MS: i64 = 2000;
+
+/// One page of the phase `depositRights` of `prepareStock`: the queued deposits (`needsDeposit`)
+/// after `after`, at most `limit`, within the call's budget; each whose mailbox may no longer be
+/// deposited in (`deposit_refusal`; from 0.23.0 `imap-oauth`, and `imap-password` or none without
+/// `depositWithPassword: true`) is ended (`end_if_denied`), for a caller who may write its
+/// mailbox (others count in `skipped`). Answers `{phase, done, skipped, passed, failed,
+/// firstFailure?, next}`; a deposit the kernel refused (a lock) counts in `failed` and is tried
+/// again by the next run.
+pub(crate) fn rights_page(
+    host: &dyn Host,
+    after: &str,
+    limit: usize,
+    following: Option<&str>,
+) -> Result<Value, String> {
+    let budget = crate::work::Budget::start(host);
+    let mut q = json!({ "where": "@needsDeposit", "limit": limit });
+    if !after.is_empty() {
+        q["after"] = json!(after);
+    }
+    let (page, next) = crate::import::items(&host.query_as_system(DEPOSIT, &q)?);
+    let (mut done, mut skipped, mut passed, mut failed) = (0, 0, 0, 0);
+    let mut first: Option<Value> = None;
+    let mut last: Option<String> = None;
+    let mut stopped = false;
+    for item in &page {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if budget.spent(host) {
+            stopped = true;
+            break;
+        }
+        let Ok(view) = host.get_as_system(id) else {
+            passed += 1;
+            last = Some(id.to_string());
+            continue;
+        };
+        let mb = part(&view, DEPOSIT)
+            .and_then(|a| frozen_target(a)["mailbox"].as_str().map(String::from));
+        if let Some(mb) = &mb
+            && !host.may(mb, "write@mail:Mailbox")?
+        {
+            skipped += 1;
+            last = Some(id.to_string());
+            continue;
+        }
+        match end_if_denied(host, id, &view, &budget)? {
+            Ended::Done => done += 1,
+            Ended::Passed => passed += 1,
+            Ended::Refused(e) => {
+                failed += 1;
+                if first.is_none() {
+                    first = Some(crate::mailbox::failure_entry(host, "deposit", id, &e));
+                }
+            }
+            Ended::Busy => {
+                stopped = true;
+                break;
+            }
+        }
+        last = Some(id.to_string());
+    }
+    let next = match (stopped, last, next) {
+        (true, Some(id), _) | (false, _, Some(id)) => Some(format!("depositRights:{id}")),
+        (true, None, _) => Some(format!("depositRights:{after}")),
+        _ => following.map(|p| format!("{p}:")),
+    };
+    let mut out = json!({ "phase": "depositRights", "done": done, "skipped": skipped,
+        "passed": passed, "failed": failed, "next": next });
+    if let Some(f) = first {
+        out["firstFailure"] = f;
+    }
+    Ok(out)
+}
+
 /// The type of a mailbox connection; mail reads it in the caller's identity and needs no module of it.
 pub const CONNECTION: &str = "postzugang:Connection";
 
@@ -361,6 +610,9 @@ pub fn deposit_preview(host: &dyn Host, params: &Value) -> Result<Value, String>
         }
     }
     let (mb, mb_attrs) = mailbox_of(host, &view)?;
+    if let Some(reason) = deposit_refusal(&mb_attrs) {
+        return Err(no_way(&id, &mb, attr_str(&mb_attrs, "access"), reason));
+    }
     let conn = match attr_str(&mb_attrs, "connection") {
         Some(c) => Some(connection(host, &c, &mb, &mb_attrs)?),
         None => None,
@@ -585,6 +837,11 @@ pub fn deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ));
     }
     let (mb, mb_attrs) = mailbox_of(host, &view)?;
+    // the mailbox may (still) be deposited in: `imap-oauth` never, an IMAP password only with the
+    // switch `depositWithPassword`
+    if let Some(reason) = deposit_refusal(&mb_attrs) {
+        return Err(no_way(&id, &mb, attr_str(&mb_attrs, "access"), reason));
+    }
     // the connection as previewed: its generation is checked again by the drone
     let conn = frozen_conn(&frozen_target(&a));
     let now_target = target(&id, &mb, &mb_attrs, conn.as_ref())
@@ -689,7 +946,9 @@ fn begun_of(a: &Map<String, Value>) -> Option<Value> {
 /// expects the version read and runs with the locks of the calling order: a deposit another account
 /// holds locked is refused by the kernel (`lock.held`), one changed since it was read
 /// (`version.changed`). Module code cannot ask the kernel which locks the caller holds, so a call
-/// on a deposit nobody holds locked is not refused. Returns `{deposit, begun}`.
+/// on a deposit nobody holds locked is not refused. A deposit whose mailbox may no longer be
+/// deposited in (`depositWithPassword` switched off, `access` changed) is refused with
+/// `mail.no_deposit_way` before anything is noted. Returns `{deposit, begun}`.
 pub fn begin_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = str_param(params, "id").ok_or_else(|| {
         bad(
@@ -709,6 +968,15 @@ pub fn begin_deposit(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     if let Some(b) = begun_of(&a) {
         return Ok(json!({ "deposit": id, "begun": b, "repeated": true }));
+    }
+    // no append begins in a mailbox that may no longer be deposited in (switched off after the
+    // deposit was queued): the drone reports the deposit `failed` with this code, or mail ends it
+    // once the drone's lock is gone (`endDeposits`, the phase `depositRights` of `prepareStock`)
+    if let Some(mb) = frozen_target(&a)["mailbox"].as_str()
+        && let Ok((_, mb_attrs)) = mailbox_by_id(host, mb)
+        && let Some(reason) = deposit_refusal(&mb_attrs)
+    {
+        return Err(no_way(&id, mb, attr_str(&mb_attrs, "access"), reason));
     }
     // to the millisecond, so that a note another holder wrote in the same second is not taken for
     // the reporter's own (the echo is compared as an instant: a note of 0.22.4 in whole seconds

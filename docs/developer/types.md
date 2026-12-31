@@ -25,6 +25,7 @@ reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 | `sendFrom?` | `string` | sender address when the SMTP login is not one; checked as an address |
 | `appendSent?` | `boolean` | the sending drone also stores each sent message in the IMAP sent folder |
 | `access?` | `Enum<"imap-password" \| "imap-oauth" \| "graph" \| "davmail" \| "client">` | how a drone reaches the mailbox; `imap-password` when missing; `client` for a person's own mailbox (`createOwnMailbox`, `server` `client` too, in a room below `mail-private`), whose mails a client on the person's computer brings in, with no drone |
+| `depositWithPassword?` | `boolean` | from 0.23.0: drafts are deposited in the mailbox with its IMAP password (`access` `imap-password` or none) only when `true`; off when missing. Written by `mailboxAdmin` (the only profile that writes mailboxes) or `createMailbox`; turning it off ends the queued deposits (hook `endDeposits`) |
 | `draftsFolder?` | `string` | drafts folder to use instead of the server's `\Drafts` folder |
 | `draftsFolderName?`, `draftsUidValidity?: Int`, `draftsResolvedAt?: DateTime` | | the drafts folder as the depositing drone found it; clear `draftsFolderName` to let it look again |
 | `connection?` | `string`, unique, indexed | id of a mailbox connection; set only by `createConnectionMailbox` |
@@ -507,7 +508,8 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `freezeCandidate` | `mail:Mail` | `readyToFreeze` without `_freezable` and without its conditions over the attached types `mail:Imported` and `mail:SendLog` (`importedAt`, `outcome`, `bounceUntil`, `bouncedAll`); `freezeReady` and `freezeStock` page through it and check the rest per mail (the attributes, and the work types and open failures on the mail itself for `_freezable`), passing over the others; a mail held open by anything else (a part or a type of another module, or a failure the module cannot read) is passed over when the kernel refuses its freeze (`object.no_freeze`) (from 0.22.1) |
 | `needsDeposit` | `mail:Deposit` | `depositStatus = 'queued'`; work room of its `way` |
 | `readyToDeposit` | `mail:Deposit` | `needsDeposit` and no `retryAfter` ahead (poll) |
-| `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone reaches (`access` empty, `imap-password`, `imap-oauth` or `davmail`); work room `mail-work/imap-proposal` |
+| `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone may deposit in (`access` `davmail`, or empty or `imap-password` with `depositWithPassword = true`; from 0.23.0 not `imap-oauth`); work room `mail-work/imap-proposal` |
+| `notDepositable` | `mail:Mailbox` | mailboxes not of a connection the drone may not deposit in (`imap-oauth`, or an IMAP password without the switch); phase `deniedMailboxes` of `prepareStock` |
 | `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `prepareStock` |
 | `roomWithoutKind` | `mail:Mailbox` | mailboxes whose room has no room kind yet; the phase `roomKinds` of the lifecycle hook `setup` |
 | `leftMailboxRoom` | `base:Room` | rooms of the kind `mail:mailbox` no live mailbox points to (the rooms of deleted mailboxes `dropMailboxRoom` left standing); the phase `leftRooms` of `prepareStock` |

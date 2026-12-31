@@ -83,7 +83,7 @@ pub use archive::{
 pub use campaign::{delete_campaign, pause_campaign, resume_campaign};
 pub use deposit::{
     begin_deposit, check_deposit, confirm_deposit, deposit, deposit_job, deposit_preview,
-    deposited, drafts_folder_found,
+    deposited, drafts_folder_found, end_deposits,
 };
 pub use forward::{check_forwarded, forward};
 pub use freeze::freeze_stock;
