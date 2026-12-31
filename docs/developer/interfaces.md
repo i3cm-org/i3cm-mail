@@ -167,7 +167,11 @@ the kernel, which gives a caller who would lack the right anyway its usual refus
 cannot tell that case apart: such a caller gets `room.protected` too, so under a protection both
 answers may be transient. A write the module makes as its carrier into a protected room fails
 with the kernel's own `room.protected`. For every caller the class is `wait`: transient, report again later, never redo the
-work outside (a fetch, an append, a send) because of it.
+work outside (a fetch, an append, a send) because of it. A protection of the mailbox's room alone does not keep a job from a drone: the job lies in
+the way's work room, which stays open, so the drone's filter lock still hands it out and every
+report about it is refused. The drone reports again with a pause and does not hold up its other
+jobs meanwhile; it starts no new attempt (`beginAttempt` and `beginDeposit` answer
+`room.protected`).
 
 Since version 0.14 `import` refuses no message for its content: one the module cannot read or cut
 (`mail.unparsable`, `mail.too_many_parts`, too deep a nesting, a MIME limit) is stored uncut and cut
