@@ -330,6 +330,8 @@ struct Target<'a> {
     mailbox: Option<&'a str>,
     host: &'a dyn Host,
     system: bool,
+    /// what the heuristic of the direction knows of the mailbox (for the nested mails)
+    mine: &'a crate::direction::Mine,
 }
 
 /// A `content` operation: an upload handle when the kernel offers them (the importer's handle for
@@ -367,7 +369,8 @@ struct One<'a> {
 }
 
 /// The operations for one mail (`r` is its local name) and, recursively, its nested mails. Nested
-/// mails go to the same room and mailbox; they get no folder, flags or `duplicateOf`.
+/// mails go to the same room and mailbox; they get no folder, flags or `duplicateOf`; their
+/// direction is the heuristic's from their own header (without a folder).
 fn mail_ops(
     ops: &mut Vec<Value>,
     refs: &mut Refs,
@@ -377,7 +380,11 @@ fn mail_ops(
 ) -> Result<(), String> {
     let (room, mailbox) = (to.room, to.mailbox);
     let (r, extra, filename, original) = (one.r, one.extra, one.filename, one.original);
-    ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: mail_attributes(m, extra) } }));
+    let mut attrs = mail_attributes(m, extra);
+    if !attrs.contains_key("direction") {
+        attrs.extend(heuristic(m, None, None, to.mine));
+    }
+    ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: attrs } }));
     ops.push(content_op(
         to,
         r,
@@ -453,6 +460,13 @@ pub struct Placement<'a> {
     pub room: &'a str,
     pub mailbox: Option<&'a str>,
     pub folder: Option<&'a str>,
+    /// The folder's special-use marker the importer gave (`folderUse`).
+    pub folder_use: Option<&'a str>,
+    /// The direction the importer gave (`importer`) or the module knows (`module`): `(direction,
+    /// directionBy)`; the heuristic's when `None`.
+    pub direction: Option<(&'a str, &'a str)>,
+    /// What the heuristic knows of the mailbox.
+    pub mine: &'a crate::direction::Mine,
     pub flags: &'a [String],
     pub filename: &'a str,
     /// Upload handle of the complete original, set as the mail's content without reading it again.
@@ -477,12 +491,39 @@ pub struct Ops {
     pub tnef: Vec<String>,
 }
 
+/// `direction` and `directionBy` (`heuristic`) of a parsed mail found in `folder`.
+pub(crate) fn heuristic(
+    m: &Mail,
+    folder: Option<&str>,
+    folder_use: Option<&str>,
+    mine: &crate::direction::Mine,
+) -> Map<String, Value> {
+    let h = &m.header;
+    let d = crate::direction::guess(
+        &crate::direction::Seen {
+            folder,
+            folder_use,
+            from: h.from.as_deref(),
+            to: &h.to,
+            cc: &h.cc,
+            delivered_to: &h.delivered_to,
+        },
+        mine,
+    );
+    crate::direction::attrs(d, crate::direction::BY_HEURISTIC)
+}
+
 /// Builds the operations of one order that store a parsed message; contents not given as a handle
 /// are uploaded on the way when the kernel offers upload handles.
 pub fn import_ops(host: &dyn Host, p: &Parsed, at: &Placement<'_>) -> Result<Ops, String> {
     let mut extra = Map::new();
     put(&mut extra, "folder", at.folder.map(Value::from));
+    put(&mut extra, "folderUse", at.folder_use.map(Value::from));
     put(&mut extra, "flags", list(at.flags));
+    extra.extend(match at.direction {
+        Some((d, by)) => crate::direction::attrs(d, by),
+        None => heuristic(&p.mail, at.folder, at.folder_use, at.mine),
+    });
     let mut ops = Vec::new();
     let mut refs = Refs::default();
     let to = Target {
@@ -490,6 +531,7 @@ pub fn import_ops(host: &dyn Host, p: &Parsed, at: &Placement<'_>) -> Result<Ops
         mailbox: at.mailbox,
         host,
         system: at.system,
+        mine: at.mine,
     };
     mail_ops(
         &mut ops,
@@ -809,6 +851,9 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let folder = str_param(params, "folder")
         .map(clean::line)
         .filter(|s| !s.is_empty());
+    let folder_use = crate::direction::folder_use_param(params)?;
+    crate::source::origin_param(params)?;
+    let given = crate::direction::direction_param(params)?;
     let flags: Vec<String> = params
         .get("flags")
         .and_then(Value::as_array)
@@ -830,6 +875,8 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         room.clone()
     };
     let system = mailbox.is_some();
+    let mine = crate::direction::mine_at(host, mailbox.as_deref());
+    let direction = given.map(|d| (d, crate::direction::BY_IMPORTER));
     let message_id = str_param(params, "messageId")
         .map(clean::line)
         .filter(|s| !s.is_empty());
@@ -847,6 +894,9 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 ticket,
                 filename: &filename,
                 folder: folder.as_deref(),
+                folder_use,
+                direction,
+                mine: &mine,
                 flags: &flags,
                 received_at,
                 message_id: message_id.as_deref(),
@@ -942,6 +992,9 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
         room: &create_room,
         mailbox: mailbox.as_deref(),
         folder: folder.as_deref(),
+        folder_use,
+        direction,
+        mine: &mine,
         flags: &flags,
         filename: &filename,
         original_upload: upload,
@@ -1052,9 +1105,6 @@ pub(crate) struct Settled {
     pub archive_pdf: Option<String>,
 }
 
-/// The ways an importer may name (`origin`); `import` when it names none.
-const ORIGINS: [&str; 3] = ["import", "imap", "client"];
-
 /// After the import's order, as the carrier in a further order of the same operation (atomic with
 /// the store: any error returned here aborts the whole import). The mail stays open (it freezes
 /// when its work is done, by the module's schedule) and gets: `mail:Imported` (the way `origin`,
@@ -1064,9 +1114,8 @@ const ORIGINS: [&str; 3] = ["import", "imap", "client"];
 /// every folder), its `mail:ArchiveOrder`, unless the importer brought the
 /// archive PDF (`archivePdf {ticket, sha256}`), which is stored at once.
 pub(crate) fn settle(host: &dyn Host, params: &Value, s: &Settle<'_>) -> Result<Settled, String> {
-    let via = str_param(params, "origin")
-        .filter(|o| ORIGINS.contains(o))
-        .unwrap_or("import");
+    // free text (checked by `import` before anything was stored); `import` when it names none
+    let via = crate::source::origin_param(params)?.unwrap_or_else(|| "import".to_string());
     let account = s.mailbox.and_then(|mb| {
         host.get_as_system(mb).ok().and_then(|v| {
             part(&v, MAILBOX)
@@ -1099,7 +1148,7 @@ pub(crate) fn settle(host: &dyn Host, params: &Value, s: &Settle<'_>) -> Result<
     let mut ops = vec![crate::inbox::imported_op(
         host,
         s.mail,
-        via,
+        &via,
         account.as_deref(),
         Some(&path),
     )];

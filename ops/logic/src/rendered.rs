@@ -488,6 +488,8 @@ fn build_item(host: &dyn Host, c: &Common<'_>, n: usize, item: &Value) -> Result
     // a mail of a mailing gets no archive PDF and no copy in the sent folder
     extra.insert("archive".into(), json!(false));
     extra.insert("sentCopy".into(), json!(false));
+    // written here
+    extra.extend(crate::direction::written_here());
     if let Some(c) = c.campaign {
         extra.insert("campaign".into(), json!(c));
     }

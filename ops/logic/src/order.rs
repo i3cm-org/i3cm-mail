@@ -1283,8 +1283,10 @@ pub const UPGRADE_MAX: usize = 100;
 /// finds tells what is left. Each mail is written in a transaction of its own: a mail the sending
 /// drone of an earlier version holds (`lock.held`), or one changed meanwhile, is passed over
 /// (`passed`) and stays for a later call; stop that drone first so that none is left. Returns
-/// `{done, passed, next, inbox, flags}` (`next`: call again with `after`; `inbox.next`: with
-/// `inboxAfter`; `flags.next`: with `flagsAfter`). A cursor that names an object the caller cannot read is handed out sealed
+/// `{done, passed, next, inbox, flags, direction}` (`next`: call again with `after`; `inbox.next`: with
+/// `inboxAfter`; `flags.next`: with `flagsAfter`; `direction.next`: with `directionAfter`). Mails
+/// without a direction (stored before 0.27.0) get one (`direction`, see `upgrade_direction`):
+/// frozen ones are passed over and counted in `direction.frozen`. A cursor that names an object the caller cannot read is handed out sealed
 /// (`crate::cursor`); a failure names only what the caller reads.
 pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
     upgrade_stock_page(host, params).map_err(|e| crate::cursor::error_for_caller(host, e))
@@ -1293,7 +1295,13 @@ pub fn upgrade_stock(host: &dyn Host, params: &Value) -> Result<Value, String> {
 fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
     crate::work::known_params(
         params,
-        &["limit", "after", "inboxAfter", "flagsAfter"],
+        &[
+            "limit",
+            "after",
+            "inboxAfter",
+            "flagsAfter",
+            "directionAfter",
+        ],
         "upgradeStock",
     )?;
     if !crate::freeze::manages_mailboxes(host)? {
@@ -1347,8 +1355,16 @@ fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> 
         str_param(params, "flagsAfter").as_deref(),
         crate::cursor::whole,
     )?;
+    let direction_after = crate::cursor::open(
+        host,
+        OP,
+        "directionAfter",
+        str_param(params, "directionAfter").as_deref(),
+        crate::cursor::whole,
+    )?;
     let page = upgrade_page(host, STOCK_ALL, limit, after.as_deref(), &budget)?;
     let flags = upgrade_flags(host, limit, flags_after.as_deref(), &budget)?;
+    let direction = upgrade_direction(host, limit, direction_after.as_deref(), &budget)?;
     let mut inbox = crate::inbox::upgrade_inbox(host, true, inbox_after.as_deref(), &budget)?;
     let inbox_next = inbox.get("next").and_then(Value::as_str).map(String::from);
     inbox["next"] = crate::cursor::hand_out(
@@ -1367,11 +1383,20 @@ fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> 
         flags.next.as_str(),
         crate::cursor::whole,
     )?;
+    let direction_next = crate::cursor::hand_out(
+        host,
+        OP,
+        "directionAfter",
+        direction.page.next.as_str(),
+        crate::cursor::whole,
+    )?;
     let mut out = json!({ "done": page.done, "passed": page.passed, "protected": page.protected,
         "next": next, "inbox": inbox,
-        "flags": { "done": flags.done, "passed": flags.passed, "next": flags_next } });
+        "flags": { "done": flags.done, "passed": flags.passed, "next": flags_next },
+        "direction": { "done": direction.page.done, "passed": direction.page.passed,
+            "protected": direction.page.protected, "frozen": direction.frozen, "next": direction_next } });
     crate::cursor::failures_for_caller(host, &mut out);
-    if page.busy || flags.busy {
+    if page.busy || flags.busy || direction.page.busy {
         out["busy"] = json!(true);
     }
     Ok(out)
@@ -1382,7 +1407,8 @@ fn empty_upgrade() -> Value {
     json!({ "done": 0, "passed": 0, "next": null,
         "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "protected": 0,
             "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null },
-        "flags": { "done": 0, "passed": 0, "next": null } })
+        "flags": { "done": 0, "passed": 0, "next": null },
+        "direction": { "done": 0, "passed": 0, "protected": 0, "frozen": 0, "next": null } })
 }
 
 /// Every open mail of the queue of earlier versions.
@@ -1404,7 +1430,7 @@ pub fn upgrade_sending(host: &dyn Host, _params: &Value) -> Result<Value, String
     };
     // the flags phase of `upgradeStock` is stock work too
     Ok(
-        json!({ "pendingStock": any(STOCK_ALL)? || any(FLAGS_STOCK)?, "pendingUnheld": any(STOCK_UNHELD)? }),
+        json!({ "pendingStock": any(STOCK_ALL)? || any(FLAGS_STOCK)? || any(DIRECTION_OPEN)?, "pendingUnheld": any(STOCK_UNHELD)? }),
     )
 }
 
@@ -1689,6 +1715,123 @@ fn upgrade_flags(
         protected: 0,
         next,
         busy,
+    })
+}
+
+/// Mails without a direction (stored before 0.27.0), frozen ones too: they are counted, not
+/// written.
+const DIRECTION_STOCK: &str = "direction.empty()";
+/// The open ones of `DIRECTION_STOCK`: stock work left.
+const DIRECTION_OPEN: &str = "_frozen = false and direction.empty()";
+
+/// What `upgrade_direction` did with one page: as `Page`, and the frozen mails it passed over.
+struct DirectionPage {
+    page: Page,
+    /// frozen mails without a direction, passed over without an error (not in `passed`)
+    frozen: usize,
+}
+
+/// One page of `DIRECTION_STOCK`: each mail not frozen gets `direction` and `directionBy`: `out`
+/// by `module` for a mail written here (`direction::written_here_view`), else the heuristic's
+/// (`direction::guess_stored`: `folderUse`, `folder`, the sender against the mailbox's
+/// addresses), in a transaction of its own that expects the version read, as `upgrade_flags`
+/// (same budget, `passed`, `busy` and `next`). A frozen mail is passed over and counted in
+/// `frozen`; a write-protected one is counted in `passed` and `protected`, as in `upgrade_page`.
+/// Repeatable: a mail given its direction no longer matches the filter.
+fn upgrade_direction(
+    host: &dyn Host,
+    limit: usize,
+    after: Option<&str>,
+    budget: &crate::work::Budget,
+) -> Result<DirectionPage, String> {
+    let mut filter = json!({ "where": DIRECTION_STOCK, "limit": limit });
+    if let Some(a) = after {
+        filter["after"] = json!(a);
+    }
+    let page = host.query_as_system(MAIL, &filter)?;
+    let (mut done, mut passed, mut protected, mut frozen) = (0, 0, 0, 0);
+    let mut last: Option<String> = None;
+    let (mut stopped, mut busy) = (false, false);
+    let mut mines: std::collections::HashMap<String, crate::direction::Mine> = Default::default();
+    for item in crate::import::items(&page).0 {
+        let Some(id) = item.get("id").and_then(Value::as_str).map(String::from) else {
+            continue;
+        };
+        if budget.spent(host) {
+            busy |= last.is_none();
+            stopped = true;
+            break;
+        }
+        let before = last.replace(id.clone());
+        let Ok(sv) = host.get_as_system(&id) else {
+            passed += 1;
+            continue;
+        };
+        let a = part(&sv, MAIL).cloned().unwrap_or_default();
+        if crate::freeze::is_frozen(&sv) {
+            frozen += 1;
+            continue;
+        }
+        if a.get("direction").is_some_and(|d| !d.is_null()) {
+            continue;
+        }
+        if crate::protect::protected_by(&sv).is_some() {
+            passed += 1;
+            protected += 1;
+            continue;
+        }
+        let attrs = if crate::direction::written_here_view(&sv) {
+            crate::direction::written_here()
+        } else {
+            let mb = refs(&sv, "mailbox").into_iter().next().unwrap_or_default();
+            let mine = mines.entry(mb.clone()).or_insert_with(|| {
+                crate::direction::mine_at(
+                    host,
+                    Some(&mb).filter(|m| !m.is_empty()).map(String::as_str),
+                )
+            });
+            crate::direction::attrs(
+                crate::direction::guess_stored(&a, mine),
+                crate::direction::BY_HEURISTIC,
+            )
+        };
+        let op = json!({ "op": "update", "id": id, "types": { MAIL: attrs } });
+        let order = match sv.get("_version").and_then(Value::as_i64) {
+            Some(v) => json!({ "ops": [op], "expectVersions": { &id: v } }),
+            None => json!([op]),
+        };
+        match crate::tx::alone(host, &order, budget) {
+            Ok(_) => done += 1,
+            Err(e) if crate::tx::busy(&e) => {
+                busy = true;
+                last = before;
+                stopped = true;
+                break;
+            }
+            Err(e) if crate::protect::is_protected(&e) => {
+                passed += 1;
+                protected += 1;
+            }
+            Err(e) => {
+                eprintln!("mail: the direction upgrade passed over mail {id} ({e})");
+                passed += 1;
+            }
+        }
+    }
+    let next = match (stopped, last) {
+        (true, Some(l)) => json!(l),
+        (true, None) => after.map_or(Value::Null, |a| json!(a)),
+        _ => page.get("next").cloned().unwrap_or(Value::Null),
+    };
+    Ok(DirectionPage {
+        page: Page {
+            done,
+            passed,
+            protected,
+            next,
+            busy,
+        },
+        frozen,
     })
 }
 

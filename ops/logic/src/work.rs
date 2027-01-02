@@ -671,6 +671,9 @@ fn align_batches(
 /// kernel's limit of 10 s per call, whose end would abort all of it.
 pub const BUDGET_MS: i64 = 4000;
 
+/// The deadline of module code: the kernel ends a call after 10 s.
+pub const MODULE_DEADLINE_MS: i64 = 10_000;
+
 /// The time budget of one call over the stock.
 pub struct Budget {
     start: chrono::DateTime<chrono::Utc>,
@@ -694,6 +697,14 @@ impl Budget {
     pub fn spent(&self, host: &dyn Host) -> bool {
         let ms = (host.now() - self.start).num_milliseconds();
         !(0..self.ms).contains(&ms)
+    }
+
+    /// How many milliseconds of the deadline of module code (`MODULE_DEADLINE_MS`, counted from
+    /// the start of the budget, which a run starts when it begins) are left; none when the clock
+    /// went back.
+    pub fn deadline_left_ms(&self, host: &dyn Host) -> i64 {
+        let ms = (host.now() - self.start).num_milliseconds();
+        if ms < 0 { 0 } else { MODULE_DEADLINE_MS - ms }
     }
 
     /// Whether half of the budget is spent (as `spent`): a step that must leave time for work
@@ -1592,10 +1603,7 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
         let pass = match phase {
             "rooms" => in_place(host, item, &rooms, &mut mailbox_rooms),
             "folders" => {
-                item.get("parts").is_some()
-                    && crate::freeze::mail_attr(item, "folder")
-                        .and_then(crate::freeze::known_folder)
-                        .is_none()
+                item.get("parts").is_some() && crate::freeze::renamed_folder(item).is_none()
             }
             // a mail that has its re-check already, or an uncut one (`recheckStock` leaves out
             // the mails with `cutRound`, which the candidates' filter does not test)
@@ -1667,8 +1675,7 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             // as `freezeStock` decides for it
             if phase == "folders"
                 && host.may(id, "write@mail:Mail")?
-                && let Some(k) =
-                    crate::freeze::mail_attr(&view, "folder").and_then(crate::freeze::known_folder)
+                && let Some(k) = crate::freeze::renamed_folder(&view)
             {
                 ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "folder": k } } }));
                 if unprotected(host, &mut ops, ops_before) {
@@ -1721,8 +1728,7 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             // a received open mail under a localized drafts or trash folder gets the name the
             // module knows, so `freezeStock` leaves it open
             "folders" => {
-                let known =
-                    crate::freeze::mail_attr(&view, "folder").and_then(crate::freeze::known_folder);
+                let known = crate::freeze::renamed_folder(&view);
                 match known {
                     Some(k)
                         if !crate::freeze::is_frozen(&view)

@@ -16,8 +16,10 @@ use crate::import::part;
 use crate::{Host, MAIL, error};
 
 /// Attributes of a mail written only by the module, as its carrier.
-pub const MODULE_ONLY: [&str; 11] = [
+pub const MODULE_ONLY: [&str; 13] = [
     "waitsFor",
+    "direction",
+    "directionBy",
     "archive",
     "sentCopy",
     "campaign",
@@ -303,7 +305,7 @@ pub(crate) fn kept_part_error(id: &str, end: &str) -> String {
 
 /// Attributes of a received or sent mail that stay free until it freezes: where it lies on the
 /// server.
-pub const FREE: [&str; 2] = ["folder", "flags"];
+pub const FREE: [&str; 3] = ["folder", "folderUse", "flags"];
 
 /// Whether a text type is one of the message's texts (content, `txt` or `html`); the derived texts
 /// (`md`, `mdplain`) stay writable, as on a frozen mail.
@@ -640,9 +642,22 @@ pub fn check_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 m.get(k)
                     .is_some_and(|v| v != stored.get(k).unwrap_or(&Value::Null))
             };
+            // a mail created by a writer (`draft` creates a draft in the caller's identity) is
+            // written here: it may carry the direction the module gives such a mail, `out` by
+            // `module`, and no other
+            let creates = params
+                .get("op")
+                .and_then(|o| o.get("op"))
+                .and_then(Value::as_str)
+                == Some("create");
+            let written_here = creates
+                && m.get("direction").and_then(Value::as_str) == Some(crate::direction::OUT)
+                && m.get("directionBy").and_then(Value::as_str)
+                    == Some(crate::direction::BY_MODULE);
             if let Some(k) = MODULE_ONLY
                 .iter()
                 .copied()
+                .filter(|k| !(written_here && matches!(*k, "direction" | "directionBy")))
                 .find(|k| changes(k))
                 .or(status_changed.then_some("sendStatus"))
             {

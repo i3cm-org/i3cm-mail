@@ -133,6 +133,9 @@ export interface MailRow {
   frozen: boolean;
   mailbox: string | null;
   folder: string;
+  /** Whether the mail was received (`in`) or sent or written here (`out`), as the module stored it
+   *  (`direction`); empty where it is not known (a mail stored before 0.27.0). */
+  direction: "in" | "out" | "";
   /** What `forward` named to go along when the draft is sent (`forwarded`). */
   forwarded: string[];
   /** Whether the caller may write the mail (`_may` of `GET /v1/objects/{id}`, its part
@@ -205,6 +208,7 @@ export function mailRowOf(o: RefObj): MailRow {
     frozen: o.frozen === true,
     mailbox: mb[0] ?? null,
     folder: get("folder"),
+    direction: m.direction === "in" || m.direction === "out" ? m.direction : "",
     forwarded,
     mayWrite: mayWriteOf(o),
   };
@@ -387,6 +391,35 @@ export function stateText(t: T, r: Pick<MailRow, "state" | "frozen">): string {
 }
 
 /** The source of a mail as shown (`mail:Source`). */
+/** The small marker of a mail's direction: received, sent, or unknown. */
+export function directionText(t: T, r: Pick<MailRow, "direction">): string {
+  if (r.direction === "in") return text(t, "mail-ui-direction-in", "received");
+  if (r.direction === "out") return text(t, "mail-ui-direction-out", "sent");
+  return text(t, "mail-ui-direction-unknown", "direction unknown");
+}
+
+/** The filter of the list by direction. */
+export type DirectionFilter = "all" | "in" | "out";
+
+/** The rows a filter by direction keeps (`direction` alone counts). */
+export function byDirection(rows: MailRow[], f: DirectionFilter): MailRow[] {
+  return f === "all" ? rows : rows.filter((r) => r.direction === f);
+}
+
+/** How a source says where a mail came from: its `origin` as the importer wrote it (its name and
+ *  version), the words of earlier versions by their names. */
+export function originText(t: T, origin: string): string {
+  const words: Record<string, [string, string]> = {
+    imap: ["mail-ui-origin-imap", "fetched from the server"],
+    import: ["mail-ui-origin-import", "imported from a file"],
+    client: ["mail-ui-origin-client", "mail program"],
+    send: ["mail-ui-origin-send", "sent here"],
+    deposit: ["mail-ui-origin-deposit", "deposited as a draft"],
+  };
+  const w = words[origin];
+  return w ? text(t, w[0], w[1]) : origin;
+}
+
 interface SourceRow { origin: string; account: string; path: string; at: string }
 
 /** What the reading view shows of the mail chosen. */
@@ -425,6 +458,8 @@ export class MailWorkElement extends I3cmElement {
   mailbox: string | null = null;
   query = "";
   rows: MailRow[] = [];
+  /** Which mails of the list are shown by direction (only among the mails read). */
+  directionFilter: DirectionFilter = "all";
   /** Where the older mails of the end `mails` go on (null: nothing older is left). */
   cursor: EndCursor | null = null;
   /** How many mails the mailbox holds that the caller reads (without a search; null: unknown). */
@@ -848,8 +883,18 @@ export class MailWorkElement extends I3cmElement {
       oninput: (ev: Event) => { this.query = String((ev.target as HTMLInputElement | null)?.value ?? ""); },
       onkeydown: (ev: Event) => { if ((ev as KeyboardEvent).key === "Enter") { ev.preventDefault?.(); void this.reload(); } } }) as HTMLInputElement;
     input.value = this.query;
+    const dir = el("select", { class: "mail-work-direction-filter", "aria-label": text(t, "mail-ui-direction-filter", "Show"),
+      onchange: (ev: Event) => {
+        const v = String((ev.target as HTMLSelectElement | null)?.value ?? "all");
+        this.directionFilter = v === "in" || v === "out" ? v : "all";
+        this.drawList();
+      } },
+    ...(["all", "in", "out"] as const).map((v) => el("option", { value: v, selected: this.directionFilter === v },
+      v === "all" ? text(t, "mail-ui-direction-all", "all mails") : v === "in" ? text(t, "mail-ui-direction-received", "received") : text(t, "mail-ui-direction-sent", "sent")))) as HTMLSelectElement;
+    dir.value = this.directionFilter;
     bar.replaceChildren(input,
       el("button", { type: "button", class: "mail-work-search-go", onclick: () => void this.reload() }, text(t, "mail-ui-work-search-go", "Search")),
+      dir,
       el("button", { type: "button", class: "mail-new mail-work-new", disabled: this.composing, onclick: () => this.newMail() }, text(t, "mail-ui-compose-new", "New mail")));
   }
 
@@ -858,18 +903,23 @@ export class MailWorkElement extends I3cmElement {
     if (!box) return;
     if (!this.mailbox) { box.replaceChildren(); return; }
     const parts: Array<HTMLElement | null> = [];
-    if (this.rows.length) {
+    const shown = byDirection(this.rows, this.directionFilter);
+    if (this.rows.length && !shown.length) {
+      parts.push(el("p", { class: "mail-status mail-work-none-shown" }, text(t, "mail-ui-direction-none", "None of the mails shown has this direction.")));
+    }
+    if (shown.length) {
       const head = el("tr", {}, ...[
         text(t, "mail-ui-col-date", "Date"), text(t, "mail-ui-col-from-to", "From / To"), text(t, "mail-ui-col-subject", "Subject"),
-        text(t, "mail-ui-col-attachments", "Attachments"), text(t, "mail-ui-col-state", "State"),
+        text(t, "mail-ui-col-attachments", "Attachments"), text(t, "mail-ui-col-state", "State"), text(t, "mail-ui-col-direction", "Direction"),
       ].map((h) => el("th", { scope: "col" }, h)));
-      const body = this.rows.map((r) => el("tr", { class: "mail-work-row", "data-id": r.id, "aria-current": this.reading?.row.id === r.id ? "true" : false },
+      const body = shown.map((r) => el("tr", { class: "mail-work-row", "data-id": r.id, "aria-current": this.reading?.row.id === r.id ? "true" : false },
         el("td", {}, formatDate(r.date, this.lang)),
         el("td", {}, outgoing(r) ? `→ ${r.to.join(", ")}` : (r.sender && r.sender !== r.from ? `${r.sender} <${r.from}>` : r.from)),
         el("td", {}, el("button", { type: "button", class: "mail-work-open", onclick: () => void this.open(r.id) },
           r.subject || text(t, "mail-ui-no-subject", "(no subject)"))),
         el("td", {}, r.attachments ? `${r.attachments}${r.attachmentsMore ? "+" : ""}` : ""),
-        el("td", { class: `mail-work-state mail-work-state-${r.state}` }, stateText(t, r))));
+        el("td", { class: `mail-work-state mail-work-state-${r.state}` }, stateText(t, r)),
+        el("td", {}, el("span", { class: `mail-work-direction mail-work-direction-${r.direction || "unknown"}` }, directionText(t, r)))));
       parts.push(el("table", { class: "mail-rows mail-work-table" }, el("thead", {}, head), el("tbody", {}, ...body)));
     } else if (!this.listBusy && !this.listError && this.cursor == null) {
       parts.push(el("p", { class: "mail-status mail-work-empty" }, this.query.trim()
@@ -911,7 +961,8 @@ export class MailWorkElement extends I3cmElement {
       ...facts(text(t, "mail-ui-head-bcc", "Bcc"), r.bcc.join(", ")),
       ...facts(text(t, "mail-ui-head-date", "Date"), formatDate(r.date, this.lang)),
       ...facts(text(t, "mail-ui-head-subject", "Subject"), r.subject),
-      ...facts(text(t, "mail-ui-col-state", "State"), stateText(t, r)));
+      ...facts(text(t, "mail-ui-col-state", "State"), stateText(t, r)),
+      ...facts(text(t, "mail-ui-col-direction", "Direction"), directionText(t, r)));
     let body: Node;
     if (v.mdError) {
       body = el("div", { class: "mail-work-body mail-work-text-failed" },
@@ -936,7 +987,7 @@ export class MailWorkElement extends I3cmElement {
       el("ul", {}, ...v.forwarded.map((f) => el("li", {}, el("a", { href: objectHref(f.id) }, f.name))))) : null;
     const sources = v.sources.length ? el("section", { class: "mail-work-sources" },
       el("h4", {}, text(t, "mail-ui-sources", "Found at")),
-      el("ul", {}, ...v.sources.map((s) => el("li", {}, [s.origin, s.account, s.path, formatDate(s.at, this.lang)].filter(Boolean).join(" · "))))) : null;
+      el("ul", {}, ...v.sources.map((s) => el("li", {}, [originText(t, s.origin), s.account, s.path, formatDate(s.at, this.lang)].filter(Boolean).join(" · "))))) : null;
     const actions: HTMLElement[] = [];
     if (!this.composing) {
       if (editable(r)) {

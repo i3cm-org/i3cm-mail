@@ -48,6 +48,16 @@ pub fn known_folder(folder: &str) -> Option<&'static str> {
     LOCAL_FOLDERS.iter().find(|(l, _)| *l == f).map(|(_, k)| *k)
 }
 
+/// The name `prepareStock` gives the folder of a mail (its view): `known_folder` of its `folder`,
+/// and none for a mail with `folderUse`: the importer named the folder's use, and its name is the
+/// real one (`Papierkorb`, `INBOX.Entwürfe`) and stays.
+pub fn renamed_folder(view: &Value) -> Option<&'static str> {
+    if mail_attr(view, "folderUse").is_some() {
+        return None;
+    }
+    mail_attr(view, "folder").and_then(known_folder)
+}
+
 /// The one target of an end of cardinality one: `Ok(None)` for none, `Err(Ambiguous)` for more
 /// than one. The required kernel refuses a second target at each link; kernels before
 /// 0.13.0-beta.5 let the end hold one until the order ended. As a defence beside the kernel's

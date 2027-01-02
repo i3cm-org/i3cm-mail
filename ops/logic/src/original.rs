@@ -417,6 +417,10 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
         room: &room,
         mailbox: Some(&mb),
         folder: None,
+        folder_use: None,
+        // written here
+        direction: Some((crate::direction::OUT, crate::direction::BY_MODULE)),
+        mine: &crate::direction::mine_at(host, Some(&mb)),
         flags: &[],
         filename: "mail.eml",
         original_upload: (!date_added).then_some(handle.as_str()),
@@ -431,6 +435,8 @@ pub fn compose_original(host: &dyn Host, params: &Value) -> Result<Value, String
     extra.insert("prerendered".into(), json!(true));
     extra.insert("archive".into(), json!(archive));
     extra.insert("sentCopy".into(), json!(sent_copy));
+    // written here
+    extra.extend(crate::direction::written_here());
     extra.insert("recipients".into(), json!(envelope(&to, &cc, &bcc)));
     if !bcc.is_empty() {
         extra.insert("bcc".into(), json!(bcc));

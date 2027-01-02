@@ -14750,7 +14750,11 @@ fn add_source_records_a_further_source_once() {
     add_view(
         &h,
         "s1",
-        stock_mail("s1", json!({}), json!({ "sources": ["src1"] })),
+        stock_mail(
+            "s1",
+            json!({ "direction": "in", "directionBy": "heuristic" }),
+            json!({ "sources": ["src1"] }),
+        ),
     );
     add_view(
         &h,
@@ -14797,17 +14801,31 @@ fn add_source_records_a_further_source_once() {
             .iter()
             .any(|o| o["op"] == "create" && o["types"][SOURCE]["origin"] == "client")
     );
+    assert_eq!(
+        err_id(&add_source(&h, &json!({ "origin": "imap", "account": "a" })).unwrap_err()),
+        "mail.bad_params"
+    );
+    // origin is free text of 1 to 200 printable characters
     for bad in [
-        json!({ "mail": "s1", "origin": "ftp", "account": "a" }),
-        json!({ "mail": "s1", "origin": "imap" }),
-        json!({ "origin": "imap", "account": "a" }),
+        json!({ "mail": "s1", "account": "a" }),
+        json!({ "mail": "s1", "origin": " ", "account": "a" }),
+        json!({ "mail": "s1", "origin": "Thunderbird\u{7}", "account": "a" }),
+        json!({ "mail": "s1", "origin": "x".repeat(201), "account": "a" }),
+        json!({ "mail": "s1", "origin": 7, "account": "a" }),
     ] {
-        assert_eq!(
-            err_id(&add_source(&h, &bad).unwrap_err()),
-            "mail.bad_params",
-            "{bad}"
-        );
+        let e = add_source(&h, &bad).unwrap_err();
+        assert_eq!(err_id(&e), "mail.bad_origin", "{bad}");
+        assert!(e.contains("\"status\":400"), "{e}");
     }
+    h.next_operation();
+    let text = add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96", "account": "tb", "path": "Inbox" }),
+    )
+    .unwrap();
+    assert_eq!(text["created"], true);
+    assert!(sys_ops(&h).iter().any(|o| o["op"] == "create"
+        && o["types"][SOURCE]["origin"] == "Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96"));
 }
 
 #[test]
@@ -14818,7 +14836,11 @@ fn add_source_takes_the_mails_own_import_as_a_source() {
         h.may = false;
         h.grants
             .push(("rA".into(), "create@mail:Mail".into(), true));
-        let mut v = stock_mail("s1", json!({}), json!({}));
+        let mut v = stock_mail(
+            "s1",
+            json!({ "direction": "in", "directionBy": "heuristic" }),
+            json!({}),
+        );
         let parts = v["parts"].as_array_mut().unwrap();
         let i = parts
             .iter_mut()
@@ -14837,12 +14859,41 @@ fn add_source_takes_the_mails_own_import_as_a_source() {
     .unwrap();
     assert_eq!(
         out,
-        json!({ "mail": "s1", "source": null, "created": false })
+        json!({ "mail": "s1", "source": null, "created": false, "direction": "in", "directionConflict": false })
     );
     assert!(h.system_orders.borrow().is_empty());
-    // another origin, account or path, or none where the import kept one, is a further source
+    // a source is a place: another origin (another way, another program or version) at the same
+    // account and path is no further source; the drone first, then a client, and the other way
+    for (via, origin) in [
+        ("imap", "client"),
+        ("imap", "Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96"),
+        ("client", "imap"),
+        ("Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96", "imap"),
+        (
+            "Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96",
+            "Thunderbird 154.0 / i3cm-thunderbird 0.2.0",
+        ),
+        ("stock", "import"),
+    ] {
+        let h = own(via);
+        let out = add_source(
+            &h,
+            &json!({ "mail": "s1", "origin": origin, "account": "A", "path": "INBOX" }),
+        )
+        .unwrap();
+        assert_eq!(out["created"], false, "{via} then {origin}");
+        assert!(h.system_orders.borrow().is_empty());
+    }
+    // without `account`: the account of the mail's mailbox (`a`), the own import is found
+    let h = own("imap");
+    let out = add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "client", "path": "INBOX" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], false, "{out}");
+    // another account or path, or none where the import kept one, is a further source
     for p in [
-        json!({ "mail": "s1", "origin": "import", "account": "a", "path": "INBOX" }),
         json!({ "mail": "s1", "origin": "imap", "account": "b", "path": "INBOX" }),
         json!({ "mail": "s1", "origin": "imap", "account": "a", "path": "Archive" }),
         json!({ "mail": "s1", "origin": "imap", "account": "a" }),
@@ -14850,16 +14901,26 @@ fn add_source_takes_the_mails_own_import_as_a_source() {
         let h = own("imap");
         assert_eq!(add_source(&h, &p).unwrap()["created"], true, "{p}");
     }
-    // a mail of an earlier version (`stock`) or a re-checked one names no import: never a match
-    for via in ["stock", "recheck"] {
-        let h = own(via);
-        let out = add_source(
-            &h,
-            &json!({ "mail": "s1", "origin": "import", "account": "a", "path": "INBOX" }),
-        )
-        .unwrap();
-        assert_eq!(out["created"], true, "{via}");
-    }
+    // a further source found again by another way is the same place as well
+    let h = own("imap");
+    add_view(
+        &h,
+        "src1",
+        json!({ "id": "src1", "parts": [ { "type": SOURCE, "attributes": { "origin": "imap", "account": "a", "path": "Archive" } } ] }),
+    );
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "s1")
+        .unwrap()
+        .1["references"]["sources"] = json!(["src1"]);
+    let out = add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "Thunderbird 153.9.0", "account": "a", "path": "Archive" }),
+    )
+    .unwrap();
+    assert_eq!(out["source"], "src1");
+    assert_eq!(out["created"], false);
 }
 
 /// A mail imported into mailbox `mb1` of account `Pia@Example.org` (mixed case) over IMAP, with
@@ -14891,8 +14952,8 @@ fn imported_with(extra: Value) -> Fake {
     // the stored mail, read again by a later call
     let h = Fake::new();
     set_account(&h);
-    // the folder stays at the mail, as `import` stores it
-    let mut mail = json!({ "subject": "s" });
+    // the folder stays at the mail, as `import` stores it, and so does its direction
+    let mut mail = json!({ "subject": "s", "direction": "in", "directionBy": "heuristic" });
     if let Some(f) = extra.get("folder").and_then(Value::as_str) {
         mail["folder"] = json!(crate::clean::line(f));
     }
@@ -14916,7 +14977,7 @@ fn add_source_after_a_repeated_import_records_nothing_new() {
     .unwrap();
     assert_eq!(
         out,
-        json!({ "mail": "m1", "source": null, "created": false })
+        json!({ "mail": "m1", "source": null, "created": false, "direction": "in", "directionConflict": false })
     );
     assert!(h.system_orders.borrow().is_empty());
     // another folder is a further source
@@ -14960,7 +15021,7 @@ fn add_source_finds_the_filename_as_import_cleaned_it() {
     .unwrap();
     assert_eq!(
         out,
-        json!({ "mail": "m1", "source": null, "created": false })
+        json!({ "mail": "m1", "source": null, "created": false, "direction": "in", "directionConflict": false })
     );
     assert!(h.system_orders.borrow().is_empty());
     // the name as stored is found as before
@@ -18229,7 +18290,7 @@ fn recheck_mail_that_differs_stores_the_original_again_as_an_uncut_replacement()
     );
     assert_eq!(
         m["types"][MAIL],
-        json!({ "title": "big.eml", "documentDate": "2026-12-08", "folder": "INBOX", "flags": ["\\Seen"],
+        json!({ "title": "big.eml", "documentDate": "2026-12-08", "folder": "INBOX", "flags": ["\\Seen"], "direction": "in", "directionBy": "heuristic",
             "receivedAt": "2026-12-08T09:05:00Z", "messageId": "big@example.org" })
     );
     assert!(ops.iter().any(|o| o["op"] == "content"
@@ -18792,6 +18853,7 @@ const MODULE_SOURCES: &[(&str, &str)] = &[
     ("channel", include_str!("channel.rs")),
     ("cut", include_str!("cut.rs")),
     ("deposit", include_str!("deposit.rs")),
+    ("direction", include_str!("direction.rs")),
     ("forward", include_str!("forward.rs")),
     ("freeze", include_str!("freeze.rs")),
     ("guard", include_str!("guard.rs")),
@@ -20873,7 +20935,7 @@ fn upgrade_stock_turns_the_queue_of_earlier_versions_into_orders() {
     let out = upgrade_stock(&h, &json!({ "limit": 5 })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 4, "passed": 1, "protected": 0, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "protected": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null }, "flags": { "done": 0, "passed": 0, "next": null } })
+        json!({ "done": 4, "passed": 1, "protected": 0, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "protected": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null }, "flags": { "done": 0, "passed": 0, "next": null }, "direction": { "done": 0, "passed": 0, "protected": 0, "frozen": 0, "next": null } })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 4, "one transaction per mail");
@@ -24744,6 +24806,29 @@ fn an_end_is_not_tried_again_once_the_budget_is_spent() {
     assert_eq!(out["failed"], 1, "{out}");
     assert_eq!(out["firstFailure"]["error"], "order.retry", "{out}");
     assert!(r.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn an_end_is_tried_again_only_with_more_than_a_lock_wait_left_of_the_deadline() {
+    // a budget that is not spent, but 6 s of the 10 s of module code are gone: a retry could wait
+    // 5 s for the lock and run into the deadline; the item is rolled back and left for later
+    let h = Fake::new();
+    let budget = crate::work::Budget::start_with(&h, 20_000);
+    h.clock_ms.set(h.clock_ms.get() + 6_000);
+    assert!(!budget.spent(&h));
+    h.end_retries.set(1);
+    let e = crate::tx::alone(&h, &json!([{ "op": "freeze", "id": "a" }]), &budget).unwrap_err();
+    assert_eq!(err_id(&e), "order.retry");
+    assert_eq!(h.end_retries.get(), 0, "one end, no retry");
+    assert_eq!(h.tx_log.borrow().clone(), ["begin:tx1", "rollback:tx1"]);
+    // with 6 s left the end is tried again and goes through
+    let g = Fake::new();
+    let budget = crate::work::Budget::start_with(&g, 20_000);
+    g.clock_ms.set(g.clock_ms.get() + 4_000);
+    g.end_retries.set(1);
+    crate::tx::alone(&g, &json!([{ "op": "freeze", "id": "a" }]), &budget).unwrap();
+    assert_eq!(g.tx_log.borrow().clone(), ["begin:tx1", "end:tx1"]);
+    assert_eq!(budget.deadline_left_ms(&g), 6_000);
 }
 
 #[test]
@@ -32179,6 +32264,38 @@ fn freeze_ready_keeps_where_it_stopped_and_the_next_run_goes_on_there() {
 }
 
 #[test]
+fn freeze_ready_counts_archive_orders_toward_its_page() {
+    // 60 due candidates that all still need their archive PDF: every write counts, so the run
+    // stops after 50 archive orders with candidates left
+    const FREEZE_PAGE: usize = crate::inbox::FREEZE_PAGE;
+    let mut h = Fake::new();
+    h.system = true;
+    seed_cursor_key(&h, None);
+    let all: Vec<Value> = (0..60)
+        .map(|i| {
+            let mut c = ready_candidate(&format!("y{i:02}"), true);
+            c["references"] = json!({ "mailbox": ["mb1"] });
+            c
+        })
+        .collect();
+    for c in &all {
+        add_view(&h, c["id"].as_str().unwrap(), c.clone());
+    }
+    h.found.borrow_mut().push((
+        "@freezeCandidate".into(),
+        json!({ "items": all, "next": null }),
+    ));
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["archiveOrders"], FREEZE_PAGE, "{out}");
+    assert_eq!(out["frozen"], 0, "{out}");
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(
+        crate::cursor::freeze_position(&h).unwrap(),
+        Some(format!("y{:02}", FREEZE_PAGE - 1))
+    );
+}
+
+#[test]
 fn freeze_ready_keeps_its_position_when_the_kernel_is_busy() {
     // a busy kernel or a timeout at the first query is no refusal of the position: the run fails
     // and the next one goes on from the same place
@@ -34554,4 +34671,454 @@ fn the_phase_moved_mailboxes_counts_a_write_protected_mailbox_a_caller_cannot_re
     assert_eq!(out["skipped"], 1, "{out}");
     assert!(out.get("protected").is_none(), "{out}");
     assert!(moves_of(&h, "m1").is_empty());
+}
+
+// ---------------------------------------------------------------- direction
+
+/// The `mail:Mail` attributes of the mail `import` created (local name `m`).
+fn imported_attrs(h: &Fake) -> Value {
+    create(&h.ops(), "m")["types"][MAIL].clone()
+}
+
+#[test]
+fn import_takes_the_importers_direction_and_else_guesses_it() {
+    // given: the importer's, whatever the folder says
+    let h = Fake::new();
+    import(
+        &h,
+        &json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL), "folder": "Sent", "direction": "in" }),
+    )
+    .unwrap();
+    let a = imported_attrs(&h);
+    assert_eq!(
+        (&a["direction"], &a["directionBy"]),
+        (&json!("in"), &json!("importer"))
+    );
+    // not given: the heuristic, first by `folderUse`, then by the folder's name
+    for (folder, folder_use, want) in [
+        (Some("INBOX.Gesendet"), None, "out"),
+        (Some("INBOX"), None, "in"),
+        (Some("INBOX"), Some("sent"), "out"),
+        (Some("Sent"), Some("junk"), "in"),
+        (None, None, "in"),
+    ] {
+        let h = Fake::new();
+        let mut p = json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL) });
+        if let Some(f) = folder {
+            p["folder"] = json!(f);
+        }
+        if let Some(u) = folder_use {
+            p["folderUse"] = json!(u);
+        }
+        import(&h, &p).unwrap();
+        let a = imported_attrs(&h);
+        assert_eq!(a["direction"], want, "{folder:?} {folder_use:?}");
+        assert_eq!(a["directionBy"], "heuristic");
+        assert_eq!(
+            a.get("folderUse").cloned(),
+            folder_use.map(|u| json!(u)),
+            "stored as given"
+        );
+    }
+    // without a folder: the sender against the mailbox's addresses, Delivered-To counts
+    let h = Fake::new();
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["account"] = json!("a@example.org");
+    let to_others = "From: A <A@example.org>\r\nTo: b@example.com\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\n\r\nhello\r\n";
+    import(&h, &json!({ "mailbox": "mb1", "base64": b64(to_others) })).unwrap();
+    assert_eq!(imported_attrs(&h)["direction"], "out");
+    let h = Fake::new();
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["account"] = json!("a@example.org");
+    let to_self = format!("Delivered-To: a@example.org\r\n{to_others}");
+    import(&h, &json!({ "mailbox": "mb1", "base64": b64(&to_self) })).unwrap();
+    assert_eq!(imported_attrs(&h)["direction"], "in");
+}
+
+#[test]
+fn import_refuses_a_bad_direction_or_folder_use() {
+    for (k, v, id) in [
+        ("direction", json!("sent"), "mail.bad_direction"),
+        ("direction", json!(1), "mail.bad_direction"),
+        ("folderUse", json!("Sent"), "mail.bad_folder_use"),
+        ("folderUse", json!("flagged"), "mail.bad_folder_use"),
+    ] {
+        let h = Fake::new();
+        let mut p = json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL) });
+        p[k] = v;
+        let e = import(&h, &p).unwrap_err();
+        assert_eq!(err_id(&e), id, "{e}");
+        assert!(e.contains("\"status\":400"), "{e}");
+        assert!(h.system_orders.borrow().is_empty());
+        let mut s = json!({ "mail": "s1", "origin": "imap", "account": "a" });
+        s[k] = p[k].clone();
+        assert_eq!(err_id(&add_source(&Fake::new(), &s).unwrap_err()), id);
+    }
+}
+
+#[test]
+fn a_draft_is_written_here_and_the_guard_lets_only_that_pass() {
+    let h = drafter_host();
+    draft(&h, &json!({ "mailbox": "mb1", "to": ["bob@example.com"], "subject": "Offer", "markdown": "Hello" })).unwrap();
+    let a = create(&h.ops(), "m")["types"][MAIL].clone();
+    assert_eq!(
+        (&a["direction"], &a["directionBy"]),
+        (&json!("out"), &json!("module"))
+    );
+    // a writer's create may carry `out` by `module`, nothing else
+    let create_with =
+        |t: Value| json!({ "phase": "before", "op": { "op": "create", "types": { MAIL: t } } });
+    assert!(
+        check_mail(
+            &h,
+            &create_with(json!({ "direction": "out", "directionBy": "module" }))
+        )
+        .is_ok()
+    );
+    for t in [
+        json!({ "direction": "in", "directionBy": "module" }),
+        json!({ "direction": "out", "directionBy": "importer" }),
+        json!({ "direction": "in" }),
+    ] {
+        let e = check_mail(&h, &create_with(t.clone())).unwrap_err();
+        assert_eq!(err_id(&e), "mail.module_only", "{t}");
+    }
+    // an update of the direction is the module's; `folderUse` is free like `folder`
+    add_view(&h, "d1", plain_draft());
+    let edit = |t: Value| json!({ "phase": "before", "id": "d1", "op": { "op": "update", "types": { MAIL: t } } });
+    let e = check_mail(&h, &edit(json!({ "direction": "in" }))).unwrap_err();
+    assert_eq!(err_id(&e), "mail.module_only");
+    let e = check_mail(&h, &edit(json!({ "directionBy": "importer" }))).unwrap_err();
+    assert_eq!(err_id(&e), "mail.module_only");
+    assert!(crate::guard::FREE.contains(&"folderUse"));
+}
+
+#[test]
+fn a_mail_queued_by_send_rendered_is_written_here() {
+    let h = rendering_host();
+    send_rendered(
+        &h,
+        &json!({ "mailbox": "mb1", "items": [rendered_item("bob@example.com")] }),
+    )
+    .unwrap();
+    let a = create(&sys_ops(&h), "m0")["types"][MAIL].clone();
+    assert_eq!(
+        (&a["direction"], &a["directionBy"]),
+        (&json!("out"), &json!("module"))
+    );
+}
+
+/// A received mail `s1` in mailbox `mbA` (account `a@example.org`) the caller may import into.
+fn direction_host(attrs: Value) -> Fake {
+    let mut h = rooms_host();
+    h.may = false;
+    h.grants
+        .push(("rA".into(), "create@mail:Mail".into(), true));
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "mbA")
+        .unwrap()
+        .1["parts"][0]["attributes"]["account"] = json!("a@example.org");
+    add_view(&h, "s1", stock_mail("s1", attrs, json!({})));
+    h
+}
+
+/// The update `addSource` wrote at `s1`, if any.
+fn source_update(h: &Fake) -> Option<Value> {
+    sys_ops(h)
+        .into_iter()
+        .find(|o| o["op"] == "update" && o["id"] == "s1")
+        .map(|o| o["types"][MAIL].clone())
+}
+
+#[test]
+fn add_source_gives_the_importers_direction_over_a_guessed_one() {
+    let h = direction_host(json!({ "direction": "in", "directionBy": "heuristic" }));
+    let out = add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "imap", "account": "a", "path": "Sent", "direction": "out" }),
+    )
+    .unwrap();
+    assert_eq!(out["direction"], "out");
+    assert_eq!(out["directionConflict"], false);
+    assert_eq!(
+        source_update(&h),
+        Some(json!({ "direction": "out", "directionBy": "importer" }))
+    );
+    let c = sys_ops(&h)
+        .into_iter()
+        .find(|o| o["op"] == "create")
+        .unwrap();
+    assert_eq!(c["types"][SOURCE]["direction"], "out");
+    assert!(c["types"][SOURCE].get("directionConflict").is_none());
+    // also at a repeat that records no new source (the same source again)
+    let h = direction_host(json!({}));
+    add_view(
+        &h,
+        "src1",
+        json!({ "id": "src1", "parts": [ { "type": SOURCE, "attributes": { "origin": "imap", "account": "a", "path": "INBOX" } } ] }),
+    );
+    add_view(
+        &h,
+        "s1",
+        stock_mail(
+            "s1",
+            json!({ "direction": "in", "directionBy": "heuristic" }),
+            json!({ "sources": ["src1"] }),
+        ),
+    );
+    let out = add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "imap", "account": "a", "path": "INBOX", "direction": "out" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], false);
+    assert_eq!(
+        source_update(&h),
+        Some(json!({ "direction": "out", "directionBy": "importer" }))
+    );
+}
+
+#[test]
+fn a_contradicting_importer_direction_is_a_finding_not_an_error() {
+    for by in ["importer", "module"] {
+        let h = direction_host(json!({ "direction": "in", "directionBy": by }));
+        let out = add_source(
+            &h,
+            &json!({ "mail": "s1", "origin": "imap", "account": "b", "path": "X", "direction": "out" }),
+        )
+        .unwrap();
+        assert_eq!(out["direction"], "in", "the first stays ({by})");
+        assert_eq!(out["directionConflict"], true);
+        assert_eq!(source_update(&h), None);
+        let c = sys_ops(&h)
+            .into_iter()
+            .find(|o| o["op"] == "create")
+            .unwrap();
+        assert_eq!(c["types"][SOURCE]["direction"], "out");
+        assert_eq!(c["types"][SOURCE]["directionConflict"], true);
+        // the same value again is no conflict
+        let h = direction_host(json!({ "direction": "in", "directionBy": by }));
+        let out = add_source(
+            &h,
+            &json!({ "mail": "s1", "origin": "imap", "account": "b", "path": "X", "direction": "in" }),
+        )
+        .unwrap();
+        assert_eq!(out["directionConflict"], false);
+        assert_eq!(source_update(&h), None);
+    }
+}
+
+#[test]
+fn add_source_fills_in_what_is_missing_and_never_overwrites() {
+    // a mail without folder, guessed `in`: folder and marker filled in, the guess made again
+    let h = direction_host(json!({ "direction": "in", "directionBy": "heuristic" }));
+    add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "client", "account": "a", "folder": "Archive", "folderUse": "sent" }),
+    )
+    .unwrap();
+    assert_eq!(
+        source_update(&h),
+        Some(
+            json!({ "folder": "Archive", "folderUse": "sent", "direction": "out", "directionBy": "heuristic" })
+        )
+    );
+    // present values stay; nothing filled in, nothing guessed again
+    let h = direction_host(
+        json!({ "folder": "INBOX", "folderUse": "inbox", "direction": "in", "directionBy": "heuristic" }),
+    );
+    add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "imap", "account": "a", "folder": "Sent", "folderUse": "sent" }),
+    )
+    .unwrap();
+    assert_eq!(source_update(&h), None);
+    // a mail without a direction gets the guess
+    let h = direction_host(json!({ "folder": "Gesendete Elemente" }));
+    add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "imap", "account": "a" }),
+    )
+    .unwrap();
+    assert_eq!(
+        source_update(&h),
+        Some(json!({ "direction": "out", "directionBy": "heuristic" }))
+    );
+    // an importer's direction is not guessed again when the folder is filled in
+    let h = direction_host(json!({ "direction": "in", "directionBy": "importer" }));
+    add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "imap", "account": "a", "folder": "Sent" }),
+    )
+    .unwrap();
+    assert_eq!(source_update(&h), Some(json!({ "folder": "Sent" })));
+}
+
+#[test]
+fn add_source_at_a_frozen_mail_fills_in_nothing() {
+    let h = direction_host(json!({}));
+    let mut v = stock_mail(
+        "s1",
+        json!({ "direction": "in", "directionBy": "heuristic" }),
+        json!({}),
+    );
+    v["frozen"] = json!(true);
+    add_view(&h, "s1", v);
+    let out = add_source(
+        &h,
+        &json!({ "mail": "s1", "origin": "imap", "account": "a", "folder": "Sent", "folderUse": "sent", "direction": "out" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], true, "the source is recorded");
+    assert_eq!(out["direction"], "in");
+    assert_eq!(source_update(&h), None);
+}
+
+#[test]
+fn upgrade_stock_gives_the_stock_its_direction() {
+    let mut h = sending_host();
+    h.mailboxes = vec![json!({ "id": "mb1", "room": "r1" })];
+    h.grants
+        .push(("mb1".into(), "write@mail:Mailbox".into(), true));
+    let mail = |id: &str, a: Value| json!({ "id": id, "_version": 3, "parts": [ { "type": MAIL, "attributes": a } ], "references": { "mailbox": ["mb1"] } });
+    add_view(&h, "d1", mail("d1", json!({ "sendStatus": "draft" })));
+    add_view(
+        &h,
+        "i1",
+        mail(
+            "i1",
+            json!({ "from": "office@example.org", "to": ["x@example.com"] }),
+        ),
+    );
+    add_view(
+        &h,
+        "i2",
+        mail(
+            "i2",
+            json!({ "from": "office@example.org", "to": ["office@example.org"] }),
+        ),
+    );
+    let mut frozen = mail("z1", json!({}));
+    frozen["frozen"] = json!(true);
+    add_view(&h, "z1", frozen);
+    h.paged = vec![(
+        "direction.empty()".into(),
+        vec![
+            json!({ "id": "d1" }),
+            json!({ "id": "i1" }),
+            json!({ "id": "i2" }),
+            json!({ "id": "z1" }),
+        ],
+    )];
+    let out = upgrade_stock(&h, &json!({})).unwrap();
+    assert_eq!(
+        out["direction"],
+        json!({ "done": 3, "passed": 0, "protected": 0, "frozen": 1, "next": null }),
+        "{out}"
+    );
+    let upd = |id: &str| {
+        sys_ops(&h)
+            .into_iter()
+            .find(|o| {
+                o["op"] == "update" && o["id"] == id && o["types"][MAIL].get("direction").is_some()
+            })
+            .map(|o| o["types"][MAIL].clone())
+    };
+    assert_eq!(
+        upd("d1"),
+        Some(json!({ "direction": "out", "directionBy": "module" }))
+    );
+    assert_eq!(
+        upd("i1"),
+        Some(json!({ "direction": "out", "directionBy": "heuristic" }))
+    );
+    assert_eq!(
+        upd("i2"),
+        Some(json!({ "direction": "in", "directionBy": "heuristic" }))
+    );
+    assert_eq!(upd("z1"), None);
+}
+
+#[test]
+fn delivered_to_is_read_from_the_header() {
+    let eml = b"Delivered-To: a@example.org\r\nDelivered-To: <B@example.org>\r\nFrom: x@example.com\r\nDate: Thu, 26 Nov 2026 09:00:00 +0000\r\nSubject: s\r\n\r\nhi\r\n";
+    let p = crate::parse::parse(eml, None).unwrap();
+    assert_eq!(
+        p.mail.header.delivered_to,
+        vec!["a@example.org", "B@example.org"]
+    );
+}
+
+#[test]
+fn prepare_stock_keeps_the_real_name_of_a_folder_with_its_use() {
+    // the importer named the folder's use: `Papierkorb` and `INBOX.Entwürfe` are real names
+    let h = rooms_host();
+    for (id, folder, folder_use) in [
+        ("m1", "Papierkorb", Some("trash")),
+        ("m2", "INBOX.Entwürfe", Some("drafts")),
+        ("m3", "Entwürfe", None),
+    ] {
+        let mut a = json!({ "folder": folder });
+        if let Some(u) = folder_use {
+            a["folderUse"] = json!(u);
+        }
+        add_view(
+            &h,
+            id,
+            json!({ "id": id, "rooms": ["rA"], "parts": [ { "type": MAIL, "attributes": a } ], "references": { "mailbox": ["mbA"] } }),
+        );
+    }
+    h.found.borrow_mut().push((
+        "@localFolder".into(),
+        json!([{ "id": "m1" }, { "id": "m2" }, { "id": "m3" }]),
+    ));
+    prepare_stock(&h, &json!({ "after": "folders:" })).unwrap();
+    assert_eq!(
+        sys_ops(&h),
+        vec![json!({ "op": "update", "id": "m3", "types": { MAIL: { "folder": "Drafts" } } })]
+    );
+    let m = include_str!("../../../i3cm/module.ts");
+    assert!(m.contains("localFolder: { type: \"mail:Mail\", where: \"_frozen = false and sendStatus.empty() and folderUse.empty() and folder in ("));
+}
+
+#[test]
+fn import_takes_the_origin_as_free_text() {
+    let h = Fake::new();
+    import(
+        &h,
+        &json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL), "origin": " Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96 " }),
+    )
+    .unwrap();
+    let values = sys_ops(&h)
+        .into_iter()
+        .find(|o| o["op"] == "attach" && o["type"] == "mail:Imported")
+        .unwrap()["values"]
+        .clone();
+    assert_eq!(
+        values["importedVia"],
+        "Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96"
+    );
+    // none given: `import`, as before
+    let h = Fake::new();
+    import(&h, &json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL) })).unwrap();
+    assert!(
+        sys_ops(&h)
+            .iter()
+            .any(|o| o["type"] == "mail:Imported" && o["values"]["importedVia"] == "import")
+    );
+    for bad in [
+        json!(""),
+        json!("a\nb"),
+        json!("y".repeat(201)),
+        json!(["imap"]),
+    ] {
+        let h = Fake::new();
+        let e = import(
+            &h,
+            &json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL), "origin": bad }),
+        )
+        .unwrap_err();
+        assert_eq!(err_id(&e), "mail.bad_origin", "{bad}");
+        assert!(h.system_orders.borrow().is_empty(), "nothing stored");
+    }
 }

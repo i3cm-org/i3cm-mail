@@ -60,8 +60,8 @@ export function madeProgress(answer: unknown): boolean {
 
 /**
  * The parameters of the next call after an answer, or null when the run is through: `after` from
- * `next`; for `upgradeStock` also `inboxAfter` from `inbox.next` and `flagsAfter` from
- * `flags.next`. `limit` and a dry run stay as in the first call.
+ * `next`; for `upgradeStock` also `inboxAfter` from `inbox.next`, `flagsAfter` from
+ * `flags.next` and `directionAfter` from `direction.next`. `limit` and a dry run stay as in the first call.
  */
 export function nextParams(op: StockRun["op"], answer: Answer, first: Record<string, unknown>): Record<string, unknown> | null {
   const keep: Record<string, unknown> = {};
@@ -71,8 +71,10 @@ export function nextParams(op: StockRun["op"], answer: Answer, first: Record<str
   if (op !== "upgradeStock") return after ? { ...keep, after } : null;
   const inbox = cursor((answer.inbox as Answer | undefined)?.next);
   const flags = cursor((answer.flags as Answer | undefined)?.next);
-  if (!after && !inbox && !flags) return null;
-  return { ...keep, ...(after ? { after } : {}), ...(inbox ? { inboxAfter: inbox } : {}), ...(flags ? { flagsAfter: flags } : {}) };
+  const direction = cursor((answer.direction as Answer | undefined)?.next);
+  if (!after && !inbox && !flags && !direction) return null;
+  return { ...keep, ...(after ? { after } : {}), ...(inbox ? { inboxAfter: inbox } : {}), ...(flags ? { flagsAfter: flags } : {}),
+    ...(direction ? { directionAfter: direction } : {}) };
 }
 
 /** The totals of a run: every number of the answers added up by its path (`inbox.done`). */

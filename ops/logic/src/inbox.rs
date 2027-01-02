@@ -303,7 +303,7 @@ pub(crate) fn position_refused(e: &str) -> bool {
 /// is passed over (`failed`, the first named in `firstFailure` as `{mail, error}`) and the run goes
 /// on; the next run tries it again. When the kernel has no room for another transaction
 /// (`tx.too_many`, `server.busy`) the run ends there (`more`). It pages on through the filter (pages of
-/// `FREEZE_PAGE`) until that many are frozen, the filter ends or the time budget is spent, so that
+/// `FREEZE_PAGE`) until that many are frozen or got their archive order (every write counts), the filter ends or the time budget is spent, so that
 /// mails that keep failing at the head of the filter do not stall the ones behind them. A mail
 /// whose archive PDF is wanted and not made gets its archive order instead (`archiveOrders`).
 ///
@@ -394,7 +394,8 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
                 position = Some(id.to_string());
                 continue;
             }
-            if frozen >= FREEZE_PAGE || budget.spent(host) {
+            // every write counts: a frozen mail and an archive order alike
+            if frozen + ordered >= FREEZE_PAGE || budget.spent(host) {
                 more = true;
                 break 'pages;
             }

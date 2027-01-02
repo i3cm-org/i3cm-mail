@@ -27,7 +27,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef,
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.26.1", minKernel: "0.13.0-beta.7", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room", "host-room-protection", "room-kind-later", "object-protected-by", "hook-report"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.27.0", minKernel: "0.13.0-beta.7", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room", "host-room-protection", "room-kind-later", "object-protected-by", "hook-report"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -582,8 +582,8 @@ export const filters: Record<string, FilterDef> = {
    * may follow no reference unless its `where` is one named filter alone, so these conditions over
    * references are declared here. `withoutRoom`: mailboxes not yet linked to a room of their own.
    * `inMailbox`: mails linked to a mailbox (`freezeStock` takes `freezeCandidate`). `localFolder`: open received
-   * mails under a localized or prefixed name of the drafts or trash folder, which `prepareStock`
-   * renames to `Drafts` or `Trash`; the filter has no case folding, so it names the spellings in
+   * mails without `folderUse` under a localized or prefixed name of the drafts or trash folder, which `prepareStock`
+   * renames to `Drafts` or `Trash` (a mail whose importer named the folder's use keeps the real name); the filter has no case folding, so it names the spellings in
    * lower case, capitalized and upper case (prefix `INBOX`, `Inbox` or `inbox`, with `.` or `/`).
    */
   withoutRoom: { type: "mail:Mailbox", where: "room.empty()" },
@@ -609,7 +609,7 @@ export const filters: Record<string, FilterDef> = {
   inMailbox: { type: "mail:Mail", where: "mailbox.exists()" },
   /** For the phase `movedMailboxes` of `prepareStock`: mailboxes linked to another room whose mails are not through yet. */
   mailsMoving: { type: "mail:Mailbox", where: "movedFrom.exists()" },
-  localFolder: { type: "mail:Mail", where: "_frozen = false and sendStatus.empty() and folder in ('entwürfe', 'Entwürfe', 'ENTWÜRFE', 'papierkorb', 'Papierkorb', 'PAPIERKORB', 'INBOX.entwürfe', 'INBOX.Entwürfe', 'INBOX.ENTWÜRFE', 'INBOX.papierkorb', 'INBOX.Papierkorb', 'INBOX.PAPIERKORB', 'INBOX.drafts', 'INBOX.Drafts', 'INBOX.DRAFTS', 'INBOX.trash', 'INBOX.Trash', 'INBOX.TRASH', 'INBOX/entwürfe', 'INBOX/Entwürfe', 'INBOX/ENTWÜRFE', 'INBOX/papierkorb', 'INBOX/Papierkorb', 'INBOX/PAPIERKORB', 'INBOX/drafts', 'INBOX/Drafts', 'INBOX/DRAFTS', 'INBOX/trash', 'INBOX/Trash', 'INBOX/TRASH', 'Inbox.entwürfe', 'Inbox.Entwürfe', 'Inbox.ENTWÜRFE', 'Inbox.papierkorb', 'Inbox.Papierkorb', 'Inbox.PAPIERKORB', 'Inbox.drafts', 'Inbox.Drafts', 'Inbox.DRAFTS', 'Inbox.trash', 'Inbox.Trash', 'Inbox.TRASH', 'Inbox/entwürfe', 'Inbox/Entwürfe', 'Inbox/ENTWÜRFE', 'Inbox/papierkorb', 'Inbox/Papierkorb', 'Inbox/PAPIERKORB', 'Inbox/drafts', 'Inbox/Drafts', 'Inbox/DRAFTS', 'Inbox/trash', 'Inbox/Trash', 'Inbox/TRASH', 'inbox.entwürfe', 'inbox.Entwürfe', 'inbox.ENTWÜRFE', 'inbox.papierkorb', 'inbox.Papierkorb', 'inbox.PAPIERKORB', 'inbox.drafts', 'inbox.Drafts', 'inbox.DRAFTS', 'inbox.trash', 'inbox.Trash', 'inbox.TRASH', 'inbox/entwürfe', 'inbox/Entwürfe', 'inbox/ENTWÜRFE', 'inbox/papierkorb', 'inbox/Papierkorb', 'inbox/PAPIERKORB', 'inbox/drafts', 'inbox/Drafts', 'inbox/DRAFTS', 'inbox/trash', 'inbox/Trash', 'inbox/TRASH')" },
+  localFolder: { type: "mail:Mail", where: "_frozen = false and sendStatus.empty() and folderUse.empty() and folder in ('entwürfe', 'Entwürfe', 'ENTWÜRFE', 'papierkorb', 'Papierkorb', 'PAPIERKORB', 'INBOX.entwürfe', 'INBOX.Entwürfe', 'INBOX.ENTWÜRFE', 'INBOX.papierkorb', 'INBOX.Papierkorb', 'INBOX.PAPIERKORB', 'INBOX.drafts', 'INBOX.Drafts', 'INBOX.DRAFTS', 'INBOX.trash', 'INBOX.Trash', 'INBOX.TRASH', 'INBOX/entwürfe', 'INBOX/Entwürfe', 'INBOX/ENTWÜRFE', 'INBOX/papierkorb', 'INBOX/Papierkorb', 'INBOX/PAPIERKORB', 'INBOX/drafts', 'INBOX/Drafts', 'INBOX/DRAFTS', 'INBOX/trash', 'INBOX/Trash', 'INBOX/TRASH', 'Inbox.entwürfe', 'Inbox.Entwürfe', 'Inbox.ENTWÜRFE', 'Inbox.papierkorb', 'Inbox.Papierkorb', 'Inbox.PAPIERKORB', 'Inbox.drafts', 'Inbox.Drafts', 'Inbox.DRAFTS', 'Inbox.trash', 'Inbox.Trash', 'Inbox.TRASH', 'Inbox/entwürfe', 'Inbox/Entwürfe', 'Inbox/ENTWÜRFE', 'Inbox/papierkorb', 'Inbox/Papierkorb', 'Inbox/PAPIERKORB', 'Inbox/drafts', 'Inbox/Drafts', 'Inbox/DRAFTS', 'Inbox/trash', 'Inbox/Trash', 'Inbox/TRASH', 'inbox.entwürfe', 'inbox.Entwürfe', 'inbox.ENTWÜRFE', 'inbox.papierkorb', 'inbox.Papierkorb', 'inbox.PAPIERKORB', 'inbox.drafts', 'inbox.Drafts', 'inbox.DRAFTS', 'inbox.trash', 'inbox.Trash', 'inbox.TRASH', 'inbox/entwürfe', 'inbox/Entwürfe', 'inbox/ENTWÜRFE', 'inbox/papierkorb', 'inbox/Papierkorb', 'inbox/PAPIERKORB', 'inbox/drafts', 'inbox/Drafts', 'inbox/DRAFTS', 'inbox/trash', 'inbox/Trash', 'inbox/TRASH')" },
   /**
    * For the phase `recheck` of `prepareStock`: the mails earlier versions may have stored from a
    * stripped copy. Nothing on a mail says so; an importer used a stripped copy only for an
@@ -678,7 +678,7 @@ export const pages: PageDef[] = [
 /**
  * Code in `ops/` (WebAssembly component), in the caller's identity; an operation that impersonates
  * `system` checks the caller's rights itself and then writes as that carrier:
- * - `import {mailbox | room, upload | base64, filename?, receivedAt?, folder?, flags?, messageId?}`
+ * - `import {mailbox | room, upload | base64, filename?, receivedAt?, folder?, folderUse?, direction?, flags?, messageId?, origin?}`
  *   stores an RFC 822 original (an `upload` of any size the kernel takes; `base64`, at most
  *   16 MiB, only for code in a module and for tests) as a mail with header data, texts,
  *   attachments and nested mails in one order; a mail already in the same room is refused (`mail.duplicate`, naming only the id), one in another
@@ -694,8 +694,15 @@ export const pages: PageDef[] = [
  *   is written, and duplicates are searched, as carrier `system` in the room of the mailbox; two
  *   imports of the same mail at the same time are not caught; `stripped?` and `parts?` (a mail
  *   over 16 MiB cut by the importer) are still taken from earlier importers, as a transition only;
- *   `origin?` (`import`, `imap` or `client`) is recorded in `mail:Imported` with the mailbox
- *   account and the folder; `archive?` (`false`: no archive PDF) is kept at the mail;
+ *   `origin?` (free text of 1 to 200 printable characters, else `mail.bad_origin`: the importer's
+ *   name and version, or `import`, `imap`, `client` of earlier versions; `import` when missing) is
+ *   recorded in `mail:Imported` with the mailbox account and the folder, and nothing depends on
+ *   it; `folderUse?` (the folder's special-use marker, one of `inbox`, `sent`, `drafts`, `trash`,
+ *   `junk`, `archives`, `all`, `templates`, `outbox`, else `mail.bad_folder_use`) is kept at the
+ *   mail; `direction?` (`in` or `out`, else `mail.bad_direction`; given only when the importer
+ *   knows it for certain) becomes `direction` by `importer`, else the module guesses it
+ *   (`directionBy` `heuristic`: `folderUse`, then the folder's name, then the sender against the
+ *   mailbox's addresses); `archive?` (`false`: no archive PDF) is kept at the mail;
  *   `archivePdf?: {ticket, sha256}` brings an archive PDF made elsewhere, stored beside the mail
  *   and frozen in the same order (then no archive order); the mail stays open and gets its orders
  *   (`mail:TnefOrder` at TNEF attachments, `mail:RecheckOrder` for a stripped copy, else
@@ -897,8 +904,12 @@ export const pages: PageDef[] = [
  * - `onOrderDetached` (hook): when the kernel detaches an inbox order (an administrator discarded
  *   its failure), the mail is marked `incomplete` in `mail:Imported` and goes on to its archive
  *   order; a discarded archive order sets `archive` to `false`;
- * - `addSource {mail, origin, account, path?}` records a further origin of a stored mail
- *   (`mail:Source`), also at a frozen mail;
+ * - `addSource {mail, origin, account?, path?, folder?, folderUse?, direction?}` records a further
+ *   place of a stored mail (`mail:Source`), also at a frozen mail; a place is account and path
+ *   (the origin does not count); `account` defaults to the mailbox's; at a mail not frozen it fills
+ *   in a missing `folder` and `folderUse` and gives or guesses the direction (an importer's
+ *   `direction` replaces a guessed one; one contradicting the kept value is recorded at the
+ *   source, `directionConflict`, not refused);
  * - `tnefJob {id}` gives the TNEF unpacking worker its job: `{worker: "tnef", task, inputs: [{name:
  *   "tnef", object, sha256}]}` for a TNEF attachment carrying `mail:TnefOrder`; it reads only;
  * - `addTnefParts {id, status: "done", sha256, outcome, parts: [{upload, filename, mediaType?, size?,

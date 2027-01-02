@@ -120,6 +120,9 @@ pub struct Header {
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
     pub content_type: Option<String>,
+    /// The addresses of the `Delivered-To` headers (the mailboxes the message was delivered to);
+    /// not stored, read for the direction of the mail.
+    pub delivered_to: Vec<String>,
 }
 
 impl Header {
@@ -427,7 +430,25 @@ fn header(m: &MessageRef<'_>) -> Header {
             .content_type()
             .map(|c| media_type(Some(c), ""))
             .filter(|s| !s.is_empty()),
+        delivered_to: delivered_to(m),
     }
+}
+
+/// The addresses of the `Delivered-To` headers of a message (bare, lower case as written), at
+/// most `clean::MAX_ADDRESSES`.
+fn delivered_to(m: &MessageRef<'_>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for h in m.headers().all("Delivered-To") {
+        let raw = String::from_utf8_lossy(h.raw_value());
+        let a = strip_brackets(&raw);
+        if a.contains('@') && !out.iter().any(|o| o.eq_ignore_ascii_case(&a)) {
+            out.push(a);
+        }
+        if out.len() >= clean::MAX_ADDRESSES {
+            break;
+        }
+    }
+    out
 }
 
 fn join(parts: Vec<String>) -> Option<String> {

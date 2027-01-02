@@ -331,6 +331,9 @@ pub(crate) fn draft_with(
     a.insert("receivedAt".into(), json!(stamp(now)));
     a.insert("folder".into(), json!(FOLDER_DRAFTS));
     a.insert("sendStatus".into(), json!("draft"));
+    // written here (the one value of the module's attributes a draft is created with: `checkMail`
+    // lets it pass)
+    a.extend(crate::direction::written_here());
     a.extend(more);
     if let Some(orig) = str_param(params, "answering") {
         let view = host.get(&orig)?;
@@ -1215,6 +1218,8 @@ pub fn send(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut extra = Map::new();
     extra.insert("folder".into(), json!(FOLDER_SENT));
     extra.insert("sendStatus".into(), json!("draft"));
+    // written here (also a draft of an earlier version that had no direction)
+    extra.extend(crate::direction::written_here());
     if !bcc.is_empty() {
         extra.insert("bcc".into(), json!(bcc));
     }

@@ -290,6 +290,7 @@ fn header(h: &Value) -> Result<Header, String> {
             .filter(|s| !s.is_empty())
             .collect(),
         content_type: opt(h, "contentType").map(|s| s.to_ascii_lowercase()),
+        delivered_to: strings(h.get("deliveredTo")),
     })
 }
 
@@ -552,6 +553,13 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut mail_update = Map::new();
     // what this report warns of beyond what `finish` finds (it reads the stored mail)
     let mut warnings: Vec<Value> = vec![];
+    // what the heuristic of the direction knows of the mail's mailbox
+    let mine = crate::direction::mine_at(
+        host,
+        crate::freeze::refs(&view, "mailbox")
+            .first()
+            .map(String::as_str),
+    );
     if group == 1 {
         let h = params.get("headers").ok_or_else(|| {
             bad(
@@ -577,6 +585,28 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
         // the one the module's own reading gives
         for k in HEADER_ATTRS {
             mail_update.entry(k).or_insert(Value::Null);
+        }
+        // a direction guessed at the import (from the folder alone: the header was not read
+        // then) is guessed again with the header; one the importer gave or the module knows stays
+        let hdr = header(h)?;
+        let by = attr(&view, "directionBy").and_then(Value::as_str);
+        if !matches!(
+            by,
+            Some(crate::direction::BY_IMPORTER | crate::direction::BY_MODULE)
+        ) {
+            let s = |k: &str| attr(&view, k).and_then(Value::as_str);
+            let d = crate::direction::guess(
+                &crate::direction::Seen {
+                    folder: s("folder"),
+                    folder_use: s("folderUse"),
+                    from: hdr.from.as_deref(),
+                    to: &hdr.to,
+                    cc: &hdr.cc,
+                    delivered_to: &hdr.delivered_to,
+                },
+                &mine,
+            );
+            mail_update.extend(crate::direction::attrs(d, crate::direction::BY_HEURISTIC));
         }
         let (txt, html) = texts(host, params.get("texts"), &mut budget)?;
         text_ops(&mut ops, &id, &txt, &html);
@@ -637,7 +667,23 @@ pub fn cut_mail(host: &dyn Host, params: &Value) -> Result<Value, String> {
             .max_by_key(|(p, _)| p.len())
             .map(|(_, r)| r.clone())
             .unwrap_or(carrier);
-        ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: mail_attrs(header(&h)?, at, false) } }));
+        let hdr = header(&h)?;
+        // a nested mail: the heuristic's direction from its own header, without a folder
+        let d = crate::direction::guess(
+            &crate::direction::Seen {
+                from: hdr.from.as_deref(),
+                to: &hdr.to,
+                cc: &hdr.cc,
+                delivered_to: &hdr.delivered_to,
+                ..Default::default()
+            },
+            &mine,
+        );
+        let mut nested_attrs = mail_attrs(hdr, at, false);
+        nested_attrs.extend(crate::direction::attrs(d, crate::direction::BY_HEURISTIC));
+        ops.push(
+            json!({ "op": "create", "ref": r, "room": room, "types": { MAIL: nested_attrs } }),
+        );
         ops.push(json!({ "op": "content", "id": r, "mediaType": "message/rfc822", "filename": filename, "upload": ticket }));
         let (txt, html) = texts(host, n.get("texts"), &mut budget)?;
         text_ops(&mut ops, &r, &txt, &html);

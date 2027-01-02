@@ -467,7 +467,16 @@ fn replacement_ops(host: &dyn Host, mail: &str, view: &Value) -> Result<Vec<Valu
         .and_then(|t| DateTime::parse_from_rfc3339(&t).ok())
         .map(|t| t.with_timezone(&Utc));
     let (folder, message_id) = (s("folder"), s("messageId"));
+    let folder_use = s("folderUse");
+    // the direction of the old mail when the importer gave it or the module wrote the mail; a
+    // guessed one is guessed again (the cut of the new mail looks at its header)
+    let (direction, by) = (s("direction"), s("directionBy"));
+    let known = match (direction.as_deref(), by.as_deref()) {
+        (Some(d), Some(b)) if b != crate::direction::BY_HEURISTIC => Some((d, b)),
+        _ => None,
+    };
     let mailbox = refs(view, "mailbox").into_iter().next();
+    let mine = crate::direction::mine_at(host, mailbox.as_deref());
     let account = mailbox
         .as_ref()
         .and_then(|mb| host.get_as_system(mb).ok())
@@ -488,6 +497,9 @@ fn replacement_ops(host: &dyn Host, mail: &str, view: &Value) -> Result<Vec<Valu
             ticket: &ticket,
             filename: &filename,
             folder: folder.as_deref(),
+            folder_use: folder_use.as_deref(),
+            direction: known,
+            mine: &mine,
             flags: &flags,
             received_at,
             message_id: message_id.as_deref(),

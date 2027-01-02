@@ -208,7 +208,7 @@ export class CursorKey {
  * address; `to`, `cc`, `bcc` and `replyTo` hold bare addresses (no display names, groups listed
  * member by member); `recipients` are `to`, `cc` and `bcc` without duplicates; `inReplyTo` is the
  * first id of `In-Reply-To`, `references` holds all ids; `documentDate` is the day it was
- * sent, else the day it was received. `folder` and `flags` are given by the importer; mails written here get `Drafts`, then `Sent`. The texts come
+ * sent, else the day it was received. `folder`, `folderUse` and `flags` are given by the importer; mails written here get `Drafts`, then `Sent`. `direction` says whether the mail was received or sent (`directionBy` where that came from). The texts come
  * from `dms:Document`: `txt` and
  * `html` are the bodies verbatim, `md` the best Markdown (from HTML, else the plain text; images link
  * to the files of the attachments); `dms` cuts the searchable text `mdplain` from `md`. `contentHash` is
@@ -273,6 +273,19 @@ export class Mail extends Document {
   references?: string[];
   contentType?: string;
   @indexed folder?: string;
+  /** The special-use marker of the folder the mail was found in, as the server (RFC 6154) or the
+   * mail program names it, given by the importer (`import`, `addSource`, which fills it in only
+   * when missing). A fact about the folder, not a direction. Free like `folder`. */
+  @indexed folderUse?: Enum<"inbox" | "sent" | "drafts" | "trash" | "junk" | "archives" | "all" | "templates" | "outbox">;
+  /** Whether the mail was received (`in`) or sent or written here (`out`). Written only by the
+   * module (`checkMail`): from the importer's `direction` when it gave one, `out` for every mail
+   * the module writes, else from the heuristic over `folderUse`, `folder` and the sender (see
+   * `directionBy`). Missing at mails stored before 0.27.0 until `upgradeStock` gives it. */
+  @indexed direction?: Enum<"in" | "out">;
+  /** Where `direction` came from: `importer` (given by the importer, which gives it only when it
+   * knows it for certain), `module` (a mail written here), `heuristic` (guessed; an importer's
+   * value replaces it). Written only by the module (`checkMail`). */
+  directionBy?: Enum<"importer" | "module" | "heuristic">;
   flags?: string[];
   mailbox?: Ref<Mailbox, "mails">;
   /** Missing at received mails. A draft is `draft`, and stays `draft` while it carries an order to
@@ -469,8 +482,10 @@ export class SendLog {
 /**
  * Where a received mail was first found, attached when it is imported (since 0.16; open mails of
  * earlier versions get it from `upgradeStock`, frozen ones never: their origin is read from the
- * stock rules of the filter `imported`). `importedVia` the way (`import`, `imap`, `client`, or
- * `stock` for a mail of an earlier version), `importedAccount` the mailbox account, `importedPath`
+ * stock rules of the filter `imported`). `importedVia` the way, the `origin` the importer gave
+ * (free text, its name and version, or `import`, `imap`, `client`; `import` when it gave none),
+ * `stock` for a mail of an earlier version, `recheck` for the replacement of a re-check; no right,
+ * filter or branch depends on it; `importedAccount` the mailbox account, `importedPath`
  * the folder or file name, `importedAt` when. `incomplete` is set when an administrator discarded
  * the failure of the inbox work on it (cutting, unpacking TNEF, re-checking): the mail then freezes
  * as it is. It freezes with the mail. Written only by the module (`checkModuleOnly`).
@@ -742,20 +757,29 @@ export class ArchiveTask {
 }
 
 /**
- * A further place a stored mail was found (`addSource`): `origin` how (`imap` a fetching drone,
- * `import` an import of files, `send` sent here, `deposit` deposited into a drafts folder),
+ * A further place a stored mail was found (`addSource`): `origin` how, as the importer names it:
+ * free text (1 to 200 characters), its name and version, recommended `<program> <version> /
+ * <tool> <version>` (for example `Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96`), or one of the
+ * words of earlier versions (`imap` a fetching drone, `import` an import of files, `client` a mail
+ * client, `send` sent here, `deposit` deposited into a drafts folder); nothing depends on it. A
+ * source is a place: `account` and `path` tell it apart, not `origin`.
  * `account` the mailbox account or import profile, `path` the folder or file, `at` when it was
  * recorded. It lies in the room of its mail and points to it, so it is added to a frozen mail as
- * well. Written only by the module (`checkModuleOnly`).
+ * well. `direction` is what the importer said of the mail's direction at this place;
+ * `directionConflict` is set when it contradicts the direction the mail keeps (given by an importer
+ * before, or known to the module): the mail keeps its value, and the source is the finding.
+ * Written only by the module (`checkModuleOnly`).
  */
 // never cloned (a place the original message was found)
 @ns("mail") @notClonable
 export class Source {
   mail?: Ref<Mail, "sources">;
-  @indexed origin!: Enum<"imap" | "import" | "send" | "deposit" | "client">;
+  @indexed origin!: string;
   @indexed account!: string;
   path?: string;
   at!: DateTime;
+  direction?: Enum<"in" | "out">;
+  directionConflict?: boolean;
 }
 
 /**

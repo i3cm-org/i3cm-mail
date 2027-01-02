@@ -211,6 +211,9 @@ test("stock: the cursors of the next call, the totals and the first failure", ()
   assert.deepEqual(nextParams("freezeStock", { next: "n2", dryRun: true }, { dryRun: true }), { after: "n2", dryRun: true });
   assert.deepEqual(nextParams("upgradeStock", { next: null, inbox: { next: "i" }, flags: { next: "f" } }, {}), { inboxAfter: "i", flagsAfter: "f" });
   assert.equal(nextParams("upgradeStock", { next: null, inbox: { next: null }, flags: { next: null } }, {}), null);
+  // the direction of the stock goes on with its own cursor
+  assert.deepEqual(nextParams("upgradeStock", { next: null, inbox: { next: null }, flags: { next: null }, direction: { next: "d" } }, { limit: 20 }), { limit: 20, directionAfter: "d" });
+  assert.equal(nextParams("upgradeStock", { next: null, inbox: { next: null }, flags: { next: null }, direction: { next: null } }, {}), null);
   const tot = emptyTotals();
   addAnswer(tot, { done: 2, skipped: 1, firstFailure: null, inbox: { done: 1 } });
   addAnswer(tot, { done: 3, refused: 1, failed: 2, firstFailure: { mail: uid(1), error: "lock.held" }, busy: true });

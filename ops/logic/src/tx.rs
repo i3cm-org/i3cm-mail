@@ -35,6 +35,11 @@ pub const TTL_SECS: u64 = 60;
 /// `module.timeout`; see `TIMED_OUT`.)
 const END_RETRIES: usize = 1;
 
+/// The longest lock wait of an end, in milliseconds: an end is tried again only while more than
+/// this is left of the deadline of module code (`Budget::deadline_left_ms`), so that the wait of
+/// the retry cannot run into the deadline.
+pub const LOCK_WAIT_MS: i64 = 5_000;
+
 /// Errors that say the kernel has no room for another transaction now (too many open ones of the
 /// carrier, no slot for side requests): a run stops there and goes on later, instead of passing
 /// over every item that follows.
@@ -132,7 +137,8 @@ fn alone_once(host: &dyn Host, ops: &Value, budget: &Budget) -> Result<Value, St
 }
 
 /// Ends transaction `id`, trying again while the end answers `order.retry`, at most `END_RETRIES`
-/// times and only while `budget` lasts.
+/// times and only while `budget` lasts and more than `LOCK_WAIT_MS` are left of the deadline of
+/// module code (a retry can wait that long for the lock again).
 fn end(host: &dyn Host, id: &str, budget: &Budget) -> Result<Value, String> {
     let mut retries = 0;
     loop {
@@ -140,7 +146,8 @@ fn end(host: &dyn Host, id: &str, budget: &Budget) -> Result<Value, String> {
             Err(e)
                 if retries < END_RETRIES
                     && crate::mailbox::error_id(&e).as_deref() == Some("order.retry")
-                    && !budget.spent(host) =>
+                    && !budget.spent(host)
+                    && budget.deadline_left_ms(host) > LOCK_WAIT_MS =>
             {
                 retries += 1;
             }

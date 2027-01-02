@@ -45,6 +45,11 @@ pub struct Uncut<'a> {
     pub ticket: &'a str,
     pub filename: &'a str,
     pub folder: Option<&'a str>,
+    pub folder_use: Option<&'a str>,
+    /// the direction the importer gave, `(direction, directionBy)`; else the heuristic's from the
+    /// folder alone (the header is not read yet: the cut looks again)
+    pub direction: Option<(&'a str, &'a str)>,
+    pub mine: &'a crate::direction::Mine,
     pub flags: &'a [String],
     pub received_at: Option<DateTime<Utc>>,
     pub message_id: Option<&'a str>,
@@ -76,9 +81,26 @@ pub fn uncut_ops(host: &dyn Host, u: &Uncut<'_>) -> Result<Vec<Value>, String> {
     if let Some(f) = u.folder {
         a.insert("folder".into(), json!(f));
     }
+    if let Some(f) = u.folder_use {
+        a.insert("folderUse".into(), json!(f));
+    }
     if !u.flags.is_empty() {
         a.insert("flags".into(), json!(u.flags));
     }
+    a.extend(match u.direction {
+        Some((d, by)) => crate::direction::attrs(d, by),
+        None => crate::direction::attrs(
+            crate::direction::guess(
+                &crate::direction::Seen {
+                    folder: u.folder,
+                    folder_use: u.folder_use,
+                    ..Default::default()
+                },
+                u.mine,
+            ),
+            crate::direction::BY_HEURISTIC,
+        ),
+    });
     // `receivedAt` is required: the time of the import stands in until the cut
     a.insert("receivedAt".into(), json!(stamp(date)));
     if let Some(m) = u.message_id {

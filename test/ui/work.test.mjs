@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError, byClass, byTag, click, fakeApi, fire, flush, mount, t, textOf, uid, walk } from "./helpers.mjs";
 const { composeCall, composeValues, splitAddresses, NO_SUBJECT } = await import("../../i3cm/ui/compose.ts");
-const { CAP, END_PAGE, MD_OPTIONS, CALLS_PARALLEL, gated, COUNT_PARALLEL, BATCH_PARALLEL, COUNT_LIMIT, countText, addressOf, mailWindow, mailRowOf, replyAllCc, stateOf, stateText } = await import("../../i3cm/ui/work.ts");
+const { CAP, END_PAGE, MD_OPTIONS, CALLS_PARALLEL, gated, COUNT_PARALLEL, BATCH_PARALLEL, COUNT_LIMIT, countText, addressOf, mailWindow, mailRowOf, replyAllCc, stateOf, stateText, directionText, byDirection, originText } = await import("../../i3cm/ui/work.ts");
 
 const MB = uid(21), MB2 = uid(22), PROT = uid(23), ATT = uid(24), SRC = uid(25);
 const M = (n) => uid(100 + n);
@@ -27,9 +27,9 @@ const EVIL = "<img src=x onerror=alert(1)><script>alert(2)</script>";
 function server({ mails, texts = {}, on = () => undefined, reverseBatch = false, hidden = new Set(), count = null, order: linkOrder = null } = {}) {
   const boxes = { [MB]: mailbox(MB, { name: "Office", account: "office@example.org", sendFrom: "office@example.org" }), [MB2]: mailbox(MB2, { name: "Archive", account: "archive@example.org" }) };
   const all = mails ?? {
-    [M(1)]: mail(M(1), { subject: "Offer", from: "anna@example.org", sender: "Anna", to: ["office@example.org"], cc: ["bob@example.org"], receivedAt: "2027-01-02T10:00:00Z" },
+    [M(1)]: mail(M(1), { subject: "Offer", from: "anna@example.org", sender: "Anna", to: ["office@example.org"], cc: ["bob@example.org"], receivedAt: "2027-01-02T10:00:00Z", direction: "in", directionBy: "heuristic" },
       { parts: [{ type: "mail:Imported", attributes: { importedAt: "2027-01-02T10:00:00Z" } }], refs: { attachments: [ATT] }, texts: ["dms:md", "dms:txt"], protectedBy: PROT }),
-    [M(2)]: mail(M(2), { subject: "Draft to Bob", to: ["bob@example.org"], from: "office@example.org", sendStatus: "draft", receivedAt: "2027-01-01T09:00:00Z" }, { texts: ["dms:md"] }),
+    [M(2)]: mail(M(2), { subject: "Draft to Bob", to: ["bob@example.org"], from: "office@example.org", sendStatus: "draft", receivedAt: "2027-01-01T09:00:00Z", direction: "out", directionBy: "module" }, { texts: ["dms:md"] }),
     [M(3)]: mail(M(3), { subject: "Nested", from: "x@example.org", receivedAt: "2027-01-01T08:00:00Z" }, { refs: { carrier: [M(1)] } }),
     [M(4)]: mail(M(4), { subject: "Other box", from: "y@example.org", receivedAt: "2027-01-01T07:00:00Z" }, { refs: { mailbox: [MB2] } }),
     [M(5)]: mail(M(5), { subject: "Queued", to: ["carl@example.org"], from: "office@example.org", sendStatus: "draft", receivedAt: "2026-12-31T07:00:00Z" },
@@ -109,9 +109,11 @@ test("the list of a mailbox: newest first, no nested mail, no mail of another ma
   assert.deepEqual(rows.map((r) => r.getAttribute("data-id")), [M(1), M(2), M(5)]);
   const cells = (r) => byTag(r, "td").map((c) => textOf(c));
   assert.equal(cells(rows[0])[1], "Anna <anna@example.org>");
-  assert.deepEqual(cells(rows[0]).slice(2), ["Offer", "1", "received"]);
-  assert.deepEqual(cells(rows[1]).slice(1), ["→ bob@example.org", "Draft to Bob", "", "draft"]);
+  assert.deepEqual(cells(rows[0]).slice(2), ["Offer", "1", "received", "received"]);
+  assert.deepEqual(cells(rows[1]).slice(1), ["→ bob@example.org", "Draft to Bob", "", "draft", "sent"]);
   assert.equal(cells(rows[2])[4], "being sent");
+  // a mail stored before the direction was known
+  assert.equal(cells(rows[2])[5], "direction unknown");
   // the mailbox's end, and the batch with references
   assert.ok(api.calls.some((c) => c.path === `/v1/objects/${MB}/ends/mails?limit=${END_PAGE}&offset=0`));
   assert.ok(!api.calls.some((c) => c.path.startsWith("/v1/types/mail%3AMail/")));
@@ -298,7 +300,7 @@ test("reading a mail: header, Markdown through the frame's sanitizer, attachment
   const link = byTag(byClass(read, "mail-work-attachments")[0], "a")[0];
   assert.equal(link.getAttribute("href"), `#a=_id&n=o:${ATT}`);
   assert.equal(textOf(link), EVIL);
-  assert.match(textOf(byClass(read, "mail-work-sources")[0]), /imap · office@example\.org · INBOX/);
+  assert.match(textOf(byClass(read, "mail-work-sources")[0]), /fetched from the server · office@example\.org · INBOX/);
   // no element came from the hostile text: it stayed text
   for (const x of walk(e)) assert.ok(!["script", "img", "iframe"].includes(x.localName), x.localName);
   // the renderer the page uses by default takes images as their text
@@ -1035,4 +1037,38 @@ test("choosing another mailbox gives up the read of the mail left; one question 
   // the gate's timeout says what the page gives it
   const g = gated(() => new Promise(() => undefined), 1, 10, () => "translated");
   await assert.rejects(g("/x"), { name: "TimeoutError", message: "translated" });
+});
+
+test("the direction: a marker in the list and the reading view, a filter by it, origins by name", async () => {
+  const o = (attrs) => mailRowOf({ id: M(9), parts: [{ type: "mail:Mail", attributes: attrs }] });
+  assert.equal(directionText(t, o({ direction: "in" })), "received");
+  assert.equal(directionText(t, o({ direction: "out" })), "sent");
+  assert.equal(directionText(t, o({})), "direction unknown");
+  assert.equal(directionText(t, o({ direction: "sideways" })), "direction unknown");
+  const rows = [o({ direction: "in" }), o({ direction: "out" }), o({})];
+  assert.equal(byDirection(rows, "all").length, 3);
+  assert.deepEqual(byDirection(rows, "in").map((r) => r.direction), ["in"]);
+  assert.deepEqual(byDirection(rows, "out").map((r) => r.direction), ["out"]);
+  assert.equal(originText(t, "imap"), "fetched from the server");
+  assert.equal(originText(t, "Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96"), "Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96");
+  const api = server();
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await flush();
+  const filter = byClass(e, "mail-work-direction-filter")[0];
+  assert.ok(filter);
+  await fire(filter, "change", { value: "out" });
+  await flush();
+  assert.deepEqual(byClass(e, "mail-work-row").map((r) => r.getAttribute("data-id")), [M(2)]);
+  await fire(filter, "change", { value: "in" });
+  await flush();
+  assert.deepEqual(byClass(e, "mail-work-row").map((r) => r.getAttribute("data-id")), [M(1)]);
+  await fire(filter, "change", { value: "all" });
+  await flush();
+  assert.equal(byClass(e, "mail-work-row").length, 3);
+  // the reading view names it, and the source by the name of its way
+  await e.open(M(1));
+  await flush();
+  assert.match(textOf(byClass(e, "mail-work-head")[0]), /Direction\s*received/);
+  assert.match(textOf(byClass(e, "mail-work-sources")[0]), /fetched from the server/);
 });

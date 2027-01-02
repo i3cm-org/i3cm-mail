@@ -158,6 +158,7 @@ export const PAGE_CSS =
   ".mail-sums, .mail-rows { border-collapse: collapse; }" +
   ".mail-sums th, .mail-sums td, .mail-rows th, .mail-rows td { text-align: left; padding: 2px 8px; border-bottom: 1px solid var(--colorNeutralStroke2, #e0e0e0); }" +
   ".mail-status, .mail-hint { color: var(--colorNeutralForeground2, #616161); }" +
+  ".mail-work-direction { font-size: 0.85em; color: var(--colorNeutralForeground2, #616161); }" +
   ".mail-error { color: var(--colorPaletteRedForeground1, #b10e1c); }" +
   ".mail-answers pre, .mail-first-failure pre { white-space: pre-wrap; max-height: 16em; overflow: auto; }";
 
