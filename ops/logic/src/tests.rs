@@ -34331,3 +34331,122 @@ fn a_reader_of_a_protected_mailbox_is_refused_by_the_stock_runs_as_without_it() 
     assert_eq!(letterheads(true), letterheads(false));
     assert_eq!(letterheads(true).0, 0);
 }
+
+// ---------------------------------------------------------------- refusals under a protection
+
+#[test]
+fn retry_cut_names_a_protection_of_the_mailbox_to_a_reader_of_mail_and_mailbox() {
+    // the caller's right at the mailbox lies only inside the protected room: `may` says no
+    let host = |protect: bool| {
+        let mut h = cut_host(json!({ "cutStatus": "failed", "cutTries": 3 }));
+        set_refs(&h, "mb1", "room", json!(["r1"]));
+        h.may = false;
+        h.grants
+            .push(("mb1".into(), "write@mail:Mailbox".into(), false));
+        if protect {
+            h.protected = vec!["r1".into()];
+        }
+        h
+    };
+    let h = host(true);
+    let e = crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err();
+    assert_protected(&e, "r1", "write");
+    assert_eq!(err_params(&e)["id"], "u1");
+    assert!(sys_ops(&h).is_empty());
+    // without the protection: the rights error, as before
+    assert_eq!(
+        err_id(&crate::cut::retry_cut(&host(false), &json!({ "id": "u1" })).unwrap_err()),
+        "mail.not_mailbox_admin"
+    );
+    // a caller who does not read the mail, or not the mailbox, learns nothing of the protection
+    for hide in ["u1", "mb1"] {
+        let mut h = host(true);
+        h.hidden = vec![hide.into()];
+        assert_eq!(
+            err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()),
+            "mail.not_mailbox_admin",
+            "{hide}"
+        );
+    }
+    // a mail without a mailbox: the protection of its room, to a reader of the mail
+    let mut h = cut_host(json!({ "cutStatus": "failed", "cutTries": 3 }));
+    set_refs(&h, "u1", "mailbox", json!([]));
+    h.may = false;
+    h.protected = vec!["r1".into()];
+    assert_protected(
+        &crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err(),
+        "r1",
+        "write",
+    );
+    h.hidden = vec!["u1".into()];
+    assert_eq!(
+        err_id(&crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err()),
+        "mail.not_mailbox_admin"
+    );
+}
+
+#[test]
+fn the_phase_deposit_rights_counts_a_protected_mailbox_as_protected() {
+    let host = |protect: bool| {
+        let mut h = queued_deposit_host();
+        set_mb(&h, "depositWithPassword", Value::Null);
+        set_refs(&h, "mb1", "room", json!(["r1"]));
+        h.grants
+            .push(("mb1".into(), "write@mail:Mailbox".into(), false));
+        if protect {
+            h.protected = vec!["r1".into()];
+        }
+        h.found
+            .borrow_mut()
+            .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+        h
+    };
+    let h = host(true);
+    let out = prepare_stock(&h, &json!({ "after": "depositRights:" })).unwrap();
+    assert_eq!(out["protected"], 1, "{out}");
+    assert_eq!(out["skipped"], 0, "{out}");
+    assert!(dep1_update(&h).is_none());
+    // without the protection, or for a caller who does not read the mailbox: skipped, and the
+    // answer keeps its shape (no `protected`)
+    let mut hidden = host(true);
+    hidden.hidden = vec!["mb1".into()];
+    for h in [host(false), hidden] {
+        let out = prepare_stock(&h, &json!({ "after": "depositRights:" })).unwrap();
+        assert_eq!(out["skipped"], 1, "{out}");
+        assert!(out.get("protected").is_none(), "{out}");
+        assert!(dep1_update(&h).is_none());
+    }
+}
+
+#[test]
+fn the_phase_moved_mailboxes_counts_a_protected_room_of_the_mailbox_as_protected() {
+    // not write-protected (it lies in an unprotected room as well), but the room it points to is,
+    // and the caller's right lies only inside it
+    let host = |protect: bool| {
+        let mut h = moving_host();
+        put_at(&h, "mb1", "/rooms", json!(["r1", "r-other"]));
+        set_refs(&h, "mb1", "room", json!(["r1"]));
+        h.grants
+            .push(("mb1".into(), "write@mail:Mailbox".into(), false));
+        if protect {
+            h.protected = vec!["r1".into()];
+        }
+        h.found.borrow_mut().push((
+            "@mailsMoving".into(),
+            json!({ "items": [{ "id": "mb1" }], "next": null }),
+        ));
+        h
+    };
+    let h = host(true);
+    let out = prepare_stock(&h, &json!({ "after": "movedMailboxes:" })).unwrap();
+    assert_eq!(out["protected"], 1, "{out}");
+    assert_eq!(out["skipped"], 0, "{out}");
+    assert!(moves_of(&h, "m1").is_empty());
+    let mut hidden = host(true);
+    hidden.hidden.push("mb1".into());
+    for h in [host(false), hidden] {
+        let out = prepare_stock(&h, &json!({ "after": "movedMailboxes:" })).unwrap();
+        assert_eq!(out["skipped"], 1, "{out}");
+        assert!(out.get("protected").is_none(), "{out}");
+    }
+}

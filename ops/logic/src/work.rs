@@ -2048,9 +2048,10 @@ fn moved_page(
         }
         let view = match host.get_as_system(id) {
             Ok(v) if host.may(id, "write@mail:Mailbox")? => v,
-            // `may` says no for a write-protected mailbox as well (kernel 0.13.0-beta.7): counted
-            // as protected, its mails wait with the mark for the protection to go
-            Ok(v) if crate::protect::protected_by(&v).is_some() => {
+            // `may` says no for a write-protected mailbox as well (kernel 0.13.0-beta.7), and for
+            // one in a protected room the caller's rights lie in: counted as protected for a
+            // caller who reads the mailbox, its mails wait with the mark for the protection to go
+            Ok(_) if crate::protect::mailbox_protection(host, id, id).is_some() => {
                 protected += 1;
                 before = id.to_string();
                 continue;

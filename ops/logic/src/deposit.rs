@@ -231,8 +231,9 @@ const HOOK_BUDGET_MS: i64 = 2000;
 /// after `after`, at most `limit`, within the call's budget; each whose mailbox may no longer be
 /// deposited in (`deposit_refusal`; from 0.23.0 `imap-oauth`, and `imap-password` or none without
 /// `depositWithPassword: true`) is ended (`end_if_denied`), for a caller who may write its
-/// mailbox (others count in `skipped`). Answers `{phase, done, skipped, passed, failed,
-/// firstFailure?, next}`; a deposit the kernel refused (a lock) counts in `failed` and is tried
+/// mailbox (others count in `skipped`, or in `protected` when a protection against writing keeps
+/// a caller who reads the mailbox from writing it). Answers `{phase, done, skipped, passed,
+/// failed, protected?, firstFailure?, next}`; a deposit the kernel refused (a lock) counts in `failed` and is tried
 /// again by the next run.
 pub(crate) fn rights_page(
     host: &dyn Host,
@@ -246,7 +247,7 @@ pub(crate) fn rights_page(
         q["after"] = json!(after);
     }
     let (page, next) = crate::import::items(&host.query_as_system(DEPOSIT, &q)?);
-    let (mut done, mut skipped, mut passed, mut failed) = (0, 0, 0, 0);
+    let (mut done, mut skipped, mut passed, mut failed, mut protected) = (0, 0, 0, 0, 0);
     let mut first: Option<Value> = None;
     let mut last: Option<String> = None;
     let mut stopped = false;
@@ -268,7 +269,13 @@ pub(crate) fn rights_page(
         if let Some(mb) = &mb
             && !host.may(mb, "write@mail:Mailbox")?
         {
-            skipped += 1;
+            // refused because of a protection against writing, to a caller who reads the
+            // mailbox: counted as protected, ended by a run once the protection is lifted
+            if crate::protect::mailbox_protection(host, mb, mb).is_some() {
+                protected += 1;
+            } else {
+                skipped += 1;
+            }
             last = Some(id.to_string());
             continue;
         }
@@ -295,6 +302,9 @@ pub(crate) fn rights_page(
     };
     let mut out = json!({ "phase": "depositRights", "done": done, "skipped": skipped,
         "passed": passed, "failed": failed, "next": next });
+    if protected > 0 {
+        out["protected"] = json!(protected);
+    }
     if let Some(f) = first {
         out["firstFailure"] = f;
     }

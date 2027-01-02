@@ -113,6 +113,29 @@ pub(crate) fn mailbox_refusal(
 /// refused: the kernel counts a right under a protection only along a path outside protected
 /// rooms. A caller that checks `protectedBy` asks it first.
 pub(crate) fn mailbox_write_refusal(host: &dyn Host, id: &str, art: &str) -> Option<String> {
+    mailbox_write_refusal_named(host, id, art, id)
+}
+
+/// `room.protected` for a caller that `may` refused `write@mail:Mailbox` at mailbox `mailbox`,
+/// when it reads the mailbox: the mailbox is write-protected (`protectedBy`), or a protected room
+/// it lies in or points to keeps the caller's right from counting (`mailbox_write_refusal`).
+/// `params.id` is `named`, the id the caller gave (the mailbox, or a mail of it the caller reads
+/// as well). `None` for a caller who does not read the mailbox, or when no protection is found:
+/// the caller answers with its own refusal, and a run counts the object as `skipped`.
+pub(crate) fn mailbox_protection(host: &dyn Host, mailbox: &str, named: &str) -> Option<String> {
+    let view = host.get(mailbox).ok()?;
+    if let Some(by) = protected_by(&view) {
+        return Some(protected_error(by, "write", named));
+    }
+    mailbox_write_refusal_named(host, mailbox, "write@mail:Mailbox", named)
+}
+
+fn mailbox_write_refusal_named(
+    host: &dyn Host,
+    id: &str,
+    art: &str,
+    named: &str,
+) -> Option<String> {
     let sys = host.get_as_system(id).ok()?;
     let work = crate::work::work_ids(host);
     let mut rooms: Vec<String> = crate::work::mailbox_room(host, id)
@@ -123,7 +146,7 @@ pub(crate) fn mailbox_write_refusal(host: &dyn Host, id: &str, art: &str) -> Opt
             rooms.push(r);
         }
     }
-    refusal_at(host, &rooms, id, art)
+    refusal_at(host, &rooms, named, art)
 }
 
 /// `refusal_at` for a work room of the module (`room`, its id), whose protection the carrier

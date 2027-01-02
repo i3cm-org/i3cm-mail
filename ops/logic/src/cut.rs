@@ -1192,7 +1192,10 @@ pub fn fail_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// (`mailboxAdmin`; or the mail, when it has no mailbox): `cutStatus` and the tries cleared, a new
 /// round. The mail is read as the carrier (a mailbox administrator reads no mails), but nothing of
 /// it is told before the rights check: a caller without the right, or an id the carrier does not
-/// find, gets `mail.not_mailbox_admin`; only then `mail.not_failed`.
+/// find, gets `mail.not_mailbox_admin`; only then `mail.not_failed`. A caller refused only because
+/// a room is protected against writing gets the kernel's `room.protected` instead, when it reads
+/// the mail and its mailbox (`protect::mailbox_protection`; for a mail without a mailbox, when it
+/// reads the mail): whoever reads neither learns nothing of the mail.
 pub fn retry_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = id_param(params)?;
     let refused = || {
@@ -1206,22 +1209,39 @@ pub fn retry_cut(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .get_as_system(&id)
         .or_else(|_| host.get(&id))
         .map_err(|_| refused())?;
-    let may = match crate::freeze::one_ref(&sys, "mailbox") {
-        Ok(Some(mb)) => host.may(&mb, "write@mail:Mailbox")?,
-        Ok(None) => host.may(&id, "write@mail:Mail")?,
+    // the protection of mailbox `mb` that made `may` say no, to a caller who reads the mail too
+    let protection = |mb: &str| {
+        host.get(&id)
+            .ok()
+            .and_then(|_| crate::protect::mailbox_protection(host, mb, &id))
+            .unwrap_or_else(refused)
+    };
+    match crate::freeze::one_ref(&sys, "mailbox") {
+        Ok(Some(mb)) => {
+            if !host.may(&mb, "write@mail:Mailbox")? {
+                return Err(protection(&mb));
+            }
+        }
+        Ok(None) => {
+            if !host.may(&id, "write@mail:Mail")? {
+                return Err(crate::protect::or_refused(
+                    host,
+                    &id,
+                    "write@mail:Mail",
+                    refused(),
+                ));
+            }
+        }
         // a mail that points to two mailboxes (in the middle of an order): only for one who may
         // write each, and then refused
         Err(_) => {
             for mb in crate::freeze::refs(&sys, "mailbox") {
                 if !host.may(&mb, "write@mail:Mailbox")? {
-                    return Err(refused());
+                    return Err(protection(&mb));
                 }
             }
             return Err(crate::freeze::ambiguous(&id, "mailbox"));
         }
-    };
-    if !may {
-        return Err(refused());
     }
     if !is_uncut(&sys) || attr(&sys, "cutStatus").and_then(Value::as_str) != Some("failed") {
         return Err(error(
