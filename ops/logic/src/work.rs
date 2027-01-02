@@ -1851,9 +1851,13 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             "mailboxes" => place(WORK_DEPOSIT)?,
             "deniedMailboxes" => {
                 let rid = room_id(host, WORK_DEPOSIT)?;
-                if lies_in(&view, &rid) {
-                    ops.push(json!({ "op": "remove", "id": id, "room": rid }));
+                // done only where it is taken out of the work room; one that does not lie there
+                // (any more) is passed over, so a run again finds nothing to do
+                if !lies_in(&view, &rid) {
+                    passed += 1;
+                    continue;
                 }
+                ops.push(json!({ "op": "remove", "id": id, "room": rid }));
             }
             "rooms" => match mailbox_room(host, &mb) {
                 Some((room, private)) => {

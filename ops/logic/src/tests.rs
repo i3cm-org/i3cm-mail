@@ -8269,6 +8269,20 @@ fn prepare_stock_takes_mailboxes_that_may_not_deposit_out_of_the_work_room() {
         json!([{ "op": "remove", "id": "mbO", "room": ROOM_DEPOSIT }]),
         "mbA does not lie there"
     );
+    // done counts what was taken out; mbA, which does not lie there, is passed over
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["passed"], 1, "{out}");
+    // a run again after the removal: nothing done, nothing written
+    add_view(
+        &h,
+        "mbO",
+        json!({ "id": "mbO", "rooms": ["rO"], "parts": [ { "type": MAILBOX, "attributes": { "name": "O", "server": "s", "account": "o", "access": "imap-oauth" } } ], "references": { "room": ["rO"] } }),
+    );
+    let orders = h.system_orders.borrow().len();
+    let out = prepare_stock(&h, &json!({ "after": "deniedMailboxes:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["passed"], 2, "{out}");
+    assert_eq!(h.system_orders.borrow().len(), orders, "nothing written");
     // the filters: OAuth out, a password only with the switch, DavMail as before
     let m = include_str!("../../../i3cm/module.ts");
     let reached = m.split("reachedOverImap: {").nth(1).unwrap();
