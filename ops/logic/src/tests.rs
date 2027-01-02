@@ -33203,6 +33203,12 @@ fn a_transaction_that_ran_into_the_deadline_ends_the_run() {
         json!({})
     )));
     assert!(!crate::tx::busy(&error("lock.held", "held", json!({}))));
+    // the call's order aborted by the database: nothing after it lasts, the run stops
+    assert!(crate::tx::busy(&error(
+        "order.aborted",
+        "aborted",
+        json!({})
+    )));
     // the write of the bundle waited for a row until the code's deadline: the run stops before
     // it, passes nothing over and counts nothing as failed
     let (h, _) = imported_stock_host(3);

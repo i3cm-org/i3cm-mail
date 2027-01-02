@@ -58,10 +58,18 @@ pub fn changed_meanwhile(e: &str) -> bool {
     crate::mailbox::error_id(e).is_some_and(|id| CHANGED_MEANWHILE.contains(&id.as_str()))
 }
 
-/// Whether an error of `alone` means the kernel is busy, or the code's time is up, and the run
-/// should stop (see `BUSY`, `TIMED_OUT`).
+/// The refusal of every further read and write of a call whose order the database aborted (a
+/// lock wait, a serialization failure; kernel 0.13.0-beta.6): the order fails at its end whatever
+/// the code answers. The writes of `alone` go into transactions of their own beside the order, so
+/// the run should never meet it there; if it does, nothing the call does after it lasts, and
+/// passing over item after item would count them all as refused: the run stops as for `BUSY`.
+const ABORTED: &str = "order.aborted";
+
+/// Whether an error of `alone` means the kernel is busy, the code's time is up or the call's order
+/// was aborted, and the run should stop (see `BUSY`, `TIMED_OUT`, `ABORTED`).
 pub fn busy(e: &str) -> bool {
-    crate::mailbox::error_id(e).is_some_and(|id| BUSY.contains(&id.as_str()) || id == TIMED_OUT)
+    crate::mailbox::error_id(e)
+        .is_some_and(|id| BUSY.contains(&id.as_str()) || id == TIMED_OUT || id == ABORTED)
 }
 
 /// The refusal of a host that offers no transactions.
