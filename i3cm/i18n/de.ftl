@@ -323,3 +323,4 @@ mail-ui-compose-conflict = Jemand anderes hat den Entwurf inzwischen geändert. 
 mail-ui-compose-dropped = Ausgelassen, keine reinen Adressen: { $list }
 mail-ui-compose-saved = Der Entwurf wurde gespeichert.
 mail-ui-text-failed = Der Text dieser Mail ließ sich nicht lesen; ein Entwurf lässt sich erst bearbeiten, wenn er gelesen ist.
+mail-ui-work-partial = Gezeigt werden die neuesten der ersten { $n } Mails dieses Postfachs; nutzen Sie die Suche oder laden Sie weitere.

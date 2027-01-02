@@ -14,11 +14,11 @@ export const MAIL = "mail:Mail";
 const DOCUMENT = "dms:Document";
 const SOURCE = "mail:Source";
 
-/** Rows the list wants per "Load more", the mails read per request of the kernel's list, and the
- *  requests one "Load more" makes at most while it looks for mails of the mailbox. */
-export const PAGE = 50;
-export const SCAN = 100;
-export const SCAN_PAGES = 5;
+/** The mails of a mailbox read at once (positions of its end `mails`), before the page says it
+ *  shows only the most recent of them; "Load more" reads the next as many. */
+export const CAP = 2000;
+/** Positions of the end read per request. */
+export const END_PAGE = 500;
 /** Mailboxes read per request, and the most requests. */
 const MAILBOX_PAGE = 500;
 const MAILBOX_PAGES = 10;
@@ -116,47 +116,48 @@ const editable = (r: MailRow) => (r.state === "draft" || r.state === "failed") &
 /** Whether a mail goes out from the mailbox (a draft, or placed, sent or failed). */
 const outgoing = (r: MailRow) => r.state !== "received" && r.state !== "other";
 
-type Cursor = string | null;
-
-/** Objects with their references, in batches of 50 (the kernel's limit with `references`). */
+/** Objects with their references, in batches of 50 (the kernel's limit with `references`), in
+ *  the order of the ids whatever order the batch answers in; ids not answered are left out. */
 async function loadWithRefs(api: Api, ids: string[]): Promise<RefObj[]> {
-  const out: RefObj[] = [];
+  const byId = new Map<string, RefObj>();
   for (let i = 0; i < ids.length; i += 50) {
     const r = await api("/v1/objects/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: ids.slice(i, i + 50), references: true }) });
     const answer = (await r.json()) as { objects?: RefObj[] };
-    out.push(...(answer?.objects ?? []));
+    for (const o of answer?.objects ?? []) if (typeof o?.id === "string") byId.set(o.id.toLowerCase(), o);
   }
-  return out;
+  return ids.map((id) => byId.get(id.toLowerCase())).filter((o): o is RefObj => !!o);
+}
+
+/** Newest first (`sentAt`, else `receivedAt`; without a date last), ties by id. */
+export function sortRows(rows: MailRow[]): MailRow[] {
+  const at = (r: MailRow) => { const n = Date.parse(r.date); return Number.isNaN(n) ? -Infinity : n; };
+  return rows.sort((a, b) => at(b) - at(a) || a.id.localeCompare(b.id));
 }
 
 /**
- * One "Load more" of the list: the caller's mails newest first (`GET /v1/types/mail:Mail/objects`
- * by `receivedAt`, descending, paged by key with `after`, the search slot with `q`), read in
- * batches with their references, of which those of the mailbox that are no part of another mail
- * are kept. The kernel has no list of one mailbox's mails by date, so up to `SCAN_PAGES` pages of
- * `SCAN` are read until `PAGE` rows are found; `next` is where the next "Load more" goes on.
+ * One part of the list: the mailbox's end `mails` (`GET /v1/objects/{mailbox}/ends/mails`, every
+ * mail linked to the mailbox that the caller reads, paged by offset with `I3cm-Next`, the search
+ * slot with `q`), from `offset` on, at most `CAP` positions; read in batches with their
+ * references, the mails that are part of another mail left out. The end is in the order of its
+ * links, so the page sorts by date itself. `next` is the offset to go on from (null at the end).
  */
-export async function mailPage(api: Api, mailbox: string, q: string, after: Cursor): Promise<{ rows: MailRow[]; next: Cursor }> {
+export async function mailChunk(api: Api, mailbox: string, q: string, offset: number): Promise<{ rows: MailRow[]; next: number | null }> {
   const rows: MailRow[] = [];
-  let cursor = after;
-  for (let page = 0; page < SCAN_PAGES && rows.length < PAGE; page++) {
-    let path = `/v1/types/${encodeURIComponent(MAIL)}/objects?attr=receivedAt&desc=true&limit=${SCAN}`;
-    if (cursor) path += `&after=${encodeURIComponent(cursor)}`;
+  let at = offset;
+  while (at - offset < CAP) {
+    let path = `/v1/objects/${encodeURIComponent(mailbox)}/ends/mails?limit=${Math.min(END_PAGE, CAP - (at - offset))}&offset=${at}`;
     if (q.trim()) path += `&q=${encodeURIComponent(q.trim())}&prefix=true`;
-    const found = (await getJson(api, path)) as Array<{ id?: unknown }>;
+    const r = await api(path);
+    const found = (await r.json()) as Array<{ id?: unknown }>;
     const ids = (Array.isArray(found) ? found : []).map((x) => x?.id).filter(isId);
-    if (ids.length) {
-      const objects = await loadWithRefs(api, ids);
-      for (const o of objects) {
-        if (refs(o, "carrier").length) continue;
-        if (!refs(o, "mailbox").some((x) => x.toLowerCase() === mailbox.toLowerCase())) continue;
-        rows.push(mailRowOf(o));
-      }
-    }
-    if (ids.length < SCAN) return { rows, next: null };
-    cursor = ids[ids.length - 1];
+    for (const o of ids.length ? await loadWithRefs(api, ids) : []) if (!refs(o, "carrier").length) rows.push(mailRowOf(o));
+    // unreadable mails are left out after paging: only a missing I3cm-Next ends the end
+    const n = r.headers?.get?.("I3cm-Next");
+    const next = n != null && /^\d+$/.test(n) ? Number(n) : null;
+    if (next == null || next <= at) return { rows, next: null };
+    at = next;
   }
-  return { rows, next: cursor };
+  return { rows, next: at };
 }
 
 /** The mailboxes the caller reads, by name, with the number of their mails where the kernel tells
@@ -253,7 +254,8 @@ export class MailWorkElement extends I3cmElement {
   mailbox: string | null = null;
   query = "";
   rows: MailRow[] = [];
-  next: Cursor = null;
+  /** Where the end `mails` goes on (null: read to its end). */
+  next: number | null = null;
   listBusy = false;
   listError: unknown = null;
   reading: Reading | null = null;
@@ -345,10 +347,10 @@ export class MailWorkElement extends I3cmElement {
     this.listError = null;
     this.drawList();
     try {
-      const { rows, next } = await mailPage(this.api, mb, this.query, first ? null : this.next);
+      const { rows, next } = await mailChunk(this.api, mb, this.query, first ? 0 : this.next ?? 0);
       if (gen !== this.listGen) return;
       const seen = new Set(this.rows.map((r) => r.id));
-      this.rows.push(...rows.filter((r) => !seen.has(r.id)));
+      this.rows = sortRows([...this.rows, ...rows.filter((r) => !seen.has(r.id))]);
       this.next = next;
     } catch (e) {
       if (gen !== this.listGen) return;
@@ -559,7 +561,7 @@ export class MailWorkElement extends I3cmElement {
         el("td", {}, r.attachments ? `${r.attachments}${r.attachmentsMore ? "+" : ""}` : ""),
         el("td", { class: `mail-work-state mail-work-state-${r.state}` }, stateText(t, r))));
       parts.push(el("table", { class: "mail-rows mail-work-table" }, el("thead", {}, head), el("tbody", {}, ...body)));
-    } else if (!this.listBusy && !this.listError) {
+    } else if (!this.listBusy && !this.listError && this.next == null) {
       parts.push(el("p", { class: "mail-status mail-work-empty" }, this.query.trim()
         ? text(t, "mail-ui-work-no-hits", "No mail of this mailbox matches the search.")
         : text(t, "mail-ui-work-empty", "This mailbox holds no mail that you read.")));
@@ -567,7 +569,12 @@ export class MailWorkElement extends I3cmElement {
     if (this.listError) parts.push(errorView(this.listError, this.api),
       el("button", { type: "button", class: "mail-retry", onclick: () => void (this.rows.length ? this.more() : this.reload()) }, text(t, "mail-ui-retry", "Try again")));
     if (this.listBusy) parts.push(el("p", { class: "mail-status", "aria-busy": "true" }, text(t, "mail-ui-loading", "Loading…")));
-    else if (this.next && !this.listError) parts.push(el("button", { type: "button", class: "mail-work-more", onclick: () => void this.more() }, text(t, "mail-ui-load-more", "Load more")));
+    else if (this.next != null && !this.listError) {
+      // not read to the end: say how far, never "no mail"
+      parts.push(el("p", { class: "mail-hint mail-work-partial", role: "status" },
+        text(t, "mail-ui-work-partial", "Showing the most recent of the first {n} mails of this mailbox; use the search, or load more.", { n: this.next })));
+      parts.push(el("button", { type: "button", class: "mail-work-more", onclick: () => void this.more() }, text(t, "mail-ui-load-more", "Load more")));
+    }
     put(box, ...parts);
   }
 

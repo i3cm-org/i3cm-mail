@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError, byClass, byTag, click, fakeApi, fire, flush, mount, t, textOf, uid, walk } from "./helpers.mjs";
 const { composeCall, composeValues, splitAddresses, NO_SUBJECT } = await import("../../i3cm/ui/compose.ts");
-const { mailPage, mailRowOf, replyAllCc, stateOf, stateText, SCAN, PAGE } = await import("../../i3cm/ui/work.ts");
+const { CAP, END_PAGE, mailChunk, mailRowOf, replyAllCc, stateOf, stateText } = await import("../../i3cm/ui/work.ts");
 
 const MB = uid(21), MB2 = uid(22), PROT = uid(23), ATT = uid(24), SRC = uid(25);
 const M = (n) => uid(100 + n);
@@ -18,7 +18,7 @@ const mail = (id, attrs, { parts = [], refs = {}, ...extra } = {}) => ({
 });
 const EVIL = "<img src=x onerror=alert(1)><script>alert(2)</script>";
 
-function server({ mails, texts = {}, on = () => undefined } = {}) {
+function server({ mails, texts = {}, on = () => undefined, reverseBatch = false } = {}) {
   const boxes = { [MB]: mailbox(MB, { name: "Office", account: "office@example.org", sendFrom: "office@example.org" }), [MB2]: mailbox(MB2, { name: "Archive", account: "archive@example.org" }) };
   const all = mails ?? {
     [M(1)]: mail(M(1), { subject: "Offer", from: "anna@example.org", sender: "Anna", to: ["office@example.org"], cc: ["bob@example.org"], receivedAt: "2027-01-02T10:00:00Z" },
@@ -35,16 +35,18 @@ function server({ mails, texts = {}, on = () => undefined } = {}) {
     if (hit) return hit;
     const p = req.path;
     if (req.method === "GET" && p.startsWith("/v1/types/mail%3AMailbox/objects?limit=")) return { body: [{ id: MB }, { id: MB2 }] };
-    if (req.method === "GET" && p.startsWith("/v1/types/mail%3AMail/objects?attr=receivedAt&desc=true")) {
-      const q = /[?&]q=([^&]*)/.exec(p)?.[1];
-      let ids = order.filter((id) => !q || JSON.stringify(all[id]).toLowerCase().includes(decodeURIComponent(q).toLowerCase()));
-      const after = /[?&]after=([^&]*)/.exec(p)?.[1];
-      if (after) ids = ids.slice(ids.indexOf(decodeURIComponent(after)) + 1);
-      return { body: ids.slice(0, SCAN).map((id) => ({ id })) };
+    const end = /^\/v1\/objects\/([^/]+)\/ends\/mails\?limit=(\d+)&offset=(\d+)(?:&q=([^&]*)&prefix=true)?$/.exec(p);
+    if (req.method === "GET" && end) {
+      const [, box, limit, offset, q] = end;
+      const ids = order.filter((id) => (all[id].references.mailbox ?? []).includes(box))
+        .filter((id) => !q || JSON.stringify(all[id]).toLowerCase().includes(decodeURIComponent(q).toLowerCase()));
+      const from = Number(offset), to = from + Number(limit);
+      return { body: ids.slice(from, to).map((id) => ({ id })), headers: to < ids.length ? { "I3cm-Next": String(to) } : {} };
     }
     if (req.method === "POST" && p === "/v1/objects/batch") {
       const pool = { ...boxes, ...all, [SRC]: { id: SRC, parts: [{ type: "mail:Source", attributes: { origin: "imap", account: "office@example.org", path: "INBOX", at: "2027-01-02T10:01:00Z" } }] } };
-      return { body: { objects: req.body.ids.map((i) => pool[i]).filter(Boolean), missing: [] } };
+      const objects = req.body.ids.map((i) => pool[i]).filter(Boolean);
+      return { body: { objects: reverseBatch ? objects.reverse() : objects, missing: [] } };
     }
     const ev = /^\/v1\/objects\/([^/]+)\/eval\?expr=mails\.count\(\)$/.exec(p);
     if (ev) return { body: [ev[1] === MB ? 4 : 1] };
@@ -101,8 +103,9 @@ test("the list of a mailbox: newest first, no nested mail, no mail of another ma
   assert.deepEqual(cells(rows[0]).slice(2), ["Offer", "1", "received"]);
   assert.deepEqual(cells(rows[1]).slice(1), ["→ bob@example.org", "Draft to Bob", "", "draft"]);
   assert.equal(cells(rows[2])[4], "being sent");
-  // the kernel's list by date, descending, and the batch with references
-  assert.ok(api.calls.some((c) => c.path === `/v1/types/mail%3AMail/objects?attr=receivedAt&desc=true&limit=${SCAN}`));
+  // the mailbox's end, and the batch with references
+  assert.ok(api.calls.some((c) => c.path === `/v1/objects/${MB}/ends/mails?limit=${END_PAGE}&offset=0`));
+  assert.ok(!api.calls.some((c) => c.path.startsWith("/v1/types/mail%3AMail/")));
   assert.ok(api.calls.some((c) => c.path === "/v1/objects/batch" && c.body.references === true));
   assert.equal(byClass(e, "mail-work-more").length, 0);
 });
@@ -120,32 +123,51 @@ test("search asks q with prefix; an empty result says so", async () => {
   assert.match(textOf(e), /No mail of this mailbox matches the search\./);
 });
 
-test("Load more goes on after the cursor; a page without mails of the mailbox is read on", async () => {
+test("a small mailbox behind many mails of another one is complete, newest first, whatever order the batch answers in", async () => {
   const mails = {};
-  // a first page of the kernel's list full of another mailbox's mails, then the mailbox's
-  for (let i = 0; i < SCAN; i++) mails[uid(1000 + i)] = mail(uid(1000 + i), { subject: `other ${i}`, receivedAt: "2027-01-02T00:00:00Z" }, { refs: { mailbox: [MB2] } });
-  for (let i = 0; i < PAGE + 10; i++) mails[uid(2000 + i)] = mail(uid(2000 + i), { subject: `mine ${i}`, receivedAt: "2027-01-01T00:00:00Z" });
+  for (let i = 0; i < 600; i++) mails[uid(1000 + i)] = mail(uid(1000 + i), { subject: `other ${i}`, receivedAt: "2027-01-02T00:00:00Z" }, { refs: { mailbox: [MB2] } });
+  // linked oldest first, with the attachments telling them apart
+  for (let i = 0; i < 12; i++) mails[uid(2000 + i)] = mail(uid(2000 + i), { subject: `mine ${i}`, receivedAt: `2026-12-${String(10 + i).padStart(2, "0")}T00:00:00Z` }, { refs: { attachments: Array(i).fill(ATT) } });
+  const api = server({ mails, reverseBatch: true });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await flush();
+  const rows = byClass(e, "mail-work-row");
+  assert.equal(rows.length, 12);
+  assert.deepEqual(rows.map((r) => r.getAttribute("data-id")), Array.from({ length: 12 }, (_, i) => uid(2011 - i)));
+  // each row has its own mail's values, not those of a neighbour in the batch
+  assert.deepEqual(rows.map((r) => textOf(byTag(r, "td")[3])), Array.from({ length: 12 }, (_, i) => (11 - i ? String(11 - i) : "")));
+  assert.equal(e.next, null);
+  assert.equal(byClass(e, "mail-work-partial").length + byClass(e, "mail-work-more").length, 0);
+});
+
+test("a mailbox larger than the cap says it shows part of it, never that it is empty, and Load more goes on", async () => {
+  const mails = {};
+  for (let i = 0; i < CAP + 10; i++) mails[uid(10000 + i)] = mail(uid(10000 + i), { subject: `m ${i}`, receivedAt: new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString() });
   const api = server({ mails });
   const e = await mount("mail-work", { api });
   await e.choose(MB);
   await flush();
-  // the scan read on to the second page of the kernel, whose 60 mails are all the mailbox's
-  assert.equal(byClass(e, "mail-work-row").length, PAGE + 10);
-  assert.equal(e.next, null);
-  const page = await mailPage(api, MB, "", null);
-  assert.equal(page.rows.length, PAGE + 10);
-  // a full page names where to go on
-  const big = {};
-  for (let i = 0; i < SCAN * 2; i++) big[uid(3000 + i)] = mail(uid(3000 + i), { subject: `m ${i}`, receivedAt: "2027-01-01T00:00:00Z" });
-  const api2 = server({ mails: big });
-  const e2 = await mount("mail-work", { api: api2 });
-  await e2.choose(MB);
-  await flush();
-  assert.equal(byClass(e2, "mail-work-row").length, SCAN);
-  assert.equal(e2.next, uid(3000 + SCAN - 1));
-  await click(byClass(e2, "mail-work-more")[0]);
-  assert.ok(api2.calls.some((c) => c.path.includes(`&after=${uid(3000 + SCAN - 1)}`)));
-  assert.equal(byClass(e2, "mail-work-row").length, SCAN * 2);
+  assert.equal(byClass(e, "mail-work-row").length, CAP);
+  assert.equal(e.next, CAP);
+  assert.match(textOf(byClass(e, "mail-work-partial")[0]), new RegExp(`the first ${CAP} mails`));
+  assert.doesNotMatch(textOf(e), /holds no mail/);
+  await click(byClass(e, "mail-work-more")[0]);
+  assert.ok(api.calls.some((c) => c.path === `/v1/objects/${MB}/ends/mails?limit=${END_PAGE}&offset=${CAP}`));
+  assert.equal(byClass(e, "mail-work-row").length, CAP + 10);
+  // the newest first, also across both parts
+  assert.equal(byClass(e, "mail-work-row")[0].getAttribute("data-id"), uid(10000 + CAP + 9));
+  assert.equal(byClass(e, "mail-work-partial").length, 0);
+  // only a missing I3cm-Next ends the end: an empty page with one goes on
+  const gaps = fakeApi((req) => {
+    if (req.path.includes("/ends/mails") && req.path.includes("offset=0")) return { body: [], headers: { "I3cm-Next": "500" } };
+    if (req.path.includes("/ends/mails")) return { body: [{ id: M(1) }] };
+    if (req.path === "/v1/objects/batch") return { body: { objects: [mail(M(1), { subject: "late", receivedAt: "2027-01-01T00:00:00Z" })] } };
+    return undefined;
+  });
+  const chunk = await mailChunk(gaps, MB, "", 0);
+  assert.deepEqual(chunk.rows.map((r) => r.subject), ["late"]);
+  assert.equal(chunk.next, null);
 });
 
 test("reading a mail: header, Markdown through the frame's sanitizer, attachments, sources, protection", async () => {
@@ -328,7 +350,7 @@ test("a mail being sent offers to take the sending back", async () => {
 
 test("errors of the server stay in the element: the list, the mailboxes, a mail that cannot be read", async () => {
   let fail = true;
-  const api = server({ on: (req) => (fail && req.path.startsWith("/v1/types/mail%3AMail/objects") ? { status: 403, body: { error_id: "rights.denied", description: "not allowed" } } : undefined) });
+  const api = server({ on: (req) => (fail && req.path.includes("/ends/mails?") ? { status: 403, body: { error_id: "rights.denied", description: "not allowed" } } : undefined) });
   const e = await mount("mail-work", { api });
   await e.choose(MB);
   assert.match(textOf(byClass(e, "mail-work-list")[0]), /not allowed/);
