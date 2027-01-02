@@ -77,8 +77,8 @@ mailboxes through its profile and does not know the switch. It has no effect on 
 mailbox connection or with `access` `client`, which the filter leaves out whatever `fetch` says:
 what reaches those (below) is not held back by it. `import` does not refuse a mailbox
 with `fetch: false`: the mails of a fetch under way when the switch went off still arrive. Every mail goes as the original
-alone, whatever its size: a mail the module cannot read or cut itself (over 16 MiB, too many
-parts, too deep) is stored uncut and cut by the cutting drone (see below; `cut: "pending"`,
+alone, whatever its size: a mail the module cannot read or cut itself (over 16 MiB, beyond its
+limits of objects, nested mails or MIME parts, or unreadable) is stored uncut and cut by the cutting drone (see below; `cut: "pending"`,
 `waiting: "cut"` in the answer). The importer does not cut mails; `stripped` and `parts` are taken
 only as a transition from earlier importers ([ops.md](ops.md#import)). `mail.duplicate` means the mail is
 already stored in the mailbox's room; `params.existing` names only its id. An original in another
@@ -137,7 +137,7 @@ Every answer of `import` falls into one class, which tells an importer what to d
 |---|---|---|---|---|
 | success (`{mail, ...}`) | 200 | `done` | yes | goes on; with the kernel's `Idempotent-Replay: true` it is a replay of an earlier success (`replayed`) |
 | `mail.duplicate` | 409 | `duplicate` | yes | records where it found the mail (`addSource`) and goes on |
-| `integrity.not_unique` (kernel) | 409 | `duplicate` | yes | as `mail.duplicate`: a parallel import stored it first |
+| `integrity.not_unique` (kernel) | 409 | `duplicate` | yes | not an answer of `import` since 0.13: the key is no longer declared unique per room, so two imports of the same mail at the same moment are both stored (see below). Should it come, it is taken as `mail.duplicate`, without `params.existing` |
 | `mail.bad_params` | 400 | `skip` | yes | leaves this message and reports it; the call is wrong for it (see `params.param`) |
 | `mail.too_large` | 422 | `skip` | yes | only for `base64` over 16 MiB: give the original as `upload` instead, which takes any size |
 | `module.content_too_large` (kernel) | | `skip` | yes | as `mail.too_large` |
@@ -149,6 +149,8 @@ Every answer of `import` falls into one class, which tells an importer what to d
 | `auth.invalid_token` (kernel) | 401 | `stop` | no | renews the token once, then stops |
 | `module.timeout` (kernel) | | `retry` | no | tries again two or three times with a growing pause, then `skip` (the server never repeats it) |
 | `mail.order_result` | 400 | `retry` | no | tries again later: the kernel answered the module unexpectedly |
+| `order.aborted`, `order.retry`, `tenant.busy`, `version.changed`, `idempotency.in_progress` (kernel) | 400, 409 | `retry` | no | transient: tries again with a growing pause, the same `Idempotency-Key` where it gave one (the kernel frees a key after a failure). Never `skip` for good: the message stays open and is tried again later, however often it takes |
+| `module.upgrade_pending`, `lock.held` (kernel) | 409 | `wait` | no | waits and tries again later: the module does not take part in the tenant until the operator synchronises it, or an object is locked (up to an hour); never `skip` for good, nothing is lost |
 | `dms.channel_paused` (from 0.15) | | `wait` | no | waits and tries again later; nothing is lost |
 | `dms.channel_retired` (from 0.15) | | `stop` | yes | stops for this mailbox for good |
 | `room.protected` (kernel, from kernel 0.13.0-beta.6; passed on from mail 0.23.0) | 403 | `wait` | no | transient: the object, or the room it is written in, is protected against writing; reports again later, once the protection is lifted, and never redoes the work outside because of it (no second fetch, append or send). From mail 0.24.0 (kernel 0.13.0-beta.7) it is 403 on every path, through module operations and for a failed attempt reported without a lock (`fail`) as well; tell it by the id all the same. Met at an object a drone holds work on, it is a fault of operation (someone protected a room while work was open): log it, pause, report again |
@@ -171,15 +173,23 @@ given a type, or placed or moved anywhere else, and the kernel names the protect
 From 0.23.0 the module passes `room.protected` on wherever its own check of a right would have
 refused instead (`import`, `send`, `cancelSend`, the reports of the drones and workers: `sent`,
 `beginAttempt`, `recordAttempt`, `beginDeposit`, `deposited`, `storeArchivePdf`, `addTnefParts`,
-`cutMail`, `failCut`, the re-check reports, `attachArchivePdf`). From 0.24.0 it answers with the
+`cutMail`, `failCut`, the re-check reports, `attachArchivePdf`; from 0.24.0 `linkMailboxRoom`;
+from 0.25.1 `addSource`, with the rule of `import`, and `createMailbox` for a protected
+`parent`). From 0.24.0 it answers with the
 object's `protectedBy`; for an object that is not write-protected but refuses the caller because
 the caller's rights lie only inside a protected area, it reads the protection of the object's
 rooms (`room-protection`, in the caller's identity; of a work room, and of a room of the module's
 own below `mail` or `mail-private` the caller cannot ask about, as the module's carrier; for a
 mailbox of a mailbox connection also `mail-private`, where its mails are created). It answers
 `room.protected` instead of `mail.not_importer`, `mail.not_a_mail`, `mail.not_dispatcher` and the
-like. Only a caller who reads the object (the mailbox for `import`) learns of it; one who does not
-gets the module's refusal as before. Its `params` are the module's `{room, art, id, hint}`, not the
+like. Only a caller who reads the object (the mailbox for `import`, `addSource` and
+`linkMailboxRoom`, the parent room for `createMailbox`) learns of it; one who does not gets the
+module's refusal as before. A mailbox that also lies in an unprotected room by a placement of its
+own (one that deposits with the password lies in a work room) carries no `protectedBy`, yet a
+caller whose rights lie only inside the protected mailbox room is refused: the kernel counts a
+right under a protection only along a path outside protected rooms. From 0.25.1 `linkMailboxRoom`
+and `addSource` find that case through the rooms the mailbox's mails go to (as `import`), and the
+mailboxes page notes it where `_may` says the caller may not write the mailbox. Its `params` are the module's `{room, art, id, hint}`, not the
 kernel's (`type`, `op_index`). Unlike the kernel, which gives a caller who would lack the right
 anyway its usual refusal, the module cannot tell that case apart: such a caller gets
 `room.protected` too, so under a protection both answers may be transient. A write the module
@@ -203,9 +213,12 @@ their cursor on and find them again once the protection is lifted; they neither 
 log line per run for them.
 
 Since version 0.14 `import` refuses no message for its content: one the module cannot read or cut
-(`mail.unparsable`, `mail.too_many_parts`, too deep a nesting, a MIME limit) is stored uncut and cut
-by the cutting drone (`cut: "pending"`), and a message without a date gets the time of the import
-(warning `mail.no_date`). These ids appear only as warnings, never as the answer of `import`.
+(`mail.unparsable`, `mail.too_many_parts`, a MIME limit) is stored uncut and cut by the cutting
+drone (`cut: "pending"`), and a message without a date gets the time of the import (warning
+`mail.no_date`). These ids appear only as warnings, never as the answer of `import`. The nesting
+depth is no such limit: a mail nested deeper than three levels is kept as an attachment
+(`message/rfc822`) of the mail that contains it (warning `mail.depth_exceeded`), and the mail is
+cut as usual ([ops.md](ops.md#import)).
 
 **A stable name.** An importer that has a stable key of its own for a message (for example the id
 a mail program keeps) gives it as `filename` (`<key>.eml`); the stored original carries that

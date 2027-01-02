@@ -16,7 +16,8 @@ the way, so the bytes differ although the mail is the same.
    plain text, HTML without tags, and name, type, size and hash of every other part).
 2. The key is unique per room among mails (`@uniqueIn("room", "contentHash")`): a second import
    into the same mailbox is refused with `mail.duplicate`, or by the kernel with
-   `integrity.not_unique` when two imports race.
+   `integrity.not_unique` when two imports race. (Superseded since module 0.13, see
+   Consequences: the key is no longer unique per room, and two racing imports are both stored.)
 3. A mail already stored in another room is stored again and linked as `duplicateOf` the original
    (the oldest mail with the key that is not a duplicate itself).
 4. Nested mails have no key; they belong to their carrier.
