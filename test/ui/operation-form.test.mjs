@@ -577,3 +577,39 @@ test("idempotency.in_progress is as no answer: same key, the secret kept; confli
   assert.equal(c[5].headers["Idempotency-Key"], c[4].headers["Idempotency-Key"]);
   assert.notEqual(c[4].headers["Idempotency-Key"], c[3].headers["Idempotency-Key"]);
 });
+
+test("a gateway's 502/503/504 without an error id keeps the key and the secret; a 503 with an error id spends them; changed values get a new key", async () => {
+  let reply = { status: 503, body: {} };
+  const { api, e } = await form((req) => (req.method === "POST" ? reply : undefined), { operation: "mail:x", "dry-run-param": "dryRun" });
+  await type(e, "name", "Box");
+  await type(e, "password", "s3cret");
+  for (const status of [502, 503, 504]) {
+    reply = { status, body: {} };
+    await click(byClass(e, "mail-submit")[0]);
+    assert.equal(input(e, "password").value, "s3cret", `the secret stays after ${status}`);
+  }
+  let c = calls(api);
+  assert.equal(new Set(c.map((x) => x.headers["Idempotency-Key"])).size, 1, "the same values go with the same key");
+  // a 503 that names an error is a refusal: the key is spent, the secret emptied
+  reply = { status: 503, body: { error_id: "tenant.syncing", description: "syncing" } };
+  await click(byClass(e, "mail-submit")[0]);
+  assert.equal(input(e, "password").value, "");
+  reply = { status: 504, body: {} };
+  await type(e, "password", "s3cret");
+  await click(byClass(e, "mail-submit")[0]);
+  c = calls(api);
+  assert.notEqual(c[4].headers["Idempotency-Key"], c[3].headers["Idempotency-Key"]);
+  // changed values after a gateway failure: a new key
+  await type(e, "name", "Other box");
+  await type(e, "password", "s3cret");
+  await click(byClass(e, "mail-submit")[0]);
+  c = calls(api);
+  assert.notEqual(c[5].headers["Idempotency-Key"], c[4].headers["Idempotency-Key"]);
+  // the dry run keeps its own key
+  reply = { status: 502, body: {} };
+  await e.dryRun(); await flush();
+  await e.dryRun(); await flush();
+  c = calls(api);
+  assert.equal(c[7].headers["Idempotency-Key"], c[6].headers["Idempotency-Key"]);
+  assert.notEqual(c[6].headers["Idempotency-Key"], c[5].headers["Idempotency-Key"]);
+});

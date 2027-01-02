@@ -584,6 +584,20 @@ test("stock and switches: sent again after a network failure, the same key; afte
   await k2.post(k2Api, "/v1/orders", { a: 1 }).catch(() => {});
   assert.equal(seen2[0], seen2[1]);
   assert.notEqual(seen2[1], seen2[2]);
+  // a gateway's 502/503/504 without an error id keeps the key; a 503 with one spends it; other values get a new one
+  const seen3 = [];
+  let r3 = { status: 502, body: {} };
+  const k3 = new RetryKeys();
+  const k3Api = fakeApi((req) => { seen3.push(req.headers["Idempotency-Key"]); return r3; });
+  for (const status of [502, 503, 504]) { r3 = { status, body: {} }; await k3.post(k3Api, "/v1/orders", { a: 1 }).catch(() => {}); }
+  r3 = { status: 503, body: { error_id: "tenant.syncing", description: "syncing" } };
+  await k3.post(k3Api, "/v1/orders", { a: 1 }).catch(() => {});
+  r3 = { status: 503, body: {} };
+  await k3.post(k3Api, "/v1/orders", { a: 1 }).catch(() => {});
+  await k3.post(k3Api, "/v1/orders", { a: 2 }).catch(() => {});
+  assert.equal(new Set(seen3.slice(0, 4)).size, 1);
+  assert.notEqual(seen3[4], seen3[3]);
+  assert.notEqual(seen3[5], seen3[4]);
 });
 
 test("letterheads: the old ones with whether they were brought over, and the way to tpl", async () => {

@@ -64,6 +64,19 @@ export function freshKey(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
+/**
+ * Whether a failed sending may have run at the server, so that the same values go again with the
+ * same `Idempotency-Key` (and a secret stays filled): no answer (a network failure),
+ * `idempotency.in_progress` (the same sending still running), or a gateway's 502, 503 or 504
+ * without an error id. Every other answer, also a 503 with an error id (`tenant.syncing`), is a
+ * refusal and spends the key.
+ */
+export function keepsKey(e: unknown): boolean {
+  if (!(e instanceof ApiError)) return true;
+  if (e.error_id === "idempotency.in_progress") return true;
+  return !e.error_id && [502, 503, 504].includes(e.status);
+}
+
 /** A schema the form cannot show: not JSON, or a field of an unknown kind. */
 export class SchemaError extends Error {
   field: string | null; kind: unknown;
@@ -444,7 +457,7 @@ export class MailOperationForm extends I3cmElement {
       // an answer (a refusal): the key is spent, a secret of a real sending is emptied; no answer
       // (a network failure), or the same sending still running at the server
       // (`idempotency.in_progress`): it may be repeated with the same key and the secret
-      const pending = !(e instanceof ApiError) || e.error_id === "idempotency.in_progress";
+      const pending = keepsKey(e);
       if (!pending) { this.#idem[slot] = null; if (!dryRun) this.#clearSecrets(); }
       this.#busy = false;
       this.#fail(e, dryRun);

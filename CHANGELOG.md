@@ -21,6 +21,11 @@ are unchanged.
   Take the sending back (`withdrawSending`) are the frame's `<base-action>` with a question first.
   Without a mailbox the page leads to My mailbox. Refusals stay in the page, `room.protected` with
   the line of the protecting room.
+- **Keys of repeated calls:** the operation form and the page calls with a kept key
+  (`RetryKeys`) follow the frame's rule: the key (and a secret) stay for the same values after no
+  answer, after 409 `idempotency.in_progress` and after a gateway's 502, 503 or 504 without an
+  error id; every other answer, a 503 with an error id (`tenant.syncing`) too, spends the key, and
+  changed values get a new one; the dry run keeps a key of its own.
 - **Documentation:** `docs/user/README.md` describes the page; the operator documentation and the
   README list it with who sees it.
 

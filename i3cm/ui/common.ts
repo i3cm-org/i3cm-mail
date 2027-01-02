@@ -1,6 +1,7 @@
 // Helpers the pages of the module share: calls with an idempotency key, the parts of an object,
 // error views with the line of a protecting room, and the texts with a fallback.
 import { ApiError, el, type Api } from "@i3cm/ui";
+import { keepsKey } from "./operation-form.ts";
 
 /** The module's texts: t(key, args). */
 export type T = (key: string, args?: Record<string, unknown>) => string;
@@ -67,9 +68,9 @@ export class RetryKeys {
       if (this.#open?.key === key) this.#open = null;
       return answer;
     } catch (e) {
-      // any answer spends the key, as the frame's operation form does; a network failure and
-      // `idempotency.in_progress` (the same call still running at the server) keep it
-      const pending = !(e instanceof ApiError) || e.error_id === "idempotency.in_progress";
+      // any answer spends the key, as the frame's operation form does; a network failure,
+      // `idempotency.in_progress` and a gateway's 502/503/504 without an error id keep it
+      const pending = keepsKey(e);
       if (!pending && this.#open?.key === key) this.#open = null;
       throw e;
     }
