@@ -266,7 +266,7 @@ mail-ui-letterheads-series = ja, Serie öffnen
 
 ## Die Fachsicht Mail
 mail-ui-work-no-mailboxes = Sie lesen noch kein Postfach.
-mail-ui-work-search = Mails suchen (Betreff, Absender, Text)
+mail-ui-work-search = Mails suchen (Betreff und Text)
 mail-ui-work-search-go = Suchen
 mail-ui-work-empty = In diesem Postfach liegt keine Mail, die Sie lesen.
 mail-ui-work-no-hits = Keine Mail dieses Postfachs passt zur Suche.
@@ -319,8 +319,11 @@ mail-ui-compose-as-attachment = Das Original als Anhang weiterleiten
 mail-ui-compose-make-draft = Als Entwurf speichern
 mail-ui-compose-make-forward = Weiterleitung als Entwurf anlegen
 mail-ui-compose-no-mailbox = Wählen Sie das Postfach, aus dem Sie schreiben.
-mail-ui-compose-conflict = Jemand anderes hat den Entwurf inzwischen geändert. Ihr Text bleibt stehen: Öffnen Sie den Entwurf neu und übernehmen Sie ihn.
+mail-ui-compose-conflict = Jemand anderes hat den Entwurf inzwischen geändert. Ihre Eingaben bleiben stehen: Lesen Sie den Entwurf neu und speichern Sie dann.
 mail-ui-compose-dropped = Ausgelassen, keine reinen Adressen: { $list }
 mail-ui-compose-saved = Der Entwurf wurde gespeichert.
 mail-ui-text-failed = Der Text dieser Mail ließ sich nicht lesen; ein Entwurf lässt sich erst bearbeiten, wenn er gelesen ist.
 mail-ui-work-partial = Gezeigt werden die neuesten der ersten { $n } Mails dieses Postfachs; nutzen Sie die Suche oder laden Sie weitere.
+mail-ui-compose-reread = Entwurf neu lesen
+mail-ui-compose-reread-done = Der Entwurf wurde neu gelesen; Ihre Eingaben bleiben. Speichern schreibt sie über die neuere Fassung.
+mail-ui-state-failing = Senden fehlgeschlagen, wartet

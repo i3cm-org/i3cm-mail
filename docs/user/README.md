@@ -16,7 +16,7 @@ you may not see is simply not listed.
 ## Mailboxes
 
 On the left are the mailboxes you read (your own and those shared with you), each with the number
-of its mails. Choose one to see its mails. When you read none, the page leads to **My mailbox**,
+of mails linked to it that you read (a mail nested in another one may count too). Choose one to see its mails. When you read none, the page leads to **My mailbox**,
 where you can make a mailbox of your own (if you hold `mail:mailboxUser`).
 
 ## The list of mails
@@ -28,14 +28,17 @@ to (for drafts and sent mails), subject, number of attachments and state:
 |---|---|
 | draft | written here, not sent yet (also after the sending was taken back) |
 | being sent | placed for sending: the sending drone takes it |
-| unclear | the last attempt to send it had an unclear outcome; a person decides (`resolveUnclear`) |
+| unclear | the last attempt to send it had an unclear outcome; a person with `mail:sender` decides with the operation `resolveUnclear`, which this page does not offer |
+| sending failed, waiting | the kernel's failure of the sending hangs; it is decided in the failure list |
 | sent | sent; it waits for bounces and then freezes |
 | failed | the sending failed; it can be edited and sent again |
 | received | fetched or imported into the mailbox |
 | frozen | shown beside the state: the mail can no longer be changed |
 
-**Search** looks through subject, sender and text with the full-text search of the kernel (the
-last word also as the start of a word). **Load more** reads the next mails.
+**Search** looks through what the kernel's full-text index holds of a mail (its subject and its
+texts; the last word also as the start of a word). The page reads the first 2,000 mails of a
+mailbox and sorts them itself; in a larger mailbox it says that it shows the most recent of them,
+and **Load more** reads the next 2,000 (the search finds mails beyond them at once).
 
 ## Reading a mail
 
@@ -50,13 +53,17 @@ A line above names the room that protects a mail against writing, when there is 
 
 - **New mail** makes a draft in the mailbox you choose (you need to be allowed to write drafts
   there: profile `drafter` or the seat `handler`).
-- **Reply** fills in the recipient, the subject and the quoted text the module prepares; the draft
+- **Reply** fills in the recipient, the subject and the line naming who wrote (the module quotes
+  no text of the mail); the draft
   answers the mail (In-Reply-To, References). **Reply to all** adds the mail's other recipients as
-  Cc, without the mailbox's own address. Addresses the module left out are named above the form.
+  Cc, as plain addresses, without the mailbox's own addresses. Entries that are no plain address
+  (a group, a name only) are left out and named above the form.
 - **Forward** makes a draft with the mail quoted and its attachments, or with the original as an
   attachment; a text of your own goes above the quote.
 - **Edit draft** changes the recipients, the subject and the text of a draft (written in Markdown).
-  If someone else changed the draft meanwhile, your text stays in the form: open the draft again.
+  If someone else changed the draft meanwhile, your values stay in the form: **Read the draft
+  again** takes the newer version, and saving then writes your values over it. A draft whose text
+  could not be read is not offered for editing.
 - **Send** places a draft for sending (you need to be allowed to send from the mailbox: profile
   `sender` or the seat `responsible`); **Take the sending back** withdraws it while the drone has
   not begun. Both ask first.

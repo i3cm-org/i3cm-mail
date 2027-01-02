@@ -8,19 +8,24 @@ are unchanged.
 - **Work page Mail** (`#p=mail`, the page `main` at the level `work`, icon `ui/icons/mail.svg`),
   listed for whoever holds `mail:reader`, `mail:seatReader` or `mail:mailboxUser` (directly or
   through a profile that includes one of them). It shows the mailboxes the caller reads with the
-  number of their mails (`mails.count()`), and the mails of the one chosen newest first
-  (`receivedAt` descending, the mails that are no part of another mail), with the search slot of
-  the kernel (`q`, `prefix`) and "Load more"; the columns date, from or to, subject, attachments
-  and state (draft, being sent, unclear, sent, failed, received, frozen). A mail shows its header,
-  its Markdown text through the frame's sanitizer with images as their text, or its plain text
-  (the HTML text is never read), its attachments as links to their documents, its sources and the
-  line of a protecting room. Reply and Reply to all (`reply`, then `draft` with `answering`; Reply
-  to all adds To and Cc of the mail as Cc, without the mailbox's own addresses), Forward
-  (`forward`), New mail (`draft`) and Edit draft (one order: recipients, subject and `title`, the
-  text `dms:md`, against the version read) go through the form `<mail-compose>`; Send (`send`) and
-  Take the sending back (`withdrawSending`) are the frame's `<base-action>` with a question first.
-  Without a mailbox the page leads to My mailbox. Refusals stay in the page, `room.protected` with
-  the line of the protecting room.
+  number of mails linked to each that the caller reads (`mails.count()`, four at a time), and the
+  mails of the one chosen from its end `mails` (paged with `I3cm-Next`, the search slot `q`, the
+  mails that are no part of another mail), up to 2,000 at a time, sorted newest first in the page;
+  a larger mailbox says that the most recent of the first 2,000 are shown, and "Load more" reads
+  on. The columns: date, from or to, subject, attachments and state (draft, being sent, sending
+  failed and waiting, unclear, sent, failed, received, frozen). A mail shows its header, its
+  Markdown text through the frame's sanitizer with images as their text, or its plain text (the
+  HTML text is never read), its attachments as links to their documents, its sources and the line
+  of a protecting room; a text that cannot be read is a failure shown there, not "no text".
+  Reply and Reply to all (`reply`, which names who wrote and quotes no text, then `draft` with
+  `answering`; Reply to all adds the plain addresses of To and Cc as Cc, without the mailbox's own
+  `smtpAccount`, `sendFrom` and `account`, and names the entries left out), Forward (`forward`),
+  New mail (`draft`) and Edit draft (one order: recipients, `recipients`, subject and `title`, and
+  the text `dms:md` only when it changed, against the version read; after a conflict "Read the
+  draft again" keeps the values typed) go through the form `<mail-compose>`; Send (`send`) and
+  Take the sending back (`withdrawSending`) are the frame's `<base-action>`, built once per mail so
+  that their answers stay. Without a mailbox the page leads to My mailbox. Refusals stay in the
+  page, `room.protected` with the line of the protecting room.
 - **Keys of repeated calls:** the operation form and the page calls with a kept key
   (`RetryKeys`) follow the frame's rule: the key (and a secret) stay for the same values after no
   answer, after 409 `idempotency.in_progress` and after a gateway's 502, 503 or 504 without an

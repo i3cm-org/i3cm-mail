@@ -259,7 +259,7 @@ mail-ui-letterheads-series = yes, open the series
 
 ## The work page Mail
 mail-ui-work-no-mailboxes = You read no mailbox yet.
-mail-ui-work-search = Search mails (subject, sender, text)
+mail-ui-work-search = Search mails (subject and text)
 mail-ui-work-search-go = Search
 mail-ui-work-empty = This mailbox holds no mail that you read.
 mail-ui-work-no-hits = No mail of this mailbox matches the search.
@@ -312,8 +312,11 @@ mail-ui-compose-as-attachment = Forward the original as an attachment
 mail-ui-compose-make-draft = Save as draft
 mail-ui-compose-make-forward = Make the forward draft
 mail-ui-compose-no-mailbox = Choose the mailbox to write from.
-mail-ui-compose-conflict = Someone else changed the draft meanwhile. Your text is kept: open the draft again and write it in.
+mail-ui-compose-conflict = Someone else changed the draft meanwhile. Your values are kept: read the draft again, then save.
 mail-ui-compose-dropped = Left out, not plain addresses: { $list }
 mail-ui-compose-saved = The draft was saved.
 mail-ui-text-failed = The text of this mail could not be read; a draft cannot be edited until it is read.
 mail-ui-work-partial = Showing the most recent of the first { $n } mails of this mailbox; use the search, or load more.
+mail-ui-compose-reread = Read the draft again
+mail-ui-compose-reread-done = The draft was read again; your values are kept. Save to write them over the newer version.
+mail-ui-state-failing = sending failed, waiting

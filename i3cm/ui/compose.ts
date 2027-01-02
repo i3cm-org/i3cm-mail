@@ -52,6 +52,12 @@ export function composeValues(v: Partial<ComposeValues> = {}): ComposeValues {
   };
 }
 
+/** To, Cc and Bcc together, each address once (compared without case), null when none. */
+export function envelopeOf(v: Pick<ComposeValues, "to" | "cc" | "bcc">): string[] | null {
+  const all = splitAddresses([...v.to, ...v.cc, ...v.bcc].join(","));
+  return all.length ? all : null;
+}
+
 /** A list of addresses as sent: left out when empty. */
 const listOf = (body: Record<string, unknown>, key: string, v: string[]) => { if (v.length) body[key] = v; };
 
@@ -76,6 +82,8 @@ export function composeCall(mode: ComposeMode, v: ComposeValues): { path: string
     const mail: Record<string, unknown> = {
       to: v.to.length ? v.to : null, cc: v.cc.length ? v.cc : null, bcc: v.bcc.length ? v.bcc : null,
       subject: subject || null,
+      // the envelope as `draft` writes it (each address once); `send` fixes it again
+      recipients: envelopeOf(v),
     };
     const ops: unknown[] = [{ op: "update", id: v.id, types: { "mail:Mail": mail, "dms:Document": { title: subject || NO_SUBJECT } } }];
     if (v.markdown !== (v.readMarkdown ?? "")) {
@@ -97,9 +105,11 @@ export function composeCall(mode: ComposeMode, v: ComposeValues): { path: string
 let seq = 0;
 
 /**
- * `<mail-compose>`: set `api`, `t`, `mailboxes` and then call `start(mode, values)`. Events
- * (bubbling): `done` with `{mail, mode, answer}` after the server took the call, `cancel`.
- * A repeat after a network failure goes with the same `Idempotency-Key`.
+ * `<mail-compose>`: set `api`, `t`, `mailboxes` (and `reread` for an edit) and then call
+ * `start(mode, values)`. Events (bubbling; named apart from those of the frame's actions):
+ * `compose-saved` with `{mail, mode, answer}` after the server took the call, `compose-cancel`.
+ * A repeat of the same values after no answer, `idempotency.in_progress` or a gateway's 502, 503
+ * or 504 goes with the same `Idempotency-Key`; changed values get a new one.
  */
 export class MailCompose extends I3cmElement {
   mode: ComposeMode = "new";
@@ -109,6 +119,10 @@ export class MailCompose extends I3cmElement {
   notes: string[] = [];
   busy = false;
   failure: unknown = null;
+  /** After a conflict while editing: reads the draft's version and text again (the page's). */
+  reread: ((id: string) => Promise<{ version: number | null; readMarkdown: string | null }>) | null = null;
+  /** The edit met a newer version: the form offers to read it again, the values typed stay. */
+  conflict = false;
   private keys = new RetryKeys();
   private uid = `mc${++seq}`;
 
@@ -121,6 +135,7 @@ export class MailCompose extends I3cmElement {
     if (!this.values.mailbox && mode !== "forward" && mode !== "edit" && this.mailboxes.length === 1) this.values.mailbox = this.mailboxes[0].id;
     this.notes = notes;
     this.failure = null;
+    this.conflict = false;
     this.busy = false;
     this.keys = new RetryKeys();
     this.draw();
@@ -187,14 +202,37 @@ export class MailCompose extends I3cmElement {
       : text(t, "mail-ui-compose-make-draft", "Save as draft");
     const buttons = el("div", { class: "mail-form-buttons" },
       el("button", { type: "button", class: "mail-compose-submit", disabled: busy, "aria-busy": busy ? "true" : false, onclick: () => void this.submit() }, busy ? text(t, "mail-form-sending", "Sending…") : submitLabel),
-      el("button", { type: "button", class: "mail-compose-cancel", disabled: busy, onclick: () => this.dispatchEvent(new CustomEvent("cancel", { bubbles: true })) }, text(t, "mail-ui-cancel", "Cancel")));
+      el("button", { type: "button", class: "mail-compose-cancel", disabled: busy, onclick: () => this.dispatchEvent(new CustomEvent("compose-cancel", { bubbles: true })) }, text(t, "mail-ui-cancel", "Cancel")));
     this.replaceChildren(
       el("section", { class: "mail-compose-box", "aria-label": this.heading(t) },
         el("h3", {}, this.heading(t)),
         ...this.notes.map((n) => el("p", { class: "mail-hint mail-compose-note" }, n)),
         ...rows,
         this.failure ? errorView(this.failure, this.api) : null,
+        this.conflict && this.reread ? el("button", { type: "button", class: "mail-compose-reread", disabled: busy, onclick: () => void this.readAgain() },
+          text(t, "mail-ui-compose-reread", "Read the draft again")) : null,
         buttons));
+  }
+
+  /** After a conflict: take the draft's current version and text as the base, keep every value
+   *  typed; saving then writes them over that version. */
+  async readAgain(): Promise<void> {
+    const id = this.values.id, reread = this.reread;
+    if (!this.conflict || !reread || !isId(id) || this.busy) return;
+    this.busy = true;
+    this.draw();
+    try {
+      const { version, readMarkdown } = await reread(id);
+      this.values.version = version;
+      this.values.readMarkdown = readMarkdown;
+      this.conflict = false;
+      this.failure = null;
+      this.notes = [...this.notes, text(this.t as T, "mail-ui-compose-reread-done", "The draft was read again; your values are kept. Save to write them over the newer version.")];
+    } catch (e) {
+      this.failure = e;
+    }
+    this.busy = false;
+    this.draw();
   }
 
   /** Send the form; true once the server took it. */
@@ -216,8 +254,9 @@ export class MailCompose extends I3cmElement {
       answer = await this.keys.post(this.api, path, body);
     } catch (e) {
       this.busy = false;
-      this.failure = e instanceof ApiError && e.error_id === "version.changed"
-        ? new Error(text(t, "mail-ui-compose-conflict", "Someone else changed the draft meanwhile. Your text is kept: open the draft again and write it in."))
+      this.conflict = this.mode === "edit" && e instanceof ApiError && e.error_id === "version.changed";
+      this.failure = this.conflict
+        ? new Error(text(t, "mail-ui-compose-conflict", "Someone else changed the draft meanwhile. Your values are kept: read the draft again, then save."))
         : e;
       this.draw();
       this.querySelector<HTMLElement>(".mail-compose-submit")?.focus();
@@ -225,7 +264,7 @@ export class MailCompose extends I3cmElement {
     }
     this.busy = false;
     const mail = this.mode === "edit" ? v.id : (answer as { mail?: unknown } | null)?.mail;
-    this.dispatchEvent(new CustomEvent("done", { detail: { mail: isId(mail) ? mail : null, mode: this.mode, answer }, bubbles: true }));
+    this.dispatchEvent(new CustomEvent("compose-saved", { detail: { mail: isId(mail) ? mail : null, mode: this.mode, answer }, bubbles: true }));
     return true;
   }
 }

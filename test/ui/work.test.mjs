@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError, byClass, byTag, click, fakeApi, fire, flush, mount, t, textOf, uid, walk } from "./helpers.mjs";
 const { composeCall, composeValues, splitAddresses, NO_SUBJECT } = await import("../../i3cm/ui/compose.ts");
-const { CAP, END_PAGE, mailChunk, mailRowOf, replyAllCc, stateOf, stateText } = await import("../../i3cm/ui/work.ts");
+const { CAP, END_PAGE, MD_OPTIONS, COUNT_PARALLEL, addressOf, mailChunk, mailRowOf, replyAllCc, stateOf, stateText } = await import("../../i3cm/ui/work.ts");
 
 const MB = uid(21), MB2 = uid(22), PROT = uid(23), ATT = uid(24), SRC = uid(25);
 const M = (n) => uid(100 + n);
@@ -235,7 +235,12 @@ test("reply takes what reply gives and makes a draft answering the mail", async 
 
 test("reply to all puts the mail's To and Cc into Cc, without the reply's recipients and the mailbox's own address", async () => {
   const row = { to: ["office@example.org", "dora@example.org"], cc: ["Anna@example.org", "bob@example.org"] };
-  assert.deepEqual(replyAllCc(row, ["anna@example.org"], ["office@example.org"]), ["dora@example.org", "bob@example.org"]);
+  assert.deepEqual(replyAllCc(row, ["anna@example.org"], ["office@example.org"]), { cc: ["dora@example.org", "bob@example.org"], dropped: [] });
+  // entries as headers name them: the address is taken, names with commas and quotes stay whole;
+  // what is no plain address is named, not split into pieces
+  const named = { to: ["Bob <bob@example.org>", "\"Doe, John\" <john@example.org>", "undisclosed-recipients:;"], cc: ["Send Desk <desk@example.org>", "BOB@example.org"] };
+  assert.deepEqual(replyAllCc(named, [], ["desk@example.org"]), { cc: ["bob@example.org", "john@example.org"], dropped: ["undisclosed-recipients:;"] });
+  assert.equal(addressOf("a b@x.org"), null);
   const api = server({ on: (req) => (req.path === "/v1/modules/mail/ops/reply" ? { body: { to: ["anna@example.org"], subject: "Re: Offer", markdown: "" } } : undefined) });
   const e = await mount("mail-work", { api });
   await e.choose(MB);
@@ -313,7 +318,7 @@ test("a draft: Edit writes one order against the version read, Send is the frame
   await click(byClass(form, "mail-compose-submit")[0]);
   assert.deepEqual(orders[0].body, {
     ops: [
-      { op: "update", id: M(2), types: { "mail:Mail": { to: ["bob@example.org"], cc: ["carl@example.org"], bcc: null, subject: null }, "dms:Document": { title: NO_SUBJECT } } },
+      { op: "update", id: M(2), types: { "mail:Mail": { to: ["bob@example.org"], cc: ["carl@example.org"], bcc: null, subject: null, recipients: ["bob@example.org", "carl@example.org"] }, "dms:Document": { title: NO_SUBJECT } } },
     ],
     expectVersions: { [M(2)]: 4 },
   });
@@ -325,7 +330,12 @@ test("a draft: Edit writes one order against the version read, Send is the frame
 });
 
 test("a conflict while editing keeps the text and says so", async () => {
-  const api = server({ texts: { [`${M(2)}:md`]: "Hi" }, on: (req) => (req.path === "/v1/orders" ? { status: 409, body: { error_id: "version.changed", description: "changed" } } : undefined) });
+  let all5 = false, ok = false;
+  const api = server({ texts: { [`${M(2)}:md`]: "Hi" }, on: (req) => {
+    if (req.path === "/v1/orders") return ok ? { body: {} } : { status: 409, body: { error_id: "version.changed", description: "changed" } };
+    if (all5 && req.method === "GET" && req.path === `/v1/objects/${M(2)}`) return { body: { id: M(2), _version: 5, texts: ["dms:md"], parts: [{ type: "mail:Mail", attributes: {} }] } };
+    return undefined;
+  } });
   const e = await mount("mail-work", { api });
   await e.choose(MB);
   await click(byClass(e, "mail-work-open")[1]);
@@ -335,6 +345,18 @@ test("a conflict while editing keeps the text and says so", async () => {
   await click(byClass(form, "mail-compose-submit")[0]);
   assert.match(textOf(form), /Someone else changed the draft meanwhile/);
   assert.equal(form.values.markdown, "Hi, new");
+  // read again: the newer version is the base, the values typed stay
+  all5 = true;
+  await click(byClass(form, "mail-compose-reread")[0]);
+  assert.equal(form.values.version, 5);
+  assert.equal(form.values.markdown, "Hi, new");
+  assert.match(textOf(form), /your values are kept/);
+  assert.equal(byClass(form, "mail-compose-reread").length, 0);
+  ok = true;
+  await click(byClass(form, "mail-compose-submit")[0]);
+  const last = api.calls.filter((c) => c.path === "/v1/orders").at(-1);
+  assert.deepEqual(last.body.expectVersions, { [M(2)]: 5 });
+  assert.deepEqual(last.body.ops[1], { op: "text", id: M(2), textType: "dms:md", content: "Hi, new" });
 });
 
 test("a mail being sent offers to take the sending back", async () => {
@@ -397,4 +419,112 @@ test("edit: when the draft's text cannot be read, the page offers no edit and sa
   await flush();
   assert.equal(byTag(e, "mail-compose").length, 0);
   assert.ok(!api.calls.some((c) => c.path === "/v1/orders"));
+});
+
+test("the actions follow the state: frozen drafts none, failed Edit and Send, unclear and failing no withdraw; an action stays across drawing", async () => {
+  const at = "2027-01-02T10:00:00Z";
+  const mails = {
+    [M(11)]: mail(M(11), { subject: "frozen draft", sendStatus: "draft", receivedAt: at }, { frozen: true }),
+    [M(12)]: mail(M(12), { subject: "failed", sendStatus: "draft", receivedAt: at }, { parts: [{ type: "mail:SendLog", attributes: { outcome: "failed" } }] }),
+    [M(13)]: mail(M(13), { subject: "unclear", sendStatus: "draft", receivedAt: at }, { parts: [{ type: "mail:SendOrder", attributes: { unclearAt: at } }] }),
+    [M(14)]: mail(M(14), { subject: "failing", sendStatus: "draft", receivedAt: at }, { parts: [{ type: "mail:SendOrder", attributes: {} }, { type: "mail:SendOrderFailure", attributes: {} }] }),
+    [M(15)]: mail(M(15), { subject: "not mine", sendStatus: "draft", receivedAt: at }, { _may: { write: false, writeTypes: { "mail:Mail": false } } }),
+  };
+  const api = server({ mails });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  const count = (cls) => byClass(e, cls).length;
+  await e.read(M(11)); await flush();
+  assert.equal(count("mail-work-edit") + count("mail-work-send"), 0);
+  await e.read(M(12)); await flush();
+  assert.equal(count("mail-work-edit"), 1);
+  assert.equal(count("mail-work-send"), 1);
+  assert.equal(count("mail-work-reply"), 0);
+  const send = byClass(e, "mail-work-send")[0];
+  // an answer under the action (the warnings of send) stays when the mail is drawn again
+  send.answer = { warnings: ["kept"] };
+  await e.read(M(12)); await flush();
+  assert.equal(byClass(e, "mail-work-send")[0], send);
+  await e.read(M(13)); await flush();
+  assert.equal(count("mail-work-withdraw"), 0);
+  await e.read(M(14)); await flush();
+  assert.equal(count("mail-work-withdraw"), 0);
+  assert.match(textOf(byClass(e, "mail-work-read")[0]), /sending failed, waiting/);
+  // the caller may not write the draft: no edit offered (the server decides anyway)
+  await e.read(M(15)); await flush();
+  assert.equal(count("mail-work-edit") + count("mail-work-send"), 0);
+});
+
+test("a message under one mail is gone when another is read", async () => {
+  const api = server({ on: (req) => (req.path === "/v1/modules/mail/ops/reply" ? { status: 403, body: { error_id: "rights.denied", description: "no reply" } } : undefined) });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[0]);
+  await click(byClass(e, "mail-work-reply")[0]);
+  assert.match(textOf(byClass(e, "mail-work-read")[0]), /no reply/);
+  await click(byClass(e, "mail-work-open")[1]);
+  assert.doesNotMatch(textOf(byClass(e, "mail-work-read")[0]), /no reply/);
+});
+
+test("the form keeps its key for the same values after no answer or a gateway's 502/503/504, spends it on a refusal, and changed values get a new one", async () => {
+  let reply = () => { throw new TypeError("network down"); };
+  const keys = [];
+  const api = fakeApi((req) => {
+    if (req.path === "/v1/modules/mail/ops/draft") { keys.push(req.headers["Idempotency-Key"]); return reply(); }
+    return undefined;
+  });
+  const c = document.createElement("mail-compose");
+  document.connect(c);
+  Object.assign(c, { api, t, mailboxes: [{ id: MB, name: "Office" }] });
+  c.start("new", { mailbox: MB, to: ["anna@example.org"] });
+  await c.submit();
+  reply = () => ({ status: 502, body: {} });
+  await c.submit();
+  reply = () => ({ status: 504, body: {} });
+  await c.submit();
+  assert.equal(new Set(keys).size, 1, "the same values go with the same key");
+  reply = () => ({ status: 503, body: { error_id: "tenant.syncing", description: "syncing" } });
+  await c.submit();
+  assert.equal(keys[3], keys[0], "the refused call still went with the kept key");
+  reply = () => ({ status: 503, body: {} });
+  await c.submit();
+  assert.notEqual(keys[4], keys[3], "a 503 with an error id spent the key");
+  c.values.subject = "changed";
+  await c.submit();
+  assert.notEqual(keys[5], keys[4], "changed values get a new key");
+});
+
+test("the counts are read a few mailboxes at a time", async () => {
+  let running = 0, most = 0;
+  const ids = Array.from({ length: 10 }, (_, i) => uid(500 + i));
+  const api = fakeApi(async (req) => {
+    if (req.path.startsWith("/v1/types/mail%3AMailbox/objects")) return { body: ids.map((id) => ({ id })) };
+    if (req.path === "/v1/objects/batch") return { body: { objects: req.body.ids.map((id) => mailbox(id, { name: id })) } };
+    if (req.path.includes("/eval?")) {
+      running++; most = Math.max(most, running);
+      await new Promise((r) => setTimeout(r, 1));
+      running--;
+      return { body: [2] };
+    }
+    if (req.path.includes("/ends/mails")) return { body: [] };
+    return undefined;
+  });
+  const e = await mount("mail-work", { api });
+  await flush(40);
+  assert.equal(byClass(e, "mail-work-count").length, 10);
+  assert.ok(most <= COUNT_PARALLEL && most > 1, `at most ${COUNT_PARALLEL} at once (${most})`);
+});
+
+test("the page's Markdown goes through the frame's renderMarkdown with images as text; where it cannot run, the text stays text", async () => {
+  assert.deepEqual(MD_OPTIONS, { wiki: false, images: "text" });
+  // the test DOM has no window for the frame's sanitizer (DOMPurify): renderMarkdown throws here,
+  // and the page shows the Markdown as plain text instead of anything unsanitized
+  const api = server({ texts: { [`${M(1)}:md`]: `![x](https://tracker.example/p.png) [l](javascript:alert(1)) ${EVIL}` } });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[0]);
+  const body = byClass(e, "mail-work-md")[0];
+  assert.equal(byTag(body, "pre").length, 1);
+  assert.match(textOf(body), /javascript:alert/);
+  for (const x of walk(e)) assert.ok(!["script", "img", "a"].includes(x.localName) || x.getAttribute("href")?.startsWith("#"), x.localName);
 });

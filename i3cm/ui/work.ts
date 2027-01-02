@@ -24,7 +24,7 @@ const MAILBOX_PAGE = 500;
 const MAILBOX_PAGES = 10;
 
 /** The state of a mail as the list shows it. */
-export type MailState = "draft" | "sending" | "unclear" | "sent" | "failed" | "received" | "other";
+export type MailState = "draft" | "sending" | "failing" | "unclear" | "sent" | "failed" | "received" | "other";
 
 /** An object of `POST /v1/objects/batch` with `references: true` (the fields read here). */
 export interface RefObj extends Obj {
@@ -35,7 +35,10 @@ export interface RefObj extends Obj {
 }
 
 /** A mailbox of the list on the left. */
-export interface MailboxEntry { id: string; name: string; account: string; sendFrom: string; count: number | null }
+export interface MailboxEntry { id: string; name: string; account: string; sendFrom: string; smtpAccount: string; count: number | null }
+
+/** Mailboxes counted at the same time. */
+export const COUNT_PARALLEL = 4;
 
 /** A mail as the list and the reading view show it. */
 export interface MailRow {
@@ -54,6 +57,9 @@ export interface MailRow {
   frozen: boolean;
   mailbox: string | null;
   folder: string;
+  /** Whether the caller may write the mail (`_may` of `GET /v1/objects/{id}`, its part
+   *  `mail:Mail` first); null where the answer does not say. Only a display aid. */
+  mayWrite: boolean | null;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -65,13 +71,17 @@ const has = (o: Obj, type: string): boolean => !!o.parts?.some((p) => p.type ===
 
 /**
  * The state of a mail from its parts: an order to send (`mail:SendOrder`) makes it "sending", or
- * "unclear" while its last attempt was unclear; else its send log (`mail:SendLog`) or the
+ * "unclear" while its last attempt was unclear, "failing" while its failure hangs; else its send log (`mail:SendLog`) or the
  * `sendStatus` of earlier versions tells "sent" or "failed"; a received mail (`mail:Imported`)
  * is "received"; a draft is "draft". Whether it is frozen is shown beside it.
  */
 export function stateOf(o: Obj): MailState {
   const order = attrsOf(o, "mail:SendOrder"), log = attrsOf(o, "mail:SendLog"), m = attrsOf(o, MAIL);
-  if (has(o, "mail:SendOrder")) return order.unclearAt != null ? "unclear" : "sending";
+  if (has(o, "mail:SendOrder")) {
+    if (order.unclearAt != null) return "unclear";
+    // the kernel's failure of the order hangs: decided in the failure list, not withdrawn here
+    return has(o, "mail:SendOrderFailure") || order.failedAt != null ? "failing" : "sending";
+  }
   if (log.outcome === "sent" || m.sendStatus === "sent") return "sent";
   if (log.outcome === "unclear") return "unclear";
   if (m.sendStatus === "queued") return "sending";
@@ -79,6 +89,15 @@ export function stateOf(o: Obj): MailState {
   if (log.outcome === "failed" || m.sendStatus === "failed") return "failed";
   if (m.sendStatus === "draft" || m.sendStatus === "cancelled") return "draft";
   return "other";
+}
+
+/** `_may` of a mail read with `GET /v1/objects/{id}`: its part `mail:Mail`, else `write`; null
+ *  where the answer does not say (batches send none). */
+function mayWriteOf(o: Obj): boolean | null {
+  const byType = o._may?.writeTypes?.[MAIL];
+  if (typeof byType === "boolean") return byType;
+  const w = o._may?.write;
+  return typeof w === "boolean" ? w : null;
 }
 
 /** A mail as read (with its references where the batch gave them). */
@@ -106,12 +125,16 @@ export function mailRowOf(o: RefObj): MailRow {
     frozen: o.frozen === true,
     mailbox: mb[0] ?? null,
     folder: get("folder"),
+    mayWrite: mayWriteOf(o),
   };
 }
 
 /** Whether a mail is a draft the page offers to edit and send: a draft, or one whose sending
  *  failed (`send` takes both), not frozen. */
-const editable = (r: MailRow) => (r.state === "draft" || r.state === "failed") && !r.frozen;
+const editable = (r: MailRow) => (r.state === "draft" || r.state === "failed") && !r.frozen && r.mayWrite !== false;
+
+/** Whether a mail is a draft or failed (then it is not answered or forwarded here). */
+const unsent = (r: MailRow) => r.state === "draft" || r.state === "failed";
 
 /** Whether a mail goes out from the mailbox (a draft, or placed, sent or failed). */
 const outgoing = (r: MailRow) => r.state !== "received" && r.state !== "other";
@@ -160,8 +183,8 @@ export async function mailChunk(api: Api, mailbox: string, q: string, offset: nu
   return { rows, next: at };
 }
 
-/** The mailboxes the caller reads, by name, with the number of their mails where the kernel tells
- *  it (`mails.count()`; null when it cannot be read). */
+/** The mailboxes the caller reads, by name, with the number of the mails linked to each that the
+ *  caller reads where the kernel tells it (`mails.count()`; null when it cannot be read). */
 export async function loadMailboxes(api: Api): Promise<{ boxes: MailboxEntry[]; truncated: boolean }> {
   const ids: string[] = [];
   let after: string | null = null, truncated = false;
@@ -176,23 +199,47 @@ export async function loadMailboxes(api: Api): Promise<{ boxes: MailboxEntry[]; 
   const objects = ids.length ? await loadBatches<Obj>(api, ids) : [];
   const boxes = objects.map((o) => {
     const a = attrsOf(o, MAILBOX);
-    return { id: String(o.id), name: str(a.name), account: str(a.account), sendFrom: str(a.sendFrom), count: null as number | null };
+    return { id: String(o.id), name: str(a.name), account: str(a.account), sendFrom: str(a.sendFrom), smtpAccount: str(a.smtpAccount), count: null as number | null };
   }).sort((x, y) => (x.name || x.id).localeCompare(y.name || y.id));
-  await Promise.all(boxes.map(async (b) => {
-    try {
-      const v = (await getJson(api, `/v1/objects/${encodeURIComponent(b.id)}/eval?expr=${encodeURIComponent("mails.count()")}`)) as unknown[];
-      const n = Array.isArray(v) ? v[0] : null;
-      b.count = typeof n === "number" ? n : null;
-    } catch { b.count = null; }
-  }));
+  // `mails.count()` is evaluated with the caller's rights over the end `mails` (the objects it
+  // reads that are linked to the mailbox, nested mails linked to it included); a few at a time
+  let i = 0;
+  const worker = async () => {
+    while (i < boxes.length) {
+      const b = boxes[i++];
+      try {
+        const v = (await getJson(api, `/v1/objects/${encodeURIComponent(b.id)}/eval?expr=${encodeURIComponent("mails.count()")}`)) as unknown[];
+        const n = Array.isArray(v) ? v[0] : null;
+        b.count = typeof n === "number" ? n : null;
+      } catch { b.count = null; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(COUNT_PARALLEL, boxes.length) }, worker));
   return { boxes, truncated };
 }
 
-/** The addresses of "Reply to all" besides those of `reply`: the mail's To and Cc without the
- *  reply's recipients and without the mailbox's own addresses. */
-export function replyAllCc(mail: MailRow, replyTo: string[], own: string[]): string[] {
-  const skip = new Set([...replyTo, ...own].map((a) => a.toLowerCase()).filter(Boolean));
-  return splitAddresses([...mail.to, ...mail.cc].filter((a) => !skip.has(a.toLowerCase())).join(","));
+/** The address of an entry as a header names it: `Name <a@x.org>` and `"Doe, J." <a@x.org>` give
+ *  `a@x.org`, a plain address itself; null when it is no plain address (a group, a name only). */
+export function addressOf(entry: string): string | null {
+  const s = String(entry ?? "").trim();
+  const angle = /<([^<>]*)>\s*$/.exec(s);
+  const a = (angle ? angle[1] : s).trim();
+  return /^[^\s@<>()\[\]",;:\\]+@[^\s@<>()\[\]",;:\\]+$/.test(a) ? a : null;
+}
+
+/** "Reply to all" besides the recipients of `reply`: the mail's To and Cc as addresses, without
+ *  the reply's recipients and the mailbox's own addresses; entries that are no plain address are
+ *  named in `dropped`. */
+export function replyAllCc(mail: Pick<MailRow, "to" | "cc">, replyTo: string[], own: string[]): { cc: string[]; dropped: string[] } {
+  const skip = new Set([...replyTo, ...own].map((a) => (addressOf(a) ?? a).toLowerCase()).filter(Boolean));
+  const cc: string[] = [], dropped: string[] = [];
+  for (const entry of [...mail.to, ...mail.cc]) {
+    const a = addressOf(entry);
+    if (!a) { if (entry.trim()) dropped.push(entry.trim()); continue; }
+    if (skip.has(a.toLowerCase()) || cc.some((x) => x.toLowerCase() === a.toLowerCase())) continue;
+    cc.push(a);
+  }
+  return { cc, dropped };
 }
 
 /** A date of the list in the person's language (the value as it is when it cannot be read). */
@@ -207,6 +254,7 @@ export function stateText(t: T, r: Pick<MailRow, "state" | "frozen">): string {
   const s = ({
     draft: text(t, "mail-ui-state-draft", "draft"),
     sending: text(t, "mail-ui-state-sending", "being sent"),
+    failing: text(t, "mail-ui-state-failing", "sending failed, waiting"),
     unclear: text(t, "mail-ui-state-unclear", "unclear"),
     sent: text(t, "mail-ui-state-sent", "sent"),
     failed: text(t, "mail-ui-state-failed", "failed"),
@@ -237,7 +285,7 @@ type Renderer = (md: string) => Node;
 
 /** Images of a mail as their alternative text: nothing is fetched when it is shown (the frame
  *  takes the option; its declarations do not name it yet). */
-const MD_OPTIONS = { wiki: false, images: "text" };
+export const MD_OPTIONS = { wiki: false, images: "text" };
 
 /** Put children into an element, leaving out those that are not there. */
 function put(box: HTMLElement, ...kids: Array<Node | string | null | undefined | false>): void {
@@ -267,6 +315,8 @@ export class MailWorkElement extends I3cmElement {
   private listGen = 0;
   private readGen = 0;
   private compose: Compose | null = null;
+  /** The actions of the mail shown, kept across drawing so that their answers stay. */
+  private actions = new Map<string, Action>();
   private composing = false;
   private listBox: HTMLElement | null = null;
   private readBox: HTMLElement | null = null;
@@ -361,9 +411,10 @@ export class MailWorkElement extends I3cmElement {
   }
 
   /** Read a mail for the reading view. */
-  async read(id: string): Promise<void> {
+  async read(id: string, message: HTMLElement | null = null): Promise<void> {
     const gen = ++this.readGen;
     this.readError = null;
+    if (this.reading?.row.id !== id) this.actions.clear();
     try {
       const o = (await getJson(this.api, `/v1/objects/${encodeURIComponent(id)}`)) as RefObj;
       const known = this.rows.find((r) => r.id === id);
@@ -387,6 +438,7 @@ export class MailWorkElement extends I3cmElement {
       const srcIds = src.items.map((x) => x?.id).filter(isId);
       const srcObjs = srcIds.length ? await loadBatches<Obj>(this.api, srcIds).catch(() => [] as Obj[]) : [];
       if (gen !== this.readGen) return;
+      this.message = message;
       this.reading = {
         row,
         protectedBy: typeof o.protectedBy === "string" && o.protectedBy ? o.protectedBy : null,
@@ -399,30 +451,42 @@ export class MailWorkElement extends I3cmElement {
       if (gen !== this.readGen) return;
       this.reading = null;
       this.readError = e;
+      this.message = message;
     }
+    this.drawList();
     this.drawRead();
   }
 
   /** The own addresses of the mailbox chosen (left out of "Reply to all"). */
   private ownAddresses(): string[] {
     const b = this.boxes.find((x) => x.id === this.mailbox);
-    return b ? [b.account, b.sendFrom].filter(Boolean) : [];
+    // `smtpAccount` is what the module sends from before `account`
+    return b ? [b.smtpAccount, b.sendFrom, b.account].filter(Boolean) : [];
   }
 
   private composeOf(): Compose {
     if (this.compose) return this.compose;
     const c = el("mail-compose") as Compose;
-    c.addEventListener("done", (ev: Event) => {
+    c.addEventListener("compose-saved", (ev: Event) => {
       const d = ((ev as CustomEvent).detail ?? {}) as { mail?: string | null };
       this.closeCompose();
-      this.message = el("p", { class: "mail-done", role: "status" }, text(this.t as T, "mail-ui-compose-saved", "The draft was saved."));
+      const saved = el("p", { class: "mail-done", role: "status" }, text(this.t as T, "mail-ui-compose-saved", "The draft was saved."));
       this.changed(d.mail ? { id: d.mail } : {});
-      void this.reload().then(() => (d.mail ? this.read(d.mail) : undefined));
+      void this.reload().then(() => (d.mail ? this.read(d.mail, saved) : undefined));
     });
-    c.addEventListener("cancel", () => this.closeCompose());
-    Object.assign(c, { api: this.api, t: this.t });
+    c.addEventListener("compose-cancel", () => this.closeCompose());
+    Object.assign(c, { api: this.api, t: this.t, reread: (id: string) => this.reread(id) });
     this.compose = c;
     return c;
+  }
+
+  /** The version and text of a draft read again (after a conflict while editing); a text that
+   *  cannot be read fails, so that the edit does not lose it. */
+  async reread(id: string): Promise<{ version: number | null; readMarkdown: string | null }> {
+    const o = (await getJson(this.api, `/v1/objects/${encodeURIComponent(id)}`)) as RefObj;
+    const md = list(o.texts).includes("dms:md")
+      ? await (await this.api(`/v1/objects/${encodeURIComponent(id)}/texts/${encodeURIComponent("dms:md")}`)).text() : null;
+    return { version: typeof o._version === "number" ? o._version : null, readMarkdown: md };
   }
 
   /** Open the form. */
@@ -448,7 +512,8 @@ export class MailWorkElement extends I3cmElement {
     this.openCompose("new", { mailbox: this.mailbox ?? "" });
   }
 
-  /** Reply or reply to all: `reply` gives recipients, subject, references and the quote. */
+  /** Reply or reply to all: `reply` gives the recipients, the subject and the line naming who
+   *  wrote (it quotes no text); the draft answers the mail (`answering`). */
   async reply(all: boolean): Promise<void> {
     const r = this.reading?.row;
     if (!r) return;
@@ -457,9 +522,11 @@ export class MailWorkElement extends I3cmElement {
       const to = list(a.to);
       const warnings = Array.isArray(a.warnings) ? a.warnings as Array<{ error_id?: unknown; params?: { address?: unknown } }> : [];
       const dropped = warnings.filter((w) => w?.error_id === "mail.address_dropped").map((w) => str(w.params?.address)).filter(Boolean);
+      const more = all ? replyAllCc(r, to, this.ownAddresses()) : { cc: [], dropped: [] };
+      dropped.push(...more.dropped);
       const notes = dropped.length ? [text(this.t as T, "mail-ui-compose-dropped", "Left out, not plain addresses: {list}", { list: dropped.join(", ") })] : [];
       this.openCompose(all ? "replyAll" : "reply", {
-        mailbox: r.mailbox ?? this.mailbox ?? "", to, cc: all ? replyAllCc(r, to, this.ownAddresses()) : [],
+        mailbox: r.mailbox ?? this.mailbox ?? "", to, cc: more.cc,
         subject: str(a.subject), markdown: str(a.markdown), answering: r.id,
       }, notes);
     } catch (e) {
@@ -482,6 +549,8 @@ export class MailWorkElement extends I3cmElement {
   }
 
   private actionOf(op: "send" | "withdrawSending", id: string): Action {
+    const kept = this.actions.get(`${op}:${id}`);
+    if (kept) return kept;
     const t = this.t as T;
     const label = op === "send" ? text(t, "mail-ui-send", "Send") : text(t, "mail-ui-withdraw", "Take the sending back");
     const a = el("base-action", op === "send"
@@ -491,6 +560,7 @@ export class MailWorkElement extends I3cmElement {
       this.changed({ id });
       void this.reload().then(() => this.read(id));
     });
+    this.actions.set(`${op}:${id}`, a);
     return a;
   }
 
@@ -628,7 +698,7 @@ export class MailWorkElement extends I3cmElement {
       }
       // an unclear attempt is decided with resolveUnclear, which withdrawSending refuses
       if (r.state === "sending") actions.push(this.actionOf("withdrawSending", r.id));
-      if (!editable(r)) {
+      if (!unsent(r)) {
         actions.push(el("button", { type: "button", class: "mail-work-reply", onclick: () => void this.reply(false) }, text(t, "mail-ui-compose-reply", "Reply")));
         actions.push(el("button", { type: "button", class: "mail-work-reply-all", onclick: () => void this.reply(true) }, text(t, "mail-ui-compose-reply-all", "Reply to all")));
         actions.push(el("button", { type: "button", class: "mail-work-forward", onclick: () => this.forward() }, text(t, "mail-ui-compose-forward", "Forward")));
