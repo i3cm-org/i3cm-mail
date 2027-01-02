@@ -139,3 +139,19 @@ mail-folders--label-tool = Made with
 mail-folders--label-toolVersion = Version
 mail-folders--label-pages = Pages
 mail-folders--label-pdfA = PDF/A level
+
+## Operation form
+mail-form-run = Run
+mail-form-dry-run = Dry run
+mail-form-sending = Sending…
+mail-form-bad-operation = The form names no operation (ns:op).
+mail-form-not-a-number = Not a number.
+mail-form-required = Required.
+mail-form-not-an-option = Not one of the choices.
+mail-form-bad-schema = The form's schema is not readable: { $error }
+mail-form-unnamed = (no name)
+mail-form-none = —
+mail-form-search = Search (2 letters or more)
+mail-form-remove = Remove { $name }
+mail-ui-create-mailbox = Create mailbox
+mail-ui-field-limit = Items per call
