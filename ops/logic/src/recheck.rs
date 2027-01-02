@@ -98,15 +98,18 @@ fn rooms_for(host: &dyn Host, view: &Value) -> Option<(String, Option<String>)> 
     Some((create, also))
 }
 
-/// Phase `recheck` of `prepareStock`: the operations that give a stored mail its open re-check
-/// (`r` its local name), or none when the mail needs none: it has a re-check already, is a nested
-/// mail, waits for the cutting drone, or replaces another mail.
 /// Whether a mail of the scan of the phase `recheck` (`@recheckScan`, all top mails) may need a
 /// re-check, told from what the page names of it: an original over the size module code reads
 /// (`import::MAX_ORIGINAL`, the condition of `recheckStock`), not sent (no `sendStatus`), no part
-/// and no replacement of another. A mail whose size the page does not name counts as one (its
+/// and no replacement of another, no re-check yet and not uncut (those cost nothing to pass over,
+/// so the scan reads on past them). A mail whose size the page does not name counts as one (its
 /// view is read and judged again); a mail without an original never does.
 pub(crate) fn scan_candidate(item: &Value) -> bool {
+    if !refs(item, "recheck").is_empty()
+        || (item.get("parts").is_some() && crate::uncut::is_uncut(item))
+    {
+        return false;
+    }
     if let Some(c) = item.get("content") {
         if c.is_null() {
             return false;
@@ -123,6 +126,9 @@ pub(crate) fn scan_candidate(item: &Value) -> bool {
     refs(item, "carrier").is_empty() && refs(item, "replaces").is_empty()
 }
 
+/// Phase `recheck` of `prepareStock`: the operations that give a stored mail its open re-check
+/// (`r` its local name), or none when the mail needs none: it has a re-check already, is a nested
+/// mail, waits for the cutting drone, or replaces another mail.
 pub fn stock_ops(
     host: &dyn Host,
     id: &str,

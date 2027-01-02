@@ -610,6 +610,8 @@ impl Chain {
 /// What a call did with a mail: its state when the chain is left half done (`None`: through).
 pub(crate) struct Outcome {
     pub state: Option<Value>,
+    /// the mail was left as it is for a protection against writing
+    pub protected: bool,
 }
 
 /// Moves the mail of `plan` and its followers (one order), then aligns them (`align`). A mail the
@@ -631,7 +633,10 @@ pub(crate) fn carry_out(
         tally
             .left
             .push(json!({ "id": plan.mail, "room": by, "reason": "protected" }));
-        return Ok(Outcome { state: None });
+        return Ok(Outcome {
+            state: None,
+            protected: true,
+        });
     }
     let mut asked: Vec<&str> = vec![];
     for o in &plan.ops {
@@ -646,7 +651,10 @@ pub(crate) fn carry_out(
             tally
                 .left
                 .push(json!({ "id": plan.mail, "reason": "not_removable" }));
-            return Ok(Outcome { state: None });
+            return Ok(Outcome {
+                state: None,
+                protected: false,
+            });
         }
     }
     let chain = Chain {
@@ -669,11 +677,13 @@ pub(crate) fn carry_out(
             // the kernel moved the parts of the whole in that order: nothing more in this call
             return Ok(Outcome {
                 state: Some(chain.state()),
+                protected: false,
             });
         }
     }
     Ok(Outcome {
         state: align(host, chain, budget, tally, true)?,
+        protected: false,
     })
 }
 
@@ -722,6 +732,21 @@ fn align(
         }
         if calls > 0 && budget.spent(host) {
             return Ok(Some(chain.state()));
+        }
+        // a write-protected document (kernel 0.13.0-beta.7, `protectedBy`) is left where it is and
+        // named in `left`: `dms` would refuse it and the refusal abort the call; a later pass, or
+        // `dms:alignRooms`, aligns it once the protection is lifted
+        if chain.next.is_none()
+            && let Some(by) = host
+                .get_as_system(&chain.rest[0])
+                .ok()
+                .and_then(|v| crate::protect::protected_by(&v).map(String::from))
+        {
+            let id = chain.rest.remove(0);
+            tally
+                .left
+                .push(json!({ "id": id, "room": by, "reason": "protected" }));
+            continue;
         }
         let group = &chain.from[chain.from_at..chain.from.len().min(chain.from_at + MAX_FROM)];
         let p = chain

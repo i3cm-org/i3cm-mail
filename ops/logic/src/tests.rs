@@ -346,6 +346,9 @@ struct Fake {
     refuse_end_ids: RefCell<Vec<String>>,
     /// a `tpl:publish` wrote in the open order of this call (a second one meets `order.retry`)
     published: std::cell::Cell<bool>,
+    /// the module's lifecycle hook runs (`setup` of the tests): only there the kernel gives any
+    /// room without a kind its kind
+    lifecycle: std::cell::Cell<bool>,
     /// failed attempts reported with `fail` as the carrier (`(id, request)`), and their answers in
     /// turn (then `{"counted": true}`)
     failures: RefCell<Vec<(String, Value)>>,
@@ -481,6 +484,7 @@ impl Fake {
             end_retries: std::cell::Cell::new(0),
             refuse_end_ids: RefCell::new(vec![]),
             published: std::cell::Cell::new(false),
+            lifecycle: std::cell::Cell::new(false),
             paged: vec![],
             failures: RefCell::new(vec![]),
             fail_answers: RefCell::new(vec![]),
@@ -862,6 +866,30 @@ impl Fake {
                     "the room is protected against writing",
                     json!({ "room": r, "art": art }),
                 ));
+            }
+            // as the kernel 0.13.0-beta.7: outside the lifecycle hook the carrier gives only a
+            // room it created itself its kind (`room.kind_fixed`), and needs `create@base:Room`
+            // there for it
+            if kind == "update"
+                && !self.lifecycle.get()
+                && op["types"][ROOM].get("kind").is_some()
+                && let Some(id) = op["id"].as_str()
+            {
+                let created = self.view(id).and_then(|v| v.get("created_by").cloned());
+                if created.as_ref().and_then(Value::as_str) != Some(SYSTEM_ACCOUNT) {
+                    return Err(error(
+                        "room.kind_fixed",
+                        "the kind of a room is set once and never changes",
+                        json!({ "room": id }),
+                    ));
+                }
+                if !self.may_as_system(id, "create@base:Room").unwrap_or(false) {
+                    return Err(error(
+                        "rights.denied",
+                        "create on base:Room",
+                        json!({ "reason": "kind" }),
+                    ));
+                }
             }
         }
         let text = ops.to_string();
@@ -12156,6 +12184,14 @@ fn send_from_is_the_sender_address() {
 
 /// A host with the module room, a mailbox `mbA` in room `rA` below it and a mailbox `mbP` of a
 /// mailbox connection in room `rP`; objects added with `rooms` lie only where they say.
+/// `setup` as the kernel calls it: in the module's lifecycle hook.
+fn setup(h: &Fake, params: &Value) -> Result<Value, String> {
+    h.lifecycle.set(true);
+    let r = crate::setup(h, params);
+    h.lifecycle.set(false);
+    r
+}
+
 fn rooms_host() -> Fake {
     let mut h = Fake::with_uploads(&[]);
     h.may = true;
@@ -33433,6 +33469,7 @@ fn mails_of_a_moved_mailbox_wait_for_a_protection_and_keep_the_mark() {
 fn prepare_stock_gives_the_rooms_setup_passed_over_their_kind() {
     let mut h = kindless_host(4);
     h.may = true;
+    h.system_may = true;
     for i in 0..3 {
         set_view(
             &h,
@@ -33611,4 +33648,211 @@ fn the_phase_recheck_moves_over_a_large_stock_with_rare_candidates() {
     add_view(&h, "m05600", mail_in("m05600", &["rA"], Some("mbA"), None));
     let out = prepare_stock(&h, &json!({ "after": "recheck:m05600" })).unwrap();
     assert_eq!(out["done"], 1, "{out}");
+}
+
+#[test]
+fn the_phase_recheck_reads_on_over_mails_with_a_recheck_and_uncut_ones() {
+    let mut h = rooms_host();
+    let size =
+        |n: u64| json!({ "sha256": "ab".repeat(32), "size": n, "mediaType": "message/rfc822" });
+    let large = 20 * 1024 * 1024;
+    // a stock in which every tenth mail is large, but has its re-check already or is uncut: the
+    // scan passes over them and reads on to the one real candidate at the end
+    let mut all: Vec<Value> = (0..3000)
+        .map(|i| {
+            let mut m = json!({ "id": format!("m{i:05}"), "parts": [ { "type": MAIL, "attributes": {} } ], "content": size(1000), "references": { "mailbox": ["mbA"] } });
+            if i % 10 == 0 {
+                m["content"] = size(large);
+                if i % 20 == 0 {
+                    m["references"]["recheck"] = json!([format!("rc{i}")]);
+                } else {
+                    m["parts"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({ "type": crate::CUT_RECORD, "attributes": {} }));
+                }
+            }
+            m
+        })
+        .collect();
+    // a page that names no original of a mail: its view is read, and it is too small
+    all[5].as_object_mut().unwrap().remove("content");
+    let mut small = mail_in("m00005", &["rA"], Some("mbA"), None);
+    small["content"] = size(1000);
+    add_view(&h, "m00005", small);
+    let mut c = mail_in("m02999", &["rA"], Some("mbA"), None);
+    c["frozen"] = json!(true);
+    c["content"] = size(large);
+    add_view(&h, "m02999", c.clone());
+    all[2999] = c;
+    h.paged.push(("@recheckScan".into(), all));
+    // the page without the size ends the first call's scan (its view is judged); the second call
+    // reads on to the end
+    let (mut next, mut done, mut calls) = (json!("recheck:"), 0, 0);
+    while next != "letterheads:" && calls < 5 {
+        let out = prepare_stock(&h, &json!({ "after": next })).unwrap();
+        done += out["done"].as_u64().unwrap();
+        next = out["next"].clone();
+        calls += 1;
+    }
+    assert_eq!((done, calls), (1, 2));
+    let made: Vec<Value> = sys_ops(&h)
+        .into_iter()
+        .filter(|o| o["op"] == "link" && o["reference"] == LINK_RECHECK_MAIL)
+        .map(|o| o["to"].clone())
+        .collect();
+    assert_eq!(made, vec![json!("m02999")]);
+}
+
+#[test]
+fn freeze_stock_counts_the_mails_a_protection_keeps_from_freezing() {
+    let mut h = stock_host();
+    // one mail lies only in a protected room of its own: it is write-protected
+    set_view(&h, "s1", &["rooms"], json!(["r9"]));
+    h.protected = vec!["r9".into()];
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["skippedFor"]["protected"], 1, "{out}");
+    assert_eq!(out["skippedFor"]["cannotFreeze"], 0, "{out}");
+    assert!(out["firstFailure"].is_null(), "{out}");
+    // the protection lifted: they are frozen
+    h.protected.clear();
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    assert_eq!(out["skippedFor"]["protected"], 0, "{out}");
+}
+
+#[test]
+fn the_inbox_upgrade_passes_over_items_under_a_protection() {
+    let mut h = Fake::new();
+    h.system = true;
+    add_view(
+        &h,
+        "fm",
+        json!({ "id": "fm", "room": "r1", "frozen": true, "parts": [ { "type": MAIL, "attributes": {} } ], "content": { "sha256": "ab".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    add_view(
+        &h,
+        "k1",
+        json!({ "id": "k1", "room": "r1", "parts": [ { "type": ARCHIVE_TASK, "attributes": { "status": "open" } } ], "references": { "source": ["fm"] } }),
+    );
+    add_view(
+        &h,
+        "om",
+        json!({ "id": "om", "room": "r1", "parts": [ { "type": MAIL, "attributes": { "folder": "INBOX" } } ], "content": { "sha256": "cd".repeat(32), "mediaType": "message/rfc822" } }),
+    );
+    h.found
+        .borrow_mut()
+        .push(("status.exists()".into(), json!([{ "id": "k1" }])));
+    h.found
+        .borrow_mut()
+        .push(("@importedCandidate".into(), json!([{ "id": "om" }])));
+    h.protected = vec!["r1".into()];
+    let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
+    assert_eq!(out["failed"], 0, "{out}");
+    assert!(out["protected"].as_u64().unwrap() >= 1, "{out}");
+    assert!(out["firstFailure"].is_null(), "{out}");
+    assert_eq!(out["next"], json!(null), "the walk moves on: {out}");
+    assert!(h.system_orders.borrow().is_empty(), "nothing written");
+}
+
+#[test]
+fn the_alignment_leaves_write_protected_documents_to_dms_for_later() {
+    let mut h = Fake::new();
+    h.offers = true;
+    add_view(
+        &h,
+        "a1",
+        json!({ "id": "a1", "rooms": ["r1"], "parts": [ { "type": ATTACHMENT, "attributes": {} } ] }),
+    );
+    add_view(
+        &h,
+        "a2",
+        json!({ "id": "a2", "rooms": ["r9"], "parts": [ { "type": ATTACHMENT, "attributes": {} } ] }),
+    );
+    h.protected = vec!["r9".into()];
+    let left = crate::work::align_within(&h, &["a1".to_string(), "a2".to_string()], None).unwrap();
+    assert_eq!(left, vec!["a2".to_string()]);
+    assert_eq!(align_calls(&h), vec![json!({ "ids": ["a1"] })]);
+}
+
+#[test]
+fn the_fake_kernel_gives_a_kind_outside_the_hook_only_as_beta_7_does() {
+    let mut h = Fake::new();
+    h.system_may = true;
+    add_view(
+        &h,
+        "ro",
+        json!({ "id": "ro", "created_by": SYSTEM_ACCOUNT, "parts": [ { "type": ROOM, "attributes": { "name": "o" } } ] }),
+    );
+    add_view(
+        &h,
+        "rf",
+        json!({ "id": "rf", "created_by": "acct-person", "parts": [ { "type": ROOM, "attributes": { "name": "f" } } ] }),
+    );
+    let kind =
+        |id: &str| json!([{ "op": "update", "id": id, "types": { ROOM: { "kind": ROOM_KIND } } }]);
+    assert!(h.order_as_system(&kind("ro")).is_ok());
+    assert_eq!(
+        crate::mailbox::error_id(&h.order_as_system(&kind("rf")).unwrap_err()).as_deref(),
+        Some("room.kind_fixed")
+    );
+    // in the lifecycle hook any room without a kind
+    h.next_operation();
+    h.lifecycle.set(true);
+    let r = h.order_as_system(&kind("rf"));
+    assert!(r.is_ok(), "{r:?}");
+    h.lifecycle.set(false);
+    // without `create@base:Room` the carrier may not give it
+    h.system_denied.push("create@base:Room");
+    h.next_operation();
+    add_view(
+        &h,
+        "ro",
+        json!({ "id": "ro", "created_by": SYSTEM_ACCOUNT, "parts": [ { "type": ROOM, "attributes": { "name": "o" } } ] }),
+    );
+    assert_eq!(
+        crate::mailbox::error_id(&h.order_as_system(&kind("ro")).unwrap_err()).as_deref(),
+        Some("rights.denied")
+    );
+}
+
+#[test]
+fn prepare_stock_leaves_a_room_whose_kind_the_carrier_may_not_give() {
+    let mut h = kindless_host(1);
+    h.may = true;
+    h.system_may = true;
+    set_view(&h, "kr0", &["created_by"], json!(SYSTEM_ACCOUNT));
+    h.system_denied.push("create@base:Room");
+    h.found.borrow_mut().push((
+        "@roomWithoutKind".into(),
+        json!({ "items": [ { "id": "kmb0" } ], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "roomKinds:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["notOwn"], 1, "{out}");
+    assert!(kind_updates(&h).is_empty());
+}
+
+#[test]
+fn the_phase_channel_passes_over_a_mailbox_whose_room_is_protected() {
+    let mut h = Fake::with_uploads(&[]);
+    h.offers = true;
+    h.may = true;
+    // the mailbox lies in the module room as well: not write-protected, but its room is
+    add_view(
+        &h,
+        "mbA",
+        json!({ "id": "mbA", "rooms": ["rA", "room-mail"], "parts": [ { "type": MAILBOX, "attributes": { "name": "A", "server": "s", "account": "a" } } ], "references": { "room": ["rA"] } }),
+    );
+    add_room(&h, "rA");
+    h.protected = vec!["rA".into()];
+    h.found.borrow_mut().push((
+        "@withoutChannel".into(),
+        json!({ "items": [ { "id": "mbA" } ], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "channel:" })).unwrap();
+    assert_eq!(out["protected"], 1, "{out}");
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["failed"], 0, "{out}");
+    assert!(adopt_calls(&h).is_empty());
+    assert_eq!(out["next"], "roomKinds:", "the cursor moves on: {out}");
 }

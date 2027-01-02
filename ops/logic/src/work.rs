@@ -602,13 +602,36 @@ pub fn align_ids(host: &dyn Host, ids: &[String]) -> Result<(), String> {
 
 /// As `align_ids`, but only while `budget` (when given) is not spent: a batch is begun, and a call
 /// repeated with its `next`, only then. Returns the ids left unaligned (the batch the budget ran
-/// out in, and every batch after it); none without a budget.
+/// out in, and every batch after it, and the write-protected ones, which it does not hand to `dms`);
+/// none without a budget and protection.
 pub fn align_within(
     host: &dyn Host,
     ids: &[String],
     budget: Option<&Budget>,
 ) -> Result<Vec<String>, String> {
     if ids.is_empty() || !host.offers(ALIGN_ROOMS) {
+        return Ok(vec![]);
+    }
+    // a write-protected document (kernel 0.13.0-beta.7, `protectedBy`) is not handed to `dms`,
+    // whose refusal would abort the call: it counts as left unaligned, for a later alignment once
+    // the protection is lifted
+    let (ids, held): (Vec<String>, Vec<String>) = ids.iter().cloned().partition(|id| {
+        host.get_as_system(id)
+            .map(|v| crate::protect::protected_by(&v).is_none())
+            .unwrap_or(true)
+    });
+    let mut left = align_batches(host, &ids, budget)?;
+    left.extend(held);
+    Ok(left)
+}
+
+/// The batches of `align_within` for documents none of which is write-protected.
+fn align_batches(
+    host: &dyn Host,
+    ids: &[String],
+    budget: Option<&Budget>,
+) -> Result<Vec<String>, String> {
+    if ids.is_empty() {
         return Ok(vec![]);
     }
     let spent = || budget.is_some_and(|b| b.spent(host));
@@ -1089,6 +1112,14 @@ fn room_kinds_with(
                 );
             }
             protected += 1;
+            kinded.push(room);
+            continue;
+        }
+        // outside the hook the kernel asks for what creating a room there needs
+        // (`create@base:Room`), not `write`: a room the carrier may not do that in is counted
+        // with those of others
+        if stock.is_some() && !host.may_as_system(&room, "create@base:Room")? {
+            foreign += 1;
             kinded.push(room);
             continue;
         }
@@ -1720,6 +1751,15 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                     failed += 1;
                     first_failure.get_or_insert_with(|| crate::channel::failure(id, r));
                 }
+                // the room the mailbox is linked to, or below which its room is made, protected
+                // against writing: the link or the room and `dms:adoptChannel` would be refused and
+                // abort the run; passed over and counted, for a run after the protection
+                if let Plan::Link { at, .. } | Plan::Create { at, .. } = &plan
+                    && crate::protect::protected_as_system(host, at) != Ok(false)
+                {
+                    protected += 1;
+                    continue;
+                }
                 match give_room(host, id, &module_room, plan)? {
                     Some(Setup::Linked | Setup::Created) => {}
                     _ => {
@@ -1737,6 +1777,12 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                     skipped += 1;
                     continue;
                 };
+                // a mailbox room protected against writing: `dms` would refuse to move the
+                // channel's documents there; passed over and counted, for a run after it
+                if crate::protect::protected_as_system(host, &room) != Ok(false) {
+                    protected += 1;
+                    continue;
+                }
                 // asked before every call that would adopt or set the lists again (a refused
                 // call aborts the whole run); a channel whose lists fit is not called at all
                 if !(crate::channel::adopted(host, &view, &room)? && !crate::channel::moving(&view))
@@ -1849,8 +1895,13 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                             }
                             moves += 1;
                             let heavy = plan.heavy;
-                            half_done =
-                                crate::relocate::carry_out(host, plan, &budget, &mut tally)?.state;
+                            let out = crate::relocate::carry_out(host, plan, &budget, &mut tally)?;
+                            half_done = out.state;
+                            // left as it is for a protection: counted there, not as done
+                            if out.protected {
+                                protected += 1;
+                                continue;
+                            }
                             if half_done.is_some() || heavy {
                                 done += 1;
                                 stopped = true;

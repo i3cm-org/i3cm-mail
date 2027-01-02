@@ -1262,6 +1262,10 @@ pub fn upgrade_inbox(
                     Ok(_) => {}
                     Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("failure.open") => {}
                     Err(e) if crate::tx::busy(&e) => return Ok(Step::Stop),
+                    // refused for a protection: counted as such by `try_order`, not as failed
+                    Err(e) if crate::protect::is_protected(&e) => {
+                        return try_order(m, Err(e), &mut cut_failures);
+                    }
                     Err(e) => {
                         failed_cuts += 1;
                         return try_order(m, Err(e), &mut cut_failures);
