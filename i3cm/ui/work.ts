@@ -1,0 +1,628 @@
+// <mail-work>: the work page Mail. On the left the mailboxes the caller reads, with the number
+// of their mails; beside them the mails of the mailbox chosen, newest first, with a search and
+// "Load more"; below the list the mail chosen: its header, its text (Markdown rendered by the
+// frame's sanitizer, or the plain text; never the mail's HTML), its attachments as links to their
+// documents, where it was found and the line of a protecting room. Reply, reply to all, forward,
+// a new draft and the edit of a draft go through <mail-compose>; sending and taking a sending back
+// are the frame's <base-action> on `send` and `withdrawSending`. The server checks every call.
+import { I3cmElement, el, loadBatches, objectHref, pageHref, renderMarkdown, type Api } from "@i3cm/ui";
+import { attrsOf, errorView, getJson, isId, operation, pageStyle, protectedLine, text, type Obj, type T } from "./common.ts";
+import { splitAddresses, type ComposeMode, type ComposeValues, type MailCompose } from "./compose.ts";
+import { MAILBOX } from "./mailboxes.ts";
+
+export const MAIL = "mail:Mail";
+const DOCUMENT = "dms:Document";
+const SOURCE = "mail:Source";
+
+/** Rows the list wants per "Load more", the mails read per request of the kernel's list, and the
+ *  requests one "Load more" makes at most while it looks for mails of the mailbox. */
+export const PAGE = 50;
+export const SCAN = 100;
+export const SCAN_PAGES = 5;
+/** Mailboxes read per request, and the most requests. */
+const MAILBOX_PAGE = 500;
+const MAILBOX_PAGES = 10;
+
+/** The state of a mail as the list shows it. */
+export type MailState = "draft" | "sending" | "unclear" | "sent" | "failed" | "received" | "other";
+
+/** An object of `POST /v1/objects/batch` with `references: true` (the fields read here). */
+export interface RefObj extends Obj {
+  frozen?: unknown;
+  texts?: unknown;
+  references?: Record<string, unknown>;
+  referencesTruncated?: unknown;
+}
+
+/** A mailbox of the list on the left. */
+export interface MailboxEntry { id: string; name: string; account: string; sendFrom: string; count: number | null }
+
+/** A mail as the list and the reading view show it. */
+export interface MailRow {
+  id: string;
+  version: number | null;
+  date: string;
+  from: string;
+  sender: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  attachments: number;
+  attachmentsMore: boolean;
+  state: MailState;
+  frozen: boolean;
+  mailbox: string | null;
+  folder: string;
+}
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+const refs = (o: RefObj, end: string): string[] => list(o.references?.[end]);
+
+/** Whether the object carries a type part. */
+const has = (o: Obj, type: string): boolean => !!o.parts?.some((p) => p.type === type);
+
+/**
+ * The state of a mail from its parts: an order to send (`mail:SendOrder`) makes it "sending", or
+ * "unclear" while its last attempt was unclear; else its send log (`mail:SendLog`) or the
+ * `sendStatus` of earlier versions tells "sent" or "failed"; a received mail (`mail:Imported`)
+ * is "received"; a draft is "draft". Whether it is frozen is shown beside it.
+ */
+export function stateOf(o: Obj): MailState {
+  const order = attrsOf(o, "mail:SendOrder"), log = attrsOf(o, "mail:SendLog"), m = attrsOf(o, MAIL);
+  if (has(o, "mail:SendOrder")) return order.unclearAt != null ? "unclear" : "sending";
+  if (log.outcome === "sent" || m.sendStatus === "sent") return "sent";
+  if (log.outcome === "unclear") return "unclear";
+  if (m.sendStatus === "queued") return "sending";
+  if (has(o, "mail:Imported")) return "received";
+  if (log.outcome === "failed" || m.sendStatus === "failed") return "failed";
+  if (m.sendStatus === "draft" || m.sendStatus === "cancelled") return "draft";
+  return "other";
+}
+
+/** A mail as read (with its references where the batch gave them). */
+export function mailRowOf(o: RefObj): MailRow {
+  const m = attrsOf(o, MAIL), d = attrsOf(o, DOCUMENT);
+  const get = (k: string) => str(m[k]) || str(d[k]);
+  const state = stateOf(o);
+  // a draft shows the subject the views edit (`title`), which `send` takes
+  const title = get("title");
+  const subject = state === "draft" && title && title !== "(no subject)" ? title : get("subject") || (title === "(no subject)" ? "" : title);
+  const atts = refs(o, "attachments");
+  const truncated = Array.isArray(o.referencesTruncated) && o.referencesTruncated.includes("attachments");
+  const mb = refs(o, "mailbox");
+  return {
+    id: String(o.id ?? ""),
+    version: typeof o._version === "number" ? o._version : null,
+    date: get("sentAt") || get("receivedAt"),
+    from: get("from"),
+    sender: get("sender"),
+    to: list(m.to), cc: list(m.cc), bcc: list(m.bcc),
+    subject,
+    attachments: atts.length,
+    attachmentsMore: truncated,
+    state,
+    frozen: o.frozen === true,
+    mailbox: mb[0] ?? null,
+    folder: get("folder"),
+  };
+}
+
+/** Whether a mail is a draft the page offers to edit and send: a draft, or one whose sending
+ *  failed (`send` takes both), not frozen. */
+const editable = (r: MailRow) => (r.state === "draft" || r.state === "failed") && !r.frozen;
+
+/** Whether a mail goes out from the mailbox (a draft, or placed, sent or failed). */
+const outgoing = (r: MailRow) => r.state !== "received" && r.state !== "other";
+
+type Cursor = string | null;
+
+/** Objects with their references, in batches of 50 (the kernel's limit with `references`). */
+async function loadWithRefs(api: Api, ids: string[]): Promise<RefObj[]> {
+  const out: RefObj[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const r = await api("/v1/objects/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: ids.slice(i, i + 50), references: true }) });
+    const answer = (await r.json()) as { objects?: RefObj[] };
+    out.push(...(answer?.objects ?? []));
+  }
+  return out;
+}
+
+/**
+ * One "Load more" of the list: the caller's mails newest first (`GET /v1/types/mail:Mail/objects`
+ * by `receivedAt`, descending, paged by key with `after`, the search slot with `q`), read in
+ * batches with their references, of which those of the mailbox that are no part of another mail
+ * are kept. The kernel has no list of one mailbox's mails by date, so up to `SCAN_PAGES` pages of
+ * `SCAN` are read until `PAGE` rows are found; `next` is where the next "Load more" goes on.
+ */
+export async function mailPage(api: Api, mailbox: string, q: string, after: Cursor): Promise<{ rows: MailRow[]; next: Cursor }> {
+  const rows: MailRow[] = [];
+  let cursor = after;
+  for (let page = 0; page < SCAN_PAGES && rows.length < PAGE; page++) {
+    let path = `/v1/types/${encodeURIComponent(MAIL)}/objects?attr=receivedAt&desc=true&limit=${SCAN}`;
+    if (cursor) path += `&after=${encodeURIComponent(cursor)}`;
+    if (q.trim()) path += `&q=${encodeURIComponent(q.trim())}&prefix=true`;
+    const found = (await getJson(api, path)) as Array<{ id?: unknown }>;
+    const ids = (Array.isArray(found) ? found : []).map((x) => x?.id).filter(isId);
+    if (ids.length) {
+      const objects = await loadWithRefs(api, ids);
+      for (const o of objects) {
+        if (refs(o, "carrier").length) continue;
+        if (!refs(o, "mailbox").some((x) => x.toLowerCase() === mailbox.toLowerCase())) continue;
+        rows.push(mailRowOf(o));
+      }
+    }
+    if (ids.length < SCAN) return { rows, next: null };
+    cursor = ids[ids.length - 1];
+  }
+  return { rows, next: cursor };
+}
+
+/** The mailboxes the caller reads, by name, with the number of their mails where the kernel tells
+ *  it (`mails.count()`; null when it cannot be read). */
+export async function loadMailboxes(api: Api): Promise<{ boxes: MailboxEntry[]; truncated: boolean }> {
+  const ids: string[] = [];
+  let after: string | null = null, truncated = false;
+  for (let page = 0; ; page++) {
+    if (page >= MAILBOX_PAGES) { truncated = true; break; }
+    const found = (await getJson(api, `/v1/types/${encodeURIComponent(MAILBOX)}/objects?limit=${MAILBOX_PAGE}${after ? `&after=${encodeURIComponent(after)}` : ""}`)) as Array<{ id?: unknown }>;
+    const got = (Array.isArray(found) ? found : []).map((x) => x?.id).filter(isId);
+    ids.push(...got);
+    if (got.length < MAILBOX_PAGE) break;
+    after = got[got.length - 1];
+  }
+  const objects = ids.length ? await loadBatches<Obj>(api, ids) : [];
+  const boxes = objects.map((o) => {
+    const a = attrsOf(o, MAILBOX);
+    return { id: String(o.id), name: str(a.name), account: str(a.account), sendFrom: str(a.sendFrom), count: null as number | null };
+  }).sort((x, y) => (x.name || x.id).localeCompare(y.name || y.id));
+  await Promise.all(boxes.map(async (b) => {
+    try {
+      const v = (await getJson(api, `/v1/objects/${encodeURIComponent(b.id)}/eval?expr=${encodeURIComponent("mails.count()")}`)) as unknown[];
+      const n = Array.isArray(v) ? v[0] : null;
+      b.count = typeof n === "number" ? n : null;
+    } catch { b.count = null; }
+  }));
+  return { boxes, truncated };
+}
+
+/** The addresses of "Reply to all" besides those of `reply`: the mail's To and Cc without the
+ *  reply's recipients and without the mailbox's own addresses. */
+export function replyAllCc(mail: MailRow, replyTo: string[], own: string[]): string[] {
+  const skip = new Set([...replyTo, ...own].map((a) => a.toLowerCase()).filter(Boolean));
+  return splitAddresses([...mail.to, ...mail.cc].filter((a) => !skip.has(a.toLowerCase())).join(","));
+}
+
+/** A date of the list in the person's language (the value as it is when it cannot be read). */
+export function formatDate(s: string, lang: string | undefined): string {
+  const d = new Date(s);
+  if (!s || Number.isNaN(d.getTime())) return s;
+  try { return d.toLocaleString(lang || undefined, { dateStyle: "medium", timeStyle: "short" }); } catch { return s; }
+}
+
+/** The text of a state. */
+export function stateText(t: T, r: Pick<MailRow, "state" | "frozen">): string {
+  const s = ({
+    draft: text(t, "mail-ui-state-draft", "draft"),
+    sending: text(t, "mail-ui-state-sending", "being sent"),
+    unclear: text(t, "mail-ui-state-unclear", "unclear"),
+    sent: text(t, "mail-ui-state-sent", "sent"),
+    failed: text(t, "mail-ui-state-failed", "failed"),
+    received: text(t, "mail-ui-state-received", "received"),
+    other: "",
+  } as Record<MailState, string>)[r.state];
+  const frozen = r.frozen ? text(t, "mail-ui-state-frozen", "frozen") : "";
+  return [s, frozen].filter(Boolean).join(" · ");
+}
+
+/** The source of a mail as shown (`mail:Source`). */
+interface SourceRow { origin: string; account: string; path: string; at: string }
+
+/** What the reading view shows of the mail chosen. */
+interface Reading {
+  row: MailRow;
+  protectedBy: string | null;
+  md: string | null;
+  txt: string | null;
+  attachments: Array<{ id: string; name: string }>;
+  attachmentsMore: boolean;
+  sources: SourceRow[];
+}
+
+type Renderer = (md: string) => Node;
+
+/** Images of a mail as their alternative text: nothing is fetched when it is shown (the frame
+ *  takes the option; its declarations do not name it yet). */
+const MD_OPTIONS = { wiki: false, images: "text" };
+
+/** Put children into an element, leaving out those that are not there. */
+function put(box: HTMLElement, ...kids: Array<Node | string | null | undefined | false>): void {
+  box.replaceChildren(...kids.filter((k): k is Node | string => k != null && k !== false));
+}
+type Compose = MailCompose & HTMLElement;
+type Action = HTMLElement;
+
+export class MailWorkElement extends I3cmElement {
+  boxes: MailboxEntry[] = [];
+  boxesTruncated = false;
+  loaded = false;
+  loadError: unknown = null;
+  mailbox: string | null = null;
+  query = "";
+  rows: MailRow[] = [];
+  next: Cursor = null;
+  listBusy = false;
+  listError: unknown = null;
+  reading: Reading | null = null;
+  readError: unknown = null;
+  message: HTMLElement | null = null;
+  /** The Markdown of a mail as the page shows it: the frame's sanitizer, images as their text. */
+  renderMd: Renderer = (md) => renderMarkdown(md, MD_OPTIONS);
+  private started = false;
+  private listGen = 0;
+  private readGen = 0;
+  private compose: Compose | null = null;
+  private composing = false;
+  private listBox: HTMLElement | null = null;
+  private readBox: HTMLElement | null = null;
+  private boxesBox: HTMLElement | null = null;
+  private composeBox: HTMLElement | null = null;
+  private toolbar: HTMLElement | null = null;
+
+  override update(): void {
+    if (!this.api) return;
+    if (!this.started) {
+      this.started = true;
+      this.build();
+      void this.loadBoxes();
+    }
+  }
+
+  private build(): void {
+    const t = this.t as T;
+    this.boxesBox = el("nav", { class: "mail-work-boxes", "aria-label": text(t, "mail-ui-mailboxes", "Mailboxes") });
+    this.toolbar = el("div", { class: "mail-toolbar" });
+    this.composeBox = el("div", { class: "mail-work-compose" });
+    this.listBox = el("div", { class: "mail-work-list", "aria-live": "polite" });
+    this.readBox = el("section", { class: "mail-work-read", "aria-live": "polite" });
+    this.replaceChildren(pageStyle(),
+      el("h2", {}, text(t, "mail-page-main", "Mail")),
+      el("div", { class: "mail-work-grid" }, this.boxesBox,
+        el("div", { class: "mail-work-main" }, this.toolbar, this.composeBox, this.listBox, this.readBox)));
+    this.drawAll();
+  }
+
+  /** Read the mailboxes; the first is chosen. */
+  async loadBoxes(): Promise<void> {
+    try {
+      const { boxes, truncated } = await loadMailboxes(this.api);
+      this.boxes = boxes;
+      this.boxesTruncated = truncated;
+      this.loadError = null;
+    } catch (e) {
+      this.loadError = e;
+    }
+    this.loaded = true;
+    const keep = this.mailbox && this.boxes.some((b) => b.id === this.mailbox) ? this.mailbox : null;
+    this.mailbox = keep ?? this.boxes[0]?.id ?? null;
+    this.drawAll();
+    if (this.mailbox) await this.reload();
+  }
+
+  /** Choose a mailbox: its list from the start. */
+  async choose(id: string): Promise<void> {
+    if (!this.boxes.some((b) => b.id === id)) return;
+    this.mailbox = id;
+    this.reading = null;
+    this.readError = null;
+    this.message = null;
+    this.drawAll();
+    await this.reload();
+  }
+
+  /** A new search in the mailbox chosen. */
+  async search(q: string): Promise<void> {
+    this.query = q;
+    await this.reload();
+  }
+
+  /** The list from the start. */
+  async reload(): Promise<void> {
+    this.rows = [];
+    this.next = null;
+    await this.more(true);
+  }
+
+  /** The next page of the list ("Load more"). */
+  async more(first = false): Promise<void> {
+    const mb = this.mailbox;
+    if (!mb || (this.listBusy && !first)) return;
+    const gen = ++this.listGen;
+    this.listBusy = true;
+    this.listError = null;
+    this.drawList();
+    try {
+      const { rows, next } = await mailPage(this.api, mb, this.query, first ? null : this.next);
+      if (gen !== this.listGen) return;
+      const seen = new Set(this.rows.map((r) => r.id));
+      this.rows.push(...rows.filter((r) => !seen.has(r.id)));
+      this.next = next;
+    } catch (e) {
+      if (gen !== this.listGen) return;
+      this.listError = e;
+    }
+    this.listBusy = false;
+    this.drawList();
+  }
+
+  /** Read a mail for the reading view. */
+  async read(id: string): Promise<void> {
+    const gen = ++this.readGen;
+    this.readError = null;
+    try {
+      const o = (await getJson(this.api, `/v1/objects/${encodeURIComponent(id)}`)) as RefObj;
+      const known = this.rows.find((r) => r.id === id);
+      const row = { ...mailRowOf(o), mailbox: known?.mailbox ?? this.mailbox, attachments: known?.attachments ?? 0, attachmentsMore: known?.attachmentsMore ?? false };
+      const texts = list(o.texts);
+      const textOf = async (type: string): Promise<string | null> => {
+        if (!texts.includes(type)) return null;
+        try { return await (await this.api(`/v1/objects/${encodeURIComponent(id)}/texts/${encodeURIComponent(type)}`)).text(); } catch { return null; }
+      };
+      const md = await textOf("dms:md");
+      const txt = md == null ? await textOf("dms:txt") : null;
+      const ends = async (end: string, limit: number) => {
+        const r = await this.api(`/v1/objects/${encodeURIComponent(id)}/ends/${end}?limit=${limit}`);
+        const v = (await r.json()) as Array<{ id?: unknown; displayName?: unknown }>;
+        return { items: Array.isArray(v) ? v : [], more: r.headers?.get?.("I3cm-Next") != null };
+      };
+      const att = await ends("attachments", 100).catch(() => ({ items: [], more: false }));
+      const src = await ends("sources", 50).catch(() => ({ items: [], more: false }));
+      const srcIds = src.items.map((x) => x?.id).filter(isId);
+      const srcObjs = srcIds.length ? await loadBatches<Obj>(this.api, srcIds).catch(() => [] as Obj[]) : [];
+      if (gen !== this.readGen) return;
+      this.reading = {
+        row,
+        protectedBy: typeof o.protectedBy === "string" && o.protectedBy ? o.protectedBy : null,
+        md, txt,
+        attachments: att.items.filter((x) => isId(x?.id)).map((x) => ({ id: String(x.id), name: str(x.displayName) || String(x.id) })),
+        attachmentsMore: att.more,
+        sources: srcObjs.map((s) => attrsOf(s, SOURCE)).map((a) => ({ origin: str(a.origin), account: str(a.account), path: str(a.path), at: str(a.at) })),
+      };
+    } catch (e) {
+      if (gen !== this.readGen) return;
+      this.reading = null;
+      this.readError = e;
+    }
+    this.drawRead();
+  }
+
+  /** The own addresses of the mailbox chosen (left out of "Reply to all"). */
+  private ownAddresses(): string[] {
+    const b = this.boxes.find((x) => x.id === this.mailbox);
+    return b ? [b.account, b.sendFrom].filter(Boolean) : [];
+  }
+
+  private composeOf(): Compose {
+    if (this.compose) return this.compose;
+    const c = el("mail-compose") as Compose;
+    c.addEventListener("done", (ev: Event) => {
+      const d = ((ev as CustomEvent).detail ?? {}) as { mail?: string | null };
+      this.closeCompose();
+      this.message = el("p", { class: "mail-done", role: "status" }, text(this.t as T, "mail-ui-compose-saved", "The draft was saved."));
+      this.changed(d.mail ? { id: d.mail } : {});
+      void this.reload().then(() => (d.mail ? this.read(d.mail) : undefined));
+    });
+    c.addEventListener("cancel", () => this.closeCompose());
+    Object.assign(c, { api: this.api, t: this.t });
+    this.compose = c;
+    return c;
+  }
+
+  /** Open the form. */
+  openCompose(mode: ComposeMode, values: Partial<ComposeValues>, notes: string[] = []): void {
+    const c = this.composeOf();
+    c.mailboxes = this.boxes.map((b) => ({ id: b.id, name: b.name }));
+    this.composing = true;
+    this.message = null;
+    this.composeBox?.replaceChildren(c);
+    c.start(mode, values, notes);
+    // the actions of the mail wait while the form is open
+    this.drawRead();
+  }
+
+  closeCompose(): void {
+    this.composing = false;
+    this.composeBox?.replaceChildren();
+    this.drawRead();
+  }
+
+  /** "New mail": a draft in the mailbox chosen. */
+  newMail(): void {
+    this.openCompose("new", { mailbox: this.mailbox ?? "" });
+  }
+
+  /** Reply or reply to all: `reply` gives recipients, subject, references and the quote. */
+  async reply(all: boolean): Promise<void> {
+    const r = this.reading?.row;
+    if (!r) return;
+    try {
+      const a = (await operation(this.api, "reply", { id: r.id })) as { to?: unknown; subject?: unknown; markdown?: unknown; warnings?: unknown };
+      const to = list(a.to);
+      const warnings = Array.isArray(a.warnings) ? a.warnings as Array<{ error_id?: unknown; params?: { address?: unknown } }> : [];
+      const dropped = warnings.filter((w) => w?.error_id === "mail.address_dropped").map((w) => str(w.params?.address)).filter(Boolean);
+      const notes = dropped.length ? [text(this.t as T, "mail-ui-compose-dropped", "Left out, not plain addresses: {list}", { list: dropped.join(", ") })] : [];
+      this.openCompose(all ? "replyAll" : "reply", {
+        mailbox: r.mailbox ?? this.mailbox ?? "", to, cc: all ? replyAllCc(r, to, this.ownAddresses()) : [],
+        subject: str(a.subject), markdown: str(a.markdown), answering: r.id,
+      }, notes);
+    } catch (e) {
+      this.message = errorView(e, this.api);
+      this.drawRead();
+    }
+  }
+
+  /** Forward: `forward` makes the draft with the quote and the attachments. */
+  forward(): void {
+    const r = this.reading?.row;
+    if (r) this.openCompose("forward", { id: r.id, mailbox: "" });
+  }
+
+  /** Edit a draft: its recipients, subject and text. */
+  edit(): void {
+    const v = this.reading;
+    if (!v || !editable(v.row)) return;
+    this.openCompose("edit", { id: v.row.id, version: v.row.version, to: v.row.to, cc: v.row.cc, bcc: v.row.bcc, subject: v.row.subject, markdown: v.md ?? "" });
+  }
+
+  private actionOf(op: "send" | "withdrawSending", id: string): Action {
+    const t = this.t as T;
+    const label = op === "send" ? text(t, "mail-ui-send", "Send") : text(t, "mail-ui-withdraw", "Take the sending back");
+    const a = el("base-action", op === "send"
+      ? { op: "mail/send", params: JSON.stringify({ id }), appearance: "primary", "data-confirm-label": "mail-ui-confirm-send", confirm: "Send this mail now?", class: "mail-work-send" }
+      : { op: "mail/withdrawSending", params: JSON.stringify({ id }), "data-confirm-label": "mail-ui-confirm-withdraw", confirm: "Take the sending of this mail back?", class: "mail-work-withdraw" }, label);
+    a.addEventListener("done", () => {
+      this.changed({ id });
+      void this.reload().then(() => this.read(id));
+    });
+    return a;
+  }
+
+  drawAll(): void {
+    this.drawBoxes();
+    this.drawToolbar();
+    this.drawList();
+    this.drawRead();
+  }
+
+  drawBoxes(): void {
+    const box = this.boxesBox, t = this.t as T;
+    if (!box) return;
+    if (!this.loaded) {
+      box.replaceChildren(el("p", { class: "mail-status", "aria-busy": "true" }, text(t, "mail-ui-loading", "Loading…")));
+      return;
+    }
+    if (this.loadError) {
+      box.replaceChildren(errorView(this.loadError, this.api),
+        el("button", { type: "button", class: "mail-retry", onclick: () => void this.loadBoxes() }, text(t, "mail-ui-retry", "Try again")));
+      return;
+    }
+    if (!this.boxes.length) {
+      box.replaceChildren(
+        el("p", { class: "mail-status mail-work-no-boxes" }, text(t, "mail-ui-work-no-mailboxes", "You read no mailbox yet.")),
+        el("a", { class: "mail-work-own-link", href: pageHref("mail", "my-mailbox") }, text(t, "mail-ui-create-own", "Create my mailbox")));
+      return;
+    }
+    put(box,
+      el("h3", {}, text(t, "mail-ui-mailboxes", "Mailboxes")),
+      el("ul", { class: "mail-work-box-list" }, ...this.boxes.map((b) => el("li", {},
+        el("button", { type: "button", class: "mail-work-box", "data-id": b.id, "aria-current": b.id === this.mailbox ? "true" : false,
+          onclick: () => void this.choose(b.id) },
+        b.name || b.id, b.count != null ? el("span", { class: "mail-work-count" }, ` (${b.count})`) : null),
+        b.account ? el("span", { class: "mail-hint mail-work-account" }, b.account) : null))),
+      this.boxesTruncated ? el("p", { class: "mail-hint" }, text(t, "mail-ui-truncated", "Only the first entries are shown.")) : null);
+  }
+
+  drawToolbar(): void {
+    const bar = this.toolbar, t = this.t as T;
+    if (!bar) return;
+    if (!this.mailbox) { bar.replaceChildren(); return; }
+    const input = el("input", { type: "search", class: "mail-search mail-work-search", value: this.query,
+      "aria-label": text(t, "mail-ui-work-search", "Search mails (subject, sender, text)"), placeholder: text(t, "mail-ui-work-search", "Search mails (subject, sender, text)"),
+      oninput: (ev: Event) => { this.query = String((ev.target as HTMLInputElement | null)?.value ?? ""); },
+      onkeydown: (ev: Event) => { if ((ev as KeyboardEvent).key === "Enter") { ev.preventDefault?.(); void this.reload(); } } }) as HTMLInputElement;
+    input.value = this.query;
+    bar.replaceChildren(input,
+      el("button", { type: "button", class: "mail-work-search-go", onclick: () => void this.reload() }, text(t, "mail-ui-work-search-go", "Search")),
+      el("button", { type: "button", class: "mail-new mail-work-new", onclick: () => this.newMail() }, text(t, "mail-ui-compose-new", "New mail")));
+  }
+
+  drawList(): void {
+    const box = this.listBox, t = this.t as T;
+    if (!box) return;
+    if (!this.mailbox) { box.replaceChildren(); return; }
+    const parts: Array<HTMLElement | null> = [];
+    if (this.rows.length) {
+      const head = el("tr", {}, ...[
+        text(t, "mail-ui-col-date", "Date"), text(t, "mail-ui-col-from-to", "From / To"), text(t, "mail-ui-col-subject", "Subject"),
+        text(t, "mail-ui-col-attachments", "Attachments"), text(t, "mail-ui-col-state", "State"),
+      ].map((h) => el("th", { scope: "col" }, h)));
+      const body = this.rows.map((r) => el("tr", { class: "mail-work-row", "data-id": r.id, "aria-current": this.reading?.row.id === r.id ? "true" : false },
+        el("td", {}, formatDate(r.date, this.lang)),
+        el("td", {}, outgoing(r) ? `→ ${r.to.join(", ")}` : (r.sender && r.sender !== r.from ? `${r.sender} <${r.from}>` : r.from)),
+        el("td", {}, el("button", { type: "button", class: "mail-work-open", onclick: () => void this.read(r.id) },
+          r.subject || text(t, "mail-ui-no-subject", "(no subject)"))),
+        el("td", {}, r.attachments ? `${r.attachments}${r.attachmentsMore ? "+" : ""}` : ""),
+        el("td", { class: `mail-work-state mail-work-state-${r.state}` }, stateText(t, r))));
+      parts.push(el("table", { class: "mail-rows mail-work-table" }, el("thead", {}, head), el("tbody", {}, ...body)));
+    } else if (!this.listBusy && !this.listError) {
+      parts.push(el("p", { class: "mail-status mail-work-empty" }, this.query.trim()
+        ? text(t, "mail-ui-work-no-hits", "No mail of this mailbox matches the search.")
+        : text(t, "mail-ui-work-empty", "This mailbox holds no mail that you read.")));
+    }
+    if (this.listError) parts.push(errorView(this.listError, this.api),
+      el("button", { type: "button", class: "mail-retry", onclick: () => void (this.rows.length ? this.more() : this.reload()) }, text(t, "mail-ui-retry", "Try again")));
+    if (this.listBusy) parts.push(el("p", { class: "mail-status", "aria-busy": "true" }, text(t, "mail-ui-loading", "Loading…")));
+    else if (this.next && !this.listError) parts.push(el("button", { type: "button", class: "mail-work-more", onclick: () => void this.more() }, text(t, "mail-ui-load-more", "Load more")));
+    put(box, ...parts);
+  }
+
+  drawRead(): void {
+    const box = this.readBox, t = this.t as T;
+    if (!box) return;
+    if (this.readError) {
+      box.replaceChildren(errorView(this.readError, this.api));
+      return;
+    }
+    const v = this.reading;
+    if (!v) { put(box, this.message); return; }
+    const r = v.row;
+    const facts = (label: string, value: string) => (value ? [el("dt", {}, label), el("dd", {}, value)] : []);
+    const from = r.sender && r.sender !== r.from ? `${r.sender} <${r.from}>` : r.from;
+    const head = el("dl", { class: "mail-facts mail-work-head" },
+      ...facts(text(t, "mail-ui-head-from", "From"), from),
+      ...facts(text(t, "mail-ui-head-to", "To"), r.to.join(", ")),
+      ...facts(text(t, "mail-ui-head-cc", "Cc"), r.cc.join(", ")),
+      ...facts(text(t, "mail-ui-head-bcc", "Bcc"), r.bcc.join(", ")),
+      ...facts(text(t, "mail-ui-head-date", "Date"), formatDate(r.date, this.lang)),
+      ...facts(text(t, "mail-ui-head-subject", "Subject"), r.subject),
+      ...facts(text(t, "mail-ui-col-state", "State"), stateText(t, r)));
+    let body: Node;
+    if (v.md != null) {
+      let rendered: Node | null = null;
+      try { rendered = this.renderMd(v.md); } catch { rendered = null; }
+      body = el("div", { class: "mail-work-body mail-work-md" }, rendered ?? el("pre", {}, v.md));
+    } else if (v.txt != null) {
+      body = el("pre", { class: "mail-work-body mail-work-txt" }, v.txt);
+    } else {
+      body = el("p", { class: "mail-status mail-work-body" }, text(t, "mail-ui-no-text", "This mail has no text."));
+    }
+    const atts = v.attachments.length ? el("section", { class: "mail-work-attachments" },
+      el("h4", {}, text(t, "mail-ui-attachments", "Attachments")),
+      el("ul", {}, ...v.attachments.map((a) => el("li", {}, el("a", { href: objectHref(a.id) }, a.name)))),
+      v.attachmentsMore ? el("p", { class: "mail-hint" }, text(t, "mail-ui-truncated", "Only the first entries are shown.")) : null) : null;
+    const sources = v.sources.length ? el("section", { class: "mail-work-sources" },
+      el("h4", {}, text(t, "mail-ui-sources", "Found at")),
+      el("ul", {}, ...v.sources.map((s) => el("li", {}, [s.origin, s.account, s.path, formatDate(s.at, this.lang)].filter(Boolean).join(" · "))))) : null;
+    const actions: HTMLElement[] = [];
+    if (!this.composing) {
+      if (editable(r)) {
+        actions.push(el("button", { type: "button", class: "mail-work-edit", onclick: () => this.edit() }, text(t, "mail-ui-edit-draft", "Edit draft")));
+        actions.push(this.actionOf("send", r.id));
+      }
+      if (r.state === "sending" || r.state === "unclear") actions.push(this.actionOf("withdrawSending", r.id));
+      if (!editable(r)) {
+        actions.push(el("button", { type: "button", class: "mail-work-reply", onclick: () => void this.reply(false) }, text(t, "mail-ui-compose-reply", "Reply")));
+        actions.push(el("button", { type: "button", class: "mail-work-reply-all", onclick: () => void this.reply(true) }, text(t, "mail-ui-compose-reply-all", "Reply to all")));
+        actions.push(el("button", { type: "button", class: "mail-work-forward", onclick: () => this.forward() }, text(t, "mail-ui-compose-forward", "Forward")));
+      }
+    }
+    put(box,
+      el("h3", {}, r.subject || text(t, "mail-ui-no-subject", "(no subject)")),
+      protectedLine(v.protectedBy, this.api),
+      head,
+      el("div", { class: "mail-actions" }, ...actions, el("a", { class: "mail-work-open-object", href: objectHref(r.id) }, text(t, "mail-ui-open-object", "Open as object"))),
+      this.message,
+      body, atts, sources);
+  }
+}

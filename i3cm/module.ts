@@ -27,7 +27,7 @@ import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef,
  * transaction hook. Kernels from 0.12.2 to 0.13.0-alpha.1 refuse the pre-release `minKernel`
  * (`module.bad_part`), so the component never reaches a kernel that cannot link it.
  */
-export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.25.1", minKernel: "0.13.0-beta.7", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room", "host-room-protection", "room-kind-later", "object-protected-by", "hook-report"] };
+export const module = { name: "mail", requires: ["base", "dms", "tpl"], mandatory: true, version: "0.26.0", minKernel: "0.13.0-beta.7", kernelFeatures: ["module-transactions", "failures", "weak-references", "room-kinds", "seats", "query-room", "host-room-protection", "room-kind-later", "object-protected-by", "hook-report"] };
 /** The start number of the module's colors (read by kernels that know module colors; ignored before). */
 export const color = { start: 12 };
 /**
@@ -651,10 +651,16 @@ export const filters: Record<string, FilterDef> = {
 /**
  * The pages of the module (templates in `ui/mail.html`, built by the browser code in `ui/`). They
  * only call the module's operations and the kernel's routes; the server checks every call. The
+ * work page Mail is for whoever reads a mailbox or may make an own one: a profile that reads
+ * mails (`reader` and those that include it, `seatReader` of a seat of a mailbox room and those
+ * that include it) or `mailboxUser` (who gets the way to "My mailbox" while it reads none). The
  * administration pages are for whoever may write mailboxes (`mailboxAdmin`; the tenant
  * administrator too); "My mailbox" for whoever may make an own mailbox (`mailboxUser`).
  */
 export const pages: PageDef[] = [
+  /** The mailboxes, their mails, reading one, and writing: new, reply, forward, edit, send. */
+  { name: "main", level: "work", title: "Mail", titleKey: "mail-page-main",
+    requires: { profiles: ["reader", "seatReader", "mailboxUser"] }, icon: "mail.svg" },
   /** The mailboxes: list and search, a new one, the two switches, the room and its seats. */
   { name: "mailboxes", level: "moduleadmin", title: "Mailboxes", titleKey: "mail-page-mailboxes",
     requires: { may: { art: "write", type: "mail:Mailbox", room: "mail" } } },

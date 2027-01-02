@@ -14,28 +14,34 @@ const html = read("i3cm/ui/mail.html");
 const ftl = { en: read("i3cm/i18n/en.ftl"), de: read("i3cm/i18n/de.ftl") };
 const keys = (text) => new Set([...text.matchAll(/^([A-Za-z][\w-]*)\s*=/gm)].map((m) => m[1]));
 
-/** The pages of module.ts: name, level, titleKey and the text of requires. */
+/** The pages of module.ts: name, level, titleKey, the text of requires and the icon (if any). */
 function pages() {
   const m = /^export const pages: PageDef\[\] = \[[\s\S]*?\n\];/m.exec(moduleTs);
   assert.ok(m, "module.ts declares pages");
-  return [...m[0].matchAll(/\{ name: "([^"]+)", level: "([^"]+)", title: "([^"]+)", titleKey: "([^"]+)",\s*requires: (\{[^\n]*\}) \}/g)]
-    .map(([, name, level, , titleKey, requires]) => ({ name, level, titleKey, requires }));
+  return [...m[0].matchAll(/\{ name: "([^"]+)", level: "([^"]+)", title: "([^"]+)", titleKey: "([^"]+)",\s*requires: (\{[^\n]*?\})(?:, icon: "([^"]+)")? \},?\n/g)]
+    .map(([, name, level, , titleKey, requires, icon]) => ({ name, level, titleKey, requires, ...(icon ? { icon } : {}) }));
 }
 
 const ADMIN = '{ may: { art: "write", type: "mail:Mailbox", room: "mail" } }';
 
 test("the pages with level, titleKey and requires", () => {
   assert.deepEqual(pages(), [
+    { name: "main", level: "work", titleKey: "mail-page-main", requires: '{ profiles: ["reader", "seatReader", "mailboxUser"] }', icon: "mail.svg" },
     { name: "mailboxes", level: "moduleadmin", titleKey: "mail-page-mailboxes", requires: ADMIN },
     { name: "stock", level: "moduleadmin", titleKey: "mail-page-stock", requires: ADMIN },
     { name: "letterheads", level: "moduleadmin", titleKey: "mail-page-letterheads", requires: ADMIN },
     { name: "my-mailbox", level: "self", titleKey: "mail-page-my-mailbox", requires: '{ may: { art: "create", type: "mail:OwnMailbox", room: "mail" } }' },
   ]);
   assert.match(moduleTs, /import type \{[^}]*PageDef[^}]*\} from "@i3cm\/lib";/);
+  // the work page's icon is a plain SVG in ui/icons/, drawn in the colour of the text
+  const icon = read("i3cm/ui/icons/mail.svg");
+  assert.match(icon, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.doesNotMatch(icon, /<(script|style|image|foreignObject|a)\b|\bstyle=|\bon\w+=|href=/);
+  assert.doesNotMatch(icon.replace(/currentColor|none/g, ""), /(stroke|fill)="[^"]+"/);
 });
 
 test("every page has its template with its element, and every template a page", () => {
-  const tags = { mailboxes: "mail-mailboxes", stock: "mail-stock", letterheads: "mail-letterheads", "my-mailbox": "mail-my-mailbox" };
+  const tags = { main: "mail-work", mailboxes: "mail-mailboxes", stock: "mail-stock", letterheads: "mail-letterheads", "my-mailbox": "mail-my-mailbox" };
   for (const p of pages()) {
     const re = new RegExp(`<template data-page="mail" data-name="${p.name}">[\\s\\S]*?<${tags[p.name]}></${tags[p.name]}>[\\s\\S]*?</template>`);
     assert.match(html, re, p.name);

@@ -1,0 +1,356 @@
+// The work page Mail (<mail-work>) and its form (<mail-compose>), against a fake server: the
+// mailboxes with their counts, the list newest first with search and "Load more", reading a mail
+// (also with a hostile subject and text), reply, reply to all, forward, edit, send and withdraw.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ApiError, byClass, byTag, click, fakeApi, fire, flush, mount, t, textOf, uid, walk } from "./helpers.mjs";
+const { composeCall, composeValues, splitAddresses, NO_SUBJECT } = await import("../../i3cm/ui/compose.ts");
+const { mailPage, mailRowOf, replyAllCc, stateOf, stateText, SCAN, PAGE } = await import("../../i3cm/ui/work.ts");
+
+const MB = uid(21), MB2 = uid(22), PROT = uid(23), ATT = uid(24), SRC = uid(25);
+const M = (n) => uid(100 + n);
+const mailbox = (id, attrs) => ({ id, _version: 1, parts: [{ type: "mail:Mailbox", attributes: attrs }] });
+/** A mail with its parts; `refs` are the references the batch gives. */
+const mail = (id, attrs, { parts = [], refs = {}, ...extra } = {}) => ({
+  id, _version: 4, frozen: false, texts: [],
+  parts: [{ type: "mail:Mail", attributes: attrs }, { type: "dms:Document", attributes: { title: attrs.subject ?? "(no subject)" } }, ...parts],
+  references: { mailbox: [MB], ...refs }, ...extra,
+});
+const EVIL = "<img src=x onerror=alert(1)><script>alert(2)</script>";
+
+function server({ mails, texts = {}, on = () => undefined } = {}) {
+  const boxes = { [MB]: mailbox(MB, { name: "Office", account: "office@example.org", sendFrom: "office@example.org" }), [MB2]: mailbox(MB2, { name: "Archive", account: "archive@example.org" }) };
+  const all = mails ?? {
+    [M(1)]: mail(M(1), { subject: "Offer", from: "anna@example.org", sender: "Anna", to: ["office@example.org"], cc: ["bob@example.org"], receivedAt: "2027-01-02T10:00:00Z" },
+      { parts: [{ type: "mail:Imported", attributes: { importedAt: "2027-01-02T10:00:00Z" } }], refs: { attachments: [ATT] }, texts: ["dms:md", "dms:txt"], protectedBy: PROT }),
+    [M(2)]: mail(M(2), { subject: "Draft to Bob", to: ["bob@example.org"], from: "office@example.org", sendStatus: "draft", receivedAt: "2027-01-01T09:00:00Z" }, { texts: ["dms:md"] }),
+    [M(3)]: mail(M(3), { subject: "Nested", from: "x@example.org", receivedAt: "2027-01-01T08:00:00Z" }, { refs: { carrier: [M(1)] } }),
+    [M(4)]: mail(M(4), { subject: "Other box", from: "y@example.org", receivedAt: "2027-01-01T07:00:00Z" }, { refs: { mailbox: [MB2] } }),
+    [M(5)]: mail(M(5), { subject: "Queued", to: ["carl@example.org"], from: "office@example.org", sendStatus: "draft", receivedAt: "2026-12-31T07:00:00Z" },
+      { parts: [{ type: "mail:SendOrder", attributes: { since: "2026-12-31T07:00:00Z" } }] }),
+  };
+  const order = Object.keys(all);
+  const api = fakeApi(async (req) => {
+    const hit = await on(req);
+    if (hit) return hit;
+    const p = req.path;
+    if (req.method === "GET" && p.startsWith("/v1/types/mail%3AMailbox/objects?limit=")) return { body: [{ id: MB }, { id: MB2 }] };
+    if (req.method === "GET" && p.startsWith("/v1/types/mail%3AMail/objects?attr=receivedAt&desc=true")) {
+      const q = /[?&]q=([^&]*)/.exec(p)?.[1];
+      let ids = order.filter((id) => !q || JSON.stringify(all[id]).toLowerCase().includes(decodeURIComponent(q).toLowerCase()));
+      const after = /[?&]after=([^&]*)/.exec(p)?.[1];
+      if (after) ids = ids.slice(ids.indexOf(decodeURIComponent(after)) + 1);
+      return { body: ids.slice(0, SCAN).map((id) => ({ id })) };
+    }
+    if (req.method === "POST" && p === "/v1/objects/batch") {
+      const pool = { ...boxes, ...all, [SRC]: { id: SRC, parts: [{ type: "mail:Source", attributes: { origin: "imap", account: "office@example.org", path: "INBOX", at: "2027-01-02T10:01:00Z" } }] } };
+      return { body: { objects: req.body.ids.map((i) => pool[i]).filter(Boolean), missing: [] } };
+    }
+    const ev = /^\/v1\/objects\/([^/]+)\/eval\?expr=mails\.count\(\)$/.exec(p);
+    if (ev) return { body: [ev[1] === MB ? 4 : 1] };
+    const obj = /^\/v1\/objects\/([^/?]+)$/.exec(p);
+    if (req.method === "GET" && obj && all[obj[1]]) { const { references, ...o } = all[obj[1]]; return { body: o }; }
+    const tx = /^\/v1\/objects\/([^/]+)\/texts\/dms%3A(md|txt)$/.exec(p);
+    if (tx) return texts[`${tx[1]}:${tx[2]}`] != null ? { body: texts[`${tx[1]}:${tx[2]}`] } : undefined;
+    if (p === `/v1/objects/${M(1)}/ends/attachments?limit=100`) return { body: [{ id: ATT, displayName: EVIL }] };
+    if (p === `/v1/objects/${M(1)}/ends/sources?limit=50`) return { body: [{ id: SRC }] };
+    if (/\/ends\/(attachments|sources)\?limit=/.test(p)) return { body: [] };
+    return undefined;
+  });
+  return api;
+}
+
+const ops = (api, op) => api.calls.filter((c) => c.path === `/v1/modules/mail/ops/${op}`);
+
+test("states from the parts of a mail", () => {
+  const o = (parts, attrs = {}, extra = {}) => ({ id: M(9), parts: [{ type: "mail:Mail", attributes: attrs }, ...parts], ...extra });
+  assert.equal(stateOf(o([], { sendStatus: "draft" })), "draft");
+  assert.equal(stateOf(o([{ type: "mail:SendOrder", attributes: {} }], { sendStatus: "draft" })), "sending");
+  assert.equal(stateOf(o([{ type: "mail:SendOrder", attributes: { unclearAt: "2027-01-02T10:00:00Z" } }])), "unclear");
+  assert.equal(stateOf(o([{ type: "mail:SendLog", attributes: { outcome: "sent" } }])), "sent");
+  assert.equal(stateOf(o([], { sendStatus: "sent" })), "sent");
+  assert.equal(stateOf(o([{ type: "mail:SendLog", attributes: { outcome: "failed" } }], { sendStatus: "draft" })), "failed");
+  assert.equal(stateOf(o([{ type: "mail:SendLog", attributes: { outcome: "withdrawn" } }], { sendStatus: "draft" })), "draft");
+  assert.equal(stateOf(o([{ type: "mail:Imported", attributes: {} }])), "received");
+  const frozen = mailRowOf(o([{ type: "mail:Imported", attributes: {} }], {}, { frozen: true }));
+  assert.equal(stateText(t, frozen), "received · frozen");
+});
+
+test("the page lists the mailboxes with their counts; no mailbox leads to My mailbox", async () => {
+  const api = server();
+  const e = await mount("mail-work", { api });
+  const boxes = byClass(e, "mail-work-box");
+  // by name, with the count the kernel evaluates
+  assert.deepEqual(boxes.map((b) => textOf(b)), ["Archive (1)", "Office (4)"]);
+  assert.equal(boxes[0].getAttribute("aria-current"), "true");
+  const none = await mount("mail-work", { api: fakeApi((req) => (req.path.startsWith("/v1/types/") ? { body: [] } : undefined)) });
+  assert.match(textOf(none), /You read no mailbox yet\./);
+  assert.equal(byClass(none, "mail-work-own-link")[0].getAttribute("href"), "#p=mail/my-mailbox");
+  assert.equal(byClass(none, "mail-work-table").length, 0);
+});
+
+test("the list of a mailbox: newest first, no nested mail, no mail of another mailbox, the columns", async () => {
+  const api = server();
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await flush();
+  const rows = byClass(e, "mail-work-row");
+  assert.deepEqual(rows.map((r) => r.getAttribute("data-id")), [M(1), M(2), M(5)]);
+  const cells = (r) => byTag(r, "td").map((c) => textOf(c));
+  assert.equal(cells(rows[0])[1], "Anna <anna@example.org>");
+  assert.deepEqual(cells(rows[0]).slice(2), ["Offer", "1", "received"]);
+  assert.deepEqual(cells(rows[1]).slice(1), ["→ bob@example.org", "Draft to Bob", "", "draft"]);
+  assert.equal(cells(rows[2])[4], "being sent");
+  // the kernel's list by date, descending, and the batch with references
+  assert.ok(api.calls.some((c) => c.path === `/v1/types/mail%3AMail/objects?attr=receivedAt&desc=true&limit=${SCAN}`));
+  assert.ok(api.calls.some((c) => c.path === "/v1/objects/batch" && c.body.references === true));
+  assert.equal(byClass(e, "mail-work-more").length, 0);
+});
+
+test("search asks q with prefix; an empty result says so", async () => {
+  const api = server();
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await fire(byClass(e, "mail-work-search")[0], "input", { value: "Draft to" });
+  await click(byClass(e, "mail-work-search-go")[0]);
+  assert.ok(api.calls.some((c) => c.path.includes("&q=Draft%20to&prefix=true")));
+  assert.deepEqual(byClass(e, "mail-work-row").map((r) => r.getAttribute("data-id")), [M(2)]);
+  await e.search("nothing-like-it");
+  await flush();
+  assert.match(textOf(e), /No mail of this mailbox matches the search\./);
+});
+
+test("Load more goes on after the cursor; a page without mails of the mailbox is read on", async () => {
+  const mails = {};
+  // a first page of the kernel's list full of another mailbox's mails, then the mailbox's
+  for (let i = 0; i < SCAN; i++) mails[uid(1000 + i)] = mail(uid(1000 + i), { subject: `other ${i}`, receivedAt: "2027-01-02T00:00:00Z" }, { refs: { mailbox: [MB2] } });
+  for (let i = 0; i < PAGE + 10; i++) mails[uid(2000 + i)] = mail(uid(2000 + i), { subject: `mine ${i}`, receivedAt: "2027-01-01T00:00:00Z" });
+  const api = server({ mails });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await flush();
+  // the scan read on to the second page of the kernel, whose 60 mails are all the mailbox's
+  assert.equal(byClass(e, "mail-work-row").length, PAGE + 10);
+  assert.equal(e.next, null);
+  const page = await mailPage(api, MB, "", null);
+  assert.equal(page.rows.length, PAGE + 10);
+  // a full page names where to go on
+  const big = {};
+  for (let i = 0; i < SCAN * 2; i++) big[uid(3000 + i)] = mail(uid(3000 + i), { subject: `m ${i}`, receivedAt: "2027-01-01T00:00:00Z" });
+  const api2 = server({ mails: big });
+  const e2 = await mount("mail-work", { api: api2 });
+  await e2.choose(MB);
+  await flush();
+  assert.equal(byClass(e2, "mail-work-row").length, SCAN);
+  assert.equal(e2.next, uid(3000 + SCAN - 1));
+  await click(byClass(e2, "mail-work-more")[0]);
+  assert.ok(api2.calls.some((c) => c.path.includes(`&after=${uid(3000 + SCAN - 1)}`)));
+  assert.equal(byClass(e2, "mail-work-row").length, SCAN * 2);
+});
+
+test("reading a mail: header, Markdown through the frame's sanitizer, attachments, sources, protection", async () => {
+  const api = server({ texts: { [`${M(1)}:md`]: `Hello ${EVIL}` } });
+  const e = await mount("mail-work", { api });
+  const seen = [];
+  e.renderMd = (md) => { seen.push(md); const p = document.createElement("p"); p.append(md); return p; };
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[0]);
+  const read = byClass(e, "mail-work-read")[0];
+  assert.match(textOf(byClass(read, "mail-work-head")[0]), /FromAnna <anna@example\.org>Tooffice@example\.orgCcbob@example\.org/);
+  // the Markdown went to the renderer as text, never into the page as HTML
+  assert.deepEqual(seen, [`Hello ${EVIL}`]);
+  assert.equal(byTag(read, "base-protected-by")[0].getAttribute("room"), PROT);
+  const link = byTag(byClass(read, "mail-work-attachments")[0], "a")[0];
+  assert.equal(link.getAttribute("href"), `#a=_id&n=o:${ATT}`);
+  assert.equal(textOf(link), EVIL);
+  assert.match(textOf(byClass(read, "mail-work-sources")[0]), /imap · office@example\.org · INBOX/);
+  // no element came from the hostile text: it stayed text
+  for (const x of walk(e)) assert.ok(!["script", "img", "iframe"].includes(x.localName), x.localName);
+  // the renderer the page uses by default takes images as their text
+  assert.equal(typeof (await mount("mail-work", { api })).renderMd, "function");
+});
+
+test("a mail without Markdown shows its plain text in a pre; a hostile subject stays text", async () => {
+  const evil = { [M(7)]: mail(M(7), { subject: EVIL, from: "eve@example.org", receivedAt: "2027-01-02T10:00:00Z" }, { parts: [{ type: "mail:Imported", attributes: {} }], texts: ["dms:txt", "dms:html"] }) };
+  const api = server({ mails: evil, texts: { [`${M(7)}:txt`]: `plain ${EVIL}` } });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  assert.equal(textOf(byClass(e, "mail-work-open")[0]), EVIL);
+  await click(byClass(e, "mail-work-open")[0]);
+  const pre = byClass(e, "mail-work-txt")[0];
+  assert.equal(pre.localName, "pre");
+  assert.deepEqual(pre.children, [`plain ${EVIL}`]);
+  // the HTML text of the mail is never asked for
+  assert.ok(!api.calls.some((c) => c.path.includes("texts/dms%3Ahtml")));
+  for (const x of walk(e)) assert.ok(!["script", "img"].includes(x.localName), x.localName);
+});
+
+test("reply takes what reply gives and makes a draft answering the mail", async () => {
+  const api = server({
+    on: (req) => {
+      if (req.path === "/v1/modules/mail/ops/reply") return { body: { to: ["anna@example.org"], subject: "Re: Offer", markdown: "On …, Anna wrote:\n> hi", warnings: [{ error_id: "mail.address_dropped", params: { address: "bad address" } }] } };
+      // the new draft, read afterwards (an existing mail of the fake server)
+      if (req.path === "/v1/modules/mail/ops/draft") return { body: { mail: M(2), attachments: [] } };
+      return undefined;
+    },
+  });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[0]);
+  await click(byClass(e, "mail-work-reply")[0]);
+  assert.deepEqual(ops(api, "reply")[0].body, { id: M(1) });
+  const form = byTag(e, "mail-compose")[0];
+  assert.match(textOf(form), /Left out, not plain addresses: bad address/);
+  assert.equal(byClass(form, "mail-compose-input-to")[0].value, "anna@example.org");
+  await fire(byClass(form, "mail-compose-input-markdown")[0], "input", { value: "Thanks!\n\nOn …, Anna wrote:\n> hi" });
+  await click(byClass(form, "mail-compose-submit")[0]);
+  const d = ops(api, "draft")[0];
+  assert.deepEqual(d.body, { mailbox: MB, to: ["anna@example.org"], subject: "Re: Offer", markdown: "Thanks!\n\nOn …, Anna wrote:\n> hi", answering: M(1) });
+  assert.ok(d.headers["Idempotency-Key"]);
+  assert.equal(byTag(e, "mail-compose").length, 0);
+  assert.match(textOf(e), /The draft was saved\./);
+});
+
+test("reply to all puts the mail's To and Cc into Cc, without the reply's recipients and the mailbox's own address", async () => {
+  const row = { to: ["office@example.org", "dora@example.org"], cc: ["Anna@example.org", "bob@example.org"] };
+  assert.deepEqual(replyAllCc(row, ["anna@example.org"], ["office@example.org"]), ["dora@example.org", "bob@example.org"]);
+  const api = server({ on: (req) => (req.path === "/v1/modules/mail/ops/reply" ? { body: { to: ["anna@example.org"], subject: "Re: Offer", markdown: "" } } : undefined) });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[0]);
+  await click(byClass(e, "mail-work-reply-all")[0]);
+  const form = byTag(e, "mail-compose")[0];
+  assert.equal(byClass(form, "mail-compose-input-cc")[0].value, "bob@example.org");
+  assert.equal(form.mode, "replyAll");
+});
+
+test("forward calls forward with the recipients, the text and asAttachment", async () => {
+  const api = server({ on: (req) => (req.path === "/v1/modules/mail/ops/forward" ? { body: { mail: M(9), forwarded: [ATT] } } : undefined) });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[0]);
+  await click(byClass(e, "mail-work-forward")[0]);
+  const form = byTag(e, "mail-compose")[0];
+  await fire(byClass(form, "mail-compose-input-to")[0], "input", { value: "carl@example.org; dora@example.org" });
+  await fire(byClass(form, "mail-compose-input-markdown")[0], "input", { value: "FYI" });
+  await fire(byClass(form, "mail-compose-input-asAttachment")[0], "change", { checked: true });
+  await click(byClass(form, "mail-compose-submit")[0]);
+  assert.deepEqual(ops(api, "forward")[0].body, { id: M(1), to: ["carl@example.org", "dora@example.org"], additionalText: { md: "FYI" }, asAttachment: true });
+});
+
+test("a new mail needs a mailbox; the draft goes to the mailbox chosen", async () => {
+  const api = server({ on: (req) => (req.path === "/v1/modules/mail/ops/draft" ? { body: { mail: M(8) } } : undefined) });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-new")[0]);
+  const form = byTag(e, "mail-compose")[0];
+  await fire(byClass(form, "mail-compose-input-mailbox")[0], "change", { value: "" });
+  await click(byClass(form, "mail-compose-submit")[0]);
+  assert.equal(ops(api, "draft").length, 0);
+  assert.match(textOf(form), /Choose the mailbox to write from\./);
+  await fire(byClass(form, "mail-compose-input-mailbox")[0], "change", { value: MB2 });
+  await fire(byClass(form, "mail-compose-input-to")[0], "input", { value: "anna@example.org" });
+  await fire(byClass(form, "mail-compose-input-subject")[0], "input", { value: "Hello" });
+  await click(byClass(form, "mail-compose-submit")[0]);
+  assert.deepEqual(ops(api, "draft")[0].body, { mailbox: MB2, to: ["anna@example.org"], subject: "Hello" });
+});
+
+test("a refusal of the server stays in the form, with the line of a protecting room", async () => {
+  const api = server({ on: (req) => (req.path === "/v1/modules/mail/ops/draft" ? { status: 403, body: { error_id: "room.protected", description: "the room is protected", params: { room: PROT } } } : undefined) });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-new")[0]);
+  const form = byTag(e, "mail-compose")[0];
+  await fire(byClass(form, "mail-compose-input-to")[0], "input", { value: "anna@example.org" });
+  await click(byClass(form, "mail-compose-submit")[0]);
+  assert.match(textOf(form), /the room is protected/);
+  assert.equal(byTag(form, "base-protected-by")[0].getAttribute("room"), PROT);
+  assert.equal(byTag(e, "mail-compose").length, 1);
+});
+
+test("a draft: Edit writes one order against the version read, Send is the frame's action", async () => {
+  const orders = [];
+  const api = server({
+    texts: { [`${M(2)}:md`]: "Hi Bob" },
+    on: (req) => (req.method === "POST" && req.path === "/v1/orders" ? (orders.push(req), { body: {} }) : undefined),
+  });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[1]);
+  const send = byClass(e, "mail-work-send")[0];
+  assert.equal(send.localName, "base-action");
+  assert.equal(send.getAttribute("op"), "mail/send");
+  assert.deepEqual(JSON.parse(send.getAttribute("params")), { id: M(2) });
+  assert.equal(send.getAttribute("data-confirm-label"), "mail-ui-confirm-send");
+  assert.equal(byClass(e, "mail-work-reply").length, 0);
+  await click(byClass(e, "mail-work-edit")[0]);
+  const form = byTag(e, "mail-compose")[0];
+  assert.equal(byClass(form, "mail-compose-input-markdown")[0].value, "Hi Bob");
+  await fire(byClass(form, "mail-compose-input-cc")[0], "input", { value: "carl@example.org" });
+  await fire(byClass(form, "mail-compose-input-subject")[0], "input", { value: "" });
+  await click(byClass(form, "mail-compose-submit")[0]);
+  assert.deepEqual(orders[0].body, {
+    ops: [
+      { op: "update", id: M(2), types: { "mail:Mail": { to: ["bob@example.org"], cc: ["carl@example.org"], bcc: null, subject: null }, "dms:Document": { title: NO_SUBJECT } } },
+      { op: "text", id: M(2), textType: "dms:md", content: "Hi Bob" },
+    ],
+    expectVersions: { [M(2)]: 4 },
+  });
+  // after the action ran the list and the mail are read again
+  const before = api.calls.length;
+  byClass(e, "mail-work-send")[0].dispatchEvent({ type: "done", detail: { mail: M(2), state: "waiting" } });
+  await flush();
+  assert.ok(api.calls.length > before);
+});
+
+test("a conflict while editing keeps the text and says so", async () => {
+  const api = server({ texts: { [`${M(2)}:md`]: "Hi" }, on: (req) => (req.path === "/v1/orders" ? { status: 409, body: { error_id: "version.changed", description: "changed" } } : undefined) });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[1]);
+  await click(byClass(e, "mail-work-edit")[0]);
+  const form = byTag(e, "mail-compose")[0];
+  await fire(byClass(form, "mail-compose-input-markdown")[0], "input", { value: "Hi, new" });
+  await click(byClass(form, "mail-compose-submit")[0]);
+  assert.match(textOf(form), /Someone else changed the draft meanwhile/);
+  assert.equal(form.values.markdown, "Hi, new");
+});
+
+test("a mail being sent offers to take the sending back", async () => {
+  const api = server();
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[2]);
+  const w = byClass(e, "mail-work-withdraw")[0];
+  assert.equal(w.getAttribute("op"), "mail/withdrawSending");
+  assert.deepEqual(JSON.parse(w.getAttribute("params")), { id: M(5) });
+  assert.equal(byClass(e, "mail-work-send").length + byClass(e, "mail-work-edit").length, 0);
+});
+
+test("errors of the server stay in the element: the list, the mailboxes, a mail that cannot be read", async () => {
+  let fail = true;
+  const api = server({ on: (req) => (fail && req.path.startsWith("/v1/types/mail%3AMail/objects") ? { status: 403, body: { error_id: "rights.denied", description: "not allowed" } } : undefined) });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  assert.match(textOf(byClass(e, "mail-work-list")[0]), /not allowed/);
+  fail = false;
+  await click(byClass(byClass(e, "mail-work-list")[0], "mail-retry")[0]);
+  assert.equal(byClass(e, "mail-work-row").length, 3);
+  await e.read(uid(999));
+  await flush();
+  assert.match(textOf(byClass(e, "mail-work-read")[0]), /no such object/);
+  const down = await mount("mail-work", { api: fakeApi(() => ({ status: 503, body: { error_id: "server.busy", description: "busy" } })) });
+  assert.match(textOf(down), /busy/);
+  assert.equal(byClass(down, "mail-retry").length, 1);
+});
+
+test("the form's pieces: addresses, empty values, the calls", () => {
+  assert.deepEqual(splitAddresses(" a@x.org, b@x.org;A@x.org  c@x.org "), ["a@x.org", "b@x.org", "c@x.org"]);
+  const v = composeValues({ mailbox: MB, to: ["a@x.org"] });
+  assert.deepEqual(composeCall("new", v), { path: "/v1/modules/mail/ops/draft", body: { mailbox: MB, to: ["a@x.org"] } });
+  assert.deepEqual(composeCall("forward", composeValues({ id: M(1), to: ["a@x.org"] })).body, { id: M(1), to: ["a@x.org"], asAttachment: false });
+  // answering only for a reply
+  assert.equal(composeCall("new", composeValues({ mailbox: MB, answering: M(1) })).body.answering, undefined);
+  assert.equal(composeCall("reply", composeValues({ mailbox: MB, answering: M(1) })).body.answering, M(1));
+  assert.ok(ApiError);
+});

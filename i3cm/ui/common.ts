@@ -137,6 +137,18 @@ export function yesNo(t: T, v: boolean): string {
 /** The style of the module's pages, once in the code: each page puts it first into itself. */
 export const PAGE_CSS =
   "mail-mailboxes, mail-stock, mail-my-mailbox, mail-letterheads { display: block; padding: 12px; max-width: 64em; }" +
+  "mail-work { display: block; padding: 12px; }" +
+  ".mail-work-grid { display: grid; grid-template-columns: minmax(10em, 16em) 1fr; gap: 16px; align-items: start; }" +
+  "@media (max-width: 40em) { .mail-work-grid { grid-template-columns: 1fr; } }" +
+  ".mail-work-box-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }" +
+  ".mail-work-box { text-align: left; width: 100%; }" +
+  ".mail-work-box[aria-current=\"true\"], .mail-work-row[aria-current=\"true\"] { font-weight: 600; }" +
+  ".mail-work-account { display: block; font-size: smaller; }" +
+  ".mail-work-open { background: none; border: none; padding: 0; color: inherit; text-align: left; cursor: pointer; text-decoration: underline; }" +
+  ".mail-work-read { margin-top: 16px; border-top: 1px solid var(--colorNeutralStroke2, #e0e0e0); }" +
+  ".mail-work-body { max-width: 48em; overflow-wrap: anywhere; }" +
+  "pre.mail-work-body, .mail-work-md pre { white-space: pre-wrap; }" +
+  ".mail-compose-box { border: 1px solid var(--colorNeutralStroke2, #e0e0e0); padding: 8px 12px; margin: 8px 0; }" +
   ".mail-toolbar, .mail-form-buttons, .mail-run-buttons, .mail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }" +
   ".mail-field { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }" +
   ".mail-field input[type=\"text\"], .mail-field input[type=\"number\"], .mail-field input[type=\"password\"], .mail-field input[type=\"search\"], .mail-field select, .mail-field textarea { max-width: 32em; }" +
