@@ -3,7 +3,12 @@
 // attributes `multiple`, `include`, `ref-type`, `field-id`, `label`; properties `value` (ids: a
 // list with `multiple`, else one id or null), `chosen` (`[{id, label, kind}]`, label null without
 // a readable name); event `change` with `{value}`, the text field's own `change` stays inside.
-// Enter in the text field never sends a surrounding form: with hits shown it chooses the first.
+// Enter in the text field never sends a surrounding form: with hits shown that answer the text as
+// typed it chooses the first (typed on, the hits are stale until the next answer: `aria-busy` on
+// the list, Enter chooses nothing). Event `resolved` with `{chosen}` when names of entries set by
+// id were read; `change` only when the value changed. On its own (not in a form) and without
+// `api` it fires `i3cm-principal-picker` when connected; a search without `api` says so
+// (`picker.no_api`).
 // Like the form, it imports nothing of the module.
 import { ApiError, I3cmElement, el, type Api } from "@i3cm/ui";
 
@@ -42,6 +47,8 @@ export class MailPrincipalPicker extends I3cmElement {
   private hits: Pick[] = [];
   private gen = 0;
   private query = "";
+  /** The text the hits answer: typed on, they are stale until the next answer. */
+  private hitsFor = "";
   private message: string | null = null;
   /** Ids whose names are read, once each. */
   private naming = new Set<string>();
@@ -99,6 +106,7 @@ export class MailPrincipalPicker extends I3cmElement {
   private async nameAll(): Promise<void> {
     const api = this.api as Api | undefined;
     if (!api) return;
+    let read = false;
     for (const p of this.picks) {
       if (p.name != null || this.naming.has(p.id) || this.names.has(p.id)) continue;
       this.naming.add(p.id);
@@ -112,16 +120,37 @@ export class MailPrincipalPicker extends I3cmElement {
       this.names.set(p.id, name);
       this.naming.delete(p.id);
       for (const x of this.picks) if (x.id === p.id) x.name = name;
+      read = read || this.picks.some((x) => x.id === p.id);
       this.draw();
     }
+    if (read) this.dispatchEvent(new CustomEvent("resolved", { detail: { chosen: this.chosen }, bubbles: true }));
   }
+
+  connectedCallback(): void {
+    (I3cmElement.prototype as unknown as { connectedCallback?: () => void }).connectedCallback?.call(this);
+    this.draw();
+    // on its own (a form passes its api on to its pickers): the frame sets api and texts
+    const inForm = typeof this.closest === "function" && !!this.closest("mail-operation-form, base-operation-form");
+    if (!this.api && !inForm) this.dispatchEvent(new CustomEvent("i3cm-principal-picker", { bubbles: true, composed: true }));
+  }
+
+  /** The error id of the last failed search (`picker.no_api` without api), or null. */
+  private failedId: string | null = null;
 
   /** Search as the person types: from two characters, one request per type, older answers dropped. */
   async search(q: string): Promise<void> {
     this.query = q;
     const gen = ++this.gen;
     const text = q.trim();
-    if (text.length < 2) { this.hits = []; this.draw(); return; }
+    if (text.length < 2) { this.hits = []; this.hitsFor = q; this.message = null; this.failedId = null; this.draw(); return; }
+    if (typeof this.api !== "function") {
+      this.hits = []; this.hitsFor = q; this.failedId = "picker.no_api";
+      this.message = this.tx("mail-form-picker-no-api", "This search is not connected to the server.");
+      this.draw();
+      return;
+    }
+    // the hits shown answer the old text: stale until this answer
+    this.draw();
     const found: Pick[] = [];
     try {
       for (const type of this.types) {
@@ -136,13 +165,17 @@ export class MailPrincipalPicker extends I3cmElement {
     } catch (e) {
       if (gen !== this.gen) return;
       this.hits = [];
+      this.hitsFor = q;
+      this.failedId = e instanceof ApiError ? e.error_id : null;
       this.message = e instanceof ApiError ? e.description ?? e.error_id ?? e.message : String(e);
       this.draw();
       return;
     }
     if (gen !== this.gen) return;
     this.message = null;
+    this.failedId = null;
     this.hits = found;
+    this.hitsFor = q;
     this.draw();
   }
 
@@ -152,16 +185,18 @@ export class MailPrincipalPicker extends I3cmElement {
     // a search answer still on its way does not open the hits again
     ++this.gen;
     if (p.name != null) this.names.set(p.id, p.name);
+    const before = JSON.stringify(this.value);
     this.picks = this.multiple ? (this.picks.some((x) => x.id === p.id) ? this.picks : [...this.picks, p]) : [p];
     this.hits = [];
     this.query = "";
+    this.hitsFor = "";
     this.draw();
-    this.fire();
+    if (JSON.stringify(this.value) !== before) this.fire();
   }
 
   /** Take a choice off again. */
   unchoose(id: string): void {
-    if (this.off) return;
+    if (this.off || !this.picks.some((p) => p.id === id)) return;
     this.picks = this.picks.filter((p) => p.id !== id);
     this.draw();
     this.fire();
@@ -209,7 +244,7 @@ export class MailPrincipalPicker extends I3cmElement {
           const k = ev as KeyboardEvent;
           if (k.isComposing || k.key !== "Enter") return;
           k.preventDefault?.();
-          if (this.hits.length) this.choose(this.hits[0]);
+          if (this.hits.length && this.hitsFor === this.query) this.choose(this.hits[0]);
         } }) as HTMLInputElement;
       const hits = el("ul", { class: "mail-hits", role: "listbox", id: listId, hidden: true });
       const msg = el("p", { class: "mail-error", role: "alert", hidden: true });
@@ -227,9 +262,12 @@ export class MailPrincipalPicker extends I3cmElement {
     hits.replaceChildren(...this.hits.map((p) => el("li", { role: "option", "aria-selected": "false" },
       el("button", { type: "button", class: "mail-choose", onclick: () => this.choose(p) }, this.shown(p)))));
     hits.hidden = !this.hits.length;
+    // typed on: the hits shown wait for the next answer
+    if (this.hits.length && this.hitsFor !== this.query) hits.setAttribute("aria-busy", "true"); else hits.removeAttribute("aria-busy");
     input.setAttribute("aria-expanded", this.hits.length ? "true" : "false");
     if (!this.query) { input.value = ""; input.setAttribute("value", ""); }
     msg.replaceChildren(this.message ?? "");
     msg.hidden = !this.message;
+    if (this.failedId) msg.setAttribute("data-error", this.failedId); else msg.removeAttribute("data-error");
   }
 }

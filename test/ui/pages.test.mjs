@@ -269,14 +269,16 @@ test("stock: starting again during an automatic run stops the old one; Stop ends
   gates[0]();
   await flush();
   assert.equal(sent.length, 4);
-  assert.equal(e.state.prepareStock.first.limit, 5);
-  assert.equal(e.state.prepareStock.totals.calls, 1);
+  // the page shows the new run only: one call so far, not the old run's answer
+  assert.match(textOf(s), /Running… 1 calls so far\./);
+  assert.equal(byTag(byClass(s, "mail-answers")[0], "li").length, 1);
   // Stop ends the new run after the call under way
   await click(byClass(s, "mail-stop")[0]);
   gates[1]();
   await flush();
   assert.equal(sent.length, 4);
-  assert.equal(e.state.prepareStock.running, false);
+  assert.equal(byClass(s, "mail-stop").length, 0);
+  assert.match(textOf(s), /2 calls; not through yet/);
   // leaving the page stops a run after the call under way
   await click(byClass(s, "mail-continue")[0]);
   assert.equal(sent.length, 5);

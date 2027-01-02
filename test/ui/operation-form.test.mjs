@@ -414,3 +414,87 @@ test("the picker: chosen with label and kind, Enter chooses the first hit and ne
   box.dispatchEvent({ type: "change", stopPropagation() { stopped = true; } });
   assert.ok(stopped);
 });
+
+test("while the question is open the fields are locked, values = and reset() wait, the body is the one asked about", async () => {
+  const { api, e } = await form(ok, { operation: "mail:x", confirm: "Really?" }, [{ name: "limit", kind: "number" }]);
+  let answer = null;
+  e.ask = () => new Promise((r) => { answer = r; });
+  e.values = { limit: "3" };
+  const sending = e.submit();
+  await flush();
+  assert.ok(input(e, "limit").hasAttribute("disabled"));
+  assert.ok(byClass(e, "mail-submit")[0].hasAttribute("disabled"));
+  e.values = { limit: "9" };
+  assert.equal(input(e, "limit").value, "3");
+  answer(true);
+  assert.equal(await sending, true);
+  assert.deepEqual(calls(api)[0].body, { limit: 3 });
+  // after the answer the values set meanwhile are taken (and stay after success, as set last)
+  assert.equal(input(e, "limit").value, "9");
+  assert.ok(!input(e, "limit").hasAttribute("disabled"));
+});
+
+test("another operation asks the frame again for the texts of its module", async () => {
+  const { e } = await form(ok);
+  const asked = [];
+  e.addEventListener("i3cm-operation-form", () => asked.push(e.getAttribute("operation")));
+  e.setAttribute("operation", "tpl:publish");
+  e.attributeChangedCallback("operation", "mail:createMailbox", "tpl:publish");
+  e.attributeChangedCallback("operation", "tpl:publish", "tpl:publish");
+  assert.deepEqual(asked, ["tpl:publish"]);
+});
+
+test("the picker: resolved after reading names, change only when the value changed, stale hits choose nothing", async () => {
+  const P = uid(41), H = uid(42);
+  let hold = null;
+  const api = fakeApi(async (req) => {
+    if (req.path === `/v1/objects/${P}`) return { body: { id: P, types: [{ displayName: "Pia" }] } };
+    if (req.path.includes("q=hol")) await new Promise((r) => { hold = r; });
+    return { body: req.path.includes("PersonAccount") ? [{ id: H, displayName: "Holger" }] : [] };
+  });
+  const p = document.createElement("mail-principal-picker");
+  p.setAttribute("multiple", "");
+  const resolved = [], changes = [];
+  p.addEventListener("resolved", (ev) => resolved.push(ev.detail));
+  p.addEventListener("change", (ev) => changes.push(ev.detail));
+  document.connect(p);
+  Object.assign(p, { api, t: (k) => k });
+  p.value = [P];
+  await flush();
+  assert.deepEqual(resolved, [{ chosen: [{ id: P, label: "Pia", kind: null }] }]);
+  assert.deepEqual(changes, []);
+  const box = byClass(p, "mail-pick-search")[0];
+  await fire(box, "input", { value: "ho" });
+  assert.equal(byClass(p, "mail-choose").length, 1);
+  // typed on: the hits wait for the next answer, Enter chooses nothing
+  fire(box, "input", { value: "hol" });
+  await flush();
+  const list = byClass(p, "mail-hits")[0];
+  assert.equal(list.getAttribute("aria-busy"), "true");
+  box.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() {} });
+  assert.deepEqual(p.value, [P]);
+  // one request per type (persons, then groups)
+  hold();
+  await flush();
+  hold();
+  await flush();
+  assert.equal(list.getAttribute("aria-busy"), null);
+  await click(byClass(p, "mail-choose")[0]);
+  assert.deepEqual(changes, [{ value: [P, H] }]);
+  // choosing what is chosen already, or removing what is not, changes nothing
+  p.choose({ id: H, name: "Holger" });
+  p.unchoose(uid(99));
+  assert.equal(changes.length, 1);
+});
+
+test("the picker on its own: without api it asks the frame, and a search says it is not connected", async () => {
+  const p = document.createElement("mail-principal-picker");
+  let asked = null;
+  p.addEventListener("i3cm-principal-picker", (ev) => { asked = [ev.bubbles, ev.composed]; });
+  document.connect(p);
+  assert.deepEqual(asked, [true, true]);
+  await p.search("an");
+  const msg = byClass(p, "mail-error")[0];
+  assert.equal(msg.getAttribute("data-error"), "picker.no_api");
+  assert.match(textOf(msg), /not connected to the server/);
+});

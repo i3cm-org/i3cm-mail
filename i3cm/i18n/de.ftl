@@ -166,6 +166,7 @@ mail-form-unnamed = (ohne Namen)
 mail-form-none = —
 mail-form-search = Suchen (ab 2 Zeichen)
 mail-form-remove = { $name } entfernen
+mail-form-picker-no-api = Diese Suche ist nicht mit dem Server verbunden.
 mail-form-dry-done = Probelauf: nichts wurde geschrieben.
 mail-form-no-api = Das Formular ist nicht mit dem Server verbunden.
 mail-form-not-a-date = Bitte ein Datum eingeben (JJJJ-MM-TT).

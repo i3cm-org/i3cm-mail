@@ -34,7 +34,11 @@ world and the operations are unchanged.
   answer of the server to a real sending, after success or `reset()` the values set last and the
   defaults again, `form.no_api` without `api` and the event `i3cm-operation-form` when connected
   without it, refusals at their field and the line of a protecting room; the picker gives `chosen`
-  (`{id, label, kind}`), chooses the first hit on Enter and never sends the form with it.
+  (`{id, label, kind}`), chooses the first hit on Enter and never sends the form with it. While
+  the question before sending is open the form is locked and sends the body asked about; another
+  `operation` asks the frame for its texts again. The picker says `resolved` when names of preset
+  ids were read, fires `change` only when the value changed, treats hits as stale while a newer
+  search is on its way, and on its own asks the frame for `api` (`picker.no_api` without it).
 - The CI runs the checks of the page declaration and the component tests with Node against the
   frame of the kernel checkout.
 - The refusal of `createConnectionMailbox` no longer names the connection's owner and drone; the

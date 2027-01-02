@@ -3,9 +3,12 @@
 // its interface: attributes `operation`, `schema`, `submit-label` or `submit-label-key`, `confirm`
 // and `data-confirm-label`, `dry-run-param`, `keep`; properties `api`, `t`, `mt`, `open`, `save`,
 // `schema`, `values`, `ask`; methods `submit()`, `dryRun()`, `reset()`; events `done`, `dry-run`,
-// `failed` and, connected without `api`, `i3cm-operation-form`. It imports nothing of the module
-// (its picker is used by its tag), so that replacing it changes only the tag names. Being module
-// code, its own texts are the module's (`mt`, else `t`).
+// `failed` and, connected without `api` or when `operation` changes, `i3cm-operation-form`. The
+// body is fixed before the question; while it is open the fields are locked and `values =` and
+// `reset()` wait for the answer. It imports nothing of the module (its picker is used by its tag),
+// so that replacing it changes only the tag names. Being module code, its own texts are the
+// module's (`mt`, else `t`). The answer is shown by the frame's <base-action-result>, which the
+// frame registers (the kernel's `@i3cm/ui` does not export it; outside the frame it is not drawn).
 import { ApiError, I3cmElement, el, type Api } from "@i3cm/ui";
 
 /** The kinds of fields. */
@@ -250,6 +253,8 @@ export class MailOperationForm extends I3cmElement {
   #result: { dry: boolean; answer: unknown } | null = null;
   #busy = false;
   #asking = false;
+  /** What waits for the answer to the question: `values =` and `reset()`. */
+  #later: Array<() => void> = [];
   #idem: { submit: { what: string; key: string } | null; dry: { what: string; key: string } | null } = { submit: null, dry: null };
   #uid = `mof${++seq}`;
   #rows = new Map<string, Row>();
@@ -288,6 +293,8 @@ export class MailOperationForm extends I3cmElement {
   get values(): Raw { return shownValues(this.#schema, this.#raw); }
   /** Fill the form: missing fields take their default, secrets are not taken. */
   set values(v: Raw) {
+    // while the question before sending is open the fields stay as they are sent
+    if (this.#asking) { this.#later.push(() => { this.values = v; }); return; }
     this.#given = v && typeof v === "object" ? { ...v } : {};
     if (!this.#box) this.#readSchema();
     this.#raw = startValues(this.#schema, this.#given);
@@ -299,8 +306,16 @@ export class MailOperationForm extends I3cmElement {
     (I3cmElement.prototype as unknown as { connectedCallback?: () => void }).connectedCallback?.call(this);
     if (!this.#box) this.#readSchema();
     // put into the page after the frame wired it: the frame sets api and the texts
-    if (!this.api) this.dispatchEvent(new CustomEvent("i3cm-operation-form", { bubbles: true, composed: true }));
+    if (!this.api) this.#request();
   }
+
+  static get observedAttributes(): string[] { return ["operation"]; }
+  /** Another operation: the texts of its module (the frame sets `mt` again). */
+  attributeChangedCallback(name: string, old: string | null, now: string | null): void {
+    if (name === "operation" && old !== now && this.isConnected) this.#request();
+  }
+
+  #request(): void { this.dispatchEvent(new CustomEvent("i3cm-operation-form", { bubbles: true, composed: true })); }
 
   override update(): void {
     // the texts came or changed: labels, hints and messages anew (the values stay)
@@ -349,6 +364,7 @@ export class MailOperationForm extends I3cmElement {
 
   /** Back to the start: the values set last over the defaults, no errors, no answer, no keys. */
   reset(): void {
+    if (this.#asking) { this.#later.push(() => this.reset()); return; }
     this.#raw = startValues(this.#schema, this.#given);
     this.#invalid = {}; this.#failure = null; this.#refusal = null; this.#result = null; this.#idem = { submit: null, dry: null };
     this.#putAll();
@@ -389,20 +405,28 @@ export class MailOperationForm extends I3cmElement {
       this.#focusFirst();
       return false;
     }
+    const [ns, op] = name;
+    const path = `/v1/modules/${encodeURIComponent(ns)}/ops/${encodeURIComponent(op)}`;
+    // the body as it is now: what the question asks about is what is sent
+    const body = JSON.stringify(operationBody(schema, this.#raw, this.dryRunParam, dryRun));
     if (!dryRun) {
       const key = this.getAttribute("data-confirm-label"), plain = this.getAttribute("confirm");
       const q = key || plain != null ? this.#mtext(key, plain) || key || plain : null;
       if (q) {
         // the question may be answered later (a dialog of the page): nothing else is sent meanwhile
+        // the fields are locked, `values =` and `reset()` wait for the answer
         this.#asking = true;
+        this.#sync();
         let yes = false;
-        try { yes = (await this.ask(q)) === true; } catch { yes = false; } finally { this.#asking = false; }
+        try { yes = (await this.ask(q)) === true; } catch { yes = false; }
+        this.#asking = false;
+        const later = this.#later;
+        this.#later = [];
+        this.#sync();
+        for (const run of later) run();
         if (!yes) return false;
       }
     }
-    const [ns, op] = name;
-    const path = `/v1/modules/${encodeURIComponent(ns)}/ops/${encodeURIComponent(op)}`;
-    const body = JSON.stringify(operationBody(schema, this.#raw, this.dryRunParam, dryRun));
     // a new key for each sending; the same only for the same sending again after no answer came
     const slot = dryRun ? "dry" : "submit", what = `${path}\n${body}`;
     const key = this.#idem[slot]?.what === what ? this.#idem[slot]!.key : freshKey();
@@ -588,6 +612,8 @@ export class MailOperationForm extends I3cmElement {
   #sync(): void {
     if (!this.#box) return;
     this.#box.setAttribute("aria-busy", this.#busy ? "true" : "false");
+    // locked while sending and while the question before sending is open
+    const locked = this.#busy || this.#asking;
     for (const [name, r] of this.#rows) {
       const msg = this.#invalid[name] ?? null;
       r.err.replaceChildren(msg ?? "");
@@ -597,11 +623,11 @@ export class MailOperationForm extends I3cmElement {
       for (const x of r.inputs ?? (r.input ? [r.input] : [])) {
         if (msg) x.setAttribute("aria-invalid", "true"); else x.removeAttribute("aria-invalid");
         if (described) x.setAttribute("aria-describedby", described); else x.removeAttribute("aria-describedby");
-        if (this.#busy) x.setAttribute("disabled", ""); else x.removeAttribute("disabled");
+        if (locked) x.setAttribute("disabled", ""); else x.removeAttribute("disabled");
       }
-      if (r.picker) Object.assign(r.picker, { invalid: !!msg, describedBy: described, disabled: this.#busy });
+      if (r.picker) Object.assign(r.picker, { invalid: !!msg, describedBy: described, disabled: locked });
     }
-    for (const b of this.#bar?.children ?? []) if (b && typeof b === "object") { if (this.#busy) (b as HTMLElement).setAttribute("disabled", ""); else (b as HTMLElement).removeAttribute("disabled"); }
+    for (const b of this.#bar?.children ?? []) if (b && typeof b === "object") { if (locked) (b as HTMLElement).setAttribute("disabled", ""); else (b as HTMLElement).removeAttribute("disabled"); }
     // the live regions change only when what they say changed: a message is not announced again
     const e = this.#failure ?? this.#schemaError;
     if (this.#alert && this.#shownFailure !== e) {
