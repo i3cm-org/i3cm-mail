@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.27.0 (2027-01-02)
+
+The direction of a mail, and what importers say about the folder and themselves. `minKernel` stays
+0.13.0-beta.7; the WIT world is unchanged. Run `upgradeStock` once after the upgrade.
+
+- **Direction of a mail:** `mail:Mail` has `direction` (`in` received, `out` sent or written here,
+  indexed) and `directionBy` (`importer`, `module`, `heuristic`), both written only by the module
+  (`checkMail`; a create in a writer's identity may carry only `out` by `module`, what `draft`
+  gives). Every mail the module writes (draft, reply, forward, send, `compose` with `original`,
+  `sendRendered`, campaigns) is `out` by `module`.
+- **`import` and `addSource` take `direction`** (`in` or `out`, else `mail.bad_direction`, 400),
+  given only when the importer knows it for certain; without it the module guesses (`heuristic`):
+  the folder's special-use marker, then the folder's name (the mailbox's drafts folder, else the
+  common names of sent and drafts folders, case-insensitive, with any hierarchy prefix), then the
+  sender against the mailbox's addresses (`out` only when none of them is among `To`, `Cc` or
+  `Delivered-To`: a mail sent to oneself is received). An importer's value replaces a guessed one;
+  one that contradicts an importer's or the module's value changes nothing and is recorded at the
+  new `mail:Source` (`direction`, `directionConflict: true`), without an error. A mail stored uncut
+  is guessed again when it is cut; nested mails are guessed from their own header.
+- **`folderUse`** at `import` and `addSource`: the folder's special-use marker (`inbox`, `sent`,
+  `drafts`, `trash`, `junk`, `archives`, `all`, `templates`, `outbox`, else `mail.bad_folder_use`),
+  kept at the mail (`@indexed folderUse`), free like `folder`. A mail with it keeps its real folder
+  name: `prepareStock` renames localized drafts and trash folders only of mails without it
+  (filter `localFolder`).
+- **`origin` is free text:** at `import` and `addSource` 1 to 200 printable characters, the
+  importer's name and version (recommended `Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96`), else
+  `mail.bad_origin`; `import`, `imap`, `client` (and `send`, `deposit` at sources) keep their
+  meaning. `mail:Source.origin` is a string now. No right, filter or branch depends on it. Until
+  0.26.1 `import` took an unknown `origin` as `import` silently.
+- **`addSource`:** a source is a place: account (without case) and path tell it apart, not the
+  origin, so the same mail brought by the fetching drone and then by a mail program from the same
+  folder makes no new source (either order, also a new program version). `account` is optional
+  (the account of the mail's mailbox). At a mail not frozen it fills in a missing `folder`
+  (new parameter) and `folderUse` and gives or guesses the direction; present values are never
+  overwritten. The answer adds `direction` and `directionConflict`.
+- **Stock:** `upgradeStock` gives every open mail without a direction one (`direction: {done,
+  passed, protected, frozen, next}`, cursor `directionAfter`); frozen mails are counted in
+  `direction.frozen` and keep none. `upgradeSending` counts such mails as stock work left.
+- **Work page:** the list has a column Direction (received, sent, direction unknown), the reading
+  view names it, and the choice Show keeps all, received or sent mails among those read. Sources
+  show the importer's origin as written, the words of earlier versions by name. The page Mail
+  stock follows `directionAfter`.
+- **`freezeReady`:** archive orders count toward the page of 50 as freezes do: a run stops once
+  frozen and ordered mails together reach 50 (`more: true`), so a page of mails that all need
+  their archive PDF no longer writes past it within the time budget. (`freezeStock` is bounded by
+  its `limit` already.)
+- **Transactions:** an end answered with `order.retry` is tried again only while more than 5 s of
+  the 10 s of module code are left, as a retry may wait that long for the lock again; otherwise the
+  item is rolled back and left for the next run.
+
 ## 0.26.1 (2027-01-02)
 
 A bugfix release. `minKernel` stays 0.13.0-beta.7; the WIT world and the types are unchanged.

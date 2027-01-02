@@ -229,6 +229,17 @@ caller who may create mailboxes at once with nothing done and `next` null. Mails
 (imported into a room) are a stock of their own: with any mail in the tenant the runs refuse a
 caller who manages no mailbox, as before.
 
+## Upgrading to module 0.27: the direction of the stock
+
+Module 0.27.0 gives every mail a direction (received or sent) and keeps where it came from. New
+mails get it when they are stored. For the stock, run `upgradeStock` (page Mail stock) once after
+the upgrade, until its cursors are through: its part `direction` gives every open mail without a
+direction one (mails written here `sent`, the others by the module's heuristic over folder and
+sender). Frozen mails keep none and are counted in `direction.frozen`; the work page shows them as
+"direction unknown". The kernel takes the changed type of `mail:Source.origin` (from a list of
+words to free text; the column is text either way). Importers may now send `origin` as their name
+and version, `folderUse` and `direction` (see the developer documentation, interfaces).
+
 ## Upgrading to module 0.24: kernel 0.13.0-beta.7 first
 
 Upgrade the kernel to 0.13.0-beta.7 or later first (with the features `room-kind-later`,

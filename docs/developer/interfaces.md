@@ -85,13 +85,18 @@ already stored in the mailbox's room; `params.existing` names only its id. An or
 mailbox (`duplicateOf`) may be found as the module's carrier, but it is named in the answer and
 linked only when the caller reads it; otherwise the answer carries `null` and no link is written,
 so a fetcher, which reads no mails, gets none. After `mail.duplicate` the importer records where
-it found the mail as well with `addSource {mail, origin, account, path?}` (also at a frozen mail;
-the same origin twice writes nothing, nor does the provenance the mail's own import recorded: an
-importer that lost the answer of an import and tries again gets `mail.duplicate` for its own mail,
-and `addSource` answers `created: false`, `source: null`). For the repeat to be recognised the
-importer must give the same `origin`, the same account (compared without case) and as `path` the
-same folder it gave at the import, or, if it gave none, the same filename; an absent `path` is not
-guessed.
+it found the mail as well with `addSource {mail, origin, account?, path?, folder?, folderUse?,
+direction?}` (also at a frozen mail). A source is a place: the account (compared without case)
+and the path tell it apart, not how the mail came. The same place twice writes nothing, whatever
+`origin` says, nor does the provenance the mail's own import recorded: the same mail brought first
+by the fetching drone and then by a mail program from the same folder of the same account makes no
+new source, nor the other way round, nor a new version of the program. An importer that lost the
+answer of an import and tries again gets `mail.duplicate` for its own mail, and `addSource`
+answers `created: false`, `source: null`. For the repeat to be recognised the importer must give
+the same account (or none: without `account` the account of the mail's mailbox counts, the one
+`import` records) and as `path` the same folder it gave at the import, or, if it gave none, the
+same filename; an absent `path` is not guessed. The origin a source records is the one of the
+first call at that place.
 
 A stored mail stays open (`frozen: false`) and is frozen later by the module's schedule, once its
 work is done. `waiting` names what it waits for: `cut` (the cutting drone), `tnef` (the TNEF
@@ -101,8 +106,64 @@ is free and exempts nothing.
 
 Further parameters for importers:
 
-- `origin` (`import`, `imap` or `client`): the way the mail came, kept in `mail:Imported` with the
-  mailbox account, the folder or file name and the time of the import.
+- `origin`: who brought the mail, as free text of 1 to 200 printable characters (else
+  `mail.bad_origin`, 400): the importer's name and version, recommended as the program and its
+  version, then ` / ` and the delivering tool and its version, for example
+  `Thunderbird 153.9.0 / i3cm-thunderbird 0.1.96`; a tool that is the program itself gives one
+  part only (`i3cm-imap-drone 0.4.0`). The words of earlier versions `import`, `imap` and `client`
+  stay valid and keep their meaning; `import` when missing. It is kept in `mail:Imported`
+  (`importedVia`) with the mailbox account, the folder or file name and the time of the import,
+  and shown as it is written (the old words by their names). No right, filter or branch of the
+  module depends on it: what a mail program delivers is told by the mailbox (`access` `client`),
+  what a drone fetches by the caller's rights, and a source by its place.
+- `folderUse`: the folder's special-use marker as the server (RFC 6154) or the mail program names
+  it, one of `inbox`, `sent`, `drafts`, `trash`, `junk`, `archives`, `all`, `templates`,
+  `outbox` (else `mail.bad_folder_use`, 400). A fact about the folder, not a direction. Give it
+  whenever the server or program names it, together with the real folder path (`Papierkorb`,
+  `INBOX.Entwürfe`): a mail with `folderUse` keeps that name (`prepareStock` renames localized
+  drafts and trash folders only of mails without it). Kept at the mail beside `folder`, free like
+  `folder`.
+- `direction`: `in` (received) or `out` (sent by the owner of the mailbox), else
+  `mail.bad_direction` (400). Give it only when you sent the mail yourself or know the direction
+  otherwise than by the folder: a `\Sent` folder is no proof, mails can be moved there. Importers
+  bring no heuristic of their own; the module's is the one.
+
+### The direction of a mail
+
+Every mail carries `direction` (`in` received, `out` sent or written here) and `directionBy`, where
+it came from, both written only by the module:
+
+- `importer`: the importer gave `direction` (`import`, `addSource`).
+- `module`: a mail written here (`draft`, `reply`, `forward`, `send`, `compose` with `original`,
+  `sendRendered`, the mails of a campaign): always `out`.
+- `heuristic`: guessed by the module, in this order:
+  1. `folderUse` given: `sent`, `drafts`, `outbox`, `templates` give `out`; `inbox`, `junk` give
+     `in`; `trash`, `archives`, `all` say nothing of the direction: on with step 3, the folder's
+     name is not looked at.
+  2. `folder` given: a folder of sent mails or drafts gives `out`, any other folder (`INBOX`, its
+     subfolders, archives) `in`. A sent or drafts folder is the one the mailbox knows
+     (`draftsFolderName`, `draftsFolder`), else one of the common names, compared without case
+     with the last level of the name (after a hierarchy prefix such as `INBOX.`, `INBOX/` or
+     `[Gmail]/`): Sent, Sent Items, Sent Messages, Sent Mail, Gesendet, Gesendete Elemente,
+     Gesendete Objekte, Drafts, Entwürfe.
+  3. `From` is an address of the mailbox (`account`, `sendFrom`, `smtpAccount` where they are
+     addresses, compared without case on the address part) and none of the mailbox's addresses is
+     in `To`, `Cc` or `Delivered-To`: `out`. A mail the owner sent to themselves (also through a
+     distribution list that delivered it back) is `in`.
+  4. Otherwise `in`.
+
+A mail stored uncut is guessed from its folder alone and guessed again with its header when the
+cutting drone reports it; nested mails are guessed from their own header, without a folder. At a
+stored mail (`addSource`, not frozen) an importer's `direction` replaces a guessed one, also at a
+repeat that records no new source; a guessed one is guessed again when `folder` or `folderUse`
+were just filled in; a missing `folder` and `folderUse` are filled in, present values are never
+overwritten. Two importer values that contradict (or an importer's against the module's): the
+first stays, and the new source records the finding (`mail:Source` with `direction` and
+`directionConflict: true`); the importer gets no error, and the answer says
+`directionConflict: true`. At a frozen mail nothing is filled in or changed. Mails stored before
+0.27.0 get their direction from `upgradeStock` (by the same heuristic over the stored data, without
+`Delivered-To`, which is not stored; mails written here `out` by `module`); frozen ones keep
+none.
 - `archive: false`: the mail gets no archive PDF (for example a mail program's own copy that is
   archived elsewhere).
 - `archivePdf: {ticket, sha256}`: an archive PDF made elsewhere (an importer of a mail archive)

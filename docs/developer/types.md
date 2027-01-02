@@ -122,6 +122,9 @@ Inherited from `dms:Document` and used by the module: `title` (the subject, or "
 | `references?` | `string[]` | all ids of `References` |
 | `contentType?` | `string` | |
 | `folder?` | `string`, indexed | from the importer; `Drafts`, then `Sent` for mails written here |
+| `folderUse?` | `Enum<"inbox" \| "sent" \| "drafts" \| "trash" \| "junk" \| "archives" \| "all" \| "templates" \| "outbox">`, indexed | from 0.27.0: the special-use marker of the folder as the server (RFC 6154) or the mail program names it, from the importer (`import`; `addSource` fills it in when missing); a fact, not a direction; free like `folder` |
+| `direction?` | `Enum<"in" \| "out">`, indexed | from 0.27.0: received (`in`) or sent or written here (`out`); module only (`checkMail`; a writer's create may carry only `out` by `module`, what `draft` gives); see [interfaces.md](interfaces.md#the-direction-of-a-mail) |
+| `directionBy?` | `Enum<"importer" \| "module" \| "heuristic">` | from 0.27.0: where `direction` came from; module only |
 | `flags?` | `string[]` | from the importer |
 | `mailbox?` | `Ref<Mailbox, "mails">` | |
 | `carrier?` | `@partOf Ref<Mail, "embedded">` | for a nested mail: the mail it is nested in |
@@ -211,7 +214,7 @@ never. It freezes with the mail. Written only by the module (`checkModuleOnly`).
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `importedVia?` | `string` | `import`, `imap`, `client` (the `origin` of `import`) or `stock` |
+| `importedVia?` | `string` | the `origin` of `import` (from 0.27.0 free text, the importer's name and version, or `import`, `imap`, `client`), `stock` (a mail of an earlier version) or `recheck`; nothing depends on it |
 | `importedAccount?` | `string` | the mailbox account |
 | `importedPath?` | `string` | the folder or file name |
 | `importedAt?` | `DateTime`, indexed | when |
@@ -262,10 +265,12 @@ mail; it does not change the mail, so it is added to frozen mails too.
 | Attribute | Type | Meaning |
 |---|---|---|
 | `mail?` | `Ref<Mail, "sources">` | the mail |
-| `origin` | `Enum<"imap" \| "import" \| "send" \| "deposit">`, indexed | how the mail arrived or left |
+| `origin` | `string`, indexed | how the mail arrived or left, as the first importer at this place named it: from 0.27.0 free text (its name and version), or `imap`, `import`, `send`, `deposit`, `client` (until 0.26.1 an `Enum` of those; the column is text either way, so the kernel takes the change); nothing depends on it, a source is told apart by `account` and `path` |
 | `account` | `string`, indexed | the mailbox account or import profile |
 | `path?` | `string` | the folder or file |
 | `at` | `DateTime` | when it was recorded |
+| `direction?` | `Enum<"in" \| "out">` | from 0.27.0: the direction the importer gave at this place |
+| `directionConflict?` | `boolean` | from 0.27.0: that direction contradicts the one the mail keeps (given by an importer before, or known to the module); the mail keeps its value, the source is the finding |
 
 ## `mail:Deposit`
 
@@ -519,7 +524,7 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `withoutChannel` | `mail:Mailbox` | mailboxes not yet channels of `dms` (`kind.empty()`, an attribute of the host type), connection mailboxes adopted with more than one ingest room by earlier versions (`connection.exists() and ingestRooms.count() > 1`), and channels whose move to another room is not through yet (`formerRooms.exists()`, dms 0.7.0-alpha.6 and later); phase `channel` of `prepareStock` |
 | `channelToAdopt` | `mail:Mailbox` | mailboxes not yet channels, with a room; `setup` reports them (`pendingChannels`) |
 | `inMailbox` | `mail:Mail` | mails linked to a mailbox; the module's own paging in `prepareStock` |
-| `localFolder` | `mail:Mail` | open received mails under a localized or prefixed drafts or trash folder, in the spellings it names (lower case, capitalized, upper case; prefix `INBOX`, `Inbox` or `inbox`); the module's own paging in `prepareStock` (phase `folders`). `freezeStock` leaves such mails open in any spelling |
+| `localFolder` | `mail:Mail` | open received mails without `folderUse` (from 0.27.0: a mail whose importer named the folder's use keeps its real folder name) under a localized or prefixed drafts or trash folder, in the spellings it names (lower case, capitalized, upper case; prefix `INBOX`, `Inbox` or `inbox`); the module's own paging in `prepareStock` (phase `folders`). `freezeStock` leaves such mails open in any spelling |
 | `needsCut` | `mail:CutRecord` | uncut mails without a hanging failure, not failed under an earlier version |
 | `readyToCut` | `mail:CutRecord` | uncut mails not failed under an earlier version; the drone locks by it |
 | `waitingForCut` | `mail:CutRecord` | all uncut mails, failed ones too |

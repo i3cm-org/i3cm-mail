@@ -77,8 +77,10 @@ Guards the queue, the send window and the mails that are not frozen yet.
   received is not moved by a drafter; plain drafts stay movable.
 - **Module-only attributes.** `waitsFor`, `archive`, `sentCopy`, `campaign`, `campaignKey`,
   `campaignSlot`,
-  `prerendered`, `inWindow`, `queueMailbox`, `queuedAt` and `retryAfter` are written only by the
-  module (`mail.module_only`). A value written back unchanged passes. Only the module links a mail
+  `prerendered`, `inWindow`, `queueMailbox`, `queuedAt`, `retryAfter` and (from 0.27.0)
+  `direction` and `directionBy` are written only by the module (`mail.module_only`). A value
+  written back unchanged passes; a create in a writer's identity may carry `direction` `out` with
+  `directionBy` `module` and nothing else (what `draft` gives every mail it creates). Only the module links a mail
   to its campaign or unlinks it (`campaignRef`).
 - **Queue states.** A `sendStatus` that sets or ends `queued` or `cancelled` is written only by the
   module: a mail is queued through `send`, `sendRendered` or a retry report, and cancelled through
@@ -95,7 +97,7 @@ Guards the queue, the send window and the mails that are not frozen yet.
   what it is until the schedule freezes it: its header data, content, message texts, `archive`,
   links (`mailbox`, `carrier`, `concerns`, `duplicateOf`) and its attachments and nested mails are
   written only by the module (`mail.module_only`), and it is deleted only by the module. Its
-  `folder` and `flags` stay free, and so do attachable types of other modules. An update of its
+  `folder`, `folderUse` (from 0.27.0) and `flags` stay free, and so do attachable types of other modules. An update of its
   `dms:Document` part (title, date) is refused too, except one that writes only `contentHash`, the
   key `dms` derives from the content in its own hook.
 - **Mails of a campaign.** A mail with `campaign` that is not sent is protected the same way, except
@@ -495,8 +497,9 @@ of earlier versions): a mail leaving one stays while it matches the other.
 ## `upgradeSending`
 
 On the upgrade, as the carrier: only reads. It answers `{pendingStock, pendingUnheld}`: whether
-mails of the queue of earlier versions, or open mails stored finished that miss a flag (the
-`flags` phase of `upgradeStock`), are left, and whether some of them no drone can hold (the
+mails of the queue of earlier versions, open mails stored finished that miss a flag (the
+`flags` phase of `upgradeStock`), or (from 0.27.0) open mails without `direction` (its
+`direction` phase), are left, and whether some of them no drone can hold (the
 schedule `convertStock` turns those). It writes nothing over the stock (a drone's lock on one mail
 would hold the tenant's upgrade back) and never answers `more`.
 

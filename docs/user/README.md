@@ -26,7 +26,7 @@ where you can make a mailbox of your own (if you hold `mail:mailboxUser`).
 ## The list of mails
 
 The mails of the mailbox chosen, newest first, with the columns date, from (for received mails) or
-to (for drafts and sent mails), subject, number of attachments and state:
+to (for drafts and sent mails), subject, number of attachments, state and direction:
 
 | State | Meaning |
 |---|---|
@@ -39,6 +39,13 @@ to (for drafts and sent mails), subject, number of attachments and state:
 | received | fetched or imported into the mailbox |
 | frozen | shown beside the state: the mail can no longer be changed |
 
+The column **Direction** says whether a mail was *received* or *sent* (sent from the mailbox or
+written here); *direction unknown* for a mail stored before module 0.27.0 that the administrator's
+stock run has not reached yet. The importer names it when it knows it; otherwise the module decides
+by the folder and the sender, so a mail you sent to yourself counts as received. The choice
+**Show** beside the search keeps all mails, the received ones or the sent ones in the list (among
+the mails the page has read; it asks the server nothing).
+
 **Search** looks through what the kernel's full-text index holds of a mail (its subject and its
 texts; the last word also as the start of a word). The page reads the 2,000 mails most recently
 linked to a mailbox and sorts them itself, so new mails and new drafts are always there; in a larger
@@ -48,8 +55,10 @@ older ones. A search shows its most recent 2,000 hits the same way.
 
 ## Reading a mail
 
-Choose a subject to read the mail: its header (from, to, cc, date, subject), its text, its
-attachments (each a link to its document) and where it was found. The text is the mail's Markdown
+Choose a subject to read the mail: its header (from, to, cc, date, subject, state, direction), its
+text, its attachments (each a link to its document) and where it was found (the program that
+brought it with its version, as the importer names itself, or how: fetched from the server,
+imported from a file, mail program). The text is the mail's Markdown
 text, shown through the frame's sanitizer with images as their alternative text, or else its plain
 text. The HTML of a mail is never shown as HTML, so nothing in a mail runs or loads in the page.
 A line above names the room that protects a mail against writing, when there is one.
