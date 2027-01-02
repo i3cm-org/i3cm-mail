@@ -145,7 +145,12 @@ The module itself sends nothing: a mail goes out only when the sending drone tak
 
 ## Setting up a mailbox
 
-Create it with the operation, not with a plain create, so that it gets its room:
+From module 0.25 the page **Mailboxes** (Administration › Mail) does this in the browser: "New
+mailbox" calls `createMailbox`, and at a mailbox its switches, "Link to its room" and the seats of
+its room are at hand. **Mail stock** runs the stock operations until they are through, and
+**Letterheads** shows the letterheads of earlier versions. People who may make an own mailbox find
+**My mailbox** in the person menu. Through the API, create it with the operation, not with a plain
+create, so that it gets its room:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \

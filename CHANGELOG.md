@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.25.0 (2027-01-02)
+
+Pages for the browser frame of kernel 0.13.0-beta.7. `minKernel` stays 0.13.0-beta.7; the WIT
+world and the operations are unchanged.
+
+- **Mailboxes** (module administration, for whoever may write mailboxes): a list of the
+  mailboxes with search (name, access, server and account, `fetch`, `depositWithPassword`, a
+  mailbox connection, write protection), "New mailbox" with every parameter of `createMailbox`, and
+  at a mailbox the two switches (one update against the version read; a conflict keeps the
+  switches), the line of the protecting room, "Link to its room" (`linkMailboxRoom`, called on with
+  its cursor while a move needs more) and the seats of its room.
+- **Mail stock** (module administration): `prepareStock`, `upgradeStock` and `freezeStock` (with a
+  dry run) called again with the cursors of their answers (`next`, for `upgradeStock` also
+  `inbox.next` and `flags.next`) until none is left, by "Continue" or by themselves with "Stop";
+  each answer and the totals are shown, with the first failure and the protected rooms passed
+  over. A run that names the same cursor twice stops.
+- **Letterheads** (module administration): the letterheads of earlier versions and whether
+  `prepareStock` brought each over to `tpl`, with the way to `tpl`. The profile `mailboxAdmin`
+  now reads `mail:Letterhead` for it.
+- **My mailbox** (own settings, for whoever may make an own mailbox): whether the person has an
+  own mailbox, and `createOwnMailbox`.
+- **An operation form and a principal picker of the module** (`<mail-operation-form>`,
+  `<mail-principal-picker>`) with the interface of the frame's, to be exchanged by the tag once the
+  frame brings them: fields from a schema, only set fields sent, a new `Idempotency-Key` per
+  sending (kept for a repeat after a network failure), a dry run, secrets emptied after every
+  answer of the server, refusals at their field and the line of a protecting room.
+- The CI runs the checks of the page declaration and the component tests with Node against the
+  frame of the kernel checkout.
+- The refusal of `createConnectionMailbox` no longer names the connection's owner and drone; the
+  documentation says that the connection's module gives its caller the right. The first origin of
+  a mail, which `import` records in `mail:Imported`, is listed as built.
+
 ## 0.24.0 (2027-01-02)
 
 Follows kernel 0.13.0-beta.7: stricter room protection, `protectedBy` on objects, a room kind

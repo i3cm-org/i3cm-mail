@@ -1506,6 +1506,21 @@ another group, assignment or membership, one it cannot see into or may not delet
 kernel's trial (`blockers`) finds something in the way of, stays and is listed by the phase
 `leftRooms` of `prepareStock`.
 
+## Pages
+
+From 0.25.0 the module declares pages (`pages` in `i3cm/module.ts`, templates in
+`i3cm/ui/mail.html`, browser code in `i3cm/ui/*.ts`, tests in `test/`):
+
+| Page | Level (place in the frame) | Who sees it | What it does |
+|---|---|---|---|
+| Mailboxes (`#p=mail/mailboxes`) | module administration (Administration › Mail) | whoever may write `mail:Mailbox` in the room `mail` (`mailboxAdmin`, the tenant administrator) | lists and searches the mailboxes the caller reads (name, access, server and account, the switches `fetch` and `depositWithPassword`, a mailbox connection, write protection); "New mailbox" calls `createMailbox` with all its parameters (readers chosen from people, groups and drones); at a mailbox: the two switches (one update against the version read), the line of the room that protects it, "Link to its room" (`linkMailboxRoom`, called on while the move needs more) and the seats of its room |
+| Mail stock (`#p=mail/stock`) | module administration | as Mailboxes | `prepareStock`, `upgradeStock` and `freezeStock` (with a dry run), each called again with the cursors of its answer ("Continue", or by itself with "Stop") until none is left; shows each answer and the totals (`done`, `skipped`, `protected`, `refused`, `failed`, …), the first failure and the protected rooms passed over |
+| Letterheads (`#p=mail/letterheads`) | module administration | as Mailboxes | lists the letterheads of earlier versions (`mail:Letterhead`) and whether `prepareStock` brought each over to a series of `tpl`; letterheads themselves are kept in `tpl` |
+| My mailbox (`#p=mail/my-mailbox`) | own settings (the person menu) | whoever may make an own mailbox (`mailboxUser`) | tells whether the person has an own mailbox (name, address, access) and makes one (`createOwnMailbox`, people only) |
+
+`<mail-operation-form>` and `<mail-principal-picker>` carry the interface of the frame's operation
+form and principal picker, so that the pages keep working when the tags are exchanged.
+
 ## Views
 
 All four list the mails that are not nested in another mail. A group also shows its mails in a tab

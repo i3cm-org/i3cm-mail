@@ -86,6 +86,23 @@ giving `dms` and `mail` as required modules; the repository README shows the com
 install the package as above: unsigned only on a development instance, else signed with your own
 key, which you add as trusted (see the kernel's operator documentation).
 
+## Pages in the browser (module 0.25)
+
+The module brings four pages for the frame of the kernel (browser code in `i3cm/ui/`, packed
+into `ui/mail/` of the package). The server lists each page only for whom its `requires` holds;
+every call a page makes is checked by the server as any request.
+
+| Page | Level (place in the frame) | Who sees it | What it does |
+|---|---|---|---|
+| Mailboxes (`#p=mail/mailboxes`) | module administration (Administration › Mail) | whoever may write `mail:Mailbox` in the room `mail` (`mailboxAdmin`, the tenant administrator) | lists and searches the mailboxes the caller reads (name, access, server and account, the switches `fetch` and `depositWithPassword`, a mailbox connection, write protection); "New mailbox" calls `createMailbox` with all its parameters (readers chosen from people, groups and drones); at a mailbox: the two switches (one update against the version read), the line of the room that protects it, "Link to its room" (`linkMailboxRoom`, called on while the move needs more) and the seats of its room |
+| Mail stock (`#p=mail/stock`) | module administration | as Mailboxes | `prepareStock`, `upgradeStock` and `freezeStock` (with a dry run), each called again with the cursors of its answer ("Continue", or by itself with "Stop") until none is left; shows each answer and the totals (`done`, `skipped`, `protected`, `refused`, `failed`, …), the first failure and the protected rooms passed over |
+| Letterheads (`#p=mail/letterheads`) | module administration | as Mailboxes | lists the letterheads of earlier versions (`mail:Letterhead`) and whether `prepareStock` brought each over to a series of `tpl`; letterheads themselves are kept in `tpl` |
+| My mailbox (`#p=mail/my-mailbox`) | own settings (the person menu) | whoever may make an own mailbox (`mailboxUser`) | tells whether the person has an own mailbox (name, address, access) and makes one (`createOwnMailbox`, people only) |
+
+The pages call only the module's operations and the kernel's routes. What the frame does not offer
+yet (a list with columns over the objects of a type, a form of an operation of its own) the module
+brings as its own elements, meant to be replaced once the frame has them.
+
 ## Drones and workers
 
 Create one drone account per program (`POST /v1/drones`), with the profile it needs, and attach its
