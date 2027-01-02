@@ -1185,8 +1185,9 @@ const PHASES: [(&str, &str, &str); 17] = [
     // the work room (`deposit::rights_page`)
     ("depositRights", DEPOSIT, "@needsDeposit"),
     ("deposits", DEPOSIT, "@needsDeposit"),
-    // the candidates of `recheckStock` (the uncut ones are passed over)
-    ("recheck", MAIL, "@recheckCandidate"),
+    // the candidates of `recheckStock` (the uncut ones are passed over), found by a scan over all
+    // top mails whose pages are judged by size (`recheck_scan`): the size lies on no index
+    ("recheck", MAIL, "@recheckScan"),
     // letterheads of earlier versions become template series of `tpl` (`letterhead::convert_page`),
     // then the drafts that point to them point to the series (`letterhead::move_drafts`)
     ("letterheads", crate::LETTERHEAD, "@stockLetterhead"),
@@ -1195,6 +1196,57 @@ const PHASES: [(&str, &str, &str); 17] = [
     // a named filter without namespace means one of the queried type's module, `base` here
     ("leftRooms", crate::ROOM, "@mail:leftMailboxRoom"),
 ];
+
+/// Mails one page of the scan of phase `recheck` of `prepareStock` reads (`@recheckScan`).
+pub const RECHECK_SCAN: usize = 200;
+/// Most pages of that scan one call reads while it finds no candidate.
+pub const RECHECK_PAGES: usize = 25;
+
+/// The scan of the phase `recheck`: the candidates (`recheck::scan_candidate`) of the page read
+/// first (`page`, `next`) and, while it holds none, of the pages after it, at most `RECHECK_PAGES`
+/// pages and while `budget` lasts, so that a call over a large stock with rare candidates moves
+/// its cursor over many pages instead of letting one query over an unindexed size run out of
+/// time. Returns the candidates (at most `limit`), where the next call goes on (after the last
+/// candidate taken when `limit` ended the page, else the kernel's `next` of the last page read,
+/// `None` at the end) and how many mails were passed over.
+fn recheck_scan(
+    host: &dyn Host,
+    q: &mut Value,
+    mut page: Vec<Value>,
+    mut next: Option<String>,
+    limit: usize,
+    budget: &Budget,
+) -> Result<(Vec<Value>, Option<String>, usize), String> {
+    let mut found: Vec<Value> = vec![];
+    let mut passed = 0;
+    let mut pages = 1;
+    loop {
+        for item in &page {
+            if found.len() >= limit {
+                let last = found
+                    .last()
+                    .and_then(|f| f.get("id"))
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                return Ok((found, last, passed));
+            }
+            if crate::recheck::scan_candidate(item) {
+                found.push(item.clone());
+            } else {
+                passed += 1;
+            }
+        }
+        let Some(n) = next.clone() else {
+            return Ok((found, None, passed));
+        };
+        if !found.is_empty() || pages >= RECHECK_PAGES || budget.spent(host) {
+            return Ok((found, Some(n), passed));
+        }
+        q["after"] = json!(n);
+        (page, next) = items(&host.query_as_system(MAIL, q)?);
+        pages += 1;
+    }
+}
 
 /// Whether the operations `ops` collected for one object from `from` on pass the protections
 /// against writing (`protect::blocking`); when they do not, they are taken back, so that the
@@ -1417,7 +1469,8 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     let mut half_done: Option<Value> = None;
     let mut moves = 0;
     let mut marks: Map<String, Value> = Map::new();
-    let mut q = json!({ "where": filter, "limit": limit });
+    let mut q =
+        json!({ "where": filter, "limit": if phase == "recheck" { RECHECK_SCAN } else { limit } });
     if !after.is_empty() {
         q["after"] = json!(after);
     }
@@ -1453,6 +1506,13 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
         q["after"] = json!(n);
         (page, next) = items(&host.query_as_system(t, &q)?);
         pages += 1;
+    }
+    // phase `recheck`: the scan keeps the candidates of its pages, reading on over pages without
+    // any while the budget lasts
+    if phase == "recheck" {
+        let scan = recheck_scan(host, &mut q, page, next, limit, &budget)?;
+        (page, next) = (scan.0, scan.1);
+        passed += scan.2;
     }
     let mut writable: Map<String, Value> = Map::new();
     let (mut done, mut skipped) = (0, 0);
@@ -1536,7 +1596,12 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
         // the operations of this object start here: those a protected room would refuse are
         // taken back (`unprotected`)
         let ops_before = ops.len();
-        // phase recheck: the re-check a mail needs, none for one that has it or needs none
+        // phase recheck: the re-check a mail needs, none for one that has it or needs none (nor
+        // for one its view shows too small: the page did not name its size)
+        if phase == "recheck" && !crate::recheck::scan_candidate(&view) {
+            passed += 1;
+            continue;
+        }
         let recheck = if phase == "recheck" {
             match crate::recheck::stock_ops(host, id, &view, &format!("rc{done}"))? {
                 Some(o) => o,

@@ -528,7 +528,8 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `needsRecheckStock` | `mail:Recheck` | open re-checks of frozen mails without a failure; the drone locks at the re-check |
 | `recheckDiffers` | `mail:Recheck` | re-checks whose original gave something else (each with its `replacement`) |
 | `recheckStock` | `mail:Mail` | top mails with an original over 16 MiB that are cut, not sent and no replacement: the mails earlier versions may have stored from a stripped copy (an importer used one only for such an original); the exact list of the phase `recheck` of `prepareStock`, which skips those with a re-check |
-| `recheckCandidate` | `mail:Mail` | `recheckStock` without `cutRound` (an attribute of the attached `mail:CutRecord`); the phase `recheck` pages through it and passes over the uncut ones (from 0.22.1) |
+| `recheckCandidate` | `mail:Mail` | `recheckStock` without `cutRound` (an attribute of the attached `mail:CutRecord`); the phase `recheck` paged through it from 0.22.1 to 0.23 |
+| `recheckScan` | `mail:Mail` | from 0.24.0: every top mail (`carrier.empty()`); the phase `recheck` of `prepareStock` pages through it (200 per page, up to 25 pages per call while no candidate turns up and the time budget lasts) and takes as candidates the mails whose original the page names over 16 MiB, not sent, no replacement; the uncut ones and those with a re-check are passed over. `_content.size` lies on no index: on a stock of a million mails a page of `recheckCandidate` read the whole table and ran out of time |
 
 **Attributes of attached types in a filter.** The kernel tests an attribute of another type part of
 a mail (an attached type such as `mail:SendLog`, `mail:Imported` or `mail:CutRecord`, or a host
@@ -537,7 +538,7 @@ tenant with a hundred thousand mails a filter that names such an attribute and m
 reads all of them that way and takes minutes. `_freezable` costs a recursive query over the parts
 of every mail it looks at, more than such a subquery. The module's own runs over all mails therefore page
 through filters over the mail's own data (`freezeCandidate`, `importedCandidate`,
-`recheckCandidate`) and check the rest per mail from the page the kernel answers. The lists for
+`recheckScan`) and check the rest per mail from the page the kernel answers. The lists for
 people and other modules (`imported`, `created`, `sent`, `sendFailed`, `bounced`, `readyToFreeze`,
 `importedStock`, `recheckStock`) keep their meaning; on a large tenant they are slow when they
 match few mails (`readyToFreeze` the slowest, through `_freezable`).

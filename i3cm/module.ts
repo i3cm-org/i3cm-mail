@@ -615,9 +615,14 @@ export const filters: Record<string, FilterDef> = {
    * its re-check already is looked at per mail (the end `recheck` is the re-check's).
    */
   recheckStock: { type: "mail:Mail", where: "carrier.empty() and _content.size > 16777216 and cutRound.empty() and sendStatus.empty() and replaces.empty()" },
-  /** The candidates the phase `recheck` pages through: `recheckStock` without `cutRound` (an
-   * attribute of the attached `mail:CutRecord`); the module passes over the uncut ones. */
+  /** `recheckStock` without `cutRound` (an attribute of the attached `mail:CutRecord`). The phase
+   * `recheck` paged through it until 0.23; from 0.24.0 it scans `recheckScan` instead, because the
+   * size lies on no index and a page of this filter on a large stock runs out of time. */
   recheckCandidate: { type: "mail:Mail", where: "carrier.empty() and _content.size > 16777216 and sendStatus.empty() and replaces.empty()" },
+  /** The scan of the phase `recheck` of `prepareStock` (from 0.24.0): every top mail, in pages the
+   * module judges by the size of the original (`_content.size` lies on no index, so a query for
+   * the rare candidates of a large stock reads the whole table before it fills a page). */
+  recheckScan: { type: "mail:Mail", where: "carrier.empty()" },
   /** Mailboxes the depositing drone may deposit drafts in (DavMail, or IMAP with the password only
    * when `depositWithPassword` is set; never `imap-oauth`): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */

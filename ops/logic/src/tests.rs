@@ -381,6 +381,9 @@ struct Fake {
     /// key `room` finds them; one that is no seat group (or no assignment of one) keeps the kernel
     /// from deleting its room without `grant`
     placed_grants: RefCell<Vec<(String, String, Value)>>,
+    /// objects `query_as_system` pages through as the kernel for a `where` given in full
+    /// (`(where, items)`, sorted by id; `limit`, `after` the id before)
+    paged: Vec<(String, Vec<Value>)>,
 }
 
 /// The account of the module's carrier `system` in the fake kernel.
@@ -478,6 +481,7 @@ impl Fake {
             end_retries: std::cell::Cell::new(0),
             refuse_end_ids: RefCell::new(vec![]),
             published: std::cell::Cell::new(false),
+            paged: vec![],
             failures: RefCell::new(vec![]),
             fail_answers: RefCell::new(vec![]),
             pointers: RefCell::new(vec![]),
@@ -1541,6 +1545,17 @@ impl Host for Fake {
                 .map(|(_, _, o)| o.clone())
                 .collect();
             return Ok(json!({ "items": items, "next": null }));
+        }
+        if let Some((_, all)) = self.paged.iter().find(|(w, _)| filter["where"] == *w) {
+            let after = filter["after"].as_str();
+            let limit = filter["limit"].as_u64().unwrap_or(500) as usize;
+            let rest: Vec<&Value> = all
+                .iter()
+                .filter(|o| after.is_none_or(|a| o["id"].as_str().unwrap_or("") > a))
+                .collect();
+            let page: Vec<Value> = rest.iter().take(limit).map(|o| (*o).clone()).collect();
+            let next = (rest.len() > limit).then(|| page.last().map(|o| o["id"].clone()));
+            return Ok(json!({ "items": page, "next": next.flatten() }));
         }
         // the cursor joins the text the keys are looked for in (`<where> after=<cursor>`), so that a
         // test can answer a later page with a key of its own
@@ -17473,7 +17488,7 @@ fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
     s6["references"]["replaces"] = json!(["s1"]);
     add_view(&h, "s6", s6);
     h.found.borrow_mut().push((
-        "@recheckCandidate".into(),
+        "@recheckScan".into(),
         json!({ "items": [{ "id": "s1" }, { "id": "s2" }, { "id": "s3" },
             { "id": "s4", "references": { "recheck": ["rc4"] } }, { "id": "s5" }, { "id": "s6" }, { "id": "s7" }], "next": "s7" }),
     ));
@@ -17483,7 +17498,7 @@ fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
         json!({ "phase": "recheck", "done": 3, "skipped": 1, "passed": 3, "next": "recheck:s7" })
     );
     let q = h.queries.borrow().last().unwrap().1.clone();
-    assert_eq!(q["where"], "@recheckCandidate");
+    assert_eq!(q["where"], "@recheckScan");
     assert_eq!(q["references"], true);
     assert_eq!(
         last_sys(&h),
@@ -17500,7 +17515,7 @@ fn prepare_stock_gives_stripped_mails_their_recheck_in_pages() {
     h.found.borrow_mut().clear();
     h.found
         .borrow_mut()
-        .push(("@recheckCandidate".into(), json!([])));
+        .push(("@recheckScan".into(), json!([])));
     let out = prepare_stock(&h, &json!({ "after": "recheck:s7" })).unwrap();
     assert_eq!(out["next"], "letterheads:");
     assert_eq!(h.queries.borrow().last().unwrap().1["after"], "s7");
@@ -31963,7 +31978,7 @@ fn prepare_stock_recheck_passes_over_uncut_candidates() {
         "references": { "mailbox": ["mbA"] } });
     h.found
         .borrow_mut()
-        .push(("@recheckCandidate".into(), json!([uncut])));
+        .push(("@recheckScan".into(), json!([uncut])));
     let out = prepare_stock(&h, &json!({ "after": "recheck:" })).unwrap();
     assert_eq!(out["passed"], 1, "{out}");
     assert_eq!(out["done"], 0, "{out}");
@@ -33521,4 +33536,73 @@ fn the_fetch_switch_holds_back_only_the_fetching_drone() {
     let h = Fake::new();
     put_at(&h, "mb1", "/parts/0/attributes/fetch", json!(false));
     import_eml(&h, PLAIN).unwrap();
+}
+
+#[test]
+fn the_phase_recheck_moves_over_a_large_stock_with_rare_candidates() {
+    let mut h = rooms_host();
+    let size =
+        |n: u64| json!({ "sha256": "ab".repeat(32), "size": n, "mediaType": "message/rfc822" });
+    let large = 20 * 1024 * 1024;
+    let mut all: Vec<Value> = (0..6000)
+        .map(|i| json!({ "id": format!("m{i:05}"), "parts": [ { "type": MAIL, "attributes": {} } ], "content": size(1000), "references": { "mailbox": ["mbA"] } }))
+        .collect();
+    // two candidates: one far in, one near the end; a sent one and one without an original never
+    for (i, id) in [(5500, "m05500"), (5990, "m05990")] {
+        let mut v = mail_in(id, &["rA"], Some("mbA"), None);
+        v["frozen"] = json!(true);
+        v["content"] = size(large);
+        add_view(&h, id, v.clone());
+        all[i] = v;
+    }
+    all[10]["content"] = size(large);
+    all[10]["parts"][0]["attributes"]["sendStatus"] = json!("sent");
+    all[11]["content"] = Value::Null;
+    h.paged.push(("@recheckScan".into(), all));
+    // the first call passes over whole pages without a candidate and moves the cursor on
+    let out = prepare_stock(&h, &json!({ "after": "recheck:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    let pages = crate::work::RECHECK_PAGES * crate::work::RECHECK_SCAN;
+    assert_eq!(out["passed"], pages, "{out}");
+    let next = out["next"].clone();
+    assert!(next.is_string(), "{out}");
+    let scans = h
+        .queries
+        .borrow()
+        .iter()
+        .filter(|(_, f)| f["where"] == "@recheckScan")
+        .count();
+    assert_eq!(
+        scans,
+        crate::work::RECHECK_PAGES,
+        "a bounded number of pages per call"
+    );
+    assert!(
+        !json!(sys_ops(&h)).to_string().contains(RECHECK),
+        "no re-check yet"
+    );
+    // the next calls find both and end the phase
+    let mut next = next;
+    let mut done = 0;
+    for _ in 0..5 {
+        let out = prepare_stock(&h, &json!({ "after": next })).unwrap();
+        done += out["done"].as_u64().unwrap();
+        next = out["next"].clone();
+        if next == "letterheads:" {
+            break;
+        }
+    }
+    assert_eq!(done, 2);
+    assert_eq!(next, "letterheads:");
+    let made: Vec<Value> = sys_ops(&h)
+        .into_iter()
+        .filter(|o| o["op"] == "link" && o["reference"] == LINK_RECHECK_MAIL)
+        .map(|o| o["to"].clone())
+        .collect();
+    assert_eq!(made, vec![json!("m05500"), json!("m05990")]);
+    // a cursor of an earlier version (a mail id of `recheckCandidate`) goes on after that mail
+    h.system_orders.borrow_mut().clear();
+    add_view(&h, "m05600", mail_in("m05600", &["rA"], Some("mbA"), None));
+    let out = prepare_stock(&h, &json!({ "after": "recheck:m05600" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
 }
