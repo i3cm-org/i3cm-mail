@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.25.1 (2027-01-02)
+
+Fixes on 0.25.0. `minKernel` stays 0.13.0-beta.7; the WIT world and the operations are unchanged.
+
+- **`linkMailboxRoom` under a protection of the mailbox's room.** A mailbox that deposits with
+  the password also lies in the work room `mail-work/imap-proposal`: it carries no `protectedBy`
+  when its room is protected, yet the kernel refuses a caller whose right lies only inside the
+  protected room. Such a caller, when it reads the mailbox, now gets `room.protected` (403, the
+  protecting room in `params.room`) instead of `mail.not_mailbox_admin`; one who cannot read the
+  mailbox gets the refusal as before. The page Mailboxes shows the line of the protecting room
+  when `protectedBy` is set, and otherwise, where `_may` says the caller may not write the
+  mailbox, the note "Writing only through an unprotected room of the mailbox".
+- **`createMailbox` with a protected `parent`** answers `room.protected` to a caller who reads
+  the room, instead of `rights.denied`.
+- **`addSource` under a protection** answers `room.protected` (403) to a reader of the mailbox,
+  by the rule of `import`, instead of `mail.not_importer`. It also compares `path` as `import`
+  cleans a filename (NFC, no path, no leading dots or spaces, at most 200 bytes), so an importer's
+  own provenance recorded without a folder is found again and no extra source is made; what it
+  stores is unchanged, so earlier sources stay valid.
+- **`prepareStock`, phase `deniedMailboxes`,** counts `done` only for a mailbox it takes out of the
+  work room; one that does not lie there counts in `passed`, so a second run is empty.
+- **Pages:** the operation form gives the focus back to the button that sent, and after a
+  refusal without a field to the failure line; Mail stock keeps its buttons, status line and
+  answers across calls, so a focused "Stop" keeps the focus and an opened list stays open;
+  Mailboxes keeps the focus on a switch or "Save" when the detail is drawn anew and wires the
+  form for a new mailbox before it is put into the page (it no longer asks the frame for `api`);
+  My mailbox reads the client mailboxes page by page instead of at most 500; the style of the
+  pages stands once in the code; a stock call or the switch order sent again after a network
+  failure keeps its `Idempotency-Key`.
+- **Documentation:** `integrity.not_unique` is no answer of `import` since 0.13 (two imports of
+  the same mail at the same moment are both stored); the nesting depth is no limit of the
+  module's own reading; in the classes of the importers' answers the transient kernel ids
+  `order.aborted`, `order.retry`, `tenant.busy`, `version.changed` and `idempotency.in_progress`
+  are `retry`, and `module.upgrade_pending` and `lock.held` are `wait`, never `skip` for good; an
+  `upgradeStock` queue whose cursor is left out begins again.
+
 ## 0.25.0 (2027-01-02)
 
 Pages for the browser frame of kernel 0.13.0-beta.7. `minKernel` stays 0.13.0-beta.7; the WIT

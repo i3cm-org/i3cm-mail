@@ -11,7 +11,7 @@ The module itself never connects to a mail server. Separate programs do that: an
 confirmed drafts over IMAP, and workers make archive PDFs and unpack TNEF attachments. The module
 hands out their jobs and records their reports.
 
-This documentation describes module version 0.25.0 on kernel 0.13.0-beta.7, with the way module
+This documentation describes module version 0.25.1 on kernel 0.13.0-beta.7, with the way module
 `mail-smtp` of the sending drone, packed and attached to each release. Work not built yet (spam
 handling, full-text search) is marked **Planned** and collected in
 [architecture.md](architecture.md#planned).
