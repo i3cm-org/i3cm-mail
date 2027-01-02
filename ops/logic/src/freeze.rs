@@ -531,12 +531,10 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
                 return Ok(false);
             }
             checks += 1;
-            // a mailbox the caller reads and may not write only because it is write-protected
-            // (kernel 0.13.0-beta.7: `may` says no then) counts: the run passes over its mails
-            // as protected instead of refusing the caller
+            // only the right counts: `protectedBy` is named to every reader, and a reader is no
+            // administrator (under a protection `may` says no, and the caller is refused)
             if let Some(id) = m.get("id").and_then(Value::as_str)
-                && (host.may(id, &format!("write@{MAILBOX}"))?
-                    || crate::protect::protected_by(&m).is_some())
+                && host.may(id, &format!("write@{MAILBOX}"))?
             {
                 return Ok(true);
             }

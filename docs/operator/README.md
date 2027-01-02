@@ -219,8 +219,11 @@ by its `minKernel`. The kernel protects more strictly now: only an object's own 
 protection, and a write-protected object is not placed elsewhere. `room.protected` is 403 on every
 path.
 
-- The lifecycle hook `setup` reports the mailbox rooms it passed over for a protection in the sync
-  report (`report.protectedRooms`). `prepareStock` catches up once the protection is lifted: its new
+- The lifecycle hook `setup` reports the mailbox rooms it passed over for a protection
+  (`report.protectedRooms`). After `module install` and a restart that report is only in the
+  server log (`lifecycle hook report`, level info); it is in the sync report as well when the sync
+  runs as a job (`POST /v1/operator/modules/sync`, then `GET /v1/operator/modules/sync/{job}`,
+  field `modules`). `prepareStock` catches up once the protection is lifted: its new
   phase `roomKinds` (after `channel`, before `seats`) gives those rooms their kind, for the rooms the
   module's carrier made; a room still protected is counted in `protected`, one someone else made in
   `notOwn` (it gets its kind in a later upgrade). Run `prepareStock` after lifting the protection.
@@ -233,6 +236,9 @@ path.
   missing means fetching, as before. It takes effect once the fetching drone reads the filter
   `fetching` (a drone of an earlier version does not know it), and it has no effect on mailboxes
   of a mailbox connection or with `access` `client`.
+- The stock runs refuse a caller who may write none of the mailboxes, also when a protection is
+  the reason (`may` says no for a write-protected mailbox): lift the protection first, or run
+  them as the tenant administrator.
 - **Known limit:** the runs pass over what they can check beforehand (a write-protected object, a
   protected room; write-protected documents are not handed to `dms:alignRooms`). The work of `dms`
   on the loose objects of documents (page images, unpacked parts) when it aligns rooms or moves a

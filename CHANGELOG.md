@@ -38,7 +38,8 @@ unchanged.
 - **`setup` reports what it passed over.** The last section of the lifecycle hook answers
   `report: {protectedRooms, hint?}` (kernel feature `hook-report`), the rooms passed over for a
   protection in all sections (counted in `state.protectedRooms`) and that `prepareStock` gives them
-  their kind; the kernel logs it and puts it into the tenant's sync report.
+  their kind; the kernel logs it (`lifecycle hook report`) and, for a sync run as a job, names it
+  in the job's report (`modules`).
 - **Mailbox switch `fetch`.** A mailbox administrator holds a mailbox back from fetching with
   `fetch: false`; missing or `true` means fetching. `createMailbox` takes it. The new filter
   `fetching` lists the mailboxes a fetching drone is to fetch: `fetch` not `false`, no mailbox
@@ -49,9 +50,10 @@ unchanged.
 - **`may` under a protection.** From kernel 0.13.0-beta.7 `may` answers `false` for a
   write-protected object. Where a run finds no right, it asks for the protection and counts such
   an object as `protected`, not as `skipped` or `notWritable` (`roomKinds`, `rooms` and the other
-  phases over mails of a mailbox, `movedMailboxes`, `freezeStock`, `freezeReady`). `freezeStock`
-  and `upgradeStock` no longer refuse an administrator whose mailboxes are all write-protected,
-  and `linkMailboxRoom` answers `room.protected` for a write-protected mailbox instead of
+  phases over mails of a mailbox, `movedMailboxes`, `freezeStock`, `freezeReady`). The stock runs
+  (`freezeStock`, `upgradeStock`, the phase `letterheads`) still refuse a caller who may write
+  none of the mailboxes, also when a protection is the reason: lift the protection first.
+  `linkMailboxRoom` answers `room.protected` for a write-protected mailbox instead of
   `mail.not_mailbox_admin`. The phase `recheck` also passes over open mails with a re-check order.
 - **Known limit under a protection.** The runs pass over what they can check beforehand
   (`protectedBy` of an object, the protection of a room). What they cannot check is the work of

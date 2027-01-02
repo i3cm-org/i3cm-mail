@@ -68,9 +68,9 @@ export class Mailbox {
   depositWithPassword?: boolean;
   /** Whether a fetching drone that reads the filter `fetching` fetches the mailbox's mails;
    * fetched when missing or `true`, only `false` holds the fetching. No effect on a mailbox of a
-   * mailbox connection or with `access` `client`, which that filter leaves out anyway. Set by a mailbox administrator
-   * (`mailboxAdmin`) or `createMailbox`. `import` still takes mails for a mailbox with `false`:
-   * what a fetch under way brings in arrives. */
+   * mailbox connection or with `access` `client`, which that filter leaves out anyway. Set by a
+   * mailbox administrator (`mailboxAdmin`) or `createMailbox`. `import` still takes mails for a
+   * mailbox with `false`: what a fetch under way brings in arrives. */
   fetch?: boolean;
   draftsFolder?: string;
   draftsFolderName?: string;

@@ -33888,10 +33888,12 @@ fn runs_count_what_may_refuses_for_a_protection_as_protected() {
         !h.may("mbA", "write@mail:Mailbox").unwrap(),
         "the fake says no as beta.7"
     );
-    let out = freeze_stock(&h, &json!({})).unwrap();
-    // all its mails lie only in the protected room: protected, none not writable
-    assert_eq!(out["skippedFor"]["notWritable"], 0, "{out}");
-    assert_eq!(out["skippedFor"]["protected"], 7, "{out}");
+    // its only mailbox write-protected: freezeStock refuses the caller, as for a missing right
+    // (the rights check is not widened by `protectedBy`, which every reader sees)
+    assert_eq!(
+        err_id(&freeze_stock(&h, &json!({})).unwrap_err()),
+        "rights.denied"
+    );
     // the phase rooms: the mails of a write-protected mailbox
     let mut h = rooms_host();
     add_view(&h, "m1", mail_in("m1", &["rB"], Some("mbA"), None));
@@ -33967,4 +33969,45 @@ fn the_phase_moved_mailboxes_counts_a_write_protected_mailbox_as_protected() {
     assert_eq!(out["protected"], 1, "{out}");
     assert_eq!(out["skipped"], 0, "{out}");
     assert!(moves_of(&h, "m1").is_empty());
+}
+
+#[test]
+fn a_reader_of_a_protected_mailbox_is_refused_by_the_stock_runs_as_without_it() {
+    // `protectedBy` is named to every reader: it does not widen the rights check of the stock
+    // runs, which a reader (seat `informed`, `mailboxUser`) fails with or without a protection
+    let reader = |protect: bool| {
+        let mut h = stock_host();
+        h.grants
+            .push(("mbA".into(), "write@mail:Mailbox".into(), false));
+        if protect {
+            h.protected = vec!["rA".into()];
+        }
+        h
+    };
+    let freeze = |h: &Fake| err_id(&freeze_stock(h, &json!({})).unwrap_err());
+    let upgrade = |h: &Fake| err_id(&upgrade_stock(h, &json!({})).unwrap_err());
+    assert_eq!(freeze(&reader(true)), freeze(&reader(false)));
+    assert_eq!(freeze(&reader(true)), "rights.denied");
+    assert_eq!(upgrade(&reader(true)), upgrade(&reader(false)));
+    assert_eq!(upgrade(&reader(true)), "mail.not_mailbox_admin");
+    // the phase letterheads: every letterhead counts in `skipped`, with or without protection
+    let letterheads = |protect: bool| {
+        let mut h = letterhead_stock_host();
+        add_view(
+            &h,
+            "mbA",
+            json!({ "id": "mbA", "rooms": ["rA"], "parts": [ { "type": MAILBOX, "attributes": { "name": "A" } } ], "references": { "room": ["rA"] } }),
+        );
+        h.grants
+            .push(("mbA".into(), "write@mail:Mailbox".into(), false));
+        if protect {
+            h.protected = vec!["rA".into()];
+        }
+        stock_order(&h, &["lh3", "lh2", "lh1"]);
+        let out = prepare_stock(&h, &json!({ "after": "letterheads:" })).unwrap();
+        assert!(sys_ops(&h).is_empty(), "{out}");
+        (out["done"].clone(), out["skipped"].clone())
+    };
+    assert_eq!(letterheads(true), letterheads(false));
+    assert_eq!(letterheads(true).0, 0);
 }

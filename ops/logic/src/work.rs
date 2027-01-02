@@ -593,7 +593,8 @@ pub fn align_rooms(host: &dyn Host, mail: &str) -> Result<(), String> {
 }
 
 /// Lets `dms` align the rooms of the loose objects of documents `ids` (`dms:alignRooms`, as the
-/// carrier), as `align_rooms` does: 50 ids per call, each call repeated with its `next` (passed
+/// carrier), as `align_rooms` does (a write-protected document is left unaligned, see
+/// `align_within`, on every path): 50 ids per call, each call repeated with its `next` (passed
 /// unchanged) while it answers `more`, at most `MAX_ALIGN` times. Nothing to do without ids, or
 /// where the kernel does not offer the operation.
 pub fn align_ids(host: &dyn Host, ids: &[String]) -> Result<(), String> {
@@ -803,7 +804,7 @@ fn give_room(
 /// with `state: {roomKinds: <cursor>, protectedRooms: <count so far>}` (the kernel calls it again
 /// with that `state`), only after progress: each section starts behind the last mailbox the one
 /// before looked at. The last section (without `more`) adds `report` (kernel feature
-/// `hook-report`: the kernel logs it and puts it into the tenant's sync report): `{protectedRooms,
+/// `hook-report`: the kernel logs it, and names it in the report of a sync run as a job): `{protectedRooms,
 /// hint?}`, the rooms passed over for a protection in all sections, and that `prepareStock` (phase
 /// `roomKinds`) gives them their kind once the protection is lifted.
 /// What earlier versions left is unfinished work found by named filters and done by
@@ -878,7 +879,7 @@ pub(crate) fn setup_with(
                 json!({ "roomKinds": c, "protectedRooms": protected_before + protected });
         }
         // the last section reports what the hook passed over (kernel 0.13.0-beta.7, feature
-        // `hook-report`: the kernel logs it and puts it into the sync report)
+        // `hook-report`: the kernel logs it, and a sync job reports it)
         None => out["report"] = setup_report(protected_before + protected),
     }
     if let Some(id) = key_error {
@@ -1758,6 +1759,15 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                     });
                     continue;
                 }
+                // the room the mailbox is linked to, or below which its room is made, protected
+                // against writing: the link or the room and `dms:adoptChannel` would be refused and
+                // abort the run; passed over and counted (only there), for a run after the protection
+                if let Plan::Link { at, .. } | Plan::Create { at, .. } = &plan
+                    && crate::protect::protected_as_system(host, at) != Ok(false)
+                {
+                    protected += 1;
+                    continue;
+                }
                 if let Plan::Link {
                     refusal: Some(r), ..
                 }
@@ -1767,15 +1777,6 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                 {
                     failed += 1;
                     first_failure.get_or_insert_with(|| crate::channel::failure(id, r));
-                }
-                // the room the mailbox is linked to, or below which its room is made, protected
-                // against writing: the link or the room and `dms:adoptChannel` would be refused and
-                // abort the run; passed over and counted, for a run after the protection
-                if let Plan::Link { at, .. } | Plan::Create { at, .. } = &plan
-                    && crate::protect::protected_as_system(host, at) != Ok(false)
-                {
-                    protected += 1;
-                    continue;
                 }
                 match give_room(host, id, &module_room, plan)? {
                     Some(Setup::Linked | Setup::Created) => {}
