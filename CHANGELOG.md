@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.26.1 (2027-01-02)
+
+A bugfix release. `minKernel` stays 0.13.0-beta.7; the WIT world and the types are unchanged.
+
+- **`room.protected` at the last three places:** `retryCut` answers the kernel's `room.protected`
+  (403, the protecting room in `params.room`) instead of `mail.not_mailbox_admin` when `may`
+  refused the mailbox write because of a protection against writing (the mailbox write-protected,
+  or a protected room it lies in or points to), as the other operations do since 0.25.x, but only
+  to a caller who reads the mail and the mailbox; anyone else gets the refusal as before. The
+  phase `depositRights` of `prepareStock` counts such a deposit in `protected` instead of
+  `skipped` (the field is new there and answered only when above 0, so the answer keeps its
+  shape otherwise); the phase `movedMailboxes` now also counts a mailbox that is not
+  write-protected itself but whose room is, and in both phases only for a caller who reads the
+  mailbox.
+- **Work page: an open form closes** when another mail or another mailbox is chosen. A form with
+  changes not saved yet asks first (the browser's confirm, or the page's `ask`); "no" keeps the
+  form and what was typed, and the page stays where it was.
+- **Work page: at most four calls at a time.** The counts of the mailboxes, the list of the
+  mailbox chosen (its count, its ids and its batches of mails) and the mail read share four
+  places; before, the counts ran four at a time beside the list.
+- **Tests:** the test data are English (names, greetings, invoices, folders); German or other
+  non-ASCII content stays only where a test needs it (encoded headers, file names compared without
+  case, the localized drafts and trash folders the module knows), with a comment saying why.
+
 ## 0.26.0 (2027-01-02)
 
 The work page Mail. `minKernel` stays 0.13.0-beta.7; the WIT world, the types and the operations
