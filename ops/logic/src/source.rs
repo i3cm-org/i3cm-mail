@@ -39,11 +39,13 @@ fn field(params: &Value, key: &str) -> Option<String> {
 /// one of `imap`, `import`, `send`, `deposit`, `client` (a mail client such as an add-on); `account` the mailbox account or import profile;
 /// `path` the folder or file). The caller must be allowed to store mails in the mail's mailbox
 /// (`importer` or `fetcher`; for a mail without mailbox, to create mails beside it),
-/// `mail.not_importer` otherwise. A source with the same origin, account and path is there
+/// `mail.not_importer` otherwise (`room.protected` to a reader of the mailbox when a room its mails
+/// go to is protected against writing, as at `import`). A source with the same origin, account and path is there
 /// already: nothing is written (`created: false`). So is the provenance the mail carries from its
 /// own import (`mail:Imported`: `importedVia` equal to `origin`, one of `import`, `imap`,
 /// `client`, `importedAccount` equal to `account` without regard to case, and `importedPath`
-/// equal to `path`, both sides cleaned alike): nothing is written, `source` is `null`. The
+/// equal to `path`, both sides cleaned alike, or `path` cleaned as `import` cleans a filename):
+/// nothing is written, `source` is `null`. The
 /// importer must give the same account and the folder it gave at the import (without a folder,
 /// the filename) for the repeat to be recognised. Written as the carrier, in the room of the mail, also at a
 /// frozen mail (the mail itself does not change). Returns `{mail, source, created}`.
@@ -114,6 +116,12 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
         },
     };
     if !allowed {
+        // a reader of the mailbox refused by a protection of the room the mailbox's mails go to
+        // gets the kernel's `room.protected`, not `mail.not_importer`, as at `import` (for a mail
+        // without mailbox: a reader of the mail, the room its source would be created in)
+        if let Some(e) = protection(host, &mail, read.as_ref()) {
+            return Err(e);
+        }
         return Err(error(
             "mail.not_importer",
             "you may not store mails in this mailbox",
@@ -133,10 +141,15 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // one the filename, and the importer must give the same.
     if let Some(i) = part(&sv, crate::inbox::IMPORTED) {
         let stored = |k: &str| i.get(k).and_then(Value::as_str).and_then(cleaned);
+        // without a folder the import recorded the filename as `import` cleans it (NFC, no
+        // leading dots or spaces, no path, at most 200 bytes): the path given is compared in that
+        // form as well, so the importer's own provenance is found again
+        let stored_path = stored("importedPath");
+        let as_file = path.as_deref().and_then(clean::filename);
         if IMPORT_WAYS.contains(&origin.as_str())
             && stored("importedVia").as_deref() == Some(origin.as_str())
             && stored("importedAccount").is_some_and(|a| a.to_lowercase() == account.to_lowercase())
-            && stored("importedPath") == path
+            && (stored_path == path || (stored_path.is_some() && stored_path == as_file))
         {
             return Ok(json!({ "mail": mail, "source": null, "created": false }));
         }
@@ -174,4 +187,26 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
         )
     })?;
     Ok(json!({ "mail": mail, "source": id, "created": true }))
+}
+
+/// The kernel's `room.protected` for `addSource` refused at mail `mail` (`read`, as the carrier
+/// read it): for a caller who reads the mail's mailbox, a protected room the mailbox's mails go
+/// to; for a mail without mailbox, to a caller who reads the mail, its protected room. `None`
+/// otherwise: the caller gets `mail.not_importer`, which tells it nothing.
+fn protection(host: &dyn Host, mail: &str, read: Option<&Value>) -> Option<String> {
+    let read = read?;
+    match crate::freeze::one_ref(read, "mailbox") {
+        Ok(Some(mb)) => {
+            let mine = host.get(&mb).ok()?;
+            part(&mine, crate::MAILBOX)?;
+            let view = host.get_as_system(&mb).unwrap_or(mine);
+            crate::protect::mailbox_refusal(host, &mb, &view, "create@mail:Mail")
+        }
+        Ok(None) => {
+            host.get(mail).ok()?;
+            let room = room_of_mail(host, read)?;
+            crate::protect::refusal_at(host, &[room], mail, "create@mail:Mail")
+        }
+        Err(_) => None,
+    }
 }

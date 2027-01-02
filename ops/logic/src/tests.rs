@@ -14782,14 +14782,22 @@ fn add_source_takes_the_mails_own_import_as_a_source() {
 /// A mail imported into mailbox `mb1` of account `Pia@Example.org` (mixed case) over IMAP, with
 /// `folder` or without: the host with the stored mail as the import recorded it.
 fn imported_then(folder: Option<&str>) -> Fake {
+    imported_with(match folder {
+        Some(f) => json!({ "folder": f }),
+        None => json!({}),
+    })
+}
+
+/// `imported_then` with the further parameters `extra` of the import (`folder`, `filename`).
+fn imported_with(extra: Value) -> Fake {
     let set_account = |h: &Fake| {
         h.views.borrow_mut()[0].1["parts"][0]["attributes"]["account"] = json!("Pia@Example.org");
     };
     let h = Fake::new();
     set_account(&h);
     let mut p = json!({ "mailbox": "mb1", "base64": b64(PLAIN_MAIL), "origin": "imap" });
-    if let Some(f) = folder {
-        p["folder"] = json!(f);
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        p[k] = v.clone();
     }
     import(&h, &p).unwrap();
     let values = sys_ops(&h)
@@ -14847,6 +14855,74 @@ fn add_source_after_a_repeated_import_records_nothing_new() {
     )
     .unwrap();
     assert_eq!(out["created"], true, "{out}");
+}
+
+#[test]
+fn add_source_finds_the_filename_as_import_cleaned_it() {
+    // without a folder the import stored the filename cleaned (no path, no leading dots or
+    // spaces, NFC): the importer gives the name as it had it, and its own provenance is found
+    let raw = "exports/../  ..Rechnung Ma\u{0308}rz.eml";
+    let h = imported_with(json!({ "filename": raw }));
+    let stored = h.get("m1").unwrap()["parts"][1]["attributes"]["importedPath"].clone();
+    assert_eq!(stored, json!("Rechnung M\u{00e4}rz.eml"));
+    let out = add_source(
+        &h,
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": raw }),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "mail": "m1", "source": null, "created": false })
+    );
+    assert!(h.system_orders.borrow().is_empty());
+    // the name as stored is found as before
+    let out = add_source(
+        &h,
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "Rechnung M\u{00e4}rz.eml" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], false, "{out}");
+    // another name is a further source, kept as given (one line): sources stored before stay valid
+    let out = add_source(
+        &h,
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "exports/other.eml" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], true, "{out}");
+    let c = sys_ops(&h)
+        .into_iter()
+        .find(|o| o["op"] == "create")
+        .unwrap();
+    assert_eq!(c["types"][SOURCE]["path"], "exports/other.eml");
+    // a folder stays a folder: compared as a line, never cut to its last step
+    let h = imported_then(Some("INBOX/Archiv"));
+    let out = add_source(
+        &h,
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "Archiv" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], true, "{out}");
+}
+
+#[test]
+fn add_source_under_a_protection_of_the_mailbox_room_answers_room_protected() {
+    // the mailbox's room protected: a reader of the mailbox learns of the protection, as at import
+    let mut h = imported_then(Some("INBOX"));
+    h.protected = vec!["r1".into()];
+    let p =
+        json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "Other" });
+    assert_protected(&add_source(&h, &p).unwrap_err(), "r1", "create");
+    assert!(h.system_orders.borrow().is_empty());
+    // a caller who cannot read the mailbox: the module's refusal, which tells it nothing
+    h.hidden.push("mb1".into());
+    assert_eq!(
+        err_id(&add_source(&h, &p).unwrap_err()),
+        "mail.not_importer"
+    );
+    // a protection elsewhere changes nothing
+    let mut h = imported_then(Some("INBOX"));
+    h.protected = vec!["r9".into()];
+    assert_eq!(add_source(&h, &p).unwrap()["created"], true);
 }
 
 // ---------------------------------------------------------------- review fixes
