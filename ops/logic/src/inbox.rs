@@ -244,6 +244,8 @@ enum One {
     Ordered,
     /// refused by the kernel: passed over, counted
     Failed(String),
+    /// write-protected, or a part of it is (`room.protected`): passed over, counted, not logged
+    Protected,
     /// the kernel has no room for another transaction: the run ends here
     Busy,
 }
@@ -262,6 +264,11 @@ fn freeze_one(
     if !crate::freeze::freeze_due(&sv, now) {
         return Ok(One::Passed);
     }
+    // write-protected (kernel 0.13.0-beta.7, `protectedBy`): neither frozen nor given its archive
+    // order until the protection is lifted; a later round finds it again
+    if crate::protect::protected_by(&sv).is_some() {
+        return Ok(One::Protected);
+    }
     let (ops, freezes) = match settle_for_freeze(host, id, &sv)? {
         Ready::Skip => return Ok(One::Passed),
         Ready::Order(ops) => (ops, false),
@@ -272,6 +279,9 @@ fn freeze_one(
         Err(e) if crate::tx::busy(&e) => One::Busy,
         // held open by a part (`_freezable` false): passed over, as the filter did
         Err(e) if crate::freeze::not_freezable(&e) => One::Passed,
+        // a part lies in a protected area by a placement of its own (the kernel refuses to
+        // freeze the whole, kernel 0.13.0-beta.7)
+        Err(e) if crate::protect::is_protected(&e) => One::Protected,
         Err(e) => One::Failed(e),
         Ok(_) if freezes => One::Frozen,
         Ok(_) => One::Ordered,
@@ -305,8 +315,14 @@ pub(crate) fn position_refused(e: &str) -> bool {
 /// longer than one round. A stored position the kernel does not take sends the run to the start; a
 /// position that cannot be kept is written to the log, and the run's answer stands.
 ///
-/// Answers `{frozen, archiveOrders, failed, firstFailure, more}` (`more`: stopped by the budget or
-/// the count with candidates left); refusals are also written to the module's log (stderr).
+/// A mail that is write-protected (`protectedBy`, kernel 0.13.0-beta.7), or whose freeze the
+/// kernel refuses with `room.protected` (a part of it lies in a protected area by a placement of
+/// its own), is passed over and counted in `protected`, without a line in the log: the cursor moves
+/// on, and a later round freezes it once the protection is lifted.
+///
+/// Answers `{frozen, archiveOrders, failed, protected, firstFailure, more}` (`more`: stopped by the
+/// budget or the count with candidates left); refusals are also written to the module's log
+/// (stderr).
 pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     if !host.is_system()? {
         return Err(error(
@@ -316,7 +332,7 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
         ));
     }
     let budget = crate::work::Budget::start(host);
-    let (mut frozen, mut ordered, mut failed) = (0, 0, 0);
+    let (mut frozen, mut ordered, mut failed, mut protected) = (0, 0, 0, 0);
     let mut first: Option<Value> = None;
     // where the last run stopped; a position that cannot be read: the start
     let stored = crate::cursor::freeze_position(host).unwrap_or_else(|e| {
@@ -388,6 +404,7 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
                     break 'pages;
                 }
                 One::Passed => {}
+                One::Protected => protected += 1,
                 One::Frozen => frozen += 1,
                 One::Ordered => ordered += 1,
                 One::Failed(e) => {
@@ -429,7 +446,8 @@ pub fn freeze_ready(host: &dyn Host, _params: &Value) -> Result<Value, String> {
         eprintln!("mail: freezeReady cannot keep where it stopped ({e})");
     }
     Ok(
-        json!({ "frozen": frozen, "archiveOrders": ordered, "failed": failed, "firstFailure": first, "more": more }),
+        json!({ "frozen": frozen, "archiveOrders": ordered, "failed": failed, "protected": protected,
+            "firstFailure": first, "more": more }),
     )
 }
 
@@ -1039,8 +1057,11 @@ pub(crate) fn cursor(after: Option<&str>) -> Result<(usize, Option<String>), Str
 /// An archive task a live reference of another module points at (asked of the kernel first,
 /// `blockers`) is left as it is and counted in `referenced`: deleting it would refuse its
 /// transaction. `after` is the `next` of the previous answer (`<phase>:<id>`): the call goes on there, so items
-/// that keep failing at the head of a phase do not stall the rest. Answers `{archiveTasks, tnef,
-/// imported, cutFailures, failed, firstFailure, failedCuts, referenced, more, next}` (`next` null once
+/// that keep failing at the head of a phase do not stall the rest. An item the kernel would refuse
+/// for a protection against writing (`protect::blocking`, or `room.protected` in its answer) is
+/// passed over unwritten and counted in `protected`, without a line in the log; a later run finds
+/// it again once the protection is lifted. Answers `{archiveTasks, tnef, imported, cutFailures,
+/// failed, protected, firstFailure, failedCuts, referenced, more, next}` (`next` null once
 /// everything was walked).
 pub fn upgrade_inbox(
     host: &dyn Host,
@@ -1056,15 +1077,23 @@ pub fn upgrade_inbox(
     // its own; an item the kernel refuses, or whose operations could not be made, is counted and
     // the walk goes on. When the kernel has no room for another transaction the walk stops before
     // the item (`Stop`), which the next call takes up
+    // an item whose operations the kernel would refuse for a protection is passed over unwritten
+    // and counted (`protected`), without a line in the log: it waits for the protection to go
+    let mut protected = 0;
     let mut try_order = |id: &str, ops: Result<Vec<Value>, String>, n: &mut usize| {
         let r = match ops {
             Ok(ops) if ops.is_empty() => return Ok(Step::Go),
+            Ok(ops) if crate::protect::blocking(host, &ops).is_some() => {
+                protected += 1;
+                return Ok(Step::Go);
+            }
             Ok(ops) => crate::tx::alone(host, &Value::Array(ops), budget).map(|_| ()),
             Err(e) => Err(e),
         };
         match r {
             Ok(()) => *n += 1,
             Err(e) if crate::tx::busy(&e) => return Ok(Step::Stop),
+            Err(e) if crate::protect::is_protected(&e) => protected += 1,
             Err(e) => {
                 failed += 1;
                 eprintln!("mail: the upgrade passed over {id} ({e})");
@@ -1216,6 +1245,19 @@ pub fn upgrade_inbox(
                     .collect();
                 let report = json!({ "type": crate::CUT_RECORD, "message": message, "final": true,
                 "tool": "mail", "toolVersion": env!("CARGO_PKG_VERSION") });
+                // write-protected: `fail` answers `room.protected` (kernel 0.13.0-beta.7), and the
+                // record could not be opened either; the mail waits for the protection to go
+                if crate::protect::protected_by(&mv).is_some() {
+                    return try_order(
+                        m,
+                        Err(crate::protect::protected_error(
+                            crate::protect::protected_by(&mv).unwrap_or_default(),
+                            "write",
+                            m,
+                        )),
+                        &mut cut_failures,
+                    );
+                }
                 match host.fail_as_system(m, &report) {
                     Ok(_) => {}
                     Err(e) if crate::mailbox::error_id(&e).as_deref() == Some("failure.open") => {}
@@ -1274,6 +1316,7 @@ pub fn upgrade_inbox(
         "imported": done_imported,
         "cutFailures": cut_failures,
         "failed": failed,
+        "protected": protected,
         "firstFailure": first,
         "failedCuts": failed_cuts,
         "referenced": referenced,

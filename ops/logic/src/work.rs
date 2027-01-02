@@ -777,15 +777,19 @@ fn give_room(
 /// no other module and its only work over the stock is the phase `roomKinds`: the rooms of
 /// mailboxes made before the room kind get the kind `mail:mailbox`, in sections of at most
 /// `KINDS_MAX` mailboxes (`room_kinds_section`). While mailboxes are left it answers `more: true`
-/// with `state: {roomKinds: <cursor>}` (the kernel calls it again with that `state`), only after
-/// progress: each section starts behind the last mailbox the one before looked at.
+/// with `state: {roomKinds: <cursor>, protectedRooms: <count so far>}` (the kernel calls it again
+/// with that `state`), only after progress: each section starts behind the last mailbox the one
+/// before looked at. The last section (without `more`) adds `report` (kernel feature
+/// `hook-report`: the kernel logs it and puts it into the tenant's sync report): `{protectedRooms,
+/// hint?}`, the rooms passed over for a protection in all sections, and that `prepareStock` (phase
+/// `roomKinds`) gives them their kind once the protection is lifted.
 /// What earlier versions left is unfinished work found by named filters and done by
 /// `prepareStock` (mailboxes without a `room`: filter `roomToGive`, phase `mailboxRooms`;
 /// mailboxes that are no channel of `dms` yet: filter `channelToAdopt`, phase `channel`), and a
 /// mailbox becomes a channel too when it is created or moved to another room. Answers `{linked:
-/// 0, created: 0, skipped: [], more, state?, roomKinds, protectedRooms, pendingMailboxRooms,
+/// 0, created: 0, skipped: [], more, state?, report?, roomKinds, protectedRooms, pendingMailboxRooms,
 /// pendingChannels}` (`roomKinds`: the rooms given their kind in this section; `protectedRooms`:
-/// those passed over for a protection, or one that could not be read):
+/// those passed over for a protection, or one that could not be read, in this section):
 /// `pendingMailboxRooms` is true when a mailbox without a `room` and without a connection is left
 /// for `prepareStock` (one outside the module room, which `prepareStock` leaves, counts too);
 /// `pendingChannels` when a mailbox with a room is no channel yet. The only write: the tenant's
@@ -827,7 +831,14 @@ pub(crate) fn setup_with(
         given,
         protected,
         cursor,
+        ..
     } = room_kinds_section(host, after.as_deref())?;
+    // the rooms passed over for a protection in the sections before (kept in `state`)
+    let protected_before = params
+        .get("state")
+        .and_then(|s| s.get("protectedRooms"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
     // a reference in a query of module code only through a named filter alone
     let pending = |filter: &str| -> Result<bool, String> {
         let (page, _) =
@@ -837,13 +848,58 @@ pub(crate) fn setup_with(
     let mut out = json!({ "linked": 0, "created": 0, "skipped": [], "more": cursor.is_some(),
         "roomKinds": given, "protectedRooms": protected,
         "pendingMailboxRooms": pending("@roomToGive")?, "pendingChannels": pending("@channelToAdopt")? });
-    if let Some(c) = cursor {
-        out["state"] = json!({ "roomKinds": c });
+    match cursor {
+        Some(c) => {
+            out["state"] =
+                json!({ "roomKinds": c, "protectedRooms": protected_before + protected });
+        }
+        // the last section reports what the hook passed over (kernel 0.13.0-beta.7, feature
+        // `hook-report`: the kernel logs it and puts it into the sync report)
+        None => out["report"] = setup_report(protected_before + protected),
     }
     if let Some(id) = key_error {
         out["cursorKey"] = json!({ "error": id });
     }
     Ok(out)
+}
+
+/// The `report` of the last section of `setup`: the mailbox rooms the hook passed over for a
+/// protection against writing over all its sections (`protectedRooms`), and what gives them their
+/// kind.
+fn setup_report(protected: usize) -> Value {
+    let mut r = json!({ "protectedRooms": protected });
+    if protected > 0 {
+        r["hint"] = json!(
+            "mailbox rooms protected against writing were passed over and have no room kind yet; once the protection is lifted, prepareStock (phase roomKinds) gives them their kind"
+        );
+    }
+    r
+}
+
+/// The phase `roomKinds` of `prepareStock`: the rooms of mailboxes without the room kind that
+/// `setup` passed over (protected then) get it now, as the carrier, outside the lifecycle hook
+/// (kernel 0.13.0-beta.7, feature `room-kind-later`), for the mailboxes the caller may write and the
+/// rooms the carrier created itself, at most `limit` (and `KINDS_MAX`) mailboxes per call. A room
+/// still protected is passed over and counted (`protected`), one someone else created as well
+/// (`notOwn`: the kernel gives it its kind only in the hook); the cursor moves on. Answers `{phase,
+/// done, skipped, passed, protected, notOwn, next}`.
+fn room_kinds_page(
+    host: &dyn Host,
+    after: &str,
+    limit: usize,
+    following: Option<&str>,
+) -> Result<Value, String> {
+    let me = host.system_account()?;
+    let after = Some(after).filter(|a| !a.is_empty());
+    let s = room_kinds_with(host, after, limit.min(KINDS_MAX), Some(&me))?;
+    let next = match s.cursor {
+        Some(c) => Some(format!("roomKinds:{c}")),
+        None => following.map(|p| format!("{p}:")),
+    };
+    Ok(
+        json!({ "phase": "roomKinds", "done": s.given, "skipped": s.skipped, "passed": 0,
+        "protected": s.protected, "notOwn": s.foreign, "next": next }),
+    )
 }
 
 /// Why the phase `leftRooms` lists a room: `dropMailboxRoom` left it standing.
@@ -914,15 +970,29 @@ pub const KINDS_MAX: usize = 50;
 /// points to as well is passed over. So is a room protected against writing (kernel
 /// 0.13.0-beta.6; its protection read as the carrier, which reads the room), whose update the
 /// kernel would refuse with `room.protected` and so hold back the whole upgrade: it is counted
-/// (`protected`); until it has its kind the phase `seats` of `prepareStock` refuses it with the
-/// reason `room`. A later module version gives it the kind in `prepareStock` once the kernel lets
-/// the carrier do so outside the lifecycle hook (kernel 0.13.0-beta.7). The hook is idempotent: a
-/// later run gives the kind only to rooms still without one. A room whose protection cannot be read is passed over the same way. Returns
-/// `Section`: the rooms given their kind, those passed over for a protection, and the last
-/// mailbox looked at when more are left (`None` when the phase is through). The cursor moves on
-/// with every call that returns one, so a section never asks for another without progress.
+/// (`protected`); `prepareStock` gives it the kind in its phase `roomKinds` once the protection is
+/// lifted (the kernel lets the carrier give a room it created its kind outside the lifecycle hook
+/// from 0.13.0-beta.7), and until then the phase `seats` refuses it with the reason `room`. The
+/// hook is idempotent: a later run gives the kind only to rooms still without one. A room whose
+/// protection cannot be read is passed over the same way. Returns `Section`: the rooms given their
+/// kind, those passed over for a protection, and the last mailbox looked at when more are left
+/// (`None` when the phase is through). The cursor moves on with every call that returns one, so a
+/// section never asks for another without progress.
 fn room_kinds_section(host: &dyn Host, after: Option<&str>) -> Result<Section, String> {
-    let mut q = json!({ "where": "@roomWithoutKind", "limit": KINDS_MAX });
+    room_kinds_with(host, after, KINDS_MAX, None)
+}
+
+/// `room_kinds_section` for `limit` mailboxes; with `stock` (the phase `roomKinds` of
+/// `prepareStock`, outside the lifecycle hook) only for mailboxes the caller may write and rooms
+/// the carrier created itself, whose kind the kernel lets the carrier give outside the hook
+/// (kernel 0.13.0-beta.7, feature `room-kind-later`); `stock` is the carrier's account.
+fn room_kinds_with(
+    host: &dyn Host,
+    after: Option<&str>,
+    limit: usize,
+    stock: Option<&str>,
+) -> Result<Section, String> {
+    let mut q = json!({ "where": "@roomWithoutKind", "limit": limit });
     if let Some(a) = after {
         q["after"] = json!(a);
     }
@@ -941,10 +1011,12 @@ fn room_kinds_section(host: &dyn Host, after: Option<&str>) -> Result<Section, S
     let budget = Budget::start(host);
     let mut given = 0;
     let mut protected = 0;
+    let (mut skipped, mut foreign) = (0, 0);
     let mut last: Option<String> = None;
     let mut stopped = false;
     let mut ops: Vec<Value> = vec![];
     let mut kinded: Vec<String> = vec![];
+    let mut writable: Map<String, Value> = Map::new();
     for item in &page {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
@@ -963,6 +1035,21 @@ fn room_kinds_section(host: &dyn Host, after: Option<&str>) -> Result<Section, S
         if module_rooms.contains(&room) || kinded.contains(&room) {
             continue;
         }
+        // outside the hook only for mailboxes the caller may write
+        if stock.is_some() {
+            let may = match writable.get(id) {
+                Some(v) => v.as_bool() == Some(true),
+                None => {
+                    let m = host.may(id, "write@mail:Mailbox")?;
+                    writable.insert(id.to_string(), json!(m));
+                    m
+                }
+            };
+            if !may {
+                skipped += 1;
+                continue;
+            }
+        }
         let Ok(rv) = host.get_as_system(&room) else {
             continue;
         };
@@ -972,6 +1059,16 @@ fn room_kinds_section(host: &dyn Host, after: Option<&str>) -> Result<Section, S
                 .iter()
                 .any(|m| m != id && live(host, m))
         {
+            continue;
+        }
+        // outside the hook the kernel gives the kind only to a room the carrier created itself
+        // (`room.kind_fixed` otherwise, which would abort the order): one made by someone else
+        // (a room a person linked the mailbox to) is counted, it gets its kind in an upgrade
+        if let Some(me) = stock
+            && rv.get("created_by").and_then(Value::as_str) != Some(me)
+        {
+            foreign += 1;
+            kinded.push(room);
             continue;
         }
         // a protected room (or one below a protected room) is passed over: its update would be
@@ -985,9 +1082,12 @@ fn room_kinds_section(host: &dyn Host, after: Option<&str>) -> Result<Section, S
                     crate::mailbox::error_id(&e).unwrap_or_default()
                 ),
             };
-            eprintln!(
-                "mail: setup passed over the room {room} of mailbox {id}: {why}; lift the protection of mailbox rooms before the upgrade; a later module version gives it its kind in prepareStock once the kernel allows it (kernel 0.13.0-beta.7)"
-            );
+            // the hook logs it (and reports it, `protectedRooms`); the stock run only counts it
+            if stock.is_none() {
+                eprintln!(
+                    "mail: setup passed over the room {room} of mailbox {id}: {why}; prepareStock (phase roomKinds) gives it its kind once the protection is lifted"
+                );
+            }
             protected += 1;
             kinded.push(room);
             continue;
@@ -1008,6 +1108,8 @@ fn room_kinds_section(host: &dyn Host, after: Option<&str>) -> Result<Section, S
     Ok(Section {
         given,
         protected,
+        skipped,
+        foreign,
         cursor,
     })
 }
@@ -1018,6 +1120,11 @@ struct Section {
     given: usize,
     /// rooms passed over for a protection against writing (or one that could not be read)
     protected: usize,
+    /// outside the hook: mailboxes the caller may not write
+    skipped: usize,
+    /// outside the hook: rooms someone else created (the kernel gives them their kind only in the
+    /// lifecycle hook)
+    foreign: usize,
     /// the last mailbox looked at when more are left
     cursor: Option<String>,
 }
@@ -1053,10 +1160,13 @@ const ROOMS_PAGES: usize = 40;
 
 /// The phases of `prepareStock`, in order: the type and filter it pages through (a condition over
 /// a reference only as a named filter alone, as the kernel allows in a query of module code).
-const PHASES: [(&str, &str, &str); 16] = [
+const PHASES: [(&str, &str, &str); 17] = [
     ("folders", MAIL, "@localFolder"),
     ("mailboxRooms", MAILBOX, "@withoutRoom"),
     ("channel", MAILBOX, "@withoutChannel"),
+    // the rooms of mailboxes that `setup` passed over for a protection get their room kind
+    // (kernel 0.13.0-beta.7), before the seats are filled
+    ("roomKinds", MAILBOX, "@roomWithoutKind"),
     // assignments of earlier versions at mailbox rooms become seats there, and own mailboxes get
     // their owner seated (`seats::seats_page`), once every mailbox has its room
     ("seats", MAILBOX, crate::seats::FILTER),
@@ -1085,6 +1195,17 @@ const PHASES: [(&str, &str, &str); 16] = [
     // a named filter without namespace means one of the queried type's module, `base` here
     ("leftRooms", crate::ROOM, "@mail:leftMailboxRoom"),
 ];
+
+/// Whether the operations `ops` collected for one object from `from` on pass the protections
+/// against writing (`protect::blocking`); when they do not, they are taken back, so that the
+/// page's order is not refused for one object: the object waits for the protection to go.
+fn unprotected(host: &dyn Host, ops: &mut Vec<Value>, from: usize) -> bool {
+    if crate::protect::blocking(host, &ops[from..]).is_none() {
+        return true;
+    }
+    ops.truncate(from);
+    false
+}
 
 /// Whether a mail of the query (with its references) already lies where phase `rooms` would put
 /// it: in the room of its mailbox, in `mail-private` exactly when its mailbox is a connection's,
@@ -1248,6 +1369,9 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     if phase == "leftRooms" {
         return left_rooms_page(host, after, limit, following);
     }
+    if phase == "roomKinds" {
+        return room_kinds_page(host, after, limit, following);
+    }
     if phase == "seats" {
         return crate::seats::seats_page(host, after, limit, following);
     }
@@ -1332,6 +1456,8 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     }
     let mut writable: Map<String, Value> = Map::new();
     let (mut done, mut skipped) = (0, 0);
+    // objects passed over for a protection against writing (kernel 0.13.0-beta.7)
+    let mut protected = 0;
     // phases `channel` and `mailboxRooms`: mailboxes passed over or that `dms:adoptChannel` would
     // refuse, and the first of them
     let mut failed = 0;
@@ -1400,6 +1526,16 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             }
             Err(e) => return Err(e),
         };
+        // a write-protected object (kernel 0.13.0-beta.7, `protectedBy`) is passed over and
+        // counted: the kernel would refuse any write or placement of it and abort the page's
+        // order; a later run finds it again once the protection is lifted
+        if crate::protect::protected_by(&view).is_some() {
+            protected += 1;
+            continue;
+        }
+        // the operations of this object start here: those a protected room would refuse are
+        // taken back (`unprotected`)
+        let ops_before = ops.len();
         // phase recheck: the re-check a mail needs, none for one that has it or needs none
         let recheck = if phase == "recheck" {
             match crate::recheck::stock_ops(host, id, &view, &format!("rc{done}"))? {
@@ -1427,14 +1563,22 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                     crate::freeze::mail_attr(&view, "folder").and_then(crate::freeze::known_folder)
             {
                 ops.push(json!({ "op": "update", "id": id, "types": { MAIL: { "folder": k } } }));
-                done += 1;
+                if unprotected(host, &mut ops, ops_before) {
+                    done += 1;
+                } else {
+                    protected += 1;
+                }
                 continue;
             }
             // a mail imported into a room without a mailbox gets its re-check if the caller may
             // write it
             if phase == "recheck" && host.may(id, "write@mail:Mail")? {
                 ops.extend(recheck);
-                done += 1;
+                if unprotected(host, &mut ops, ops_before) {
+                    done += 1;
+                } else {
+                    protected += 1;
+                }
                 continue;
             }
             skipped += 1;
@@ -1675,6 +1819,11 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             }
             _ => {}
         }
+        if !unprotected(host, &mut ops, ops_before) {
+            aligned.retain(|a| a != id);
+            protected += 1;
+            continue;
+        }
         done += 1;
     }
     if !ops.is_empty() {
@@ -1696,6 +1845,9 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
     };
     let mut out =
         json!({ "phase": phase, "done": done, "skipped": skipped, "passed": passed, "next": next });
+    if protected > 0 {
+        out["protected"] = json!(protected);
+    }
     if phase == "channel" || phase == "mailboxRooms" {
         out["failed"] = json!(failed);
         if let Some(mut f) = first_failure {

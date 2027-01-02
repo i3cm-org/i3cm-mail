@@ -739,6 +739,15 @@ impl Fake {
         ))
     }
 
+    /// The view of `id` the fake kernel keeps (the first one of that id, as `get` reads it).
+    fn view(&self, id: &str) -> Option<Value> {
+        self.views
+            .borrow()
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, v)| v.clone())
+    }
+
     /// The protected room that protects `room`: itself or a room above it (by `parent`), as the
     /// kernel inherits a protection.
     fn protecting(&self, room: &str) -> Option<String> {
@@ -748,26 +757,51 @@ impl Fake {
                 return Some(at);
             }
             let parent = self
-                .views
-                .borrow()
-                .iter()
-                .rfind(|(i, _)| *i == at)
-                .and_then(|(_, v)| crate::freeze::refs(v, "parent").into_iter().next())?;
+                .view(&at)
+                .and_then(|v| crate::freeze::refs(&v, "parent").into_iter().next())?;
             at = parent;
         }
         None
     }
 
-    /// The protected room that protects a write on `id`: the room itself, or a room the object
-    /// lies in.
-    fn protecting_object(&self, id: &str) -> Option<String> {
+    /// The object's `protectedBy` as the kernel (0.13.0-beta.7) tells it: for a room the room
+    /// itself or the protected room above it; for any other object, when none of its own
+    /// placements lies outside a protected area and one of its placements lies in one, the
+    /// protecting room of the own placement in the room with the lowest id (with no own placement,
+    /// of its placements by rule or whole). The placements come from `placements` of its view
+    /// (`origin` `own`, `rule` or `whole`), else every room the view names counts as its own.
+    fn protected_by(&self, id: &str) -> Option<String> {
         if self.protected.is_empty() {
             return None;
         }
-        let mut rooms = vec![id.to_string()];
-        if let Some((_, v)) = self.views.borrow().iter().rfind(|(i, _)| i == id) {
-            rooms.extend(crate::work::rooms_of(v));
+        if let Some(r) = self.protecting(id) {
+            return Some(r);
         }
+        let v = self.view(id)?;
+        let placements: Vec<(String, bool)> = match v.get("placements").and_then(Value::as_array) {
+            Some(list) => list
+                .iter()
+                .filter_map(|p| Some((p["room"].as_str()?.to_string(), p["origin"] == "own")))
+                .collect(),
+            None => crate::work::rooms_of(&v)
+                .into_iter()
+                .map(|r| (r, true))
+                .collect(),
+        };
+        let own: Vec<String> = placements
+            .iter()
+            .filter(|(_, o)| *o)
+            .map(|(r, _)| r.clone())
+            .collect();
+        if own.iter().any(|r| self.protecting(r).is_none()) {
+            return None;
+        }
+        let mut rooms = if own.is_empty() {
+            placements.into_iter().map(|(r, _)| r).collect()
+        } else {
+            own
+        };
+        rooms.sort();
         rooms.iter().find_map(|r| self.protecting(r))
     }
 
@@ -791,18 +825,32 @@ impl Fake {
         let list = ops.get("ops").unwrap_or(ops);
         for op in list.as_array().into_iter().flatten() {
             let kind = op.get("op").and_then(Value::as_str).unwrap_or("");
+            // a write-protected object is neither placed nor moved anywhere (kernel
+            // 0.13.0-beta.7), attaching is `create`, hiding and showing again `hide`
             let art = match kind {
-                "create" => "create",
+                "create" | "attach" => "create",
                 "delete" | "detach" => "delete",
-                "place" | "remove" => kind,
+                "place" | "move" => "place",
+                "remove" => "remove",
+                "freeze" => "freeze",
+                "hide" | "show" => "hide",
                 _ => "write",
             };
-            let by = match (kind, op.get("room").and_then(Value::as_str)) {
-                ("create", Some(room)) => self.protecting(room),
+            let room = |k: &str| op.get(k).and_then(Value::as_str);
+            let by = match kind {
+                "create" => room("room").and_then(|r| self.protecting(r)),
                 _ => op
                     .get("id")
                     .and_then(Value::as_str)
-                    .and_then(|id| self.protecting_object(id)),
+                    .and_then(|id| self.protected_by(id))
+                    // placing into, removing from and moving out of a protected room
+                    .or_else(|| match kind {
+                        "place" | "remove" => room("room").and_then(|r| self.protecting(r)),
+                        "move" => room("room")
+                            .and_then(|r| self.protecting(r))
+                            .or_else(|| room("from").and_then(|r| self.protecting(r))),
+                        _ => None,
+                    }),
             };
             if let Some(r) = by {
                 return Err(error(
@@ -1322,6 +1370,10 @@ impl Host for Fake {
             if let Some(rs) = v.get_mut("rooms").and_then(Value::as_array_mut) {
                 rs.retain(|r| !self.hidden_rooms.iter().any(|h| r == h));
             }
+            // the same for every caller (kernel 0.13.0-beta.7, feature `object-protected-by`)
+            if let Some(by) = self.protected_by(id) {
+                v["protectedBy"] = json!(by);
+            }
             return Ok(v);
         }
         if let Some(d) = self.docs.iter().find(|d| d.id == id) {
@@ -1445,6 +1497,9 @@ impl Host for Fake {
             let mut rooms: Vec<Value> = v.get("room").cloned().into_iter().collect();
             rooms.extend(self.work.iter().map(|w| json!(w)));
             v["rooms"] = json!(rooms);
+        }
+        if let Some(by) = self.protected_by(id) {
+            v["protectedBy"] = json!(by);
         }
         // the kernel reports every object's version; a mailbox of a test that names none is at 1
         if v.get("_version").is_none() && crate::import::part(&v, MAILBOX).is_some() {
@@ -1911,21 +1966,21 @@ impl Host for Fake {
                 json!({ "art": "grant" }),
             ));
         }
-        // as the kernel: a protected room on the path of a placement lets it count for reading
-        // only (here: the room itself, or a room the object's view names)
-        if !self.protected.is_empty() && !art.starts_with("read") {
-            let mut rooms = vec![id.to_string()];
-            if let Some((_, v)) = self.views.borrow().iter().rfind(|(i, _)| i == id) {
-                rooms.extend(crate::work::rooms_of(v));
-            }
-            if rooms.iter().any(|r| self.protected.contains(r)) {
-                return Ok(false);
-            }
+        // as the kernel: a write-protected object (kernel 0.13.0-beta.7: no own placement
+        // outside a protected area) or a protected room is written by nobody; reading, the
+        // history and deriving stay. Rights that lie only inside a protected area: the tests give
+        // the caller no right (`may` false)
+        if !["read", "history", "derive", "protect"]
+            .iter()
+            .any(|a| art.starts_with(a))
+            && self.protected_by(id).is_some()
+        {
+            return Ok(false);
         }
         // as the kernel: `read@T` asks the object's part of the type T; a room that carries no
         // such type (it is a room and a folder) gives `false`
         if let Some(t) = art.strip_prefix("read@")
-            && let Some((_, v)) = self.views.borrow().iter().rfind(|(i, _)| i == id)
+            && let Some(v) = self.view(id)
         {
             let types: Vec<&str> = v["parts"]
                 .as_array()
@@ -2010,7 +2065,7 @@ impl Host for Fake {
         if !["read", "history", "derive", "protect"]
             .iter()
             .any(|a| art.starts_with(a))
-            && self.protecting_object(id).is_some()
+            && self.protected_by(id).is_some()
         {
             return Ok(false);
         }
@@ -5148,8 +5203,14 @@ fn objects_of(ops: &Value) -> Vec<String> {
     out
 }
 
+/// Adds the view of `id` to the fake kernel, in place of one it has already (every lookup of the
+/// fake reads the first view of an id).
 fn add_view(h: &Fake, id: &str, v: Value) {
-    h.views.borrow_mut().push((id.into(), v));
+    let mut views = h.views.borrow_mut();
+    match views.iter_mut().find(|(i, _)| i == id) {
+        Some(at) => at.1 = v,
+        None => views.push((id.into(), v)),
+    }
 }
 
 #[test]
@@ -13052,7 +13113,17 @@ fn prepare_stock_works_in_phases_and_batches() {
     assert_eq!(out["next"], "channel:");
     let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
     assert_eq!(out["phase"], "channel");
-    assert_eq!(out["next"], "seats:");
+    assert_eq!(out["next"], "roomKinds:");
+    h.found.borrow_mut().push((
+        "@roomWithoutKind".into(),
+        json!({ "items": [], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": out["next"] })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "phase": "roomKinds", "done": 0, "skipped": 0, "passed": 0, "protected": 0,
+            "notOwn": 0, "next": "seats:" })
+    );
     h.found
         .borrow_mut()
         .push(("@withRoom".into(), json!({ "items": [], "next": null })));
@@ -13769,7 +13840,7 @@ fn setup_does_no_work_over_the_stock() {
     let out = setup(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "roomKinds": 0, "protectedRooms": 0, "pendingMailboxRooms": true, "pendingChannels": true })
+        json!({ "linked": 0, "created": 0, "skipped": [], "more": false, "roomKinds": 0, "protectedRooms": 0, "pendingMailboxRooms": true, "pendingChannels": true, "report": { "protectedRooms": 0 } })
     );
     assert_only_the_cursor_key(&h);
     h.mailboxes = vec![];
@@ -14127,7 +14198,7 @@ fn freeze_stock_freezes_waits_and_counts() {
     let out = freeze_stock(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 4, "waiting": 1, "archiveOrders": 0, "open": 0, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0, "waiting": 0 }, "deposits": { "deleted": 1, "failed": 1, "referenced": 0 }, "firstFailure": null, "next": "s8", "dryRun": false })
+        json!({ "frozen": 4, "waiting": 1, "archiveOrders": 0, "open": 0, "skipped": 2, "skippedFor": { "notWritable": 2, "cannotFreeze": 0, "waiting": 0, "protected": 0 }, "deposits": { "deleted": 1, "failed": 1, "referenced": 0 }, "firstFailure": null, "next": "s8", "dryRun": false })
     );
     assert_eq!(h.system_orders.borrow().len(), 4, "one order per mail");
     let ops = sys_ops(&h);
@@ -14713,7 +14784,7 @@ fn freeze_stock_skips_mails_the_module_may_not_freeze() {
     assert_eq!(out["waiting"], 0);
     assert_eq!(
         out["skippedFor"],
-        json!({ "notWritable": 2, "cannotFreeze": 5, "waiting": 0 })
+        json!({ "notWritable": 2, "cannotFreeze": 5, "waiting": 0, "protected": 0 })
     );
     assert_eq!(out["skipped"], 7);
     assert!(h.system_orders.borrow().is_empty());
@@ -17220,7 +17291,7 @@ fn prepare_stock_makes_mailboxes_channels_and_skips_those_without_a_room() {
     ));
     let out = prepare_stock(&d, &json!({ "after": "channel:" })).unwrap();
     assert_eq!(out["skipped"], 1);
-    assert_eq!(out["next"], "seats:");
+    assert_eq!(out["next"], "roomKinds:");
     assert!(adopt_calls(&d).is_empty());
     // a channel whose lists are set again is asked for first, too: one dms would refuse (no
     // longer in its room) is reported, not called
@@ -20398,7 +20469,7 @@ fn upgrade_stock_turns_the_queue_of_earlier_versions_into_orders() {
     let out = upgrade_stock(&h, &json!({ "limit": 5 })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 4, "passed": 1, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null }, "flags": { "done": 0, "passed": 0, "next": null } })
+        json!({ "done": 4, "passed": 1, "protected": 0, "next": "p1", "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "protected": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null }, "flags": { "done": 0, "passed": 0, "next": null } })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 4, "one transaction per mail");
@@ -20785,7 +20856,7 @@ fn the_module_declares_the_order_types_filters_and_hooks() {
     let m = include_str!("../../../i3cm/module.ts");
     let t = include_str!("../../../i3cm/types/mail.ts");
     assert!(m.contains(
-        "minKernel: \"0.13.0-beta.6\", kernelFeatures: [\"module-transactions\", \"failures\", \"weak-references\", \"room-kinds\", \"seats\", \"query-room\", \"host-room-protection\"]"
+        "minKernel: \"0.13.0-beta.7\", kernelFeatures: [\"module-transactions\", \"failures\", \"weak-references\", \"room-kinds\", \"seats\", \"query-room\", \"host-room-protection\", \"room-kind-later\", \"object-protected-by\", \"hook-report\"]"
     ));
     assert!(t.contains("@ns(\"mail\") @requires(Mail) @noFreeze @retries(5) @failureContext(\"send\")\nexport class SendOrder"));
     assert!(t.contains("export class SendLog"));
@@ -21067,7 +21138,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
     let out = convert_stock(&h, &json!({ "scheduled": true })).unwrap();
     assert_eq!(
         out,
-        json!({ "done": 2, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null } })
+        json!({ "done": 2, "passed": 0, "protected": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "protected": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null } })
     );
     let ops = sys_ops(&h);
     assert!(attach_of(&ops, "w1", crate::order::SEND_ORDER).is_some());
@@ -21087,7 +21158,7 @@ fn the_upgrade_hook_only_reads_and_the_schedule_converts() {
         .push(("inWindow = false".into(), json!([])));
     assert_eq!(
         convert_stock(&e, &json!({})).unwrap(),
-        json!({ "done": 0, "passed": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null } })
+        json!({ "done": 0, "passed": 0, "protected": 0, "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "protected": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null } })
     );
     assert!(e.system_orders.borrow().is_empty());
 }
@@ -21424,7 +21495,7 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     let out = freeze_ready(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 3, "archiveOrders": 1, "failed": 0, "firstFailure": null, "more": false })
+        json!({ "frozen": 3, "archiveOrders": 1, "failed": 0, "protected": 0, "firstFailure": null, "more": false })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 4, "one order per mail");
@@ -21493,7 +21564,7 @@ fn freeze_ready_freezes_each_ready_mail_in_its_own_order() {
     let out = freeze_ready(&g, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 0, "archiveOrders": 0, "failed": 1, "firstFailure": { "mail": "s1m", "error": "lock.held" }, "more": false })
+        json!({ "frozen": 0, "archiveOrders": 0, "failed": 1, "protected": 0, "firstFailure": { "mail": "s1m", "error": "lock.held" }, "more": false })
     );
     let mut e = open_mails_host();
     e.system = true;
@@ -21934,7 +22005,7 @@ fn the_upgrade_turns_archive_tasks_tnef_waits_and_open_received_mails_into_order
     let out = crate::inbox::upgrade_inbox(&h, true, None, &crate::work::Budget::start(&h)).unwrap();
     assert_eq!(
         out,
-        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "cutFailures": 0, "failed": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null })
+        json!({ "archiveTasks": 1, "tnef": 1, "imported": 1, "cutFailures": 0, "failed": 0, "protected": 0, "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(orders.len(), 3, "each item in an order of its own");
@@ -24494,7 +24565,7 @@ fn prepare_stock_names_the_documents_a_move_left_unaligned() {
     // phase does not come back to it (a call again would not align them)
     assert_eq!(out["moving"], 1, "{out}");
     assert_eq!(out["done"], 0, "{out}");
-    assert_eq!(out["next"], "seats:", "{out}");
+    assert_eq!(out["next"], "roomKinds:", "{out}");
 }
 
 #[test]
@@ -28707,7 +28778,7 @@ fn the_readers_of_a_mailbox_protect_no_account_or_group() {
     assert_eq!(t.matches("@weak ").count(), 1);
     let m = include_str!("../../../i3cm/module.ts");
     assert!(m.contains(
-        "\"weak-references\", \"room-kinds\", \"seats\", \"query-room\", \"host-room-protection\"]"
+        "\"weak-references\", \"room-kinds\", \"seats\", \"query-room\", \"host-room-protection\","
     ));
 }
 
@@ -29828,7 +29899,7 @@ fn the_module_declares_the_room_kind_mailbox_with_four_seats() {
         assert!(line.contains("fill: \"grant\""), "{line}");
         assert_eq!(line.contains("single: true"), seat == "owner", "{line}");
     }
-    assert!(m.contains("\"room-kinds\", \"seats\", \"query-room\", \"host-room-protection\"]"));
+    assert!(m.contains("\"room-kinds\", \"seats\", \"query-room\", \"host-room-protection\","));
     assert_eq!(crate::ROOM_KIND, "mail:mailbox");
     // the seat profiles name no room: they act at the room of the seat
     for p in ["seatReader", "seatDrafter", "seatSender", "seatOwner"] {
@@ -31432,7 +31503,7 @@ fn freeze_runs_pass_over_mails_the_kernel_finds_held_open() {
     let out = freeze_ready(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 1, "archiveOrders": 0, "failed": 0, "firstFailure": null, "more": false })
+        json!({ "frozen": 1, "archiveOrders": 0, "failed": 0, "protected": 0, "firstFailure": null, "more": false })
     );
     assert_eq!(
         h.system_orders.borrow().clone(),
@@ -31526,7 +31597,7 @@ fn freeze_ready_passes_over_candidates_not_due_and_pages_on() {
     let out = freeze_ready(&h, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "frozen": 2, "archiveOrders": 0, "failed": 0, "firstFailure": null, "more": false })
+        json!({ "frozen": 2, "archiveOrders": 0, "failed": 0, "protected": 0, "firstFailure": null, "more": false })
     );
     let orders = h.system_orders.borrow().clone();
     assert_eq!(
@@ -33127,4 +33198,293 @@ fn a_transaction_that_ran_into_the_deadline_ends_the_run() {
     assert_eq!(out["failed"], 0, "{out}");
     assert_eq!(out["more"], true, "{out}");
     assert_eq!(out["next"], "imported:", "{out}");
+}
+
+// ------------------------------------------- stricter protections of kernel 0.13.0-beta.7
+
+#[test]
+fn the_fake_kernel_counts_only_own_placements_against_a_protection() {
+    let mut h = Fake::new();
+    h.protected = vec!["r1".into()];
+    // lying in r1 by a placement of its own and elsewhere only through its whole: write-protected
+    add_view(
+        &h,
+        "x1",
+        json!({ "id": "x1", "rooms": ["r1", "r2"], "placements": [ { "room": "r1", "origin": "own" }, { "room": "r2", "origin": "whole" } ] }),
+    );
+    assert_eq!(h.get("x1").unwrap()["protectedBy"], "r1");
+    assert_eq!(h.get_as_system("x1").unwrap()["protectedBy"], "r1");
+    assert!(!h.may_as_system("x1", "write@mail:Mail").unwrap());
+    // an own placement outside the protected area: not write-protected
+    add_view(
+        &h,
+        "x2",
+        json!({ "id": "x2", "rooms": ["r1", "r2"], "placements": [ { "room": "r1", "origin": "own" }, { "room": "r2", "origin": "own" } ] }),
+    );
+    assert!(h.get("x2").unwrap().get("protectedBy").is_none());
+    assert!(h.may_as_system("x2", "write@mail:Mail").unwrap());
+    // no own placement at all, only through its whole in a protected room: write-protected
+    add_view(
+        &h,
+        "x3",
+        json!({ "id": "x3", "rooms": ["r2", "r1"], "placements": [ { "room": "r2", "origin": "whole" }, { "room": "r1", "origin": "whole" } ] }),
+    );
+    assert_eq!(h.get("x3").unwrap()["protectedBy"], "r1");
+    // a write-protected object is placed nowhere, an unprotected room included (art `place`)
+    let e = h
+        .order_as_system(&json!([{ "op": "place", "id": "x1", "room": "r2" }]))
+        .unwrap_err();
+    assert_eq!(err_id(&e), "room.protected");
+    assert_eq!(err_params(&e)["art"], "place");
+    h.next_operation();
+    let e = h
+        .order_as_system(&json!([{ "op": "move", "id": "x2", "room": "r1", "from": "r2" }]))
+        .unwrap_err();
+    assert_eq!(err_params(&e)["room"], "r1", "{e}");
+    h.next_operation();
+    let e = h
+        .order_as_system(&json!([{ "op": "attach", "id": "x1", "type": "mail:SendOrder" }]))
+        .unwrap_err();
+    assert_eq!(err_params(&e)["art"], "create");
+}
+
+#[test]
+fn a_refusal_names_the_protected_by_of_the_object() {
+    // the draft lies in r1 by a placement of its own and in r2 only through a whole: the kernel
+    // names r1 in `protectedBy`, the module answers with it, although r2 is not protected
+    let mut h = sending_host();
+    h.may = true;
+    let mut v = draft_view("draft");
+    v["rooms"] = json!(["r2", "r1"]);
+    v["placements"] =
+        json!([{ "room": "r2", "origin": "whole" }, { "room": "r1", "origin": "own" }]);
+    add_view(&h, "d1", v);
+    h.protected = vec!["r1".into()];
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_protected(&e, "r1", "write");
+    assert!(crate::protect::protected_by(&h.get("d1").unwrap()).is_some());
+    // not write-protected (an own placement in r2), but the caller's rights lie only in the
+    // protected r1: the kernel refuses with `room.protected` too, the module reads the rooms
+    let mut h = sending_host();
+    h.deny();
+    let mut v = draft_view("draft");
+    v["rooms"] = json!(["r1", "r2"]);
+    v["placements"] = json!([{ "room": "r1", "origin": "own" }, { "room": "r2", "origin": "own" }]);
+    add_view(&h, "d1", v);
+    h.protected = vec!["r1".into()];
+    assert!(h.get("d1").unwrap().get("protectedBy").is_none());
+    let e = send(&h, &json!({ "id": "d1" })).unwrap_err();
+    assert_protected(&e, "r1", "write");
+}
+
+#[test]
+fn drones_begin_their_work_under_a_protected_mailbox_room_as_the_kernel_lets_them() {
+    // the mail lies only in its protected mailbox room: `beginAttempt` answers `room.protected`
+    let mut h = ordered_host();
+    h.protected = vec!["r1".into()];
+    let e = begin_attempt(&h, &json!({ "id": "d1", "attempt": 1 })).unwrap_err();
+    assert_eq!(err_id(&e), "room.protected", "{e}");
+    assert_eq!(err_status(&e), 403);
+    assert!(h.system_orders.borrow().is_empty());
+    // the deposit lies in the depositing drone's work room by a placement of its own: a protected
+    // mailbox room does not keep the drone from beginning its append
+    let mut h = queued_deposit_host();
+    h.protected = vec!["r1".into()];
+    let out = begin_deposit(&h, &json!({ "id": "dep1" }));
+    assert!(
+        out.as_ref()
+            .err()
+            .is_none_or(|e| err_id(e) != "room.protected"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn freeze_ready_passes_over_write_protected_mails_and_freezes_them_later() {
+    let mut h = open_mails_host();
+    h.system = true;
+    set_view(&h, "r1m", &["references", "archivePdf"], json!(["p-r1m"]));
+    h.found
+        .borrow_mut()
+        .push(("@freezeCandidate".into(), json!([{ "id": "r1m" }])));
+    h.protected = vec!["r1".into()];
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 0, "{out}");
+    assert_eq!(out["protected"], 1, "{out}");
+    assert_eq!(out["failed"], 0, "{out}");
+    assert!(out["firstFailure"].is_null(), "{out}");
+    assert!(h.system_orders.borrow().is_empty());
+    assert!(h.tx_log.borrow().is_empty(), "no transaction for it");
+    // a part that lies in a protected area by a placement of its own: the kernel refuses the
+    // freeze of the whole with `room.protected`; counted the same, no failure
+    h.protected.clear();
+    h.tx_refusals.borrow_mut().push("room.protected".into());
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["protected"], 1, "{out}");
+    assert_eq!(out["failed"], 0, "{out}");
+    // the protection lifted: the next round freezes it
+    let out = freeze_ready(&h, &json!({})).unwrap();
+    assert_eq!(out["frozen"], 1, "{out}");
+    assert_eq!(out["protected"], 0, "{out}");
+}
+
+#[test]
+fn convert_stock_passes_over_protected_mails_and_pages_on() {
+    let mut h = sending_host();
+    h.system = true;
+    let mail = |id: &str, room: &str| json!({ "id": id, "room": room, "parts": [ { "type": MAIL, "attributes": { "sendStatus": "failed" } } ], "references": { "mailbox": ["mb1"] } });
+    add_view(&h, "p1", mail("p1", "r9"));
+    add_view(&h, "f1", mail("f1", "r1"));
+    h.protected = vec!["r9".into()];
+    // the first page holds only the protected mail; the next one is read in the same run
+    h.found.borrow_mut().push((
+        "inWindow = false)) after=p1".into(),
+        json!({ "items": [ { "id": "f1" } ], "next": null }),
+    ));
+    h.found.borrow_mut().push((
+        "inWindow = false".into(),
+        json!({ "items": [ { "id": "p1" } ], "next": "p1" }),
+    ));
+    let out = convert_stock(&h, &json!({ "scheduled": true })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["passed"], 1, "{out}");
+    assert_eq!(out["protected"], 1, "{out}");
+    assert!(!sys_ops(&h).iter().any(|o| o["id"] == "p1"));
+}
+
+#[test]
+fn prepare_stock_passes_over_write_protected_objects_and_protected_work_rooms() {
+    let mut h = Fake::with_uploads(&[]);
+    h.may = true;
+    let mail = |id: &str, room: &str| json!({ "id": id, "room": room, "rooms": [room], "parts": [ { "type": MAIL, "attributes": {} } ], "references": { "mailbox": ["mb1"] } });
+    add_view(&h, "p1", mail("p1", "r9"));
+    add_view(&h, "m1", mail("m1", "r1"));
+    h.found.borrow_mut().push((
+        "@reportable".into(),
+        json!({ "items": [ { "id": "p1" }, { "id": "m1" } ], "next": null }),
+    ));
+    h.protected = vec!["r9".into()];
+    let out = prepare_stock(&h, &json!({ "after": "smtp:" })).unwrap();
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["protected"], 1, "{out}");
+    let ops = sys_ops(&h);
+    assert!(!ops.iter().any(|o| o["id"] == "p1"), "{ops:?}");
+    assert!(ops.iter().any(|o| o["id"] == "m1" && o["op"] == "place"));
+    // the work room protected: nothing is placed there, the run goes on
+    h.system_orders.borrow_mut().clear();
+    h.protected = vec![ROOM_SMTP.into()];
+    let out = prepare_stock(&h, &json!({ "after": "smtp:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(out["protected"], 2, "{out}");
+    assert!(sys_ops(&h).is_empty());
+}
+
+#[test]
+fn mails_of_a_moved_mailbox_wait_for_a_protection_and_keep_the_mark() {
+    let mut h = moving_host();
+    h.protected = vec!["r-old".into()];
+    let out = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap();
+    assert!(moves_of(&h, "m1").is_empty(), "{out}");
+    let left = out["mails"]["left"].as_array().cloned().unwrap_or_default();
+    assert!(
+        left.iter()
+            .any(|l| l["id"] == "m1" && l["reason"] == "protected" && l["room"] == "r-old"),
+        "{out}"
+    );
+    assert_eq!(unmarks(&h), 0, "the mark stays while a mail is left");
+    // the protection lifted: the next pass moves it and the mark goes
+    h.protected.clear();
+    h.next_operation();
+    let mut next = json!(null);
+    for _ in 0..5 {
+        let out = link_mailbox_room(&h, &json!({ "id": "mb1", "next": next })).unwrap();
+        h.next_operation();
+        next = out.get("next").cloned().unwrap_or(Value::Null);
+        if out.get("more").is_none() {
+            break;
+        }
+    }
+    assert_eq!(moves_of(&h, "m1").len(), 1);
+    assert_eq!(unmarks(&h), 1);
+}
+
+#[test]
+fn prepare_stock_gives_the_rooms_setup_passed_over_their_kind() {
+    let mut h = kindless_host(4);
+    h.may = true;
+    for i in 0..3 {
+        set_view(
+            &h,
+            &format!("kr{i}"),
+            &["created_by"],
+            json!(SYSTEM_ACCOUNT),
+        );
+    }
+    // kr1 still protected, the mailbox of kr2 not the caller's to write, kr3 made by someone else
+    set_view(&h, "kr3", &["created_by"], json!("acct-person"));
+    h.protected = vec!["kr1".into()];
+    h.found.borrow_mut().push((
+        "@roomWithoutKind".into(),
+        json!({ "items": [ { "id": "kmb0" }, { "id": "kmb1" }, { "id": "kmb2" }, { "id": "kmb3" } ], "next": null }),
+    ));
+    h.grants
+        .push(("kmb2".into(), "write@mail:Mailbox".into(), false));
+    let out = prepare_stock(&h, &json!({ "after": "roomKinds:" })).unwrap();
+    assert_eq!(out["phase"], "roomKinds", "{out}");
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["protected"], 1, "{out}");
+    assert_eq!(out["skipped"], 1, "{out}");
+    assert_eq!(out["notOwn"], 1, "{out}");
+    assert_eq!(out["next"], "seats:", "{out}");
+    assert_eq!(kind_updates(&h), vec!["kr0".to_string()]);
+    // the protection lifted: the next run catches kr1 up
+    h.protected.clear();
+    h.system_orders.borrow_mut().clear();
+    put_at(&h, "kr0", "/parts/0/attributes/kind", json!(ROOM_KIND));
+    prepare_stock(&h, &json!({ "after": "roomKinds:" })).unwrap();
+    assert_eq!(kind_updates(&h), vec!["kr1".to_string()]);
+    // a cursor of an earlier version goes on where it was
+    let out = prepare_stock(&h, &json!({ "after": "channel:" })).unwrap();
+    assert_eq!(out["phase"], "channel", "{out}");
+}
+
+#[test]
+fn setup_reports_the_rooms_it_passed_over_in_all_sections() {
+    let n = crate::work::KINDS_MAX + 2;
+    let mut h = kindless_host(n);
+    h.protected = vec!["kr0".into(), "kr51".into()];
+    let first = setup(&h, &json!({})).unwrap();
+    assert_eq!(first["more"], true, "{first}");
+    assert!(
+        first.get("report").is_none(),
+        "only the last section reports"
+    );
+    assert_eq!(first["state"]["protectedRooms"], 1, "{first}");
+    let second = setup(&h, &json!({ "state": first["state"], "section": 1 })).unwrap();
+    assert_eq!(second["more"], false, "{second}");
+    assert_eq!(second["protectedRooms"], 1, "{second}");
+    assert_eq!(second["report"]["protectedRooms"], 2, "{second}");
+    assert!(
+        second["report"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("prepareStock"),
+        "{second}"
+    );
+}
+
+#[test]
+fn the_phase_seats_leaves_a_protected_room_for_later() {
+    let mut h = Fake::new();
+    h.may = true;
+    let mb = seats_mailbox(&h, "mb1", "r1", false);
+    h.found
+        .borrow_mut()
+        .push(("@withRoom".into(), json!({ "items": [mb], "next": null })));
+    person(&h, "u1");
+    placed_assignment(&h, "r1", "a1", "mail:reader", "u1", json!({}));
+    h.protected = vec!["r1".into()];
+    let out = prepare_stock(&h, &json!({ "after": "seats:" })).unwrap();
+    assert_eq!(out["refused"], json!({ "protected": 1 }), "{out}");
+    assert!(h.orders.borrow().is_empty());
 }

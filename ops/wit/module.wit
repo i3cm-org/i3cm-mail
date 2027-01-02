@@ -1,5 +1,5 @@
-// Copied from i3cm-org/i3cm-base, tag v0.13.0-beta.6 (commit 8ca93a00b16a02bda35ad0f4b942d95c3f2cd4ca),
-// wit/module.wit (unchanged below); the module is built against it. Of what it adds to the WIT of
+// Copied from i3cm-org/i3cm-base, tag v0.13.0-beta.7 (commit dd2e2901da99f4e995e0ac4989c4f5d769fca801;
+// the same as at v0.13.0-beta.6), wit/module.wit (unchanged below); the module is built against it. Of what it adds to the WIT of
 // 0.13.0-beta.3 the component imports `seat-holders` and `seats-of` (kernel feature `seats`) and
 // `room-protection` (kernel feature `host-room-protection`), not `may-caller` or `get-with`.
 package i3cm:module@0.13.0;

@@ -558,7 +558,10 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
 /// (`archiveOrders`); it freezes once the PDF is stored. Every folder freezes (`open` is always 0,
 /// kept for callers of earlier versions). Left alone: mails whose mailbox the caller may not
 /// write (a mail without one: the mail itself), or whose room cannot be told, and mails in a room
-/// where the module's carrier may not freeze (`skipped`, by reason in `skippedFor`). Reading the
+/// where the module's carrier may not freeze (`skipped`, by reason in `skippedFor`), and mails that
+/// are write-protected or whose freeze the kernel refuses with `room.protected` because a part lies
+/// in a protected area by a placement of its own (kernel 0.13.0-beta.7; `skippedFor.protected`,
+/// frozen by a call after the protection is lifted). Reading the
 /// mails is not needed: the module freezes as its carrier, the profile `mailboxAdmin` reads no
 /// mails, and the answer names a mail only to a caller who reads it (`firstFailure.mail` null
 /// otherwise, a cursor sealed). The caller must manage
@@ -692,6 +695,8 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // why mails were skipped: their mailbox not writable by the caller (a mail without one: the
     // mail), their room not to be told, or in a room where the module's carrier may not freeze
     let (mut not_writable, mut cannot, mut uncut) = (0, 0, 0);
+    // mails write-protected, or a part of them (kernel 0.13.0-beta.7): they wait for the protection
+    let mut protected = 0;
     let (mut deleted, mut failed) = (0, 0);
     // deposits not deleted because a live reference points at them (they freeze with their mail)
     let mut kept = 0;
@@ -762,6 +767,13 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
             not_writable += 1;
             continue;
         }
+        // a write-protected mail (`protectedBy`) is skipped: neither frozen nor given its archive
+        // order until the protection is lifted
+        if crate::protect::protected_by(&sv).is_some() {
+            skipped += 1;
+            protected += 1;
+            continue;
+        }
         // a mail in a room the carrier may not freeze in is skipped, not the whole page (asked
         // on the mail's type: the order types still attached never freeze)
         if !host.may_as_system(id, crate::freeze::FREEZE_MAIL)? {
@@ -780,6 +792,10 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
             crate::inbox::Ready::Order(o) => {
                 match write(o)? {
                     Written::Done => archive_orders += 1,
+                    Written::Refused(e) if crate::protect::is_protected(&e) => {
+                        skipped += 1;
+                        protected += 1;
+                    }
                     Written::Refused(e) => {
                         refused(id, &e, &mut first);
                         skipped += 1;
@@ -866,6 +882,12 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
             }
             // held open by a part (`_freezable` false): passed over, as the filter did
             Written::Refused(e) if not_freezable(&e) => {}
+            // a part lies in a protected area by a placement of its own: the freeze of the whole
+            // is refused (kernel 0.13.0-beta.7); the mail waits for the protection to go
+            Written::Refused(e) if crate::protect::is_protected(&e) => {
+                skipped += 1;
+                protected += 1;
+            }
             Written::Refused(e) => {
                 refused(id, &e, &mut first);
                 skipped += 1;
@@ -889,7 +911,8 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
         "archiveOrders": archive_orders,
         "open": 0,
         "skipped": skipped,
-        "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot, "waiting": uncut },
+        "skippedFor": { "notWritable": not_writable, "cannotFreeze": cannot, "waiting": uncut,
+            "protected": protected },
         "deposits": { "deleted": deleted, "failed": failed, "referenced": kept },
         "firstFailure": first,
         "next": next,
@@ -906,7 +929,7 @@ fn empty_page(dry: bool, count: bool) -> Value {
             "dryRun": true, "count": true });
     }
     json!({ "frozen": 0, "waiting": 0, "archiveOrders": 0, "open": 0, "skipped": 0,
-        "skippedFor": { "notWritable": 0, "cannotFreeze": 0, "waiting": 0 },
+        "skippedFor": { "notWritable": 0, "cannotFreeze": 0, "waiting": 0, "protected": 0 },
         "deposits": { "deleted": 0, "failed": 0, "referenced": 0 }, "firstFailure": null,
         "next": null, "dryRun": dry })
 }

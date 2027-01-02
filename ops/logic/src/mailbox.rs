@@ -1368,7 +1368,8 @@ pub(crate) fn pass_mails(
         worked = true;
         stop = half_done.is_some() || heavy || budget.spent(host);
     }
-    let private = crate::channel::of_connection(&host.get_as_system(id)?);
+    let mailbox_view = host.get_as_system(id)?;
+    let private = crate::channel::of_connection(&mailbox_view);
     let mut rooms = crate::relocate::Rooms::new(host)?;
     let mut moves = 0;
     let mut read = 0;
@@ -1448,7 +1449,8 @@ pub(crate) fn pass_mails(
     let left = left_earlier || tally.left_count() > left_before;
     if through && half_done.is_none() {
         // every mail is through: the mark goes, unless a mail stayed behind in this pass
-        if !marked.is_empty() && !left {
+        // a write-protected mailbox keeps it (kernel 0.13.0-beta.7): a later pass empties it
+        if !marked.is_empty() && !left && crate::protect::protected_by(&mailbox_view).is_none() {
             host.order_as_system(
                 &json!([{ "op": "update", "id": id, "types": { MAILBOX: { "movedFrom": null } } }]),
             )?;

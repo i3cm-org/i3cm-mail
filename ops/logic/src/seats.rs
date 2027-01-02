@@ -64,7 +64,7 @@ const OWN_PROFILES: [&str; 2] = ["mail:reader", "mail:importer"];
 const MAY_OWNER: &str = "create@mail:Mail";
 
 /// Why the phase left something as it is (`refused` in the answer, counted per reason).
-pub const REASON: &str = "what the phase left as it is, by reason: grant (the caller may not grant memberships and assignments at the mailbox's room; whoever may grant there runs the phase), rights (the caller does not hold the seat's rights there itself), holder (no account or group the caller reads, or one that may not hold a seat, such as an agent a person invited or a deactivated account; its assignment stays until it is switched on again or moved by hand), mask or profileRooms (an assignment with a mask or fixed rooms; moved by hand), owner_unknown (an own mailbox whose person is not clear; seat them on owner by hand), room (a room the module cannot read, without the room kind, or whose seats it cannot read), more (more assignments at the room than one call could look at, none of them moved: run the phase again, else move them by hand)";
+pub const REASON: &str = "what the phase left as it is, by reason: grant (the caller may not grant memberships and assignments at the mailbox's room; whoever may grant there runs the phase), rights (the caller does not hold the seat's rights there itself), holder (no account or group the caller reads, or one that may not hold a seat, such as an agent a person invited or a deactivated account; its assignment stays until it is switched on again or moved by hand), mask or profileRooms (an assignment with a mask or fixed rooms; moved by hand), owner_unknown (an own mailbox whose person is not clear; seat them on owner by hand), room (a room the module cannot read, without the room kind, or whose seats it cannot read; the phase roomKinds gives a room of the module's own its kind once it is not protected), protected (a room protected against writing; run the phase again once the protection is lifted), more (more assignments at the room than one call could look at, none of them moved: run the phase again, else move them by hand)";
 /// Why rooms counted in `unchecked` are not done.
 pub const UNCHECKED: &str = "unchecked: rooms where the caller may not grant memberships and assignments and sees no assignment to move; they were not examined, and whoever may grant there (the tenant administrator) must run the phase";
 
@@ -263,6 +263,13 @@ fn plan_room(
     };
     if kind_of(&rv).as_deref() != Some(ROOM_KIND) {
         plan.refused.push("room");
+        return Ok(plan);
+    }
+    // a room protected against writing (or whose protection cannot be read now) takes no seat and
+    // ends no assignment (`room.protected`, art `grant`, would abort the call's transaction): it
+    // is left for a call after the protection is lifted
+    if crate::protect::protected_as_system(host, room) != Ok(false) {
+        plan.refused.push("protected");
         return Ok(plan);
     }
     // the caller grants at the room, memberships and assignments alike

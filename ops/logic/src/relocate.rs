@@ -614,7 +614,9 @@ pub(crate) struct Outcome {
 
 /// Moves the mail of `plan` and its followers (one order), then aligns them (`align`). A mail the
 /// carrier may not remove is left as it is (asked first: a refused order aborts the whole request)
-/// and named in `left`. A large mail is only moved: its chain comes back untouched, for the next
+/// and named in `left`; so is a mail whose move a protection against writing would refuse
+/// (`protect::blocking`, reason `protected`, `room` the protecting room), which a later pass moves
+/// once the protection is lifted. A large mail is only moved: its chain comes back untouched, for the next
 /// call.
 pub(crate) fn carry_out(
     host: &dyn Host,
@@ -622,6 +624,15 @@ pub(crate) fn carry_out(
     budget: &Budget,
     tally: &mut Tally,
 ) -> Result<Outcome, String> {
+    // a mail or follower that is write-protected, or a room the move places into or removes from
+    // that is protected (kernel 0.13.0-beta.7: a write-protected object is not placed anywhere
+    // else): the mail is left as it is, named in `left`, and the pass goes on
+    if let Some(by) = crate::protect::blocking(host, &plan.ops) {
+        tally
+            .left
+            .push(json!({ "id": plan.mail, "room": by, "reason": "protected" }));
+        return Ok(Outcome { state: None });
+    }
     let mut asked: Vec<&str> = vec![];
     for o in &plan.ops {
         let Some(id) = o["id"].as_str() else {

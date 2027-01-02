@@ -1367,7 +1367,8 @@ fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> 
         flags.next.as_str(),
         crate::cursor::whole,
     )?;
-    let mut out = json!({ "done": page.done, "passed": page.passed, "next": next, "inbox": inbox,
+    let mut out = json!({ "done": page.done, "passed": page.passed, "protected": page.protected,
+        "next": next, "inbox": inbox,
         "flags": { "done": flags.done, "passed": flags.passed, "next": flags_next } });
     crate::cursor::failures_for_caller(host, &mut out);
     if page.busy || flags.busy {
@@ -1379,7 +1380,7 @@ fn upgrade_stock_page(host: &dyn Host, params: &Value) -> Result<Value, String> 
 /// The answer of `upgradeStock` in a tenant without mailboxes: nothing done, nothing left.
 fn empty_upgrade() -> Value {
     json!({ "done": 0, "passed": 0, "next": null,
-        "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0,
+        "inbox": { "archiveTasks": 0, "tnef": 0, "imported": 0, "cutFailures": 0, "failed": 0, "protected": 0,
             "firstFailure": null, "failedCuts": 0, "referenced": 0, "more": false, "next": null },
         "flags": { "done": 0, "passed": 0, "next": null } })
 }
@@ -1412,7 +1413,10 @@ pub fn upgrade_sending(host: &dyn Host, _params: &Value) -> Result<Value, String
 /// hold (`STOCK_UNHELD`: failed mails, queued or cancelled ones outside the old send window) into
 /// orders and send logs, as `upgradeStock` does. Once none is left it only reads. The mails in the
 /// old send window stay for `upgradeStock`, which the tenant administrator runs after stopping the
-/// sending drone of the earlier version. Answers `{done, passed}`.
+/// sending drone of the earlier version. A write-protected mail (kernel 0.13.0-beta.7) is passed
+/// over and counted in `protected` as well as in `passed`, without a line in the log; a page of
+/// passed mails only is followed by the next one (at most `CONVERT_PAGES`), and the mail is turned
+/// by a later run once the protection is lifted. Answers `{done, passed, protected, inbox}`.
 pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> {
     if !host.is_system()? {
         return Err(error(
@@ -1422,14 +1426,40 @@ pub fn convert_stock(host: &dyn Host, _params: &Value) -> Result<Value, String> 
         ));
     }
     let budget = crate::work::Budget::start(host);
-    let page = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None, &budget)?;
+    let mut page = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, None, &budget)?;
+    // a page of mails passed over only (write-protected ones, kernel 0.13.0-beta.7, stay in the
+    // filter) is followed by the next one while the budget lasts, at most `CONVERT_PAGES` pages,
+    // so that protected mails at the head of the filter do not hold back the ones behind them
+    let (mut done, mut passed, mut protected) = (page.done, page.passed, page.protected);
+    let mut pages = 1;
+    while page.done == 0
+        && page.passed > 0
+        && !page.busy
+        && pages < CONVERT_PAGES
+        && !budget.spent(host)
+    {
+        let Some(next) = page.next.as_str().map(String::from) else {
+            break;
+        };
+        page = upgrade_page(host, STOCK_UNHELD, UPGRADE_DEFAULT, Some(&next), &budget)?;
+        (done, passed, protected) = (
+            done + page.done,
+            passed + page.passed,
+            protected + page.protected,
+        );
+        pages += 1;
+    }
     let inbox = crate::inbox::upgrade_inbox(host, false, None, &budget)?;
-    let mut out = json!({ "done": page.done, "passed": page.passed, "inbox": inbox });
+    let mut out = json!({ "done": done, "passed": passed, "protected": protected, "inbox": inbox });
     if page.busy {
         out["busy"] = json!(true);
     }
     Ok(out)
 }
+
+/// Most pages of the queue of earlier versions one run of `convertStock` reads when the pages
+/// before held only mails it passed over.
+const CONVERT_PAGES: usize = 10;
 
 /// One page of the queue of earlier versions turned into orders and send logs (`where` selects
 /// the mails), each mail in a transaction of its own that expects the version read (`tx::alone`),
@@ -1452,7 +1482,7 @@ fn upgrade_page(
         filter["after"] = json!(a);
     }
     let page = host.query_as_system(MAIL, &filter)?;
-    let (mut done, mut passed) = (0, 0);
+    let (mut done, mut passed, mut protected) = (0, 0, 0);
     let mut last: Option<String> = None;
     let (mut stopped, mut busy) = (false, false);
     for item in page
@@ -1478,6 +1508,13 @@ fn upgrade_page(
         let status = attr_str(&a, "sendStatus");
         if has_order(&sv) || crate::freeze::is_frozen(&sv) {
             passed += 1;
+            continue;
+        }
+        // write-protected (kernel 0.13.0-beta.7): passed over unwritten, without a line in the
+        // log; it stays in the filter for a call after the protection is lifted
+        if crate::protect::protected_by(&sv).is_some() {
+            passed += 1;
+            protected += 1;
             continue;
         }
         let mut mail = Map::new();
@@ -1540,6 +1577,10 @@ fn upgrade_page(
                 stopped = true;
                 break;
             }
+            Err(e) if crate::protect::is_protected(&e) => {
+                passed += 1;
+                protected += 1;
+            }
             Err(e) => {
                 eprintln!("mail: the queue upgrade passed over mail {id} ({e})");
                 passed += 1;
@@ -1555,6 +1596,7 @@ fn upgrade_page(
     Ok(Page {
         done,
         passed,
+        protected,
         next,
         busy,
     })
@@ -1644,6 +1686,7 @@ fn upgrade_flags(
     Ok(Page {
         done,
         passed,
+        protected: 0,
         next,
         busy,
     })
@@ -1653,6 +1696,8 @@ fn upgrade_flags(
 struct Page {
     done: usize,
     passed: usize,
+    /// of `passed`: mails write-protected (or refused with `room.protected`)
+    protected: usize,
     /// where the next call goes on (`after`), null at the end of the filter
     next: Value,
     /// the kernel had no room for another transaction: the page ended before a mail

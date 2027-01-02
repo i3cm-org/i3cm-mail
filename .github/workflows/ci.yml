@@ -27,9 +27,9 @@ jobs:
         https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.9.0-alpha.1/tasks-0.9.0-alpha.1.tar.gz f7e83d39ebc53b8c82cc045b6f8762a40398298edd9e20cc8379120ef40993c2
         https://github.com/i3cm-org/i3cm-dms/releases/download/v0.8.0-alpha.1/dms-0.8.0-alpha.1.tar.gz 9e785708b92d4c495b3d8d1a0f091bbfd245868c2531d75d5dce57e4296f4524
         https://github.com/i3cm-org/i3cm-text/releases/download/v0.5.0-beta.4/tpl-0.5.0-beta.4.tar.gz 9423a16286370b96bded3c00dce43fb1aa16716f379ab4a5acc295f3f35165ed
-      # the kernel 0.13.0-beta.6 (`minKernel`), whose typecat checks the types; the WIT copy is
+      # the kernel 0.13.0-beta.7 (`minKernel`), whose typecat checks the types; the WIT copy is
       # the kernel's wit/module.wit of that tag (the module does not import `get-with`)
-      kernel-ref: v0.13.0-beta.6
+      kernel-ref: v0.13.0-beta.7
       test-command: cargo test --locked -p mail-read -p mail-logic
       clippy-args: -p mail-read -p mail-logic --all-targets -- -D warnings
 
@@ -66,7 +66,7 @@ jobs:
       sha256: ${{ steps.pack.outputs.sha256 }}
       artifact: ${{ steps.pack.outputs.artifact }}
     env:
-      KERNEL_REF: v0.13.0-beta.6         # as kernel-ref of the job ci
+      KERNEL_REF: v0.13.0-beta.7         # as kernel-ref of the job ci
       DEPS: |                            # as module-deps of the job ci
         https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.9.0-alpha.1/tasks-0.9.0-alpha.1.tar.gz f7e83d39ebc53b8c82cc045b6f8762a40398298edd9e20cc8379120ef40993c2
         https://github.com/i3cm-org/i3cm-dms/releases/download/v0.8.0-alpha.1/dms-0.8.0-alpha.1.tar.gz 9e785708b92d4c495b3d8d1a0f091bbfd245868c2531d75d5dce57e4296f4524
