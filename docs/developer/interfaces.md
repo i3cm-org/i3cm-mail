@@ -68,7 +68,11 @@ with the original as an upload handle (`upload`, or `ticket`), the mailbox, and 
 assigned without a room: it reads mailboxes (in `mail` and `mail-private`) and may create mails
 there, but reads no mail; `import` checks its right at the mailbox's room and then searches duplicates
 and writes as the module's carrier. An importer that should also read the mails gets `importer`
-instead. The drone's way module `mail-imap` brings no profile yet. Every mail goes as the original
+instead. The drone's way module `mail-imap` brings no profile yet. From 0.24.0 the drone fetches
+only the mailboxes of the filter `fetching`: `fetch` not `false` (a mailbox administrator holds a
+mailbox back with `fetch: false`; missing counts as fetching), no mailbox connection (its own drone
+fetches those) and no person's own mailbox (`access` `client`). `import` does not refuse a mailbox
+with `fetch: false`: the mails of a fetch under way when the switch went off still arrive. Every mail goes as the original
 alone, whatever its size: a mail the module cannot read or cut itself (over 16 MiB, too many
 parts, too deep) is stored uncut and cut by the cutting drone (see below; `cut: "pending"`,
 `waiting: "cut"` in the answer). The importer does not cut mails; `stripped` and `parts` are taken

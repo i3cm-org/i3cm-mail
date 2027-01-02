@@ -155,7 +155,7 @@ export const profiles: ProfileDef[] = [
    * write all the same (the module freezes as its carrier). It does not name readers: `readers` of
    * a mailbox is derived from the seats of its room, and whoever may grant there seats people
    * (`createMailbox {readers}` seats them in the caller's name). It is the only profile that writes
- * mailboxes, so only it (and the tenant administrator) switches `depositWithPassword`. */
+ * mailboxes, so only it (and the tenant administrator) switches `depositWithPassword` and `fetch`. */
   { name: "mailboxAdmin",
     selfService: "writing mailboxes (their servers, accounts and sending settings) is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
@@ -622,6 +622,10 @@ export const filters: Record<string, FilterDef> = {
    * when `depositWithPassword` is set; never `imap-oauth`): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   reachedOverImap: { type: "mail:Mailbox", where: "access = 'davmail' or (depositWithPassword = true and (access.empty() or access = 'imap-password'))" },
+  /** Mailboxes the fetching drone fetches: not held back with `fetch: false` (missing counts as
+   * fetching), not of a mailbox connection (its drone fetches them) and no person's own mailbox
+   * (`access` `client`, brought in by a client on the person's computer). */
+  fetching: { type: "mail:Mailbox", where: "not(fetch = false) and connection.empty() and not(access = 'client')" },
   /** For the phase `deniedMailboxes` of `prepareStock`: mailboxes (not of a connection) the
    * depositing drone may not deposit in (`imap-oauth`, or an IMAP password without
    * `depositWithPassword`), which earlier versions placed in its work room. */
@@ -662,7 +666,8 @@ export const filters: Record<string, FilterDef> = {
  *   which the carrier may not freeze is refused (`mail.cannot_freeze`), in every folder (mails in
  *   `Trash` and `Drafts` freeze like all others);
  * - `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
- *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, sendRate?, sendWindow?}` creates,
+ *   smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, depositWithPassword?, fetch?,
+ *   sendRate?, sendWindow?}` creates,
  *   for a caller who may create a mailbox with its channel part in `parent`
  *   (`create@mail:Mailbox+dms:Channel`, `rights.denied` otherwise), as carrier
  *   `system`, the mailbox with its channel part (`dms:Channel`: the same `name`, `kind`

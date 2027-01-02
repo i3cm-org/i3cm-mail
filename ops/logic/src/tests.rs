@@ -33488,3 +33488,37 @@ fn the_phase_seats_leaves_a_protected_room_for_later() {
     assert_eq!(out["refused"], json!({ "protected": 1 }), "{out}");
     assert!(h.orders.borrow().is_empty());
 }
+
+#[test]
+fn the_fetch_switch_holds_back_only_the_fetching_drone() {
+    // createMailbox takes it; missing means fetching
+    let f = admin(Fake::new());
+    create_mailbox(&f, &json!({ "name": "Office", "server": "imap.example.org:993", "account": "office@example.org", "parent": "p", "fetch": false })).unwrap();
+    assert_eq!(create(&f.ops(), "mb")["types"][MAILBOX]["fetch"], false);
+    let f = admin(Fake::new());
+    create_mailbox(&f, &json!({ "name": "Office", "server": "imap.example.org:993", "account": "office@example.org", "parent": "p" })).unwrap();
+    assert!(
+        create(&f.ops(), "mb")["types"][MAILBOX]
+            .get("fetch")
+            .is_none()
+    );
+    let g = admin(Fake::new());
+    let e = create_mailbox(
+        &g,
+        &json!({ "name": "O", "server": "s", "account": "a", "parent": "p", "fetch": "no" }),
+    )
+    .unwrap_err();
+    assert_eq!(err_id(&e), "mail.bad_params");
+    assert!(e.contains("fetch"), "{e}");
+    // the filter the fetching drone reads: not held back, no connection, no person's own mailbox
+    let m = include_str!("../../../i3cm/module.ts");
+    assert!(m.contains(
+        "fetching: { type: \"mail:Mailbox\", where: \"not(fetch = false) and connection.empty() and not(access = 'client')\" }"
+    ));
+    let t = include_str!("../../../i3cm/types/mail.ts");
+    assert!(t.contains("  fetch?: boolean;"));
+    // import still takes mails for a mailbox held back: a fetch under way brings them in
+    let h = Fake::new();
+    put_at(&h, "mb1", "/parts/0/attributes/fetch", json!(false));
+    import_eml(&h, PLAIN).unwrap();
+}

@@ -90,7 +90,8 @@ fn first_id(found: &Value) -> Option<String> {
 
 /// `createMailbox {name, server, account, credentialRef?, description?, readers?, parent?, smtpServer?,
 /// smtpSecurity?, smtpAccount?, smtpCredentialRef?, sendFrom?, appendSent?, depositWithPassword?,
-/// sendRate?, sendWindow?}`; without
+/// fetch?, sendRate?, sendWindow?}` (`fetch: false` holds the fetching drone back from the
+/// mailbox, filter `fetching`); without
 /// `parent` the room goes below the module room `mail`. The room gets the name of the mailbox and
 /// the room kind `mail:mailbox`; readers named twice count once. The caller must be allowed to
 /// create a mailbox in `parent` (`rights.denied` otherwise); the mailbox is created by the carrier
@@ -203,7 +204,7 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
         }
         attrs.insert("smtpSecurity".into(), json!(sec));
     }
-    for key in ["appendSent", "depositWithPassword"] {
+    for key in ["appendSent", "depositWithPassword", "fetch"] {
         if let Some(b) = params.get(key) {
             let b = b.as_bool().ok_or_else(|| {
                 error(

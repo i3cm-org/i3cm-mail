@@ -26,6 +26,7 @@ reaches (filter `reachedOverImap`) lies in `mail-work/imap-proposal` as well.
 | `appendSent?` | `boolean` | the sending drone also stores each sent message in the IMAP sent folder |
 | `access?` | `Enum<"imap-password" \| "imap-oauth" \| "graph" \| "davmail" \| "client">` | how a drone reaches the mailbox; `imap-password` when missing; `client` for a person's own mailbox (`createOwnMailbox`, `server` `client` too, in a room below `mail-private`), whose mails a client on the person's computer brings in, with no drone |
 | `depositWithPassword?` | `boolean` | from 0.23.0: drafts are deposited in the mailbox with its IMAP password (`access` `imap-password` or none) only when `true`; off when missing. Written by `mailboxAdmin` (the only profile that writes mailboxes) or `createMailbox`; turning it off ends the queued deposits (hook `endDeposits`) |
+| `fetch?` | `boolean` | from 0.24.0: whether the fetching drone fetches the mailbox (filter `fetching`); fetched when missing or `true`, only `false` holds it back. Written by `mailboxAdmin` or `createMailbox`. `import` does not refuse a mailbox with `false`: mails of a fetch under way still arrive |
 | `draftsFolder?` | `string` | drafts folder to use instead of the server's `\Drafts` folder |
 | `draftsFolderName?`, `draftsUidValidity?: Int`, `draftsResolvedAt?: DateTime` | | the drafts folder as the depositing drone found it; clear `draftsFolderName` to let it look again |
 | `connection?` | `string`, unique, indexed | id of a mailbox connection; set only by `createConnectionMailbox` |
@@ -509,6 +510,7 @@ their objects into a work room on entering and take them out on leaving (filter 
 | `needsDeposit` | `mail:Deposit` | `depositStatus = 'queued'`; work room of its `way` |
 | `readyToDeposit` | `mail:Deposit` | `needsDeposit` and no `retryAfter` ahead (poll) |
 | `reachedOverImap` | `mail:Mailbox` | mailboxes the depositing drone may deposit in (`access` `davmail`, or empty or `imap-password` with `depositWithPassword = true`; from 0.23.0 not `imap-oauth`); work room `mail-work/imap-proposal` |
+| `fetching` | `mail:Mailbox` | from 0.24.0: mailboxes the fetching drone fetches: `fetch` not `false`, no `connection`, `access` not `client` |
 | `notDepositable` | `mail:Mailbox` | mailboxes not of a connection the drone may not deposit in (`imap-oauth`, or an IMAP password without the switch); phase `deniedMailboxes` of `prepareStock` |
 | `withoutRoom` | `mail:Mailbox` | mailboxes without a room of their own (`room` empty); the module's own paging in `prepareStock` |
 | `roomWithoutKind` | `mail:Mailbox` | mailboxes whose room has no room kind yet; the phase `roomKinds` of the lifecycle hook `setup` |
