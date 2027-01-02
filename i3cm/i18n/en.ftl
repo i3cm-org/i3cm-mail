@@ -319,6 +319,7 @@ mail-ui-text-failed = The text of this mail could not be read; a draft cannot be
 mail-ui-work-partial = Showing the { $n } most recent of { $total } mails of this mailbox; use the search, or load more.
 mail-ui-compose-reread = Read the draft again
 mail-ui-compose-reread-done = The draft was read again: what you did not change shows the newer version, your changes are kept. Save to write them.
+mail-ui-work-partial-recent = Showing the { $n } most recent mails of this mailbox; use the search, or load more.
 mail-ui-work-partial-some = Showing the { $n } most recent mails found; load more for older ones.
 mail-ui-compose-reread-both = The draft was read again. Changed there and here: { $list }; your values are kept there. What you did not change shows the newer version. Save to write it.
 mail-ui-compose-edit-of = Edit draft: { $subject }

@@ -9,12 +9,14 @@ are unchanged.
   listed for whoever holds `mail:reader`, `mail:seatReader` or `mail:mailboxUser` (directly or
   through a profile that includes one of them). It shows the mailboxes the caller reads with the
   number of mails linked to each that the caller reads (`mails.count()`, four at a time, after the
-  mailboxes are shown), and the mails of the one chosen from its end `mails` (paged with
+  mailboxes are shown; a limit of the kernel: up to 1000 are counted, from kernel 0.13.0-beta.9 the
+  full count, so the page shows "1000+" there), and the mails of the one chosen from its end `mails` (paged with
   `I3cm-Next`, the search slot `q`, the mails that are no part of another mail). The end lists its
-  links oldest first, so the page counts the mailbox, lists the ids from the count less 2,000 to
-  the end (further back where fewer come), reads only the last 2,000 and sorts them newest first;
-  new mails and new drafts are always in the list. A larger mailbox says "Showing the 2000 most
-  recent of N mails", a search "the 2000 most recent mails found", and "Load more" reads the 2,000
+  links oldest first, so the page lists the ids to the end (from the count less 2,000 where the
+  count is exact, else from the start; further back where fewer come), reads only the last 2,000,
+  four batches at a time, and sorts them newest first; new mails and new drafts are always in the
+  list. A larger mailbox says "Showing the 2000 most recent of N mails" (without "of N" when the
+  count is "1000+"), a search "the 2000 most recent mails found", and "Load more" reads the 2,000
   before them. The columns: date, from or to, subject, attachments and state (draft, being sent, sending
   failed and waiting, unclear, sent, failed, received, frozen). A mail shows its header, its
   Markdown text through the frame's sanitizer with images as their text, or its plain text (the

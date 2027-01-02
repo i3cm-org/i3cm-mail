@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError, byClass, byTag, click, fakeApi, fire, flush, mount, t, textOf, uid, walk } from "./helpers.mjs";
 const { composeCall, composeValues, splitAddresses, NO_SUBJECT } = await import("../../i3cm/ui/compose.ts");
-const { CAP, END_PAGE, MD_OPTIONS, COUNT_PARALLEL, addressOf, mailWindow, mailRowOf, replyAllCc, stateOf, stateText } = await import("../../i3cm/ui/work.ts");
+const { CAP, END_PAGE, MD_OPTIONS, COUNT_PARALLEL, BATCH_PARALLEL, COUNT_LIMIT, countText, addressOf, mailWindow, mailRowOf, replyAllCc, stateOf, stateText } = await import("../../i3cm/ui/work.ts");
 
 const MB = uid(21), MB2 = uid(22), PROT = uid(23), ATT = uid(24), SRC = uid(25);
 const M = (n) => uid(100 + n);
@@ -22,7 +22,7 @@ const EVIL = "<img src=x onerror=alert(1)><script>alert(2)</script>";
  * A fake kernel. The end `mails` of a mailbox lists its mails in link order (the order of `mails`,
  * or `order`, which a test may extend), paged by position; `hidden` are links the caller cannot
  * read: they take positions but are left out after paging. `mails.count()` counts the readable
- * ones, or gives `count` where a test sets it.
+ * ones up to 1000, as the kernel evaluates at most that many, or gives `count` where a test sets it.
  */
 function server({ mails, texts = {}, on = () => undefined, reverseBatch = false, hidden = new Set(), count = null, order: linkOrder = null } = {}) {
   const boxes = { [MB]: mailbox(MB, { name: "Office", account: "office@example.org", sendFrom: "office@example.org" }), [MB2]: mailbox(MB2, { name: "Archive", account: "archive@example.org" }) };
@@ -57,7 +57,7 @@ function server({ mails, texts = {}, on = () => undefined, reverseBatch = false,
       return { body: { objects: reverseBatch ? objects.reverse() : objects, missing: [] } };
     }
     const ev = /^\/v1\/objects\/([^/]+)\/eval\?expr=mails\.count\(\)$/.exec(p);
-    if (ev) return { body: [count ?? linked(ev[1]).filter((id) => !hidden.has(id)).length] };
+    if (ev) return { body: [count ?? Math.min(1000, linked(ev[1]).filter((id) => !hidden.has(id)).length)] };
     const obj = /^\/v1\/objects\/([^/?]+)$/.exec(p);
     if (req.method === "GET" && obj && all[obj[1]]) { const { references, ...o } = all[obj[1]]; return { body: o }; }
     const tx = /^\/v1\/objects\/([^/]+)\/texts\/dms%3A(md|txt)$/.exec(p);
@@ -153,7 +153,7 @@ test("a small mailbox behind many mails of another one is complete, newest first
 const ends = (api, box = MB) => api.calls.filter((c) => c.path.startsWith(`/v1/objects/${box}/ends/mails?`));
 const at = (i) => new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString();
 
-test("a mailbox above the cap shows its newest mails at once, says how many of how many, and Load more brings the older ones", async () => {
+test("a mailbox above the cap shows its newest mails at once; a count of 1000 is 1000+, the ids are listed from the start; Load more brings the older ones", async () => {
   // 2,500 mails linked oldest first, as the kernel's end lists them
   const mails = {};
   for (let i = 0; i < 2500; i++) mails[uid(10000 + i)] = mail(uid(10000 + i), { subject: `m ${i}`, receivedAt: at(i) });
@@ -174,13 +174,18 @@ test("a mailbox above the cap shows its newest mails at once, says how many of h
   // the newest first, the oldest 500 not yet
   assert.equal(ids()[0], uid(10000 + 2499));
   assert.equal(ids().at(-1), uid(10000 + 500));
-  // counted, then listed from the count less the cap to the end, ids only, then read in batches
-  assert.equal(ends(api)[0].path, `/v1/objects/${MB}/ends/mails?limit=${END_PAGE}&offset=500`);
+  // the kernel counts 1000 of 2,500: at least 1000, so the ids are listed from the start to the
+  // end (ids only) and only the last 2,000 are read in batches
+  assert.equal(COUNT_LIMIT, 1000);
+  assert.deepEqual(ends(api).map((c) => c.path), [0, 1000, 2000].map((o) => `/v1/objects/${MB}/ends/mails?limit=${END_PAGE}&offset=${o}`));
+  assert.equal(textOf(byClass(e, "mail-work-box").find((b) => b.getAttribute("data-id") === MB)), "Office (1000+)");
   assert.equal(api.calls.filter((c) => c.path === "/v1/objects/batch" && c.body.references === true).reduce((n, c) => n + c.body.ids.length, 0), CAP);
-  assert.equal(textOf(byClass(e, "mail-work-partial")[0]), `Showing the ${CAP} most recent of 2500 mails of this mailbox; use the search, or load more.`);
-  assert.doesNotMatch(textOf(e), /holds no mail/);
+  assert.equal(textOf(byClass(e, "mail-work-partial")[0]), `Showing the ${CAP} most recent mails of this mailbox; use the search, or load more.`);
+  assert.doesNotMatch(textOf(e), /holds no mail|of 1000/);
+  // the older 500 were listed already: Load more only reads them
+  const listed = ends(api).length;
   await click(byClass(e, "mail-work-more")[0]);
-  assert.ok(ends(api).some((c) => c.path === `/v1/objects/${MB}/ends/mails?limit=500&offset=0`));
+  assert.equal(ends(api).length, listed);
   assert.equal(ids().length, 2500);
   assert.equal(ids()[0], uid(10000 + 2499));
   assert.equal(ids().at(-1), uid(10000));
@@ -194,7 +199,7 @@ test("a mailbox above the cap shows its newest mails at once, says how many of h
   await flush();
   assert.equal(ids()[0], uid(19999));
   assert.equal(ids().length, CAP);
-  assert.match(textOf(byClass(e, "mail-work-partial")[0]), /of 2501 mails/);
+  assert.equal(textOf(byClass(e, "mail-work-partial")[0]), `Showing the ${CAP} most recent mails of this mailbox; use the search, or load more.`);
   assert.match(textOf(byClass(e, "mail-work-read")[0]), /Fresh draft/);
 });
 
@@ -215,14 +220,19 @@ test("unreadable links take positions: an empty page is not the end, a count too
   assert.ok(ends(api).some((c) => c.path.endsWith("offset=1000")), "the empty page was passed, not taken for the end");
   assert.equal(e.cursor, null);
   assert.doesNotMatch(textOf(e), /holds no mail/);
-  // a count above what the end has (mails removed meanwhile): nothing after it, so further back
+  // a count at or above the limit is no exact number: listed from the start, never an offset from it
   const high = server({ mails: Object.fromEntries(keys.slice(0, 2500).map((k) => [k, mails[k]])), count: 5000 });
   const w = await mailWindow(high, MB, "", null);
   assert.equal(w.rows.length, CAP);
   const got = new Set(w.rows.map((r) => r.id));
   assert.ok(got.has(keys[2499]) && got.has(keys[500]) && !got.has(keys[499]), "the newest 2,000");
   assert.deepEqual(w.cursor.older, keys.slice(0, 500));
-  assert.ok(ends(high).length <= 6, `${ends(high).length} requests`);
+  assert.deepEqual(ends(high).map((c) => c.path.replace(/.*offset=/, "")), ["0", "1000", "2000"]);
+  assert.equal(w.total, null);
+  // below the limit the count is exact and shown as it is
+  assert.deepEqual([countText(999), countText(1000), countText(1200)], ["999", "1000+", "1000+"]);
+  const exact = await mailWindow(server({ count: 999 }), MB, "", null);
+  assert.equal(exact.total, 999);
   const rest = await mailWindow(high, MB, "", w.cursor);
   assert.equal(rest.rows.length, 500);
   assert.deepEqual(rest.cursor, { older: [], start: 0 });
@@ -231,6 +241,24 @@ test("unreadable links take positions: an empty page is not the end, a count too
   const z = await mailWindow(none, MB, "", null);
   assert.deepEqual([z.rows.length, z.cursor.start, z.cursor.older.length], [0, 0, 0]);
   assert.equal(ends(none).length, 1);
+});
+
+test("the batches of a large list run a few at a time, and the rows keep their mails whatever order the answers come in", async () => {
+  const mails = {};
+  for (let i = 0; i < 600; i++) mails[uid(60000 + i)] = mail(uid(60000 + i), { subject: `p ${i}`, receivedAt: at(i) }, { refs: { attachments: Array(i % 7).fill(ATT) } });
+  let running = 0, most = 0, n = 0;
+  const api = server({ mails, on: async (req) => {
+    if (req.path !== "/v1/objects/batch" || req.body.references !== true) return undefined;
+    running++; most = Math.max(most, running);
+    // the batches answer in a shuffled order
+    await new Promise((r) => setTimeout(r, 1 + ((n++ * 7) % 5)));
+    running--;
+    return undefined;
+  } });
+  const w = await mailWindow(api, MB, "", null);
+  assert.ok(most <= BATCH_PARALLEL && most > 1, `at most ${BATCH_PARALLEL} at once (${most})`);
+  assert.equal(w.rows.length, 600);
+  for (const r of w.rows) assert.equal(r.attachments, Number(r.subject.slice(2)) % 7, r.subject);
 });
 
 test("a search lists its hits from the start and shows the newest; more than the cap says so without a total", async () => {

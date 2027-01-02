@@ -41,6 +41,14 @@ export interface MailboxEntry { id: string; name: string; account: string; sendF
 
 /** Mailboxes counted at the same time. */
 export const COUNT_PARALLEL = 4;
+/** Batches of mails read at the same time. */
+export const BATCH_PARALLEL = 4;
+/** The most `mails.count()` tells: the kernel evaluates a path over at most as many objects of an
+ *  end, so a count of this many means "at least this many". */
+export const COUNT_LIMIT = 1000;
+
+/** A count as shown: exact below the limit, else "1000+". */
+export const countText = (n: number): string => (n >= COUNT_LIMIT ? `${COUNT_LIMIT}+` : String(n));
 
 /** A mail as the list and the reading view show it. */
 export interface MailRow {
@@ -146,15 +154,23 @@ const unsent = (r: MailRow) => r.state === "draft" || r.state === "failed";
 /** Whether a mail goes out from the mailbox (a draft, or placed, sent or failed). */
 const outgoing = (r: MailRow) => r.state !== "received" && r.state !== "other";
 
-/** Objects with their references, in batches of 50 (the kernel's limit with `references`), in
- *  the order of the ids whatever order the batch answers in; ids not answered are left out. */
+/** Objects with their references, in batches of 50 (the kernel's limit with `references`), a few
+ *  batches at a time, in the order of the ids whatever order the answers come in; ids not
+ *  answered are left out. */
 async function loadWithRefs(api: Api, ids: string[]): Promise<RefObj[]> {
   const byId = new Map<string, RefObj>();
-  for (let i = 0; i < ids.length; i += 50) {
-    const r = await api("/v1/objects/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: ids.slice(i, i + 50), references: true }) });
-    const answer = (await r.json()) as { objects?: RefObj[] };
-    for (const o of answer?.objects ?? []) if (typeof o?.id === "string") byId.set(o.id.toLowerCase(), o);
-  }
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
+  let next = 0;
+  const worker = async () => {
+    while (next < chunks.length) {
+      const chunk = chunks[next++];
+      const r = await api("/v1/objects/batch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: chunk, references: true }) });
+      const answer = (await r.json()) as { objects?: RefObj[] };
+      for (const o of answer?.objects ?? []) if (typeof o?.id === "string") byId.set(o.id.toLowerCase(), o);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(BATCH_PARALLEL, chunks.length) }, worker));
   return ids.map((id) => byId.get(id.toLowerCase())).filter((o): o is RefObj => !!o);
 }
 
@@ -192,7 +208,8 @@ async function endIds(api: Api, mailbox: string, q: string, from: number, to: nu
 }
 
 /** The number of mails linked to a mailbox that the caller reads (`mails.count()`, evaluated with
- *  the caller's rights, nested mails linked to it included); null when it cannot be read. */
+ *  the caller's rights, nested mails linked to it included); null when it cannot be read. It is
+ *  at most `COUNT_LIMIT`, which means at least that many. */
 export async function mailCount(api: Api, mailbox: string): Promise<number | null> {
   try {
     const v = (await getJson(api, `/v1/objects/${encodeURIComponent(mailbox)}/eval?expr=${encodeURIComponent("mails.count()")}`)) as unknown[];
@@ -204,9 +221,11 @@ export async function mailCount(api: Api, mailbox: string): Promise<number | nul
 /**
  * The most recent part of a mailbox's list: its end `mails` (every mail linked to it that the
  * caller reads, the search slot with `q`) is in the order of its links, oldest first. Without a
- * search the page counts them (`mails.count()`) and lists from `count - CAP` to the end; the count
- * leaves unreadable links out and positions do not, so this starts early enough, and when fewer
- * than `CAP` come (or with a search, which lists from the start) it lists further back. The last
+ * search the page counts them (`mails.count()`) and, for an exact count (below `COUNT_LIMIT`),
+ * lists from `count - CAP` to the end; the count leaves unreadable links out and positions do
+ * not, so this starts early enough, and when fewer than `CAP` come it lists further back. A count
+ * at the limit or a search lists the ids from the start to the end. `total` is the exact count
+ * (null with a search or at the limit). The last
  * `CAP` ids are read in batches with their references, mails that are part of another mail left
  * out; the page sorts them by date. With `cursor` it goes on with the older ones.
  */
@@ -214,7 +233,8 @@ export async function mailWindow(api: Api, mailbox: string, q: string, cursor: E
   let ids: string[], start: number, total: number | null = null;
   if (cursor) { ids = [...cursor.older]; start = cursor.start; }
   else {
-    total = q.trim() ? null : await mailCount(api, mailbox);
+    const n = q.trim() ? null : await mailCount(api, mailbox);
+    total = n != null && n < COUNT_LIMIT ? n : null;
     start = total == null ? 0 : Math.max(0, total - CAP);
     ids = await endIds(api, mailbox, q, start, null);
   }
@@ -343,6 +363,8 @@ export class MailWorkElement extends I3cmElement {
   cursor: EndCursor | null = null;
   /** How many mails the mailbox holds that the caller reads (without a search; null: unknown). */
   total: number | null = null;
+  /** The search the list shown was read with. */
+  private listQuery = "";
   listBusy = false;
   listError: unknown = null;
   reading: Reading | null = null;
@@ -451,7 +473,7 @@ export class MailWorkElement extends I3cmElement {
       const seen = new Set(this.rows.map((r) => r.id));
       this.rows = sortRows([...this.rows, ...rows.filter((r) => !seen.has(r.id))]);
       this.cursor = hasOlder(cursor) ? cursor : null;
-      if (first) this.total = total;
+      if (first) { this.total = total; this.listQuery = this.query; }
     } catch (e) {
       if (gen !== this.listGen) return;
       this.listError = e;
@@ -674,7 +696,7 @@ export class MailWorkElement extends I3cmElement {
       el("ul", { class: "mail-work-box-list" }, ...this.boxes.map((b) => el("li", {},
         el("button", { type: "button", class: "mail-work-box", "data-id": b.id, "aria-current": b.id === this.mailbox ? "true" : false,
           onclick: () => void this.choose(b.id) },
-        b.name || b.id, b.count != null ? el("span", { class: "mail-work-count" }, ` (${b.count})`) : null),
+        b.name || b.id, b.count != null ? el("span", { class: "mail-work-count" }, ` (${countText(b.count)})`) : null),
         b.account ? el("span", { class: "mail-hint mail-work-account" }, b.account) : null))),
       this.boxesTruncated ? el("p", { class: "mail-hint" }, text(t, "mail-ui-truncated", "Only the first entries are shown.")) : null);
   }
@@ -724,7 +746,9 @@ export class MailWorkElement extends I3cmElement {
       const n = this.rows.length;
       parts.push(el("p", { class: "mail-hint mail-work-partial", role: "status" }, this.total != null
         ? text(t, "mail-ui-work-partial", "Showing the {n} most recent of {total} mails of this mailbox; use the search, or load more.", { n, total: this.total })
-        : text(t, "mail-ui-work-partial-some", "Showing the {n} most recent mails found; load more for older ones.", { n })));
+        : this.listQuery.trim()
+          ? text(t, "mail-ui-work-partial-some", "Showing the {n} most recent mails found; load more for older ones.", { n })
+          : text(t, "mail-ui-work-partial-recent", "Showing the {n} most recent mails of this mailbox; use the search, or load more.", { n })));
       parts.push(el("button", { type: "button", class: "mail-work-more", onclick: () => void this.more() }, text(t, "mail-ui-load-more", "Load more")));
     }
     put(box, ...parts);

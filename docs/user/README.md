@@ -16,7 +16,9 @@ you may not see is simply not listed.
 ## Mailboxes
 
 On the left are the mailboxes you read (your own and those shared with you), each with the number
-of mails linked to it that you read (a mail nested in another one may count too). Choose one to see its mails. When you read none, the page leads to **My mailbox**,
+of mails linked to it that you read (a mail nested in another one may count too). This is a
+limit of the kernel: up to 1000 are counted, from kernel 0.13.0-beta.9 the full count; a larger
+mailbox shows "1000+". Choose one to see its mails. When you read none, the page leads to **My mailbox**,
 where you can make a mailbox of your own (if you hold `mail:mailboxUser`).
 
 ## The list of mails
@@ -38,7 +40,8 @@ to (for drafts and sent mails), subject, number of attachments and state:
 **Search** looks through what the kernel's full-text index holds of a mail (its subject and its
 texts; the last word also as the start of a word). The page reads the 2,000 mails most recently
 linked to a mailbox and sorts them itself, so new mails and new drafts are always there; in a larger
-mailbox it says "Showing the 2000 most recent of N mails", and **Load more** reads the next 2,000
+mailbox it says "Showing the 2000 most recent of N mails" (or "the 2000 most recent mails" when the
+number is "1000+"), and **Load more** reads the next 2,000
 older ones. A search shows its most recent 2,000 hits the same way.
 
 ## Reading a mail

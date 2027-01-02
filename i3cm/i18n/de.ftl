@@ -326,6 +326,7 @@ mail-ui-text-failed = Der Text dieser Mail ließ sich nicht lesen; ein Entwurf l
 mail-ui-work-partial = Gezeigt werden die { $n } neuesten von { $total } Mails dieses Postfachs; nutzen Sie die Suche oder laden Sie weitere.
 mail-ui-compose-reread = Entwurf neu lesen
 mail-ui-compose-reread-done = Der Entwurf wurde neu gelesen: Was Sie nicht geändert haben, zeigt die neuere Fassung; Ihre Änderungen bleiben. Speichern schreibt sie.
+mail-ui-work-partial-recent = Gezeigt werden die { $n } neuesten Mails dieses Postfachs; nutzen Sie die Suche oder laden Sie weitere.
 mail-ui-work-partial-some = Gezeigt werden die { $n } neuesten gefundenen Mails; laden Sie weitere für ältere.
 mail-ui-compose-reread-both = Der Entwurf wurde neu gelesen. Dort und hier geändert: { $list }; dort bleiben Ihre Eingaben. Was Sie nicht geändert haben, zeigt die neuere Fassung. Speichern schreibt es.
 mail-ui-compose-edit-of = Entwurf bearbeiten: { $subject }
