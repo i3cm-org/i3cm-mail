@@ -627,9 +627,10 @@ export const filters: Record<string, FilterDef> = {
    * when `depositWithPassword` is set; never `imap-oauth`): they lie in the work room
    * `mail-work/imap-proposal` as well, where the drone reports their drafts folder. */
   reachedOverImap: { type: "mail:Mailbox", where: "access = 'davmail' or (depositWithPassword = true and (access.empty() or access = 'imap-password'))" },
-  /** Mailboxes the fetching drone fetches: not held back with `fetch: false` (missing counts as
-   * fetching), not of a mailbox connection (its drone fetches them) and no person's own mailbox
-   * (`access` `client`, brought in by a client on the person's computer). */
+  /** The mailboxes a fetching drone that reads this filter fetches: not held back with
+   * `fetch: false` (missing counts as fetching), not of a mailbox connection and no person's own
+   * mailbox (`access` `client`, brought in by a client on the person's computer); for those two
+   * the switch has no effect. */
   fetching: { type: "mail:Mailbox", where: "not(fetch = false) and connection.empty() and not(access = 'client')" },
   /** For the phase `deniedMailboxes` of `prepareStock`: mailboxes (not of a connection) the
    * depositing drone may not deposit in (`imap-oauth`, or an IMAP password without

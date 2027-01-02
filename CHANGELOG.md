@@ -39,11 +39,18 @@ unchanged.
   `report: {protectedRooms, hint?}` (kernel feature `hook-report`), the rooms passed over for a
   protection in all sections (counted in `state.protectedRooms`) and that `prepareStock` gives them
   their kind; the kernel logs it and puts it into the tenant's sync report.
-- **Mailbox switch `fetch`.** A mailbox administrator holds the fetching drone back from a mailbox
-  with `fetch: false`; missing or `true` means fetching. `createMailbox` takes it. The new filter
-  `fetching` lists the mailboxes the fetching drone fetches: `fetch` not `false`, no mailbox
-  connection, no person's own mailbox (`access` `client`). `import` does not refuse a mailbox with
-  `fetch: false`: mails of a fetch under way still arrive.
+- **Mailbox switch `fetch`.** A mailbox administrator holds a mailbox back from fetching with
+  `fetch: false`; missing or `true` means fetching. `createMailbox` takes it. The new filter
+  `fetching` lists the mailboxes a fetching drone is to fetch: `fetch` not `false`, no mailbox
+  connection, no person's own mailbox (`access` `client`). The switch takes effect once the
+  fetching drone reads that filter; it has no effect on mailboxes of a mailbox connection or with
+  `access` `client`. `import` does not refuse a mailbox with `fetch: false`: mails of a fetch under
+  way still arrive.
+- **Known limit under a protection.** The runs pass over what they can check beforehand
+  (`protectedBy` of an object, the protection of a room). What they cannot check is the work of
+  `dms` on the loose objects of documents (page images, unpacked parts) when it aligns rooms or
+  moves a channel's documents: should `dms` refuse one for a protection, the call fails and the run
+  answers the same cursor again. Lift the protection, then run again.
 - **The phase `recheck` of `prepareStock` moves on over a large stock.** It paged through
   `recheckCandidate`, whose `_content.size` lies on no index: on a stock of a million mails each
   call got one candidate and then ran out of time. It now pages through the new filter

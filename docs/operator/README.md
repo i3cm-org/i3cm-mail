@@ -229,8 +229,16 @@ path.
   rooms, count them (`protected`; moves of mails in `left` with the reason `protected`) and take
   them up again once the protection is lifted. The phase `seats` leaves a protected room as it is
   (`refused.protected`).
-- A mailbox administrator holds the fetching drone back from a mailbox with the new switch
-  `fetch: false` (filter `fetching`); missing means fetching, as before.
+- A mailbox administrator holds a mailbox back from fetching with the new switch `fetch: false`;
+  missing means fetching, as before. It takes effect once the fetching drone reads the filter
+  `fetching` (a drone of an earlier version does not know it), and it has no effect on mailboxes
+  of a mailbox connection or with `access` `client`.
+- **Known limit:** the runs pass over what they can check beforehand (a write-protected object, a
+  protected room; write-protected documents are not handed to `dms:alignRooms`). The work of `dms`
+  on the loose objects of documents (page images, unpacked parts) when it aligns rooms or moves a
+  channel's documents cannot be checked: should `dms` refuse one for a protection, `prepareStock`
+  or `linkMailboxRoom` fails and answers the same cursor again. Lift the protection, then run
+  again.
 - The phase `recheck` of `prepareStock` pages through all top mails and judges them by size
   (filter `recheckScan`), so it moves on over a large stock instead of running out of time.
 

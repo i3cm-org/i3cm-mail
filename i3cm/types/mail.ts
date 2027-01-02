@@ -66,8 +66,9 @@ export class Mailbox {
    * the only profile that writes mailboxes). Without it `depositPreview` and `deposit` answer
    * `mail.no_deposit_way` and the depositing drone does not reach the mailbox. */
   depositWithPassword?: boolean;
-  /** Whether the fetching drone fetches the mailbox's mails (filter `fetching`); fetched when
-   * missing or `true`, only `false` holds the fetching. Set by a mailbox administrator
+  /** Whether a fetching drone that reads the filter `fetching` fetches the mailbox's mails;
+   * fetched when missing or `true`, only `false` holds the fetching. No effect on a mailbox of a
+   * mailbox connection or with `access` `client`, which that filter leaves out anyway. Set by a mailbox administrator
    * (`mailboxAdmin`) or `createMailbox`. `import` still takes mails for a mailbox with `false`:
    * what a fetch under way brings in arrives. */
   fetch?: boolean;
