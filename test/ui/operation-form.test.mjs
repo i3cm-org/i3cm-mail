@@ -498,3 +498,26 @@ test("the picker on its own: without api it asks the frame, and a search says it
   assert.equal(msg.getAttribute("data-error"), "picker.no_api");
   assert.match(textOf(msg), /not connected to the server/);
 });
+
+test("the focus after sending: the button that sent, the field a refusal names, else the failure line", async () => {
+  let answer = { body: { mailbox: uid(1) } };
+  const { e } = await form(() => answer, { operation: "mail:x", keep: "", "dry-run-param": "dryRun" });
+  await type(e, "name", "Office");
+  await click(byClass(e, "mail-submit")[0]);
+  assert.equal(document.activeElement, byClass(e, "mail-submit")[0]);
+  await e.dryRun();
+  await flush();
+  assert.equal(document.activeElement, byClass(e, "mail-dry-run")[0]);
+  // a refusal naming a field of the form: that field
+  answer = { status: 400, body: { error_id: "mail.bad_params", description: "count is wrong", params: { field: "count" } } };
+  await click(byClass(e, "mail-submit")[0]);
+  assert.equal(document.activeElement, input(e, "count"));
+  // a refusal without a field: the failure line, which takes the focus
+  answer = { status: 404, body: { error_id: "rights.denied", description: "you may not" } };
+  await click(byClass(e, "mail-submit")[0]);
+  const line = walk(e).find((x) => x.getAttribute?.("data-focus") === "failure");
+  assert.ok(line);
+  assert.equal(line.getAttribute("tabindex"), "-1");
+  assert.equal(document.activeElement, line);
+  assert.match(textOf(line), /you may not/);
+});

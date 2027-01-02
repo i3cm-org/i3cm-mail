@@ -455,6 +455,8 @@ export class MailOperationForm extends I3cmElement {
     }
     this.#result = { dry: dryRun, answer };
     this.#sync();
+    // the focus back on the button that sent (it was disabled while sending)
+    this.#button(dryRun ? "dry-run" : "submit")?.focus();
     this.dispatchEvent(new CustomEvent(dryRun ? "dry-run" : "done", { detail: { result: answer }, bubbles: true, composed: true }));
     return true;
   }
@@ -474,7 +476,9 @@ export class MailOperationForm extends I3cmElement {
     this.#invalid = field ? { [field]: describe(e) } : {};
     this.#refusal = this.#protectedLine(e);
     this.#sync();
+    // the focus on the field the refusal names, else on the line of the failure
     if (field) this.#focusFirst();
+    else this.#alert?.querySelector<HTMLElement>('[data-focus="failure"]')?.focus();
     this.dispatchEvent(new CustomEvent("failed", { detail: dryRun ? { error: detail, dryRun: true } : { error: detail }, bubbles: true, composed: true }));
   }
 
@@ -486,6 +490,12 @@ export class MailOperationForm extends I3cmElement {
     const line = el("base-protected-by", { room, refusal: true }) as HTMLElement & { api?: unknown };
     line.api = this.api;
     return line;
+  }
+
+  /** The button of the bar with `data-focus` `key` (`submit`, `dry-run`). */
+  #button(key: string): HTMLElement | null {
+    for (const b of this.#bar?.children ?? []) if (b && typeof b === "object" && (b as HTMLElement).getAttribute("data-focus") === key) return b as HTMLElement;
+    return null;
   }
 
   #clearSecrets(): void {
@@ -633,7 +643,7 @@ export class MailOperationForm extends I3cmElement {
     if (this.#alert && this.#shownFailure !== e) {
       this.#shownFailure = e;
       const hint = e instanceof ApiError && e.hint ? el("p", { class: "mail-hint" }, e.hint) : null;
-      this.#alert.replaceChildren(e ? el("div", { class: "mail-error" }, el("p", {}, describe(e)), hint) : "");
+      this.#alert.replaceChildren(e ? el("div", { class: "mail-error", "data-focus": "failure", tabindex: "-1" }, el("p", {}, describe(e)), hint) : "");
     }
     this.#roomLine?.replaceChildren(this.#refusal ?? "");
     const res = this.#result;

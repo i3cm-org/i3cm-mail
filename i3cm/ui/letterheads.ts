@@ -2,7 +2,7 @@
 // the letterheads of earlier versions (`mail:Letterhead`) with whether `prepareStock` has brought
 // each over (`convertedTo`), and leads to `tpl`, where letterheads are kept. It writes nothing.
 import { I3cmElement, el, fetchAll, loadBatches, objectHref, pageHref } from "@i3cm/ui";
-import { attrsOf, errorView, isId, text, type Obj, type T } from "./common.ts";
+import { attrsOf, errorView, isId, pageStyle, text, type Obj, type T } from "./common.ts";
 
 export const LETTERHEAD = "mail:Letterhead";
 
@@ -45,6 +45,7 @@ export class LetterheadsElement extends I3cmElement {
   draw(): void {
     const t = this.t as T;
     const intro = [
+      pageStyle(),
       el("h2", {}, text(t, "mail-page-letterheads", "Letterheads")),
       el("p", {}, text(t, "mail-ui-letterheads-intro", "Letterheads are template series of the module tpl (kind letterhead). They are written, published and retired there.")),
       el("p", {}, el("a", { href: pageHref("tpl", "main"), class: "mail-link-tpl" }, text(t, "mail-ui-letterheads-to-tpl", "Maintain letterheads in tpl"))),

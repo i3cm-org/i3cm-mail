@@ -36,15 +36,45 @@ export function newKey(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
-/** POST a JSON body with a new idempotency key; the answer as JSON (`{}` for an empty body). */
-export async function postJson(api: Api, path: string, body: unknown): Promise<unknown> {
+/** POST a JSON body with an idempotency key (a new one unless given); the answer as JSON (`{}`
+ *  for an empty body). */
+export async function postJson(api: Api, path: string, body: unknown, key: string = newKey()): Promise<unknown> {
   const r = await api(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "Idempotency-Key": newKey() },
+    headers: { "Content-Type": "application/json", "Idempotency-Key": key },
     body: JSON.stringify(body),
   });
   const s = await r.text();
   return s ? JSON.parse(s) : {};
+}
+
+/**
+ * Keys that outlive a sending without an answer: the same request sent again after a network
+ * failure goes with the same `Idempotency-Key`, so the server runs it at most once; any answer,
+ * a success or a refusal, spends the key, and the next request gets a new one (a `busy` answer
+ * is not replayed when the call is made again).
+ */
+export class RetryKeys {
+  #open = new Map<string, string>();
+
+  async post(api: Api, path: string, body: unknown): Promise<unknown> {
+    const what = `${path}\n${JSON.stringify(body)}`;
+    const key = this.#open.get(what) ?? newKey();
+    this.#open.set(what, key);
+    try {
+      const answer = await postJson(api, path, body, key);
+      this.#open.delete(what);
+      return answer;
+    } catch (e) {
+      if (e instanceof ApiError) this.#open.delete(what);
+      throw e;
+    }
+  }
+
+  /** Call an operation of the module with a key kept across a network failure. */
+  operation(api: Api, op: string, params: unknown): Promise<unknown> {
+    return this.post(api, `/v1/modules/mail/ops/${encodeURIComponent(op)}`, params);
+  }
 }
 
 /** Call an operation of the module: `POST /v1/modules/mail/ops/<op>`. */
@@ -98,4 +128,23 @@ export const isId = (v: unknown): v is string =>
 /** Yes or no in the person's language. */
 export function yesNo(t: T, v: boolean): string {
   return v ? text(t, "mail-ui-yes", "yes") : text(t, "mail-ui-no", "no");
+}
+
+/** The style of the module's pages, once in the code: each page puts it first into itself. */
+export const PAGE_CSS =
+  "mail-mailboxes, mail-stock, mail-my-mailbox, mail-letterheads { display: block; padding: 12px; max-width: 64em; }" +
+  ".mail-toolbar, .mail-form-buttons, .mail-run-buttons, .mail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }" +
+  ".mail-field { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }" +
+  ".mail-field input[type=\"text\"], .mail-field input[type=\"number\"], .mail-field input[type=\"password\"], .mail-field input[type=\"search\"], .mail-field select, .mail-field textarea { max-width: 32em; }" +
+  ".mail-chosen, .mail-hits { list-style: none; padding: 0; margin: 2px 0; display: flex; flex-wrap: wrap; gap: 4px; }" +
+  ".mail-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }" +
+  ".mail-sums, .mail-rows { border-collapse: collapse; }" +
+  ".mail-sums th, .mail-sums td, .mail-rows th, .mail-rows td { text-align: left; padding: 2px 8px; border-bottom: 1px solid var(--colorNeutralStroke2, #e0e0e0); }" +
+  ".mail-status, .mail-hint { color: var(--colorNeutralForeground2, #616161); }" +
+  ".mail-error { color: var(--colorPaletteRedForeground1, #b10e1c); }" +
+  ".mail-answers pre, .mail-first-failure pre { white-space: pre-wrap; max-height: 16em; overflow: auto; }";
+
+/** A style element with the pages' style (`PAGE_CSS`). */
+export function pageStyle(): HTMLElement {
+  return el("style", {}, PAGE_CSS);
 }

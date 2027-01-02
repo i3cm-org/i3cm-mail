@@ -3,7 +3,7 @@
 // mailbox is the one whose room the person holds the seat `owner` of itself, not through a group,
 // with `server` `client`: the rule the module follows.
 import { I3cmElement, el, loadBatches, type Api } from "@i3cm/ui";
-import { attrsOf, errorView, getJson, isId, text, type Obj, type T } from "./common.ts";
+import { attrsOf, errorView, getJson, isId, pageStyle, text, type Obj, type T } from "./common.ts";
 import { MAILBOX } from "./mailboxes.ts";
 import type { FieldDef } from "./operation-form.ts";
 
@@ -13,6 +13,11 @@ export const CREATE_OWN_SCHEMA: FieldDef[] = [
   { name: "name", labelKey: "mail-ui-field-name", label: "Name", kind: "text", hintKey: "mail-ui-hint-own-name", hint: "The address when empty." },
   { name: "description", labelKey: "mail-ui-field-description", label: "Description", kind: "textarea" },
 ];
+
+/** Mailboxes with `server` `client` read per page when the seat names no mailbox, and the most
+ *  pages read (20 000 mailboxes). */
+export const OWN_PAGE = 500;
+const OWN_PAGES = 40;
 
 /** A seat of `GET /v1/me/seats` (the fields read here). */
 interface SeatEntry { room?: unknown; seat?: unknown; kind?: unknown; via?: unknown; serves?: Array<{ id?: unknown }> }
@@ -41,10 +46,16 @@ export async function findOwn(api: Api): Promise<OwnMailbox[]> {
   let ids = seats.flatMap((s) => (s.serves ?? []).map((x) => x?.id)).filter(isId);
   let objects: Obj[] = ids.length ? await loadBatches<Obj>(api, ids) : [];
   if (!objects.length) {
+    // page by page (by key, `after`) until the own one is found or the list ends
     const where = encodeURIComponent("server = 'client'");
-    const list = (await getJson(api, `/v1/types/${encodeURIComponent(MAILBOX)}/objects?where=${where}&limit=500`)) as Array<{ id?: unknown }>;
-    ids = (Array.isArray(list) ? list : []).map((x) => x?.id).filter(isId);
-    objects = (ids.length ? await loadBatches<Obj>(api, ids) : []).filter((o) => roomsOf(o).some((r) => rooms.has(r.toLowerCase())));
+    let after: string | null = null;
+    for (let page = 0; page < OWN_PAGES && !objects.length; page++) {
+      const list = (await getJson(api, `/v1/types/${encodeURIComponent(MAILBOX)}/objects?where=${where}&limit=${OWN_PAGE}${after ? `&after=${encodeURIComponent(after)}` : ""}`)) as Array<{ id?: unknown }>;
+      ids = (Array.isArray(list) ? list : []).map((x) => x?.id).filter(isId);
+      objects = (ids.length ? await loadBatches<Obj>(api, ids) : []).filter((o) => roomsOf(o).some((r) => rooms.has(r.toLowerCase())));
+      if (ids.length < OWN_PAGE) break;
+      after = ids[ids.length - 1];
+    }
   }
   return objects.map((o) => ({ o, a: attrsOf(o, MAILBOX) })).filter(({ a }) => a.server === "client").map(({ o, a }) => ({
     id: String(o.id),
@@ -96,22 +107,22 @@ export class MyMailboxElement extends I3cmElement {
     const t = this.t as T;
     const head = el("h2", {}, text(t, "mail-page-my-mailbox", "My mailbox"));
     if (!this.loaded) {
-      this.replaceChildren(head, el("p", { class: "mail-status", "aria-busy": "true" }, text(t, "mail-ui-loading", "Loading…")));
+      this.replaceChildren(pageStyle(), head, el("p", { class: "mail-status", "aria-busy": "true" }, text(t, "mail-ui-loading", "Loading…")));
       return;
     }
     if (this.error) {
-      this.replaceChildren(head, errorView(this.error, this.api),
+      this.replaceChildren(pageStyle(), head, errorView(this.error, this.api),
         el("button", { type: "button", class: "mail-retry", onclick: () => void this.load() }, text(t, "mail-ui-retry", "Try again")));
       return;
     }
     if (!this.own.length) {
-      this.replaceChildren(head,
+      this.replaceChildren(pageStyle(), head,
         el("p", { class: "mail-status" }, text(t, "mail-ui-no-own", "You have no mailbox of your own yet.")),
         el("p", { class: "mail-hint" }, text(t, "mail-ui-own-hint", "Your own mailbox holds the mails your mail client brings in; only you read it.")),
         this.formOf());
       return;
     }
-    this.replaceChildren(head,
+    this.replaceChildren(pageStyle(), head,
       el("p", { class: "mail-status" }, text(t, "mail-ui-has-own", "You have a mailbox of your own.")),
       ...this.own.map((m) => el("dl", { class: "mail-facts" },
         el("dt", {}, text(t, "mail-ui-field-name", "Name")), el("dd", {}, m.name),

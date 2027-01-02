@@ -3,7 +3,7 @@
 // its two switches, the line of a protecting room, linking it to its room and the seats of that
 // room. The server decides every call; the page offers what the frame offers.
 import { I3cmElement, el, loadBatches, type Api } from "@i3cm/ui";
-import { attrsOf, errorView, getJson, isId, postJson, protectedLine, text, yesNo, type Obj, type T } from "./common.ts";
+import { RetryKeys, attrsOf, errorView, getJson, isId, pageStyle, protectedLine, text, yesNo, type Obj, type T } from "./common.ts";
 import type { FieldDef } from "./operation-form.ts";
 
 export const MAILBOX = "mail:Mailbox";
@@ -150,6 +150,10 @@ export class MailboxesElement extends I3cmElement {
   private detailBox: HTMLElement | null = null;
   private started = false;
   private readGen = 0;
+  /** The element of the detail (`data-focus`) that had the focus when it was last drawn. */
+  private lastFocus: string | null = null;
+  /** Save again after a network failure: the same order with the same key. */
+  private keys = new RetryKeys();
 
   override update(): void {
     if (!this.api) return;
@@ -183,7 +187,7 @@ export class MailboxesElement extends I3cmElement {
       text(t, "mail-ui-new-mailbox", "New mailbox"));
     this.form = el("div", { class: "mail-create", hidden: true });
     this.detailBox = el("section", { class: "mail-detail", "aria-live": "polite" });
-    this.replaceChildren(
+    this.replaceChildren(pageStyle(),
       el("h2", {}, text(t, "mail-page-mailboxes", "Mailboxes")),
       el("div", { class: "mail-toolbar" }, search, newButton),
       this.form, this.list, this.detailBox);
@@ -209,8 +213,10 @@ export class MailboxesElement extends I3cmElement {
         this.search(this.query);
         if (isId(r.mailbox)) void this.select(r.mailbox);
       });
-      this.form.append(f);
+      // wired before it is put into the page: a form without api announces itself
+      // (`i3cm-operation-form`) for the frame to wire it
       Object.assign(f, { api: this.api, mt: this.t });
+      this.form.append(f);
     }
   }
 
@@ -254,7 +260,7 @@ export class MailboxesElement extends I3cmElement {
     this.busy = true;
     this.drawDetail();
     try {
-      await postJson(this.api, "/v1/orders", order);
+      await this.keys.post(this.api, "/v1/orders", order);
       this.busy = false;
       this.changed({ id: m.id });
       await this.select(m.id);
@@ -320,14 +326,21 @@ export class MailboxesElement extends I3cmElement {
       el("dt", {}, text(t, "mail-ui-room", "Room")), el("dd", {}, this.room ? text(t, "mail-ui-room-linked", "linked") : text(t, "mail-ui-no-room", "none: link the mailbox to its room")));
     const check = (key: "depositWithPassword" | "fetch", labelKey: string, label: string) =>
       el("label", { class: "mail-switch" },
-        el("input", { type: "checkbox", class: `mail-switch-${key}`, checked: d[key], disabled: this.busy,
+        el("input", { type: "checkbox", class: `mail-switch-${key}`, "data-focus": `switch-${key}`, checked: d[key], disabled: this.busy,
           onchange: (ev: Event) => { if (this.draft) this.draft[key] = !!(ev.target as HTMLInputElement | null)?.checked; } }),
         " ", text(t, labelKey, label));
     const switches = el("fieldset", { class: "mail-switches" },
       el("legend", {}, text(t, "mail-ui-switches", "Switches")),
       check("depositWithPassword", "mail-ui-field-depositWithPassword", "Deposit drafts with the IMAP password"),
       check("fetch", "mail-ui-field-fetch", "Fetch mails"),
-      el("button", { type: "button", class: "mail-save", disabled: this.busy, onclick: () => void this.saveSwitches() }, text(t, "mail-ui-save", "Save")));
+      el("button", { type: "button", class: "mail-save", "data-focus": "save", disabled: this.busy, onclick: () => void this.saveSwitches() }, text(t, "mail-ui-save", "Save")));
+    // drawn anew: a switch or Save that had the focus has it again (while saving Save is
+    // disabled, and the focus waits on the detail)
+    const doc = globalThis.document as Document | undefined, active = doc?.activeElement ?? null;
+    const had = active && box.contains(active) ? active.getAttribute("data-focus")
+      // lost to the drawing before (on the page's body): the same place again
+      : !active || active === doc?.body ? this.lastFocus : null;
+    this.lastFocus = had;
     box.replaceChildren(
       el("h3", {}, m.name || m.id),
       protectionOf(t, m, this.api) ?? "",
@@ -336,5 +349,6 @@ export class MailboxesElement extends I3cmElement {
       el("div", { class: "mail-actions" }, this.actionOf(m),
         this.moreNote ? el("p", { class: "mail-status", role: "status" }, text(t, "mail-ui-link-more", "Not all mails were moved yet: press “Link to its room” again.")) : ""),
       this.room ? this.seatsOf(m, this.room) : "");
+    if (had) box.querySelector<HTMLElement>(`[data-focus="${had}"]`)?.focus();
   }
 }

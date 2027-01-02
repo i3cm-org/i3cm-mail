@@ -4,7 +4,7 @@
 // whether a call made progress is read from the answer (`done`, `frozen`, `archiveOrders`,
 // `madeRoom`), and `busy: true` means "call again later".
 import { I3cmElement, el } from "@i3cm/ui";
-import { errorView, operation, text, type T } from "./common.ts";
+import { RetryKeys, errorView, pageStyle, text, type T } from "./common.ts";
 import type { FieldDef } from "./operation-form.ts";
 
 /** One stock run: its operation, the fields of its first call and its dry-run parameter. */
@@ -133,6 +133,12 @@ const fresh = (dry = false): RunState => ({ first: null, next: null, answers: []
 
 type Form = HTMLElement & { schema?: unknown; values?: Record<string, unknown> };
 
+/** The parts of a run's box kept across drawings. */
+interface RunUi { cont: HTMLElement; stop: HTMLElement; status: HTMLElement; rest: HTMLElement; answers: HTMLElement; summary: HTMLElement; list: HTMLElement; shown: number; run?: RunState }
+
+/** A boolean attribute on or off. */
+const flag = (e: HTMLElement, name: string, on: boolean): void => { if (on) e.setAttribute(name, ""); else e.removeAttribute(name); };
+
 export class StockElement extends I3cmElement {
   state: Record<string, RunState> = {};
   /** Go on by itself after each answer until the run is through or stopped. */
@@ -141,6 +147,9 @@ export class StockElement extends I3cmElement {
   pause = 500;
   private forms: Record<string, Form> = {};
   private boxes: Record<string, HTMLElement> = {};
+  private ui: Record<string, RunUi> = {};
+  /** The keys of the calls: Continue after a network failure sends the same call with the same key. */
+  private keys = new RetryKeys();
   private started = false;
 
   override update(): void {
@@ -169,7 +178,7 @@ export class StockElement extends I3cmElement {
         el("p", { class: "mail-hint" }, text(t, `mail-ui-run-${run.op}-hint`, "")),
         f, box);
     });
-    this.replaceChildren(el("h2", {}, text(t, "mail-page-stock", "Stock")),
+    this.replaceChildren(pageStyle(), el("h2", {}, text(t, "mail-page-stock", "Stock")),
       el("p", { class: "mail-hint" }, text(t, "mail-ui-stock-hint", "Each run is called again with the cursor of its answer until none is left.")),
       ...sections);
     for (const run of RUNS) this.draw(run.op);
@@ -222,7 +231,7 @@ export class StockElement extends I3cmElement {
       const sent = s.next;
       if (!sent) break;
       try {
-        const answer = await operation(this.api, op, sent);
+        const answer = await this.keys.operation(this.api, op, sent);
         if (this.state[op] !== s) break;
         this.record(run, s, answer, sent);
       } catch (e) {
@@ -248,23 +257,48 @@ export class StockElement extends I3cmElement {
     if (s) { s.stop = true; this.draw(op); }
   }
 
-  draw(op: string): void {
-    const box = this.boxes[op], s = this.state[op];
-    if (!box || !s) return;
+  /** The parts of a run's box that stay across drawings, so a focused button keeps its focus and
+   *  the status line is not announced anew; built once per run. */
+  private uiOf(op: string): RunUi | null {
+    const have = this.ui[op];
+    if (have) return have;
+    const box = this.boxes[op];
+    if (!box) return null;
     const t = this.t as T;
     const auto = el("label", { class: "mail-auto" },
-      el("input", { type: "checkbox", class: "mail-auto-box", checked: !!this.auto[op], onchange: (ev: Event) => { this.auto[op] = !!(ev.target as HTMLInputElement | null)?.checked; } }),
+      el("input", { type: "checkbox", class: "mail-auto-box", "data-focus": "auto", checked: !!this.auto[op], onchange: (ev: Event) => { this.auto[op] = !!(ev.target as HTMLInputElement | null)?.checked; } }),
       " ", text(t, "mail-ui-auto", "Go on by itself"));
-    const buttons = el("div", { class: "mail-run-buttons" },
-      auto,
-      el("button", { type: "button", class: "mail-continue", disabled: !s.next || s.running, onclick: () => void this.go(op) }, text(t, "mail-ui-continue", "Continue")),
-      s.running ? el("button", { type: "button", class: "mail-stop", disabled: s.stop, onclick: () => this.stop(op) }, text(t, "mail-ui-stop", "Stop")) : null);
-    const status = !s.answers.length ? null
-      : el("p", { class: "mail-status", role: "status" },
-        s.dry ? `${text(t, "mail-ui-dry-run", "Dry run: nothing was written.")} ` : "",
-        s.running ? text(t, "mail-ui-running", "Running… {n} calls so far.", { n: s.totals.calls })
-          : s.next ? text(t, "mail-ui-more", "{n} calls; not through yet: continue.", { n: s.totals.calls })
-            : text(t, "mail-ui-through", "{n} calls; the run is through.", { n: s.totals.calls }));
+    const cont = el("button", { type: "button", class: "mail-continue", "data-focus": "continue", onclick: () => void this.go(op) }, text(t, "mail-ui-continue", "Continue"));
+    const stop = el("button", { type: "button", class: "mail-stop", "data-focus": "stop", hidden: true, onclick: () => this.stop(op) }, text(t, "mail-ui-stop", "Stop"));
+    const status = el("p", { class: "mail-status", role: "status", tabindex: "-1", hidden: true });
+    const rest = el("div", { class: "mail-run-details" });
+    const summary = el("summary", {});
+    const list = el("ol", {});
+    const answers = el("details", { class: "mail-answers", hidden: true }, summary, list);
+    box.replaceChildren(el("div", { class: "mail-run-buttons" }, auto, cont, stop), status, rest, answers);
+    const ui = { cont, stop, status, rest, answers, summary, list, shown: 0 };
+    this.ui[op] = ui;
+    return ui;
+  }
+
+  draw(op: string): void {
+    const s = this.state[op], ui = this.uiOf(op);
+    if (!s || !ui) return;
+    const t = this.t as T;
+    const focused = (globalThis.document as Document | undefined)?.activeElement ?? null;
+    flag(ui.cont, "disabled", !s.next || s.running);
+    flag(ui.stop, "hidden", !s.running);
+    flag(ui.stop, "disabled", s.stop);
+    // the focus follows the run: Continue started it (now disabled) → Stop; Stop gone → Continue,
+    // or the status line when there is nothing to continue
+    if (s.running && focused === ui.cont) ui.stop.focus();
+    else if (!s.running && focused === ui.stop) (s.next ? ui.cont : ui.status).focus();
+    flag(ui.status, "hidden", !s.answers.length);
+    const line = !s.answers.length ? ""
+      : `${s.dry ? `${text(t, "mail-ui-dry-run", "Dry run: nothing was written.")} ` : ""}${s.running ? text(t, "mail-ui-running", "Running… {n} calls so far.", { n: s.totals.calls })
+        : s.next ? text(t, "mail-ui-more", "{n} calls; not through yet: continue.", { n: s.totals.calls })
+          : text(t, "mail-ui-through", "{n} calls; the run is through.", { n: s.totals.calls })}`;
+    if (ui.status.textContent !== line) ui.status.replaceChildren(line);
     const rows = sumRows(s.totals);
     // upgradeStock begins its queue again in a call without `after`: a mail passed over counts in each such call
     const perCall = op === "upgradeStock" && rows.some(([k]) => /(^|\.)(passed|protected)$/.test(k))
@@ -278,11 +312,13 @@ export class StockElement extends I3cmElement {
     const failure = s.totals.firstFailure != null
       ? el("div", { class: "mail-first-failure" }, el("h4", {}, text(t, "mail-ui-first-failure", "First failure")), el("pre", {}, JSON.stringify(s.totals.firstFailure, null, 2)))
       : null;
-    const answers = s.answers.length
-      ? el("details", { class: "mail-answers" }, el("summary", {}, text(t, "mail-ui-answers", "Answers of each call ({n})", { n: s.answers.length })),
-        el("ol", {}, s.answers.map((a) => el("li", {}, el("pre", {}, JSON.stringify(a, null, 2))))))
-      : null;
-    box.replaceChildren(buttons, status ?? "", s.note ? el("p", { class: "mail-status" }, s.note) : "",
-      s.error ? errorView(s.error, this.api) : "", sums ?? "", perCall ?? "", failure ?? "", answers ?? "");
+    ui.rest.replaceChildren(s.note ? el("p", { class: "mail-status" }, s.note) : "",
+      s.error ? errorView(s.error, this.api) : "", sums ?? "", perCall ?? "", failure ?? "");
+    // the answers: only the new ones are added, an opened list stays open
+    flag(ui.answers, "hidden", !s.answers.length);
+    if (ui.shown > s.answers.length || ui.run !== s) { ui.list.replaceChildren(); ui.shown = 0; ui.run = s; }
+    for (const a of s.answers.slice(ui.shown)) ui.list.append(el("li", {}, el("pre", {}, JSON.stringify(a, null, 2))));
+    ui.shown = s.answers.length;
+    ui.summary.replaceChildren(text(t, "mail-ui-answers", "Answers of each call ({n})", { n: s.answers.length }));
   }
 }

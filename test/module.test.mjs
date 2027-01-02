@@ -40,6 +40,8 @@ test("every page has its template with its element, and every template a page", 
     const re = new RegExp(`<template data-page="mail" data-name="${p.name}">[\\s\\S]*?<${tags[p.name]}></${tags[p.name]}>[\\s\\S]*?</template>`);
     assert.match(html, re, p.name);
   }
+  // the style stands once, in the code of the pages (common.ts), not in each template
+  assert.doesNotMatch(html, /<style/);
   const named = [...html.matchAll(/data-page="mail" data-name="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(named.sort(), pages().map((p) => p.name).sort());
 });

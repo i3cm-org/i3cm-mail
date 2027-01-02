@@ -107,7 +107,12 @@ test("mailboxes: the switches are written with one update against the version re
   assert.match(textOf(e), /Nothing changed\./);
   await fire(byClass(e, "mail-switch-fetch")[0], "change", { checked: false });
   await fire(byClass(e, "mail-switch-depositWithPassword")[0], "change", { checked: false });
-  await click(byClass(e, "mail-save")[0]);
+  // Save had the focus: drawn anew while saving and after it, the new Save has it again
+  const save = byClass(e, "mail-save")[0];
+  save.focus();
+  await click(save);
+  assert.notEqual(byClass(e, "mail-save")[0], save);
+  assert.equal(document.activeElement, byClass(e, "mail-save")[0]);
   assert.deepEqual(orders[0].body, { ops: [{ op: "update", id: MB, types: { "mail:Mailbox": { depositWithPassword: false, fetch: false } } }], expectVersions: { [MB]: 3 } });
   assert.ok(orders[0].headers["Idempotency-Key"]);
   assert.match(textOf(e), /Saved\./);
@@ -161,8 +166,22 @@ test("mailboxes: after a conflict the draft is the state found with only my own 
 test("mailboxes: New mailbox is the form of createMailbox with all its parameters; done reads the list again", async () => {
   const api = mailboxServer();
   const e = await mount("mail-mailboxes", { api });
-  await click(byClass(e, "mail-new")[0]);
+  // as in a browser: a form put into the page connects at once; it must have its api by then,
+  // or it announces itself to the frame (`i3cm-operation-form`) although the page wires it
+  const Form = customElements.get("mail-operation-form");
+  const box = byClass(e, "mail-create")[0];
+  const append = box.append, dispatch = Form.prototype.dispatchEvent, fired = [];
+  box.append = function (...kids) { append.apply(this, kids); for (const k of kids) if (k instanceof Form) { k.isConnected = true; k.connectedCallback?.(); } };
+  Form.prototype.dispatchEvent = function (ev) { fired.push([ev.type, typeof this.api]); return dispatch.call(this, ev); };
+  try {
+    await click(byClass(e, "mail-new")[0]);
+  } finally {
+    box.append = append;
+    Form.prototype.dispatchEvent = dispatch;
+  }
+  assert.deepEqual(fired.filter(([type]) => type === "i3cm-operation-form"), []);
   const f = byTag(e, "mail-operation-form")[0];
+  assert.equal(typeof f.api, "function");
   assert.equal(f.getAttribute("operation"), "mail:createMailbox");
   assert.deepEqual(CREATE_MAILBOX_SCHEMA.map((x) => x.name), ["name", "server", "account", "credentialRef", "description", "readers", "parent",
     "smtpServer", "smtpSecurity", "smtpAccount", "smtpCredentialRef", "sendFrom", "appendSent", "depositWithPassword", "fetch", "sendRate", "sendWindow"]);
@@ -339,7 +358,7 @@ test("stock: starting again during an automatic run stops the old one; Stop ends
   gates[1]();
   await flush();
   assert.equal(sent.length, 4);
-  assert.equal(byClass(s, "mail-stop").length, 0);
+  assert.ok(byClass(s, "mail-stop")[0].hasAttribute("hidden"));
   assert.match(textOf(s), /2 calls; not through yet/);
   // leaving the page stops a run after the call under way
   await click(byClass(s, "mail-continue")[0]);
@@ -348,6 +367,51 @@ test("stock: starting again during an automatic run stops the old one; Stop ends
   gates[2]();
   await flush();
   assert.equal(sent.length, 5);
+});
+
+test("stock: the buttons and the status line stay across calls, so the focus stays; it follows the run", async () => {
+  const gates = [];
+  let n = 0;
+  const { sec } = await stockPage(async (req) => {
+    if (req.body.after) await new Promise((r) => { gates.push(r); });
+    n++;
+    return { body: { done: 1, next: n < 4 ? `c${n}` : null } };
+  });
+  const s = sec("prepareStock");
+  await byTag(s, "mail-operation-form")[0].submit();
+  await flush();
+  const box = byClass(s, "mail-run-state")[0];
+  const cont = byClass(box, "mail-continue")[0], stop = byClass(box, "mail-stop")[0], status = byClass(box, "mail-status")[0];
+  const details = byClass(s, "mail-answers")[0];
+  details.setAttribute("open", "");
+  await autoOn(s);
+  // Continue starts the automatic run: the focus goes to Stop, which stays the same element
+  cont.focus();
+  await click(cont);
+  assert.equal(document.activeElement, stop);
+  gates.shift()();
+  await flush();
+  assert.equal(byClass(s, "mail-stop")[0], stop);
+  assert.equal(byClass(s, "mail-continue")[0], cont);
+  assert.equal(byClass(box, "mail-status")[0], status);
+  assert.equal(document.activeElement, stop, "an answer in between keeps the focus");
+  assert.equal(byClass(s, "mail-answers")[0], details);
+  assert.ok(details.hasAttribute("open"), "the opened answers stay open");
+  assert.equal(byTag(details, "li").length, 2);
+  // Stop: after the call under way the run waits, the focus goes to Continue
+  await click(stop);
+  gates.shift()();
+  await flush();
+  assert.ok(stop.hasAttribute("hidden"));
+  assert.equal(document.activeElement, cont);
+  assert.match(textOf(status), /3 calls; not through yet/);
+  // the last call: nothing to continue, the focus on the status line
+  stop.focus();
+  await click(cont);
+  gates.shift()();
+  await flush();
+  assert.match(textOf(status), /4 calls; the run is through/);
+  assert.equal(document.activeElement, status);
 });
 
 test("stock: a refusal while going on stops and is shown", async () => {
@@ -400,6 +464,74 @@ test("my mailbox: without serves, the mailbox with server client in the seat's r
   const e = await mount("mail-my-mailbox", { api });
   assert.match(textOf(e), /Mine/);
   assert.doesNotMatch(textOf(e), /Other/);
+});
+
+test("my mailbox: without serves, the list is read page by page until the own mailbox is found", async () => {
+  const { OWN_PAGE } = await import("../../i3cm/ui/my-mailbox.ts");
+  const first = Array.from({ length: OWN_PAGE }, (_, i) => ({ id: uid(1000 + i) }));
+  const paths = [];
+  const api = fakeApi((req) => {
+    if (req.path === "/v1/me/seats") return { body: { seats: [SEAT(ROOM)] } };
+    if (req.path.startsWith("/v1/types/mail%3AMailbox/objects?where=")) {
+      paths.push(req.path);
+      return { body: req.path.includes("&after=") ? [{ id: MB }] : first };
+    }
+    if (req.path === "/v1/objects/batch") return { body: { objects: req.body.ids.map((i) => (i === MB
+      ? mailbox(MB, { name: "Mine", account: "me@example.org", server: "client" }, { room: ROOM })
+      : mailbox(i, { name: "Other", account: "x@example.org", server: "client" }, { room: uid(50) }))), missing: [] } };
+    return undefined;
+  });
+  const e = await mount("mail-my-mailbox", { api });
+  assert.match(textOf(e), /Mine/);
+  assert.equal(paths.length, 2);
+  assert.ok(paths[1].endsWith(`&limit=${OWN_PAGE}&after=${encodeURIComponent(first.at(-1).id)}`), paths[1]);
+});
+
+test("the pages bring their style themselves, one in the code for all", async () => {
+  const { PAGE_CSS } = await import("../../i3cm/ui/common.ts");
+  const e = await mount("mail-stock", { api: fakeApi(() => undefined) });
+  const style = e.children[0];
+  assert.equal(style.localName, "style");
+  assert.equal(textOf(style), PAGE_CSS);
+  assert.match(PAGE_CSS, /mail-mailboxes, mail-stock, mail-my-mailbox, mail-letterheads \{ display: block;/);
+});
+
+test("stock and switches: sent again after a network failure, the same key; after an answer a new one", async () => {
+  let fail = true;
+  const keys = [];
+  const { sec } = await stockPage((req) => {
+    keys.push([req.body.after ?? null, req.headers["Idempotency-Key"]]);
+    if (req.body.after && fail) { fail = false; throw new TypeError("network down"); }
+    return { body: { done: 1, next: req.body.after ? null : "c1" } };
+  });
+  const s = sec("prepareStock");
+  await byTag(s, "mail-operation-form")[0].submit();
+  await flush();
+  await click(byClass(s, "mail-continue")[0]);
+  assert.match(textOf(s), /network down/);
+  await click(byClass(s, "mail-continue")[0]);
+  assert.match(textOf(s), /the run is through/);
+  // the failed call and its repeat with one key; the form's first call had its own
+  assert.equal(keys.length, 3);
+  assert.equal(keys[1][0], "c1");
+  assert.equal(keys[1][1], keys[2][1]);
+  assert.notEqual(keys[0][1], keys[1][1]);
+  // the switches: a refusal spends the key, a network failure keeps it
+  const orders = [];
+  let answer = () => { throw new TypeError("network down"); };
+  const api = mailboxServer({ order: (req) => { orders.push(req.headers["Idempotency-Key"]); return answer(); } });
+  const e = await mount("mail-mailboxes", { api });
+  await e.select(MB);
+  await fire(byClass(e, "mail-switch-fetch")[0], "change", { checked: false });
+  await click(byClass(e, "mail-save")[0]);
+  await click(byClass(e, "mail-save")[0]);
+  answer = () => ({ status: 403, body: { error_id: "room.protected", description: "protected", params: { room: PROT } } });
+  await click(byClass(e, "mail-save")[0]);
+  await click(byClass(e, "mail-save")[0]);
+  assert.equal(orders.length, 4);
+  assert.equal(orders[0], orders[1]);
+  assert.equal(orders[1], orders[2]);
+  assert.notEqual(orders[2], orders[3]);
 });
 
 test("letterheads: the old ones with whether they were brought over, and the way to tpl", async () => {
