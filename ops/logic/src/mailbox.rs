@@ -94,7 +94,8 @@ fn first_id(found: &Value) -> Option<String> {
 /// mailbox, filter `fetching`); without
 /// `parent` the room goes below the module room `mail`. The room gets the name of the mailbox and
 /// the room kind `mail:mailbox`; readers named twice count once. The caller must be allowed to
-/// create a mailbox in `parent` (`rights.denied` otherwise); the mailbox is created by the carrier
+/// create a mailbox in `parent` (`rights.denied` otherwise; `room.protected` to a caller who reads
+/// `parent` when it, or a room above it, is protected against writing); the mailbox is created by the carrier
 /// with its channel part (`dms:Channel` with the same name, kind `mailbox`, `active`) and adopted
 /// by `dms` once it lies in its room (`ingestRooms`: that room). Then each of `readers` is seated
 /// on the seat `informed` of the room, in an order of the caller (the kernel checks the caller's
@@ -159,12 +160,20 @@ pub fn create_mailbox(host: &dyn Host, params: &Value) -> Result<Value, String> 
         ));
     }
 
-    // the carrier creates the mailbox below: the caller must be allowed to create one there
+    // the carrier creates the mailbox below: the caller must be allowed to create one there. A
+    // protected parent (or a room above it) makes `may` say no: to a caller who reads the room,
+    // the kernel's `room.protected` with the protecting room, not a missing right
     if !host.may(&parent, MAY_CREATE_MAILBOX)? {
-        return Err(error(
+        let refused = error(
             "rights.denied",
             "you may not create a mailbox in this room",
             json!({ "parent": parent, "hint": "ask for the profile mail:mailboxAdmin, or give a parent room where you hold it" }),
+        );
+        return Err(crate::protect::or_refused(
+            host,
+            &parent,
+            MAY_CREATE_MAILBOX,
+            refused,
         ));
     }
     if let Some(existing) =

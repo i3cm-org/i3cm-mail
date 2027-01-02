@@ -3695,6 +3695,43 @@ fn creating_a_mailbox_asks_for_the_mailbox_with_its_channel_part() {
     create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap();
 }
 
+#[test]
+fn create_mailbox_in_a_protected_parent_answers_room_protected() {
+    let params = json!({ "name": "Inbox", "server": "imap.example.org:993", "account": "acc", "parent": "room-mail" });
+    let mut h = Fake::new();
+    h.room_grants
+        .push(("room-mail".into(), "create@mail:Mailbox+dms:Channel".into()));
+    if h.view("room-mail").is_none() {
+        add_view(
+            &h,
+            "room-mail",
+            json!({ "id": "room-mail", "parts": [ { "type": ROOM, "attributes": { "name": "mail" } } ] }),
+        );
+    }
+    h.protected = vec!["room-mail".into()];
+    let e = create_mailbox(&h, &params).unwrap_err();
+    assert_protected(&e, "room-mail", "create");
+    assert!(h.system_orders.borrow().is_empty());
+    // a caller who cannot read the parent learns nothing: the rights refusal, as before
+    h.hidden.push("room-mail".into());
+    assert_eq!(
+        err_id(&create_mailbox(&h, &params).unwrap_err()),
+        "rights.denied"
+    );
+    // without a protection a missing right stays a missing right
+    let h = Fake::new();
+    add_view(
+        &h,
+        "room-mail",
+        json!({ "id": "room-mail", "parts": [ { "type": ROOM, "attributes": { "name": "mail" } } ] }),
+    );
+    assert_eq!(
+        err_id(&create_mailbox(&h, &params).unwrap_err()),
+        "rights.denied"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
 /// The caller may seat readers at the room `createMailbox` makes: the grant right on memberships
 /// there (asked as `create@base:GroupMembership`) and the read of the new mailbox.
 fn may_seat(h: &mut Fake) {
