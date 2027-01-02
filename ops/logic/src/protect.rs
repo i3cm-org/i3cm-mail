@@ -80,6 +80,32 @@ pub(crate) fn refusal_at(host: &dyn Host, rooms: &[String], id: &str, art: &str)
     refused_at(host, rooms, id, art, false)
 }
 
+/// `room.protected` for a caller who reads mailbox `id` (`view`) and was refused a write of art
+/// `art` at it: a protected room the mailbox's mails go to (its room, and `mail-private` for a
+/// mailbox of a mailbox connection), as `import` finds it. Also for a mailbox that is not
+/// write-protected because it lies in an unprotected room as well (one that deposits with the
+/// password lies in a work room of the module): the kernel counts a right under a protection only
+/// along a path outside protected rooms, so a caller whose rights lie only inside the protected
+/// area is refused there too. `None` when no such room is protected; the caller answers with its
+/// own refusal. A caller that checks `protectedBy` asks it first.
+pub(crate) fn mailbox_refusal(
+    host: &dyn Host,
+    id: &str,
+    view: &Value,
+    art: &str,
+) -> Option<String> {
+    let home = crate::work::mailbox_home(host, id, view)?;
+    let mut rooms = vec![home];
+    if part(view, crate::MAILBOX)
+        .and_then(|a| a.get("connection"))
+        .is_some_and(|c| !c.is_null())
+        && let Ok(p) = crate::work::room_id(host, crate::work::PRIVATE_ROOM)
+    {
+        rooms.push(p);
+    }
+    refusal_at(host, &rooms, id, art)
+}
+
 /// `refusal_at` for a work room of the module (`room`, its id), whose protection the carrier
 /// `system` reads (it holds `protect` on the module's own rooms; a drone need not read the room
 /// it reports in). Asked only where the drone's marker there was refused: the protection of a

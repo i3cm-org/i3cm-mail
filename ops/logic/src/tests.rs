@@ -4203,6 +4203,39 @@ fn link_mailbox_room_needs_write_and_a_room_of_its_own() {
 }
 
 #[test]
+fn link_mailbox_room_names_a_protected_room_of_a_mailbox_that_lies_in_a_work_room_as_well() {
+    // a mailbox that deposits with the password lies in the work room `imap-proposal` as well:
+    // the kernel gives it no `protectedBy` when its room is protected, but refuses a caller whose
+    // rights lie only inside the protected room (`may` false): `room.protected`, not a missing right
+    let mut h = admin_host();
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "rooms": ["r1", ROOM_DEPOSIT],
+        "placements": [ { "room": "r1", "origin": "own" }, { "room": ROOM_DEPOSIT, "origin": "own" } ],
+        "created_at": "2026-11-01T10:00:00Z",
+        "parts": [ { "type": MAILBOX, "attributes": { "name": "n", "server": "s", "account": "a", "depositWithPassword": true } } ] });
+    h.protected = vec!["r1".into()];
+    h.grants
+        .push(("mb1".into(), "write@mail:Mailbox".into(), false));
+    let e = link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err();
+    assert!(h.get("mb1").unwrap().get("protectedBy").is_none());
+    assert_protected(&e, "r1", "write");
+    assert!(h.system_orders.borrow().is_empty());
+    // without the protection: the missing right, as before
+    h.protected.clear();
+    assert_eq!(
+        err_id(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()),
+        "mail.not_mailbox_admin"
+    );
+    // a caller who cannot read the mailbox learns nothing of the protection
+    h.protected = vec!["r1".into()];
+    h.hidden.push("mb1".into());
+    assert_eq!(
+        err_id(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()),
+        "mail.not_a_mailbox"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
 fn link_mailbox_room_fails_closed_without_the_module_room() {
     // a kernel that does not name the module rooms: refused, not linked unchecked
     let mut h = Fake::new();

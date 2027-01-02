@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { byClass, byTag, click, fakeApi, fire, flush, mount, textOf, uid, walk } from "./helpers.mjs";
 // after helpers.mjs installed the DOM: the components extend the frame's element class
 const { addAnswer, emptyTotals, firstParams, limitOf, madeProgress, nextParams, RUNS, sumRows } = await import("../../i3cm/ui/stock.ts");
-const { CREATE_MAILBOX_SCHEMA } = await import("../../i3cm/ui/mailboxes.ts");
+const { CREATE_MAILBOX_SCHEMA, rowOf } = await import("../../i3cm/ui/mailboxes.ts");
 
 const MB = uid(11), MB2 = uid(12), ROOM = uid(13), PROT = uid(14);
 const mailbox = (id, attrs, extra = {}) => ({ id, _version: 3, parts: [{ type: "mail:Mailbox", attributes: attrs }], ...extra });
@@ -63,6 +63,38 @@ test("mailboxes: a chosen one shows its protection, linking to its room and the 
   action.dispatchEvent({ type: "done", detail: { more: true, next: "c1" } });
   await flush();
   assert.deepEqual(JSON.parse(byTag(e, "base-action")[0].getAttribute("params")), { id: MB, next: "c1" });
+});
+
+test("mailboxes: without protectedBy, a mailbox the caller may not write names writing through an unprotected room", async () => {
+  // lies in a work room as well: no protectedBy, but the kernel refuses writing under the protection
+  const only = mailbox(MB, { name: "Office", server: "s", account: "a", depositWithPassword: true },
+    { _may: { write: false, writeTypes: { "mail:Mailbox": false } } });
+  const serve = (o) => fakeApi((req) => {
+    if (req.method === "GET" && req.path === `/v1/objects/${MB}`) return { body: o };
+    if (req.method === "GET" && req.path === `/v1/objects/${MB}/ends/room?limit=1`) return { body: [{ id: ROOM }] };
+    if (req.method === "GET" && req.path.startsWith("/v1/types/")) return { body: [] };
+    return undefined;
+  });
+  let e = await mount("mail-mailboxes", { api: serve(only) });
+  await e.select(MB);
+  await flush();
+  assert.equal(byTag(e, "base-protected-by").length, 0);
+  assert.equal(byClass(e, "mail-write-note").length, 1);
+  assert.match(textOf(byClass(e, "mail-write-note")[0]), /Writing only through an unprotected room of the mailbox/);
+  // write-protected: the line of the protecting room, no note
+  e = await mount("mail-mailboxes", { api: serve({ ...only, protectedBy: PROT }) });
+  await e.select(MB);
+  await flush();
+  assert.equal(byTag(e, "base-protected-by")[0].getAttribute("room"), PROT);
+  assert.equal(byClass(e, "mail-write-note").length, 0);
+  // may write: neither
+  e = await mount("mail-mailboxes", { api: serve({ ...only, _may: { write: true } }) });
+  await e.select(MB);
+  await flush();
+  assert.equal(byTag(e, "base-protected-by").length + byClass(e, "mail-write-note").length, 0);
+  // the part of the mailbox counts before the whole; no _may (lists): unknown, no note
+  assert.equal(rowOf({ ...only, _may: { write: false, writeTypes: { "mail:Mailbox": true } } }).mayWrite, true);
+  assert.equal(rowOf(mailbox(MB, {})).mayWrite, null);
 });
 
 test("mailboxes: the switches are written with one update against the version read", async () => {

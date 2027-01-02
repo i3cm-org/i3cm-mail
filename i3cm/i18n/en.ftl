@@ -184,6 +184,7 @@ mail-ui-flag-fetch = fetch: { $v }
 mail-ui-flag-deposit = deposit with password: { $v }
 mail-ui-flag-connection = connection: { $v }
 mail-ui-flag-protected = write-protected
+mail-ui-write-unprotected-only = Writing only through an unprotected room of the mailbox.
 mail-ui-access = Access
 mail-ui-connection = Mailbox connection
 mail-ui-room = Room

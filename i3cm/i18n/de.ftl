@@ -191,6 +191,7 @@ mail-ui-flag-fetch = Abruf: { $v }
 mail-ui-flag-deposit = Ablage mit Passwort: { $v }
 mail-ui-flag-connection = Verbindung: { $v }
 mail-ui-flag-protected = schreibgeschützt
+mail-ui-write-unprotected-only = Schreiben nur über einen ungeschützten Raum des Postfachs.
 mail-ui-access = Zugang
 mail-ui-connection = Postfach-Verbindung
 mail-ui-room = Raum

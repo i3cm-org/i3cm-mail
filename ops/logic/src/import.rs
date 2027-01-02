@@ -709,20 +709,11 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 // `room.protected`, not `mail.not_importer`
                 // (for a mailbox of a mailbox connection also `mail-private`, where its mails
                 // are created)
-                if readable && let Some(home) = crate::work::mailbox_home(host, mb, &view) {
-                    let mut rooms = vec![home];
-                    if part(&view, crate::MAILBOX)
-                        .and_then(|a| a.get("connection"))
-                        .is_some_and(|c| !c.is_null())
-                        && let Ok(p) = crate::work::room_id(host, crate::work::PRIVATE_ROOM)
-                    {
-                        rooms.push(p);
-                    }
-                    if let Some(e) =
-                        crate::protect::refusal_at(host, &rooms, mb, "create@mail:Mail")
-                    {
-                        return Err(e);
-                    }
+                if readable
+                    && let Some(e) =
+                        crate::protect::mailbox_refusal(host, mb, &view, "create@mail:Mail")
+                {
+                    return Err(e);
                 }
                 return Err(refused());
             }

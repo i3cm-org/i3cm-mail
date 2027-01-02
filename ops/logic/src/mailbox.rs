@@ -1110,9 +1110,14 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         .unwrap_or(given.clone());
     if !host.may(&id, "write@mail:Mailbox")? {
         // write-protected (kernel 0.13.0-beta.7: `may` says no then): the protection, not a
-        // missing right, to a caller who reads the mailbox
+        // missing right, to a caller who reads the mailbox. Also when it is not write-protected
+        // but its room is (it lies in a work room as well): a right counts under a protection
+        // only along a path outside protected rooms, so the caller's may lie only inside it
         if let Some(by) = crate::protect::protected_by(&view) {
             return Err(crate::protect::protected_error(by, "write", &id));
+        }
+        if let Some(e) = crate::protect::mailbox_refusal(host, &id, &view, "write@mail:Mailbox") {
+            return Err(e);
         }
         return Err(error(
             "mail.not_mailbox_admin",

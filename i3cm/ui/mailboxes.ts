@@ -45,6 +45,12 @@ export interface MailboxRow {
   fetch: boolean;
   connection: boolean;
   protectedBy: string | null;
+  /**
+   * Whether the caller may write the mailbox now (`_may` of `GET /v1/objects/{id}`, the part
+   * `mail:Mailbox` where the kernel tells it by type); null where the answer does not say
+   * (lists and batches send no `_may`).
+   */
+  mayWrite: boolean | null;
 }
 
 /** A mailbox as read: its attributes with the defaults the module applies. */
@@ -62,7 +68,32 @@ export function rowOf(o: Obj): MailboxRow {
     fetch: a.fetch !== false,
     connection: typeof a.connection === "string" && a.connection !== "",
     protectedBy: typeof o.protectedBy === "string" && o.protectedBy ? o.protectedBy : null,
+    mayWrite: mayWriteOf(o),
   };
+}
+
+/** `_may` of a mailbox read with `GET /v1/objects/{id}`: its part `mail:Mailbox`, else `write`. */
+function mayWriteOf(o: Obj): boolean | null {
+  const byType = o._may?.writeTypes?.[MAILBOX];
+  if (typeof byType === "boolean") return byType;
+  const w = o._may?.write;
+  return typeof w === "boolean" ? w : null;
+}
+
+/**
+ * The line of a protection at a chosen mailbox: the protecting room when the mailbox is
+ * write-protected (`protectedBy`); without it, where the caller may not write the mailbox
+ * (`_may`), the note that it is written only through an unprotected room of the mailbox. A
+ * mailbox that lies in an unprotected room as well (a work room of the module) carries no
+ * `protectedBy`, and the kernel counts a right under a protection only along a path outside
+ * protected rooms.
+ */
+export function protectionOf(t: T, m: MailboxRow, api: Api | undefined): HTMLElement | null {
+  const line = protectedLine(m.protectedBy, api);
+  if (line) return line;
+  if (m.mayWrite !== false) return null;
+  return el("p", { class: "mail-hint mail-write-note" },
+    text(t, "mail-ui-write-unprotected-only", "Writing only through an unprotected room of the mailbox."));
 }
 
 /** An item of `<base-list-view>`: the name, the access and server line, the switches as badge. */
@@ -299,7 +330,7 @@ export class MailboxesElement extends I3cmElement {
       el("button", { type: "button", class: "mail-save", disabled: this.busy, onclick: () => void this.saveSwitches() }, text(t, "mail-ui-save", "Save")));
     box.replaceChildren(
       el("h3", {}, m.name || m.id),
-      protectedLine(m.protectedBy, this.api) ?? "",
+      protectionOf(t, m, this.api) ?? "",
       dl, switches,
       this.message ?? "",
       el("div", { class: "mail-actions" }, this.actionOf(m),
