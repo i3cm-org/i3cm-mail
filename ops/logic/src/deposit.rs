@@ -248,6 +248,7 @@ pub(crate) fn rights_page(
     }
     let (page, next) = crate::import::items(&host.query_as_system(DEPOSIT, &q)?);
     let (mut done, mut skipped, mut passed, mut failed, mut protected) = (0, 0, 0, 0, 0);
+    let mut known: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     let mut first: Option<Value> = None;
     let mut last: Option<String> = None;
     let mut stopped = false;
@@ -271,7 +272,16 @@ pub(crate) fn rights_page(
         {
             // refused because of a protection against writing, to a caller who reads the
             // mailbox: counted as protected, ended by a run once the protection is lifted
-            if crate::protect::mailbox_protection(host, mb, mb).is_some() {
+            // asked once per mailbox within the call: a page may hold many deposits of one
+            let protected_mb = match known.get(mb.as_str()) {
+                Some(p) => *p,
+                None => {
+                    let p = crate::protect::mailbox_protection(host, mb, mb).is_some();
+                    known.insert(mb.clone(), p);
+                    p
+                }
+            };
+            if protected_mb {
                 protected += 1;
             } else {
                 skipped += 1;

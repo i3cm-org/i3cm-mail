@@ -169,11 +169,16 @@ export class MailCompose extends I3cmElement {
   private uid = `mc${++seq}`;
   /** The values the form opened with, to tell whether something was typed since. */
   private opened = "";
+  /** Counted up by `start()`: the answer of a call begun for an earlier opening is dropped. */
+  private gen = 0;
+  /** The save or the re-read under way, settled when it ended (whatever its outcome). */
+  private running: Promise<unknown> = Promise.resolve();
 
   override update(): void { /* drawn by start() */ }
 
   /** Open the form for a mode with its values. */
   start(mode: ComposeMode, values: Partial<ComposeValues>, notes: string[] = []): void {
+    this.gen++;
     this.mode = mode;
     this.values = composeValues(values);
     this.base = editFieldsOf(this.values);
@@ -186,6 +191,11 @@ export class MailCompose extends I3cmElement {
     this.opened = JSON.stringify(this.values);
     this.draw();
     (this.querySelector<HTMLElement>("[data-focus=\"first\"]"))?.focus();
+  }
+
+  /** Ends once the save or re-read under way ended (at once when none is). */
+  settled(): Promise<void> {
+    return this.running.then(() => undefined, () => undefined);
   }
 
   /** Whether the values differ from those the form opened with: changes not saved yet. */
@@ -273,10 +283,14 @@ export class MailCompose extends I3cmElement {
   async readAgain(): Promise<void> {
     const id = this.values.id, reread = this.reread;
     if (!this.conflict || !reread || !isId(id) || this.busy) return;
+    const gen = this.gen;
     this.busy = true;
     this.draw();
+    const call = reread(id);
+    this.running = call;
     try {
-      const fresh = await reread(id);
+      const fresh = await call;
+      if (gen !== this.gen) return;
       const t = this.t as T;
       const merged = mergeReread(this.values, this.base, fresh);
       Object.assign(this.values, merged.values, { version: fresh.version, readMarkdown: fresh.readMarkdown });
@@ -291,6 +305,7 @@ export class MailCompose extends I3cmElement {
         ? text(t, "mail-ui-compose-reread-both", "The draft was read again. Changed there and here: {list}; your values are kept there. What you did not change shows the newer version. Save to write it.", { list: merged.both.map((k) => names[k]).join(", ") })
         : text(t, "mail-ui-compose-reread-done", "The draft was read again: what you did not change shows the newer version, your changes are kept. Save to write them.")];
     } catch (e) {
+      if (gen !== this.gen) return;
       this.failure = e;
     }
     this.busy = false;
@@ -314,13 +329,18 @@ export class MailCompose extends I3cmElement {
       return false;
     }
     const { path, body } = composeCall(this.mode, v);
+    const gen = this.gen, mode = this.mode;
     this.busy = true;
     this.failure = null;
     this.draw();
     let answer: unknown;
+    const call = this.keys.post(this.api, path, body);
+    this.running = call;
     try {
-      answer = await this.keys.post(this.api, path, body);
+      answer = await call;
     } catch (e) {
+      // the form was opened again meanwhile: the answer belongs to the earlier opening
+      if (gen !== this.gen) return false;
       this.busy = false;
       this.conflict = this.mode === "edit" && e instanceof ApiError && e.error_id === "version.changed";
       this.failure = this.conflict
@@ -330,9 +350,10 @@ export class MailCompose extends I3cmElement {
       this.querySelector<HTMLElement>(".mail-compose-submit")?.focus();
       return false;
     }
+    if (gen !== this.gen) return false;
     this.busy = false;
-    const mail = this.mode === "edit" ? v.id : (answer as { mail?: unknown } | null)?.mail;
-    this.dispatchEvent(new CustomEvent("compose-saved", { detail: { mail: isId(mail) ? mail : null, mode: this.mode, answer }, bubbles: true }));
+    const mail = mode === "edit" ? v.id : (answer as { mail?: unknown } | null)?.mail;
+    this.dispatchEvent(new CustomEvent("compose-saved", { detail: { mail: isId(mail) ? mail : null, mode, answer }, bubbles: true }));
     return true;
   }
 }

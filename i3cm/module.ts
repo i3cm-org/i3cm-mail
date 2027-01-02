@@ -933,7 +933,8 @@ export const pages: PageDef[] = [
  *   the kernel (`fail` on `mail:CutRecord`);
  * - `retryCut {id}` opens a mail whose cutting failed, for whoever may write its mailbox
  *   (`mailboxAdmin`; the mail, when it has no mailbox), else `mail.not_mailbox_admin` before
- *   anything about the mail; it reads the mail as carrier `system`;
+ *   anything about the mail (`room.protected` instead where a protection against writing is why,
+ *   to a caller who reads the mail and the mailbox); it reads the mail as carrier `system`;
  * - `import` with `stripped` attaches `mail:RecheckOrder` to the mail; `prepareStock` (phase
  *   `recheck`) does so for an open mail of `recheckStock`, and makes a `mail:Recheck` (`open`) for
  *   a frozen one without it;

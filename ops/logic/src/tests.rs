@@ -15109,8 +15109,8 @@ fn a_refused_freeze_fails_the_import_after_its_store() {
 fn no_folder_name_keeps_a_mail_open() {
     for folder in [
         "INBOX/Trash",
-        // the German trash folder name on purpose: only the names the module knows close a mail
         "Trash/old",
+        // the German trash folder name on purpose: only the names the module knows close a mail
         "Papierkorb",
         "INBOX.Drafts",
         "trash",
@@ -34461,4 +34461,97 @@ fn the_phase_moved_mailboxes_counts_a_protected_room_of_the_mailbox_as_protected
         assert_eq!(out["skipped"], 1, "{out}");
         assert!(out.get("protected").is_none(), "{out}");
     }
+}
+
+#[test]
+fn a_non_ascii_drafts_folder_is_sealed_and_compared_as_it_is() {
+    // the German "Entwürfe" on purpose: a non-ASCII folder name goes through the sealed target,
+    // the fingerprint, the job and the comparison of the drone's report unchanged
+    let mut h = deposit_host();
+    set_mb(&h, "draftsFolderName", json!("Entwürfe"));
+    let (fp, target) = with_deposit(&mut h, "queued");
+    assert!(target.contains(r#""folder":"Entwürfe""#), "{target}");
+    assert_eq!(fp.len(), 71);
+    let job = deposit_job(&h, &json!({ "id": "dep1" })).unwrap();
+    assert_eq!(job["target"]["folder"], "Entwürfe");
+    assert_eq!(job["fingerprint"], fp.as_str());
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Entwürfe" })).unwrap();
+    assert_eq!(out["depositStatus"], "deposited", "{out}");
+}
+
+#[test]
+fn retry_cut_names_a_protection_of_either_mailbox_of_a_mail_of_two() {
+    let host = |hide: Option<&str>| {
+        let mut h = cut_host(json!({ "cutStatus": "failed", "cutTries": 3 }));
+        set_refs(&h, "u1", "mailbox", json!(["mb1", "mb2"]));
+        add_view(
+            &h,
+            "mb2",
+            json!({ "id": "mb2", "parts": [ { "type": MAILBOX, "attributes": { "name": "B" } } ], "references": { "room": ["r2"] } }),
+        );
+        h.may = false;
+        h.grants
+            .push(("mb1".into(), "write@mail:Mailbox".into(), true));
+        h.grants
+            .push(("mb2".into(), "write@mail:Mailbox".into(), false));
+        h.protected = vec!["r2".into()];
+        if let Some(x) = hide {
+            h.hidden = vec![x.into()];
+        }
+        h
+    };
+    let h = host(None);
+    let e = crate::cut::retry_cut(&h, &json!({ "id": "u1" })).unwrap_err();
+    assert_protected(&e, "r2", "write");
+    assert!(sys_ops(&h).is_empty());
+    for hide in ["u1", "mb2"] {
+        assert_eq!(
+            err_id(&crate::cut::retry_cut(&host(Some(hide)), &json!({ "id": "u1" })).unwrap_err()),
+            "mail.not_mailbox_admin",
+            "{hide}"
+        );
+    }
+}
+
+#[test]
+fn the_phase_deposit_rights_counts_a_write_protected_mailbox_as_protected() {
+    // the mailbox lies only in the protected room: `may` says no by itself, the view names it
+    let host = |hide: bool| {
+        let mut h = queued_deposit_host();
+        set_mb(&h, "depositWithPassword", Value::Null);
+        put_at(&h, "mb1", "/rooms", json!(["r1"]));
+        h.protected = vec!["r1".into()];
+        if hide {
+            h.hidden = vec!["mb1".into()];
+        }
+        h.found
+            .borrow_mut()
+            .push(("@needsDeposit".into(), json!([{ "id": "dep1" }])));
+        h
+    };
+    let h = host(false);
+    assert!(!h.may("mb1", "write@mail:Mailbox").unwrap());
+    let out = prepare_stock(&h, &json!({ "after": "depositRights:" })).unwrap();
+    assert_eq!(out["protected"], 1, "{out}");
+    assert_eq!(out["skipped"], 0, "{out}");
+    assert!(dep1_update(&h).is_none());
+    let out = prepare_stock(&host(true), &json!({ "after": "depositRights:" })).unwrap();
+    assert_eq!(out["skipped"], 1, "{out}");
+    assert!(out.get("protected").is_none(), "{out}");
+}
+
+#[test]
+fn the_phase_moved_mailboxes_counts_a_write_protected_mailbox_a_caller_cannot_read_as_skipped() {
+    let mut h = moving_host();
+    put_at(&h, "mb1", "/rooms", json!(["r1"]));
+    h.protected = vec!["r1".into()];
+    h.hidden.push("mb1".into());
+    h.found.borrow_mut().push((
+        "@mailsMoving".into(),
+        json!({ "items": [{ "id": "mb1" }], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "movedMailboxes:" })).unwrap();
+    assert_eq!(out["skipped"], 1, "{out}");
+    assert!(out.get("protected").is_none(), "{out}");
+    assert!(moves_of(&h, "m1").is_empty());
 }

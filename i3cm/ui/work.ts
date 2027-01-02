@@ -5,9 +5,10 @@
 // documents, where it was found and the line of a protecting room. Reply, reply to all, forward,
 // a new draft and the edit of a draft go through <mail-compose>; sending and taking a sending back
 // are the frame's <base-action> on `send` and `withdrawSending`. Choosing another mail or mailbox
-// closes an open form, after asking when it holds changes not saved. The page has at most
-// `CALLS_PARALLEL` calls of its own open at a time, the counts included. The server checks every
-// call.
+// closes an open form (after a save under way ended, and after asking when it holds changes not
+// saved). The page's reads (the counts, the list and the mail read) share a limit of
+// `CALLS_PARALLEL` calls at a time; a list or a mail left gives up its calls. The server checks
+// every call.
 import { I3cmElement, el, loadBatches, objectHref, pageHref, renderMarkdown, type Api } from "@i3cm/ui";
 import { attrsOf, errorView, getJson, isId, operation, pageStyle, protectedLine, text, type Obj, type T } from "./common.ts";
 import { addressOf, type ComposeMode, type ComposeValues, type MailCompose, type Reread } from "./compose.ts";
@@ -53,23 +54,63 @@ export const BATCH_PARALLEL = 4;
  *  end, so a count of this many means "at least this many". */
 export const COUNT_LIMIT = 1000;
 
-/** `api` with at most `n` calls open at a time; further calls wait in turn. A call's place is free
- *  again once its answer came (or it failed). */
-export function gated(api: Api, n: number): Api {
+/** How long a call of the page may go without an answer before its place is given up. */
+export const CALL_TIMEOUT_MS = 60_000;
+
+const givenUp = (why: string, name: string) => Object.assign(new Error(why), { name });
+
+/**
+ * `api` with at most `n` calls open at a time; further calls wait in turn. A call's place is free
+ * again once its answer came, it failed, its `signal` (in the call's `init`) aborted it (a waiting
+ * call then leaves the queue), or it had no answer within `timeoutMs`. The call itself is handed
+ * an own signal that aborts with the caller's and at the timeout, for an `api` that passes it on
+ * to `fetch`.
+ */
+export function gated(api: Api, n: number, timeoutMs = CALL_TIMEOUT_MS): Api {
   let open = 0;
   const waiting: Array<() => void> = [];
-  return (async (...args: Parameters<Api>) => {
+  const release = () => {
+    // the place goes to the next call waiting, else it is free
+    const next = waiting.shift();
+    if (next) next(); else open--;
+  };
+  return (async (path: string, init: RequestInit = {}) => {
+    const signal = init.signal ?? null;
+    if (signal?.aborted) throw givenUp("the call was given up", "AbortError");
     if (open < n) open++;
-    else await new Promise<void>((r) => waiting.push(r));
+    else {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          const i = waiting.indexOf(go);
+          if (i >= 0) waiting.splice(i, 1);
+          reject(givenUp("the call was given up", "AbortError"));
+        };
+        const go = () => { signal?.removeEventListener("abort", onAbort); resolve(); };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        waiting.push(go);
+      });
+    }
+    const own = typeof AbortController === "function" ? new AbortController() : null;
+    const onAbort = () => own?.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await api(...args);
+      const ends: Array<Promise<Response>> = [
+        api(path, own ? { ...init, signal: own.signal } : init),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => { own?.abort(); reject(givenUp("no answer in time", "TimeoutError")); }, timeoutMs); }),
+      ];
+      if (signal) ends.push(new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(givenUp("the call was given up", "AbortError")), { once: true })));
+      return await Promise.race(ends);
     } finally {
-      // the place goes to the next call waiting, else it is free
-      const next = waiting.shift();
-      if (next) next(); else open--;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      release();
     }
   }) as Api;
 }
+
+/** `api` whose calls carry `signal` (to give them up, `gated`). */
+const withSignal = (api: Api, signal: AbortSignal): Api => ((path: string, init: RequestInit = {}) => api(path, { ...init, signal })) as Api;
 
 /** A count as shown: exact below the limit, else "1000+". */
 export const countText = (n: number): string => (n >= COUNT_LIMIT ? `${COUNT_LIMIT}+` : String(n));
@@ -399,6 +440,11 @@ export class MailWorkElement extends I3cmElement {
   private started = false;
   private listGen = 0;
   private readGen = 0;
+  /** Counted up when another mail or mailbox is chosen: a late answer does not pull the page back. */
+  private viewGen = 0;
+  /** Gives up the calls of the list and of the mail read when they are left. */
+  private listAbort: AbortController | null = null;
+  private readAbort: AbortController | null = null;
   private compose: Compose | null = null;
   /** The actions of the mail shown, kept across drawing so that their answers stay. */
   private actions = new Map<string, Action>();
@@ -469,6 +515,11 @@ export class MailWorkElement extends I3cmElement {
    *  closed only when the person says so (`ask`). False when it stays open. */
   async leaveCompose(): Promise<boolean> {
     if (!this.composing) return true;
+    // a save under way is not cut off: its answer is waited for, and a saved form has closed
+    if (this.compose?.busy) {
+      await this.compose.settled();
+      if (!this.composing) return true;
+    }
     if (this.compose?.dirty()) {
       let yes = false;
       try { yes = !!(await this.ask(text(this.t as T, "mail-ui-compose-leave", "Discard the changes in the open form?"))); } catch { yes = false; }
@@ -482,6 +533,7 @@ export class MailWorkElement extends I3cmElement {
   async choose(id: string): Promise<void> {
     if (!this.boxes.some((b) => b.id === id)) return;
     if (id !== this.mailbox && !(await this.leaveCompose())) return;
+    this.viewGen++;
     this.mailbox = id;
     // a mail still being read belongs to the mailbox left
     this.readGen++;
@@ -516,7 +568,10 @@ export class MailWorkElement extends I3cmElement {
     this.drawList();
     try {
       if (!first && !hasOlder(this.cursor)) { this.listBusy = false; this.drawList(); return; }
-      const { rows, cursor, total } = await mailWindow(this.calls, mb, this.query, first ? null : this.cursor);
+      this.listAbort?.abort();
+      const ac = new AbortController();
+      this.listAbort = ac;
+      const { rows, cursor, total } = await mailWindow(withSignal(this.calls, ac.signal), mb, this.query, first ? null : this.cursor);
       if (gen !== this.listGen) return;
       const seen = new Set(this.rows.map((r) => r.id));
       this.rows = sortRows([...this.rows, ...rows.filter((r) => !seen.has(r.id))]);
@@ -532,7 +587,10 @@ export class MailWorkElement extends I3cmElement {
 
   /** Open a mail of the list: another mail than the one shown closes an open form first. */
   async open(id: string): Promise<void> {
-    if (id !== this.reading?.row.id && !(await this.leaveCompose())) return;
+    if (id !== this.reading?.row.id) {
+      if (!(await this.leaveCompose())) return;
+      this.viewGen++;
+    }
     await this.read(id);
   }
 
@@ -542,7 +600,10 @@ export class MailWorkElement extends I3cmElement {
     this.readError = null;
     if (this.reading?.row.id !== id) this.actions.clear();
     try {
-      const api = this.calls;
+      this.readAbort?.abort();
+      const ac = new AbortController();
+      this.readAbort = ac;
+      const api = withSignal(this.calls, ac.signal);
       const o = (await getJson(api, `/v1/objects/${encodeURIComponent(id)}`)) as RefObj;
       const known = this.rows.find((r) => r.id === id);
       const own = mailRowOf(o);
@@ -604,7 +665,9 @@ export class MailWorkElement extends I3cmElement {
       this.closeCompose();
       const saved = el("p", { class: "mail-done", role: "status" }, text(this.t as T, "mail-ui-compose-saved", "The draft was saved."));
       this.changed(d.mail ? { id: d.mail } : {});
-      void this.reload().then(() => (d.mail ? this.read(d.mail, saved) : undefined));
+      // the saved draft is shown only while the person has not chosen something else since
+      const view = this.viewGen;
+      void this.reload().then(() => (d.mail && view === this.viewGen ? this.read(d.mail, saved) : undefined));
     });
     c.addEventListener("compose-cancel", () => this.closeCompose());
     Object.assign(c, { api: this.api, t: this.t, reread: (id: string) => this.reread(id) });
@@ -628,6 +691,9 @@ export class MailWorkElement extends I3cmElement {
     c.mailboxes = this.boxes.map((b) => ({ id: b.id, name: b.name }));
     this.composing = true;
     this.message = null;
+    // a mail still being read would replace the one the form was opened for
+    this.readGen++;
+    this.readAbort?.abort();
     this.composeBox?.replaceChildren(c);
     c.start(mode, values, notes);
     // the actions of the mail and New mail wait while the form is open
@@ -653,8 +719,12 @@ export class MailWorkElement extends I3cmElement {
   async reply(all: boolean): Promise<void> {
     const r = this.reading?.row;
     if (!r) return;
+    const mb = this.mailbox, view = this.viewGen;
+    // the answer comes late: only while the same mail of the same mailbox is shown and no form opened
+    const still = () => this.reading?.row.id === r.id && this.mailbox === mb && view === this.viewGen && !this.composing;
     try {
       const a = (await operation(this.api, "reply", { id: r.id })) as { to?: unknown; subject?: unknown; markdown?: unknown; warnings?: unknown };
+      if (!still()) return;
       const to = list(a.to);
       const warnings = Array.isArray(a.warnings) ? a.warnings as Array<{ error_id?: unknown; params?: { address?: unknown } }> : [];
       const dropped = warnings.filter((w) => w?.error_id === "mail.address_dropped").map((w) => str(w.params?.address)).filter(Boolean);
@@ -666,6 +736,7 @@ export class MailWorkElement extends I3cmElement {
         subject: str(a.subject), markdown: str(a.markdown), answering: r.id,
       }, notes);
     } catch (e) {
+      if (!still()) return;
       this.message = errorView(e, this.api);
       this.drawRead();
     }

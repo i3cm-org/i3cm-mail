@@ -14,12 +14,17 @@ A bugfix release. `minKernel` stays 0.13.0-beta.7; the WIT world and the types a
   shape otherwise); the phase `movedMailboxes` now also counts a mailbox that is not
   write-protected itself but whose room is, and in both phases only for a caller who reads the
   mailbox.
-- **Work page: an open form closes** when another mail or another mailbox is chosen. A form with
-  changes not saved yet asks first (the browser's confirm, or the page's `ask`); "no" keeps the
-  form and what was typed, and the page stays where it was.
-- **Work page: at most four calls at a time.** The counts of the mailboxes, the list of the
-  mailbox chosen (its count, its ids and its batches of mails) and the mail read share four
-  places; before, the counts ran four at a time beside the list.
+- **Work page: an open form closes** when another mail or another mailbox is chosen. A save under
+  way is waited for first (a saved form has closed; a late answer of an earlier opening of the
+  form is dropped), and a form with changes not saved yet asks (the browser's confirm, or the
+  page's `ask`); "no" keeps the form and what was typed, and the page stays where it was. A reply
+  whose answer comes after the mail was left opens no form, and a mail still being read does not
+  replace the one a form was just opened for.
+- **Work page: list and count calls share a limit of four.** The counts of the mailboxes, the list
+  of the mailbox chosen (its count, its ids and its batches of mails) and the mail read share four
+  places; before, the counts ran four at a time beside the list. The form, Reply and the actions
+  call beside them. A list or a mail left gives up its calls, and a call without an answer within
+  60 s gives up its place.
 - **Tests:** the test data are English (names, greetings, invoices, folders); German or other
   non-ASCII content stays only where a test needs it (encoded headers, file names compared without
   case, the localized drafts and trash folders the module knows), with a comment saying why.

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError, byClass, byTag, click, fakeApi, fire, flush, mount, t, textOf, uid, walk } from "./helpers.mjs";
 const { composeCall, composeValues, splitAddresses, NO_SUBJECT } = await import("../../i3cm/ui/compose.ts");
-const { CAP, END_PAGE, MD_OPTIONS, CALLS_PARALLEL, COUNT_PARALLEL, BATCH_PARALLEL, COUNT_LIMIT, countText, addressOf, mailWindow, mailRowOf, replyAllCc, stateOf, stateText } = await import("../../i3cm/ui/work.ts");
+const { CAP, END_PAGE, MD_OPTIONS, CALLS_PARALLEL, gated, COUNT_PARALLEL, BATCH_PARALLEL, COUNT_LIMIT, countText, addressOf, mailWindow, mailRowOf, replyAllCc, stateOf, stateText } = await import("../../i3cm/ui/work.ts");
 
 const MB = uid(21), MB2 = uid(22), PROT = uid(23), ATT = uid(24), SRC = uid(25);
 const M = (n) => uid(100 + n);
@@ -847,4 +847,155 @@ test("choosing another mail or mailbox closes an open form, and asks first when 
   await choosing;
   assert.equal(e.mailbox, MB);
   assert.equal(byTag(e, "mail-compose").length, 0);
+});
+
+test("leaving a form whose save is under way waits for its answer; a late answer of an earlier opening is dropped", async () => {
+  let release = null, status = 200;
+  const api = server({ texts: { [`${M(2)}:md`]: "Hi" }, on: (req) => (req.path === "/v1/orders"
+    ? new Promise((r) => { release = r; }).then(() => (status === 200 ? { body: {} } : { status, body: { error_id: "version.changed", description: "changed" } }))
+    : undefined) });
+  const e = await mount("mail-work", { api });
+  const asked = [];
+  e.ask = (q) => { asked.push(q); return false; };
+  await e.choose(MB);
+  await e.read(M(2));
+  await click(byClass(e, "mail-work-edit")[0]);
+  const form = byTag(e, "mail-compose")[0];
+  await fire(byClass(form, "mail-compose-input-subject")[0], "input", { value: "Saved" });
+  const saving = form.submit();
+  await flush(5);
+  assert.ok(form.busy);
+  // another mail is chosen while the save runs: nothing is closed or asked until it answered
+  const opening = e.open(M(1));
+  await flush(5);
+  assert.equal(byTag(e, "mail-compose").length, 1);
+  assert.equal(asked.length, 0);
+  release();
+  assert.equal(await saving, true);
+  await opening;
+  await flush(20);
+  // saved: the form closed, the mail chosen is shown, not the saved draft
+  assert.equal(asked.length, 0);
+  assert.equal(byTag(e, "mail-compose").length, 0);
+  assert.equal(e.reading.row.id, M(1));
+  // a save that fails keeps the form: then the question comes, and "no" keeps it
+  await e.open(M(2));
+  await click(byClass(e, "mail-work-edit")[0]);
+  await fire(byClass(form, "mail-compose-input-subject")[0], "input", { value: "Again" });
+  status = 409;
+  const failing = form.submit();
+  await flush(5);
+  const leaving = e.open(M(1));
+  await flush(5);
+  release();
+  assert.equal(await failing, false);
+  await leaving;
+  assert.equal(asked.length, 1);
+  assert.equal(byTag(e, "mail-compose").length, 1);
+  assert.equal(e.reading.row.id, M(2));
+  // the form opened again while a save of the earlier opening runs: that answer is dropped
+  status = 200;
+  let saved = 0;
+  form.addEventListener("compose-saved", () => saved++);
+  const early = form.submit();
+  await flush(5);
+  form.start("new", { mailbox: MB });
+  release();
+  assert.equal(await early, false);
+  assert.equal(saved, 0);
+  assert.equal(form.mode, "new");
+  assert.equal(form.busy, false);
+});
+
+test("a reply answered after the mail was left opens no form; a read in flight does not replace the mail a form was opened for", async () => {
+  let release = null;
+  const api = server({ texts: { [`${M(2)}:md`]: "Hi" }, on: (req) => {
+    if (req.path === "/v1/modules/mail/ops/reply") return new Promise((r) => { release = r; }).then(() => ({ body: { to: ["anna@example.org"], subject: "Re: Offer", markdown: "" } }));
+    return undefined;
+  } });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await e.read(M(1));
+  for (const leave of [() => e.choose(MB2), () => e.open(M(2))]) {
+    if (e.reading?.row.id !== M(1)) { await e.choose(MB); await e.read(M(1)); }
+    const replying = e.reply(false);
+    await flush(5);
+    await leave();
+    release();
+    await replying;
+    await flush(5);
+    assert.equal(byTag(e, "mail-compose").length, 0);
+  }
+  // the same mail still shown: the form opens
+  await e.choose(MB);
+  await e.read(M(1));
+  const replying = e.reply(false);
+  await flush(5);
+  release();
+  await replying;
+  assert.equal(byTag(e, "mail-compose")[0].mode, "reply");
+  e.closeCompose();
+  // a read of another mail in flight while a draft's edit is opened: dropped
+  let hold = null;
+  const slow = server({ texts: { [`${M(2)}:md`]: "Hi" }, on: (req) => (req.path === `/v1/objects/${M(1)}` && hold ? hold.then(() => undefined) : undefined) });
+  const w = await mount("mail-work", { api: slow });
+  await w.choose(MB);
+  await w.read(M(2));
+  let go;
+  hold = new Promise((r) => { go = r; });
+  const reading = w.read(M(1));
+  await flush(5);
+  await click(byClass(w, "mail-work-edit")[0]);
+  go();
+  await reading;
+  await flush(5);
+  assert.equal(w.reading.row.id, M(2));
+  assert.equal(byTag(w, "mail-compose")[0].mode, "edit");
+});
+
+test("the gate gives a call's place up when it is aborted or has no answer in time", async () => {
+  const held = [];
+  const inner = (path) => new Promise((resolve) => held.push({ path, resolve }));
+  const ok = () => ({ ok: true });
+  // aborted while waiting: it leaves the queue, the next call gets the place
+  const g = gated(inner, 1, 10_000);
+  const first = g("/a");
+  const ac = new AbortController();
+  const second = g("/b", { signal: ac.signal });
+  const third = g("/c");
+  await flush(2);
+  assert.deepEqual(held.map((h) => h.path), ["/a"]);
+  ac.abort();
+  await assert.rejects(second, { name: "AbortError" });
+  held[0].resolve(ok());
+  await first;
+  await flush(2);
+  assert.deepEqual(held.map((h) => h.path), ["/a", "/c"]);
+  // aborted while running: the place is free at once
+  const ac2 = new AbortController();
+  const running = g("/d", { signal: ac2.signal });
+  held[1].resolve(ok());
+  await third;
+  await flush(2);
+  assert.equal(held.at(-1).path, "/d");
+  ac2.abort();
+  await assert.rejects(running, { name: "AbortError" });
+  const after = g("/e");
+  await flush(2);
+  assert.equal(held.at(-1).path, "/e");
+  held.at(-1).resolve(ok());
+  await after;
+  // no answer in time: the call fails, the place goes on
+  const t = gated(inner, 1, 20);
+  const hung = t("/hung");
+  const next = t("/next");
+  await assert.rejects(hung, { name: "TimeoutError" });
+  await flush(2);
+  assert.equal(held.at(-1).path, "/next");
+  held.at(-1).resolve(ok());
+  assert.deepEqual(await next, { ok: true });
+  // an aborted signal before the call: refused, no place taken
+  const gone = new AbortController();
+  gone.abort();
+  await assert.rejects(g("/x", { signal: gone.signal }), { name: "AbortError" });
 });

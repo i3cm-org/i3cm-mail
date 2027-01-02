@@ -627,7 +627,10 @@ records whose failure hangs or that wait after a failed attempt; poll it as well
   no mailbox): opens a cut that failed under an earlier version (`cutStatus` `failed`) again in a
   new round. The mail is read as the carrier, so the
   administrator needs no read on mails; a caller without the right gets `mail.not_mailbox_admin`
-  (also for an id that is not found), before `mail.not_failed` for a cut that has not failed.
+  (also for an id that is not found), before `mail.not_failed` for a cut that has not failed. From
+  0.26.1 a caller refused only because of a protection against writing (the mailbox write-protected,
+  or a protected room it lies in or points to) gets `room.protected` instead, when it reads the mail
+  and the mailbox; an administrator who reads no mails keeps `mail.not_mailbox_admin`.
 - `lock.held`, `version.changed` and `order.retry` are not attempts: send the same group again (with
   the same key); a group that was stored meanwhile answers `{id, group, repeated: true, done:
   false}`. The last group ends the waiting: sent again, it answers `mail.not_waiting` (409), which

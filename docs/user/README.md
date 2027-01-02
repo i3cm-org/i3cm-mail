@@ -18,9 +18,9 @@ you may not see is simply not listed.
 On the left are the mailboxes you read (your own and those shared with you), each with the number
 of mails linked to it that you read (a mail nested in another one may count too). This is a
 limit of the kernel: up to 1000 are counted, from kernel 0.13.0-beta.9 the full count; a larger
-mailbox shows "1000+". The numbers come in after the mailboxes are shown; the page sends at most
-four requests at a time, the counts included, so the list of a mailbox is never held up by more
-than those. Choose one to see its mails. When you read none, the page leads to **My mailbox**,
+mailbox shows "1000+". The numbers come in after the mailboxes are shown; the counts and the
+reading of the list and of a mail share a limit of four requests at a time, so the list of a
+mailbox is never held up by more than those, and a list you left stops its requests. Choose one to see its mails. When you read none, the page leads to **My mailbox**,
 where you can make a mailbox of your own (if you hold `mail:mailboxUser`).
 
 ## The list of mails
@@ -77,9 +77,9 @@ A line above names the room that protects a mail against writing, when there is 
   not begun. Both ask first. What the server answered (with its warnings) stays under the mail
   after its state changed.
 
-Choosing another mail or another mailbox closes an open form. When you typed something in it that
-is not saved yet, the page asks first whether to discard it; if you say no, the form and what you
-typed stay.
+Choosing another mail or another mailbox closes an open form. While the form is being saved, the
+page waits for the answer first. When you typed something in it that is not saved yet, the page
+asks first whether to discard it; if you say no, the form and what you typed stay.
 
 Addresses are plain addresses (`anna@example.org`), separated by commas. The form cannot attach
 files yet; attachments of a forwarded mail go along. A forward draft lists them under
