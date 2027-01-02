@@ -238,8 +238,9 @@ let seq = 0;
  * `<mail-operation-form operation="mail:createMailbox">`: one input per field of the schema, a
  * button that sends them (and "Dry run" with `dry-run-param`). Each sending is
  * `POST /v1/modules/{ns}/ops/{op}` with a new `Idempotency-Key`; a repeat after a network failure
- * keeps the key, a dry run has keys of its own. A secret is a property only, emptied after an
- * answer of the server to a real sending. It checks no rights: the server answers.
+ * or `idempotency.in_progress` keeps the key, a dry run has keys of its own. A secret is a
+ * property only, emptied after an answer of the server to a real sending (not after
+ * `idempotency.in_progress`). It checks no rights: the server answers.
  */
 export class MailOperationForm extends I3cmElement {
   #schemaProp: unknown = null;
@@ -441,8 +442,10 @@ export class MailOperationForm extends I3cmElement {
       if (text) { try { answer = JSON.parse(text); } catch { answer = text; } }
     } catch (e) {
       // an answer (a refusal): the key is spent, a secret of a real sending is emptied; no answer
-      // (a network failure): the same sending may be repeated with the same key and the secret
-      if (e instanceof ApiError) { this.#idem[slot] = null; if (!dryRun) this.#clearSecrets(); }
+      // (a network failure), or the same sending still running at the server
+      // (`idempotency.in_progress`): it may be repeated with the same key and the secret
+      const pending = !(e instanceof ApiError) || e.error_id === "idempotency.in_progress";
+      if (!pending) { this.#idem[slot] = null; if (!dryRun) this.#clearSecrets(); }
       this.#busy = false;
       this.#fail(e, dryRun);
       return false;

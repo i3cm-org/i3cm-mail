@@ -34,7 +34,10 @@ Fixes on 0.25.0. `minKernel` stays 0.13.0-beta.7; the WIT world and the operatio
   form for a new mailbox before it is put into the page (it no longer asks the frame for `api`);
   My mailbox reads the client mailboxes page by page instead of at most 500; the style of the
   pages stands once in the code; a stock call or the switch order sent again after a network
-  failure keeps its `Idempotency-Key`.
+  failure keeps its `Idempotency-Key`. The operation form, and these calls, treat 409
+  `idempotency.in_progress` (the same sending still running at the server) as a network failure:
+  the key stays for the same values and the secret stays filled; every other answer, also
+  `idempotency.conflict`, spends the key. The dry run, with its own key, alike.
 - **Documentation:** `integrity.not_unique` is no answer of `import` since 0.13 (two imports of
   the same mail at the same moment are both stored); the nesting depth is no limit of the
   module's own reading; in the classes of the importers' answers the transient kernel ids

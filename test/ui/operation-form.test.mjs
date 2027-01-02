@@ -536,3 +536,44 @@ test("the focus after sending stays where the person put it meanwhile", async ()
   await flush();
   assert.equal(document.activeElement, elsewhere);
 });
+
+test("idempotency.in_progress is as no answer: same key, the secret kept; conflict spends the key; the dry run alike", async () => {
+  let mode = "running";
+  const { api, e } = await form((req) => {
+    if (req.method !== "POST") return undefined;
+    if (mode === "running") return { status: 409, body: { error_id: "idempotency.in_progress", description: "still running" } };
+    if (mode === "conflict") return { status: 409, body: { error_id: "idempotency.conflict", description: "other body" } };
+    return { body: {} };
+  }, { operation: "mail:x", "dry-run-param": "dryRun" });
+  await type(e, "name", "Box");
+  await type(e, "password", "s3cret");
+  await click(byClass(e, "mail-submit")[0]);
+  assert.equal(input(e, "password").value, "s3cret", "the secret stays");
+  mode = "ok";
+  await click(byClass(e, "mail-submit")[0]);
+  let c = calls(api);
+  assert.equal(c[1].headers["Idempotency-Key"], c[0].headers["Idempotency-Key"], "the repeat keeps the key");
+  assert.equal(c[1].body.password, "s3cret");
+  // idempotency.conflict is an answer: the key is spent and the secret emptied
+  await type(e, "name", "Box");
+  await type(e, "password", "again");
+  mode = "conflict";
+  await click(byClass(e, "mail-submit")[0]);
+  assert.equal(input(e, "password").value, "");
+  mode = "ok";
+  await type(e, "password", "again");
+  await click(byClass(e, "mail-submit")[0]);
+  c = calls(api);
+  assert.notEqual(c[3].headers["Idempotency-Key"], c[2].headers["Idempotency-Key"]);
+  // the dry run with its own key: in_progress keeps it
+  mode = "running";
+  await type(e, "name", "Box");
+  await e.dryRun();
+  await flush();
+  mode = "ok";
+  await e.dryRun();
+  await flush();
+  c = calls(api);
+  assert.equal(c[5].headers["Idempotency-Key"], c[4].headers["Idempotency-Key"]);
+  assert.notEqual(c[4].headers["Idempotency-Key"], c[3].headers["Idempotency-Key"]);
+});

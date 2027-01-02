@@ -67,9 +67,10 @@ export class RetryKeys {
       if (this.#open?.key === key) this.#open = null;
       return answer;
     } catch (e) {
-      // any answer spends the key, `idempotency.in_progress` too, as the frame's operation form
-      // does (only a network failure keeps it)
-      if (e instanceof ApiError && this.#open?.key === key) this.#open = null;
+      // any answer spends the key, as the frame's operation form does; a network failure and
+      // `idempotency.in_progress` (the same call still running at the server) keep it
+      const pending = !(e instanceof ApiError) || e.error_id === "idempotency.in_progress";
+      if (!pending && this.#open?.key === key) this.#open = null;
       throw e;
     }
   }

@@ -573,6 +573,17 @@ test("stock and switches: sent again after a network failure, the same key; afte
   await k.post(kApi, "/v1/orders", { b: 1 });
   await k.post(kApi, "/v1/orders", { a: 1 });
   assert.equal(new Set(seen).size, 3);
+  // idempotency.in_progress keeps the key for the same call; idempotency.conflict spends it
+  const seen2 = [];
+  let reply = { status: 409, body: { error_id: "idempotency.in_progress", description: "running" } };
+  const k2 = new RetryKeys();
+  const k2Api = fakeApi((req) => { seen2.push(req.headers["Idempotency-Key"]); return reply; });
+  await k2.post(k2Api, "/v1/orders", { a: 1 }).catch(() => {});
+  reply = { status: 409, body: { error_id: "idempotency.conflict", description: "other" } };
+  await k2.post(k2Api, "/v1/orders", { a: 1 }).catch(() => {});
+  await k2.post(k2Api, "/v1/orders", { a: 1 }).catch(() => {});
+  assert.equal(seen2[0], seen2[1]);
+  assert.notEqual(seen2[1], seen2[2]);
 });
 
 test("letterheads: the old ones with whether they were brought over, and the way to tpl", async () => {
