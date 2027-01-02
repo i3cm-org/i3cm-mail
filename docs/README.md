@@ -11,7 +11,7 @@ The module itself never connects to a mail server. Separate programs do that: an
 confirmed drafts over IMAP, and workers make archive PDFs and unpack TNEF attachments. The module
 hands out their jobs and records their reports.
 
-This documentation describes module version 0.25.1 on kernel 0.13.0-beta.7, with the way module
+This documentation describes module version 0.26.0 on kernel 0.13.0-beta.7, with the way module
 `mail-smtp` of the sending drone, packed and attached to each release. Work not built yet (spam
 handling, full-text search) is marked **Planned** and collected in
 [architecture.md](architecture.md#planned).
@@ -27,6 +27,7 @@ handling, full-text search) is marked **Planned** and collected in
 | Build a drone, worker or module that works with mail | [developer/interfaces.md](developer/interfaces.md) |
 | Install the module on an instance | [operator/README.md](operator/README.md) |
 | Set up mailboxes, readers and rights in a tenant | [tenant-admin/README.md](tenant-admin/README.md) |
+| Read and write mails in the browser | [user/README.md](user/README.md) |
 
 ## All pages
 
@@ -42,6 +43,8 @@ handling, full-text search) is marked **Planned** and collected in
   mailbox fields for fetching, sending and depositing.
 - [tenant-admin/README.md](tenant-admin/README.md): profiles, readers, who may send, mailbox setup,
   the upgrade from module 0.12.
+- [user/README.md](user/README.md): the work page Mail: reading, searching, replying, forwarding,
+  writing and sending mails in the browser.
 - [decisions/README.md](decisions/README.md): design decisions of the module.
 
 The kernel's own documentation explains objects, rooms, profiles, orders, uploads, drones and

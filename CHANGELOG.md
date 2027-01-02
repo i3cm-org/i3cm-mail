@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.26.0 (2027-01-02)
+
+The work page Mail. `minKernel` stays 0.13.0-beta.7; the WIT world, the types and the operations
+are unchanged.
+
+- **Work page Mail** (`#p=mail`, the page `main` at the level `work`, icon `ui/icons/mail.svg`),
+  listed for whoever holds `mail:reader`, `mail:seatReader` or `mail:mailboxUser` (directly or
+  through a profile that includes one of them). It shows the mailboxes the caller reads with the
+  number of their mails (`mails.count()`), and the mails of the one chosen newest first
+  (`receivedAt` descending, the mails that are no part of another mail), with the search slot of
+  the kernel (`q`, `prefix`) and "Load more"; the columns date, from or to, subject, attachments
+  and state (draft, being sent, unclear, sent, failed, received, frozen). A mail shows its header,
+  its Markdown text through the frame's sanitizer with images as their text, or its plain text
+  (the HTML text is never read), its attachments as links to their documents, its sources and the
+  line of a protecting room. Reply and Reply to all (`reply`, then `draft` with `answering`; Reply
+  to all adds To and Cc of the mail as Cc, without the mailbox's own addresses), Forward
+  (`forward`), New mail (`draft`) and Edit draft (one order: recipients, subject and `title`, the
+  text `dms:md`, against the version read) go through the form `<mail-compose>`; Send (`send`) and
+  Take the sending back (`withdrawSending`) are the frame's `<base-action>` with a question first.
+  Without a mailbox the page leads to My mailbox. Refusals stay in the page, `room.protected` with
+  the line of the protecting room.
+- **Documentation:** `docs/user/README.md` describes the page; the operator documentation and the
+  README list it with who sees it.
+
 ## 0.25.1 (2027-01-02)
 
 Fixes on 0.25.0. `minKernel` stays 0.13.0-beta.7; the WIT world and the operations are unchanged.

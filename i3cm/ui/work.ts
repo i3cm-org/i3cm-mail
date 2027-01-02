@@ -610,7 +610,8 @@ export class MailWorkElement extends I3cmElement {
         actions.push(el("button", { type: "button", class: "mail-work-edit", onclick: () => this.edit() }, text(t, "mail-ui-edit-draft", "Edit draft")));
         actions.push(this.actionOf("send", r.id));
       }
-      if (r.state === "sending" || r.state === "unclear") actions.push(this.actionOf("withdrawSending", r.id));
+      // an unclear attempt is decided with resolveUnclear, which withdrawSending refuses
+      if (r.state === "sending") actions.push(this.actionOf("withdrawSending", r.id));
       if (!editable(r)) {
         actions.push(el("button", { type: "button", class: "mail-work-reply", onclick: () => void this.reply(false) }, text(t, "mail-ui-compose-reply", "Reply")));
         actions.push(el("button", { type: "button", class: "mail-work-reply-all", onclick: () => void this.reply(true) }, text(t, "mail-ui-compose-reply-all", "Reply to all")));
