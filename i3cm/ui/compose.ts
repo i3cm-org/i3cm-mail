@@ -22,6 +22,8 @@ export interface ComposeValues {
   answering: string | null;
   id: string | null;
   version: number | null;
+  /** The draft's text as read (edit); null when it has none. Only a changed text is written. */
+  readMarkdown: string | null;
 }
 
 /** A mailbox the form offers to write from. */
@@ -46,6 +48,7 @@ export function composeValues(v: Partial<ComposeValues> = {}): ComposeValues {
     mailbox: v.mailbox ?? "", to: [...(v.to ?? [])], cc: [...(v.cc ?? [])], bcc: [...(v.bcc ?? [])],
     subject: v.subject ?? "", markdown: v.markdown ?? "", asAttachment: v.asAttachment === true,
     answering: v.answering ?? null, id: v.id ?? null, version: v.version ?? null,
+    readMarkdown: v.readMarkdown ?? null,
   };
 }
 
@@ -56,7 +59,8 @@ const listOf = (body: Record<string, unknown>, key: string, v: string[]) => { if
  * The call the form makes: the path and the body. New, reply and reply to all make a draft
  * (`draft`, with `answering` for a reply); forward calls `forward`; edit writes one order: the
  * recipients and the subject of the draft (`title` is what `send` takes, `(no subject)` without
- * one), and its text (`dms:md`; an empty text ends it), expecting the version read.
+ * one) and, only when it changed, its text (`dms:md`; emptied, a text that was there is ended),
+ * expecting the version read.
  */
 export function composeCall(mode: ComposeMode, v: ComposeValues): { path: string; body: Record<string, unknown> } {
   if (mode === "forward") {
@@ -73,12 +77,12 @@ export function composeCall(mode: ComposeMode, v: ComposeValues): { path: string
       to: v.to.length ? v.to : null, cc: v.cc.length ? v.cc : null, bcc: v.bcc.length ? v.bcc : null,
       subject: subject || null,
     };
-    const order: Record<string, unknown> = {
-      ops: [
-        { op: "update", id: v.id, types: { "mail:Mail": mail, "dms:Document": { title: subject || NO_SUBJECT } } },
-        { op: "text", id: v.id, textType: "dms:md", content: v.markdown.trim() ? v.markdown : null },
-      ],
-    };
+    const ops: unknown[] = [{ op: "update", id: v.id, types: { "mail:Mail": mail, "dms:Document": { title: subject || NO_SUBJECT } } }];
+    if (v.markdown !== (v.readMarkdown ?? "")) {
+      if (v.markdown.trim()) ops.push({ op: "text", id: v.id, textType: "dms:md", content: v.markdown });
+      else if (v.readMarkdown != null) ops.push({ op: "text", id: v.id, textType: "dms:md", content: null });
+    }
+    const order: Record<string, unknown> = { ops };
     if (v.id && v.version != null) order.expectVersions = { [v.id]: v.version };
     return { path: "/v1/orders", body: order };
   }
@@ -197,7 +201,8 @@ export class MailCompose extends I3cmElement {
   async submit(): Promise<boolean> {
     if (this.busy) return false;
     const t = this.t as T, v = this.values;
-    if ((this.mode !== "edit" && this.mode !== "forward" && !isId(v.mailbox)) || ((this.mode === "edit" || this.mode === "forward") && !isId(v.id))) {
+    if ((this.mode !== "edit" && this.mode !== "forward" && !isId(v.mailbox)) || ((this.mode === "edit" || this.mode === "forward") && !isId(v.id))
+      || (this.mode === "edit" && v.version == null)) {
       this.failure = new Error(text(t, "mail-ui-compose-no-mailbox", "Choose the mailbox to write from."));
       this.draw();
       return false;

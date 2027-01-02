@@ -322,3 +322,4 @@ mail-ui-compose-no-mailbox = Wählen Sie das Postfach, aus dem Sie schreiben.
 mail-ui-compose-conflict = Jemand anderes hat den Entwurf inzwischen geändert. Ihr Text bleibt stehen: Öffnen Sie den Entwurf neu und übernehmen Sie ihn.
 mail-ui-compose-dropped = Ausgelassen, keine reinen Adressen: { $list }
 mail-ui-compose-saved = Der Entwurf wurde gespeichert.
+mail-ui-text-failed = Der Text dieser Mail ließ sich nicht lesen; ein Entwurf lässt sich erst bearbeiten, wenn er gelesen ist.

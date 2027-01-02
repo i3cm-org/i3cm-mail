@@ -224,6 +224,8 @@ interface Reading {
   row: MailRow;
   protectedBy: string | null;
   md: string | null;
+  /** Why the Markdown text could not be read (then the page offers no edit: it would lose it). */
+  mdError: unknown;
   txt: string | null;
   attachments: Array<{ id: string; name: string }>;
   attachmentsMore: boolean;
@@ -365,12 +367,14 @@ export class MailWorkElement extends I3cmElement {
       const known = this.rows.find((r) => r.id === id);
       const row = { ...mailRowOf(o), mailbox: known?.mailbox ?? this.mailbox, attachments: known?.attachments ?? 0, attachmentsMore: known?.attachmentsMore ?? false };
       const texts = list(o.texts);
+      // a text the mail has but that cannot be read is a failure, never "no text"
       const textOf = async (type: string): Promise<string | null> => {
         if (!texts.includes(type)) return null;
-        try { return await (await this.api(`/v1/objects/${encodeURIComponent(id)}/texts/${encodeURIComponent(type)}`)).text(); } catch { return null; }
+        return (await this.api(`/v1/objects/${encodeURIComponent(id)}/texts/${encodeURIComponent(type)}`)).text();
       };
-      const md = await textOf("dms:md");
-      const txt = md == null ? await textOf("dms:txt") : null;
+      let md: string | null = null, mdError: unknown = null;
+      try { md = await textOf("dms:md"); } catch (e) { mdError = e; }
+      const txt = md == null ? await textOf("dms:txt").catch(() => null) : null;
       const ends = async (end: string, limit: number) => {
         const r = await this.api(`/v1/objects/${encodeURIComponent(id)}/ends/${end}?limit=${limit}`);
         const v = (await r.json()) as Array<{ id?: unknown; displayName?: unknown }>;
@@ -384,7 +388,7 @@ export class MailWorkElement extends I3cmElement {
       this.reading = {
         row,
         protectedBy: typeof o.protectedBy === "string" && o.protectedBy ? o.protectedBy : null,
-        md, txt,
+        md, mdError, txt,
         attachments: att.items.filter((x) => isId(x?.id)).map((x) => ({ id: String(x.id), name: str(x.displayName) || String(x.id) })),
         attachmentsMore: att.more,
         sources: srcObjs.map((s) => attrsOf(s, SOURCE)).map((a) => ({ origin: str(a.origin), account: str(a.account), path: str(a.path), at: str(a.at) })),
@@ -471,8 +475,8 @@ export class MailWorkElement extends I3cmElement {
   /** Edit a draft: its recipients, subject and text. */
   edit(): void {
     const v = this.reading;
-    if (!v || !editable(v.row)) return;
-    this.openCompose("edit", { id: v.row.id, version: v.row.version, to: v.row.to, cc: v.row.cc, bcc: v.row.bcc, subject: v.row.subject, markdown: v.md ?? "" });
+    if (!v || !editable(v.row) || v.mdError) return;
+    this.openCompose("edit", { id: v.row.id, version: v.row.version, to: v.row.to, cc: v.row.cc, bcc: v.row.bcc, subject: v.row.subject, markdown: v.md ?? "", readMarkdown: v.md });
   }
 
   private actionOf(op: "send" | "withdrawSending", id: string): Action {
@@ -588,7 +592,12 @@ export class MailWorkElement extends I3cmElement {
       ...facts(text(t, "mail-ui-head-subject", "Subject"), r.subject),
       ...facts(text(t, "mail-ui-col-state", "State"), stateText(t, r)));
     let body: Node;
-    if (v.md != null) {
+    if (v.mdError) {
+      body = el("div", { class: "mail-work-body mail-work-text-failed" },
+        el("p", { class: "mail-error" }, text(t, "mail-ui-text-failed", "The text of this mail could not be read; a draft cannot be edited until it is read.")),
+        errorView(v.mdError, this.api),
+        v.txt != null ? el("pre", { class: "mail-work-txt" }, v.txt) : null);
+    } else if (v.md != null) {
       let rendered: Node | null = null;
       try { rendered = this.renderMd(v.md); } catch { rendered = null; }
       body = el("div", { class: "mail-work-body mail-work-md" }, rendered ?? el("pre", {}, v.md));
@@ -607,7 +616,7 @@ export class MailWorkElement extends I3cmElement {
     const actions: HTMLElement[] = [];
     if (!this.composing) {
       if (editable(r)) {
-        actions.push(el("button", { type: "button", class: "mail-work-edit", onclick: () => this.edit() }, text(t, "mail-ui-edit-draft", "Edit draft")));
+        if (!v.mdError) actions.push(el("button", { type: "button", class: "mail-work-edit", onclick: () => this.edit() }, text(t, "mail-ui-edit-draft", "Edit draft")));
         actions.push(this.actionOf("send", r.id));
       }
       // an unclear attempt is decided with resolveUnclear, which withdrawSending refuses

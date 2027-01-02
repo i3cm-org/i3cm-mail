@@ -315,3 +315,4 @@ mail-ui-compose-no-mailbox = Choose the mailbox to write from.
 mail-ui-compose-conflict = Someone else changed the draft meanwhile. Your text is kept: open the draft again and write it in.
 mail-ui-compose-dropped = Left out, not plain addresses: { $list }
 mail-ui-compose-saved = The draft was saved.
+mail-ui-text-failed = The text of this mail could not be read; a draft cannot be edited until it is read.

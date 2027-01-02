@@ -292,7 +292,6 @@ test("a draft: Edit writes one order against the version read, Send is the frame
   assert.deepEqual(orders[0].body, {
     ops: [
       { op: "update", id: M(2), types: { "mail:Mail": { to: ["bob@example.org"], cc: ["carl@example.org"], bcc: null, subject: null }, "dms:Document": { title: NO_SUBJECT } } },
-      { op: "text", id: M(2), textType: "dms:md", content: "Hi Bob" },
     ],
     expectVersions: { [M(2)]: 4 },
   });
@@ -353,4 +352,27 @@ test("the form's pieces: addresses, empty values, the calls", () => {
   assert.equal(composeCall("new", composeValues({ mailbox: MB, answering: M(1) })).body.answering, undefined);
   assert.equal(composeCall("reply", composeValues({ mailbox: MB, answering: M(1) })).body.answering, M(1));
   assert.ok(ApiError);
+});
+
+test("edit: only the recipients changed leaves the text alone; a changed text is written, an emptied one ended", async () => {
+  const base = composeValues({ id: M(2), version: 4, to: ["bob@example.org"], markdown: "Hi Bob", readMarkdown: "Hi Bob" });
+  const opsOf = (v) => composeCall("edit", v).body.ops.map((o) => o.op);
+  assert.deepEqual(opsOf({ ...base, cc: ["carl@example.org"] }), ["update"]);
+  assert.deepEqual(composeCall("edit", { ...base, markdown: "Hi Bob!" }).body.ops[1], { op: "text", id: M(2), textType: "dms:md", content: "Hi Bob!" });
+  assert.deepEqual(composeCall("edit", { ...base, markdown: "" }).body.ops[1], { op: "text", id: M(2), textType: "dms:md", content: null });
+  // a draft without a text, left without one: no text op at all
+  assert.deepEqual(opsOf({ ...base, markdown: "", readMarkdown: null }), ["update"]);
+});
+
+test("edit: when the draft's text cannot be read, the page offers no edit and says why", async () => {
+  const api = server({ on: (req) => (req.path === `/v1/objects/${M(2)}/texts/dms%3Amd` ? { status: 502, body: {} } : undefined) });
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[1]);
+  assert.equal(byClass(e, "mail-work-edit").length, 0);
+  assert.match(textOf(byClass(e, "mail-work-read")[0]), /could not be read/);
+  e.edit();
+  await flush();
+  assert.equal(byTag(e, "mail-compose").length, 0);
+  assert.ok(!api.calls.some((c) => c.path === "/v1/orders"));
 });
