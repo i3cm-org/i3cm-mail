@@ -234,10 +234,12 @@ export class MailboxesElement extends I3cmElement {
       this.busy = false;
       const conflict = (e as { error_id?: unknown })?.error_id === "version.changed";
       if (conflict) {
-        const mine = { ...d };
         await this.select(m.id);
-        if (this.draft) this.draft = mine;
-        this.message = el("p", { class: "mail-error", role: "alert" },
+        // the state found, with only the switches this person changed put over it
+        const draft = this.draft;
+        if (draft) for (const k of Object.keys(changed) as Array<keyof typeof changed>) draft[k as "fetch" | "depositWithPassword"] = changed[k];
+        // a failed read keeps its message
+        if (this.selected) this.message = el("p", { class: "mail-error", role: "alert" },
           text(this.t, "mail-ui-conflict", "Someone else changed the mailbox meanwhile. The state found is shown; your switches are kept: save again."));
       } else {
         this.message = errorView(e, this.api);

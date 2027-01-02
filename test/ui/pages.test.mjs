@@ -96,6 +96,36 @@ test("mailboxes: a conflict keeps the switches; room.protected links the room", 
   assert.equal(lines[0].getAttribute("room"), PROT);
 });
 
+test("mailboxes: after a conflict the draft is the state found with only my own changes over it; a failed read keeps its message", async () => {
+  let attrs = { name: "Office", depositWithPassword: true, fetch: true };
+  let readFails = false;
+  const api = fakeApi((req) => {
+    if (req.method === "GET" && req.path === `/v1/objects/${MB}`) {
+      if (readFails) return { status: 403, body: { error_id: "rights.denied", description: "may not read" } };
+      return { body: mailbox(MB, attrs) };
+    }
+    if (req.method === "GET" && req.path.startsWith(`/v1/objects/${MB}/ends/room`)) return { body: [] };
+    if (req.method === "POST" && req.path === "/v1/orders") {
+      // someone else switched depositWithPassword off meanwhile
+      attrs = { ...attrs, depositWithPassword: false };
+      return { status: 409, body: { error_id: "version.changed", description: "changed" } };
+    }
+    return undefined;
+  });
+  const e = await mount("mail-mailboxes", { api });
+  await e.select(MB);
+  await fire(byClass(e, "mail-switch-fetch")[0], "change", { checked: false });
+  await click(byClass(e, "mail-save")[0]);
+  assert.match(textOf(e), /Someone else changed the mailbox/);
+  assert.equal(byClass(e, "mail-switch-depositWithPassword")[0].hasAttribute("checked"), false, "their switch");
+  assert.equal(byClass(e, "mail-switch-fetch")[0].hasAttribute("checked"), false, "my switch");
+  // saved again, the read after the next conflict fails: its message stays
+  readFails = true;
+  await click(byClass(e, "mail-save")[0]);
+  assert.match(textOf(e), /may not read/);
+  assert.doesNotMatch(textOf(e), /Someone else changed the mailbox/);
+});
+
 test("mailboxes: New mailbox is the form of createMailbox with all its parameters; done reads the list again", async () => {
   const api = mailboxServer();
   const e = await mount("mail-mailboxes", { api });

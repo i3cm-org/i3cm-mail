@@ -418,7 +418,7 @@ export class MailOperationForm extends I3cmElement {
         this.#asking = true;
         this.#sync();
         let yes = false;
-        try { yes = (await this.ask(q)) === true; } catch { yes = false; }
+        try { yes = !!(await this.ask(q)); } catch { yes = false; }
         this.#asking = false;
         const later = this.#later;
         this.#later = [];
