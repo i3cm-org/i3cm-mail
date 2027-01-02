@@ -1,4 +1,4 @@
-import type { CarrierDef, FilterDef, HookDef, OperationDef, ProfileDef, RoomKindDef, ScheduleDef } from "@i3cm/lib";
+import type { CarrierDef, FilterDef, HookDef, OperationDef, PageDef, ProfileDef, RoomKindDef, ScheduleDef } from "@i3cm/lib";
 
 /**
  * The mail module. Mails and attachments are documents of `dms`, so it requires that module;
@@ -155,7 +155,8 @@ export const profiles: ProfileDef[] = [
    * write all the same (the module freezes as its carrier). It does not name readers: `readers` of
    * a mailbox is derived from the seats of its room, and whoever may grant there seats people
    * (`createMailbox {readers}` seats them in the caller's name). It is the only profile that writes
- * mailboxes, so only it (and the tenant administrator) switches `depositWithPassword` and `fetch`. */
+ * mailboxes, so only it (and the tenant administrator) switches `depositWithPassword` and `fetch`.
+   * It reads the letterheads of earlier versions, which the page `letterheads` lists. */
   { name: "mailboxAdmin",
     selfService: "writing mailboxes (their servers, accounts and sending settings) is the task of this administering profile", rights: [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["mail:Mailbox"], room: "mail" },
@@ -166,7 +167,10 @@ export const profiles: ProfileDef[] = [
     // only rooms the caller may read
     { sign: "+", art: ["read"], types: ["base:Room"], room: "mail" },
     // archive tasks of earlier versions, until upgradeStock turned them into archive PDFs
-    { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" } ] },
+    { sign: "+", art: ["read"], types: ["mail:ArchiveTask"], room: "mail" },
+    // letterheads of earlier versions, for the page that shows whether prepareStock brought them
+    // over to tpl (read only: no profile writes them)
+    { sign: "+", art: ["read"], types: ["mail:Letterhead"], room: "mail" } ] },
   /**
    * For modules that only build messages from a mailbox (`compose`): reads mailboxes and letterheads.
    * A person holding it may also make a mailbox of their own (`createOwnMailbox`, by the marker
@@ -643,6 +647,27 @@ export const filters: Record<string, FilterDef> = {
    * an earlier version. */
   onOldLetterhead: { type: "mail:Mail", where: "not(letterhead.empty())" },
 };
+
+/**
+ * The pages of the module (templates in `ui/mail.html`, built by the browser code in `ui/`). They
+ * only call the module's operations and the kernel's routes; the server checks every call. The
+ * administration pages are for whoever may write mailboxes (`mailboxAdmin`; the tenant
+ * administrator too); "My mailbox" for whoever may make an own mailbox (`mailboxUser`).
+ */
+export const pages: PageDef[] = [
+  /** The mailboxes: list and search, a new one, the two switches, the room and its seats. */
+  { name: "mailboxes", level: "moduleadmin", title: "Mailboxes", titleKey: "mail-page-mailboxes",
+    requires: { may: { art: "write", type: "mail:Mailbox", room: "mail" } } },
+  /** The stock runs `prepareStock`, `upgradeStock` and `freezeStock`, called until they are through. */
+  { name: "stock", level: "moduleadmin", title: "Mail stock", titleKey: "mail-page-stock",
+    requires: { may: { art: "write", type: "mail:Mailbox", room: "mail" } } },
+  /** Letterheads of earlier versions and whether they were brought over to `tpl`. */
+  { name: "letterheads", level: "moduleadmin", title: "Letterheads", titleKey: "mail-page-letterheads",
+    requires: { may: { art: "write", type: "mail:Mailbox", room: "mail" } } },
+  /** A person's own mailbox: whether there is one, and making it (`createOwnMailbox`). */
+  { name: "my-mailbox", level: "self", title: "My mailbox", titleKey: "mail-page-my-mailbox",
+    requires: { may: { art: "create", type: "mail:OwnMailbox", room: "mail" } } },
+];
 
 /**
  * Code in `ops/` (WebAssembly component), in the caller's identity; an operation that impersonates

@@ -30,7 +30,16 @@ jobs:
       # the kernel 0.13.0-beta.7 (`minKernel`), whose typecat checks the types; the WIT copy is
       # the kernel's wit/module.wit of that tag (the module does not import `get-with`)
       kernel-ref: v0.13.0-beta.7
-      test-command: cargo test --locked -p mail-read -p mail-logic
+      # the Rust tests, then (run in ops/) the checks of the declaration and the tests of the
+      # browser components with Node against the frame of the kernel checkout (I3CM_FRAME_UI);
+      # without the frame the component tests fail instead of being skipped
+      test-command: >-
+        cargo test --locked -p mail-read -p mail-logic &&
+        node -e 'const [a,b]=process.versions.node.split(".").map(Number); if (a<22||(a===22&&b<6)) { console.error("node >= 22.6 needed"); process.exit(1) }' &&
+        node --test "$GITHUB_WORKSPACE/test/module.test.mjs" &&
+        I3CM_FRAME_UI="$GITHUB_WORKSPACE/.i3cm-kernel/ui"
+        node --experimental-strip-types --import "$GITHUB_WORKSPACE/test/ui/frame-hook.mjs"
+        --test "$GITHUB_WORKSPACE"/test/ui/*.test.mjs
       clippy-args: -p mail-read -p mail-logic --all-targets -- -D warnings
 
   release:

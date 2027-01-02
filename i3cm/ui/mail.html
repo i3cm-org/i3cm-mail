@@ -1,6 +1,7 @@
 <!doctype html>
 <!-- Templates of the module "mail". Loaded by the UI frame; contains only <template> elements,
-     no code and no data. The frame fills data-attr, data-label and data-field. -->
+     no code and no data. The frame fills data-attr, data-label and data-field in the node
+     templates; the pages (declared in module.ts) are built by the module's browser code. -->
 <html lang="en">
 <body>
 <template data-aspect="mailbox" data-type="mail:Mail">
@@ -46,6 +47,70 @@
     <dt data-label="attachmentCount">Attachments</dt><dd data-attr="attachmentCount"></dd>
     <dt data-label="waitsFor">Waits for</dt><dd data-attr="waitsFor"></dd>
   </dl>
+</template>
+<template data-page="mail" data-name="mailboxes">
+  <style>
+    mail-mailboxes, mail-stock, mail-my-mailbox, mail-letterheads { display: block; padding: 12px; max-width: 64em; }
+    .mail-toolbar, .mail-form-buttons, .mail-run-buttons, .mail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+    .mail-field { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+    .mail-field input[type="text"], .mail-field input[type="number"], .mail-field input[type="password"], .mail-field input[type="search"], .mail-field select, .mail-field textarea { max-width: 32em; }
+    .mail-chosen, .mail-hits { list-style: none; padding: 0; margin: 2px 0; display: flex; flex-wrap: wrap; gap: 4px; }
+    .mail-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
+    .mail-sums, .mail-rows { border-collapse: collapse; }
+    .mail-sums th, .mail-sums td, .mail-rows th, .mail-rows td { text-align: left; padding: 2px 8px; border-bottom: 1px solid var(--colorNeutralStroke2, #e0e0e0); }
+    .mail-status, .mail-hint { color: var(--colorNeutralForeground2, #616161); }
+    .mail-error { color: var(--colorPaletteRedForeground1, #b10e1c); }
+    .mail-answers pre, .mail-first-failure pre, .mail-protected-rooms pre { white-space: pre-wrap; max-height: 16em; overflow: auto; }
+  </style>
+  <mail-mailboxes></mail-mailboxes>
+</template>
+<template data-page="mail" data-name="stock">
+  <style>
+    mail-mailboxes, mail-stock, mail-my-mailbox, mail-letterheads { display: block; padding: 12px; max-width: 64em; }
+    .mail-toolbar, .mail-form-buttons, .mail-run-buttons, .mail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+    .mail-field { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+    .mail-field input[type="text"], .mail-field input[type="number"], .mail-field input[type="password"], .mail-field input[type="search"], .mail-field select, .mail-field textarea { max-width: 32em; }
+    .mail-chosen, .mail-hits { list-style: none; padding: 0; margin: 2px 0; display: flex; flex-wrap: wrap; gap: 4px; }
+    .mail-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
+    .mail-sums, .mail-rows { border-collapse: collapse; }
+    .mail-sums th, .mail-sums td, .mail-rows th, .mail-rows td { text-align: left; padding: 2px 8px; border-bottom: 1px solid var(--colorNeutralStroke2, #e0e0e0); }
+    .mail-status, .mail-hint { color: var(--colorNeutralForeground2, #616161); }
+    .mail-error { color: var(--colorPaletteRedForeground1, #b10e1c); }
+    .mail-answers pre, .mail-first-failure pre, .mail-protected-rooms pre { white-space: pre-wrap; max-height: 16em; overflow: auto; }
+  </style>
+  <mail-stock></mail-stock>
+</template>
+<template data-page="mail" data-name="my-mailbox">
+  <style>
+    mail-mailboxes, mail-stock, mail-my-mailbox, mail-letterheads { display: block; padding: 12px; max-width: 64em; }
+    .mail-toolbar, .mail-form-buttons, .mail-run-buttons, .mail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+    .mail-field { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+    .mail-field input[type="text"], .mail-field input[type="number"], .mail-field input[type="password"], .mail-field input[type="search"], .mail-field select, .mail-field textarea { max-width: 32em; }
+    .mail-chosen, .mail-hits { list-style: none; padding: 0; margin: 2px 0; display: flex; flex-wrap: wrap; gap: 4px; }
+    .mail-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
+    .mail-sums, .mail-rows { border-collapse: collapse; }
+    .mail-sums th, .mail-sums td, .mail-rows th, .mail-rows td { text-align: left; padding: 2px 8px; border-bottom: 1px solid var(--colorNeutralStroke2, #e0e0e0); }
+    .mail-status, .mail-hint { color: var(--colorNeutralForeground2, #616161); }
+    .mail-error { color: var(--colorPaletteRedForeground1, #b10e1c); }
+    .mail-answers pre, .mail-first-failure pre, .mail-protected-rooms pre { white-space: pre-wrap; max-height: 16em; overflow: auto; }
+  </style>
+  <mail-my-mailbox></mail-my-mailbox>
+</template>
+<template data-page="mail" data-name="letterheads">
+  <style>
+    mail-mailboxes, mail-stock, mail-my-mailbox, mail-letterheads { display: block; padding: 12px; max-width: 64em; }
+    .mail-toolbar, .mail-form-buttons, .mail-run-buttons, .mail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+    .mail-field { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+    .mail-field input[type="text"], .mail-field input[type="number"], .mail-field input[type="password"], .mail-field input[type="search"], .mail-field select, .mail-field textarea { max-width: 32em; }
+    .mail-chosen, .mail-hits { list-style: none; padding: 0; margin: 2px 0; display: flex; flex-wrap: wrap; gap: 4px; }
+    .mail-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; }
+    .mail-sums, .mail-rows { border-collapse: collapse; }
+    .mail-sums th, .mail-sums td, .mail-rows th, .mail-rows td { text-align: left; padding: 2px 8px; border-bottom: 1px solid var(--colorNeutralStroke2, #e0e0e0); }
+    .mail-status, .mail-hint { color: var(--colorNeutralForeground2, #616161); }
+    .mail-error { color: var(--colorPaletteRedForeground1, #b10e1c); }
+    .mail-answers pre, .mail-first-failure pre, .mail-protected-rooms pre { white-space: pre-wrap; max-height: 16em; overflow: auto; }
+  </style>
+  <mail-letterheads></mail-letterheads>
 </template>
 </body>
 </html>
