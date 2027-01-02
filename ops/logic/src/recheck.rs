@@ -101,12 +101,14 @@ fn rooms_for(host: &dyn Host, view: &Value) -> Option<(String, Option<String>)> 
 /// Whether a mail of the scan of the phase `recheck` (`@recheckScan`, all top mails) may need a
 /// re-check, told from what the page names of it: an original over the size module code reads
 /// (`import::MAX_ORIGINAL`, the condition of `recheckStock`), not sent (no `sendStatus`), no part
-/// and no replacement of another, no re-check yet and not uncut (those cost nothing to pass over,
+/// and no replacement of another, no re-check yet (frozen: the reference `recheck`; open: the part
+/// `mail:RecheckOrder`) and not uncut (those cost nothing to pass over,
 /// so the scan reads on past them). A mail whose size the page does not name counts as one (its
 /// view is read and judged again); a mail without an original never does.
 pub(crate) fn scan_candidate(item: &Value) -> bool {
     if !refs(item, "recheck").is_empty()
         || (item.get("parts").is_some() && crate::uncut::is_uncut(item))
+        || part(item, RECHECK_ORDER).is_some()
     {
         return false;
     }

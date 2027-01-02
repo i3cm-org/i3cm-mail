@@ -46,6 +46,13 @@ unchanged.
   fetching drone reads that filter; it has no effect on mailboxes of a mailbox connection or with
   `access` `client`. `import` does not refuse a mailbox with `fetch: false`: mails of a fetch under
   way still arrive.
+- **`may` under a protection.** From kernel 0.13.0-beta.7 `may` answers `false` for a
+  write-protected object. Where a run finds no right, it asks for the protection and counts such
+  an object as `protected`, not as `skipped` or `notWritable` (`roomKinds`, `rooms` and the other
+  phases over mails of a mailbox, `movedMailboxes`, `freezeStock`, `freezeReady`). `freezeStock`
+  and `upgradeStock` no longer refuse an administrator whose mailboxes are all write-protected,
+  and `linkMailboxRoom` answers `room.protected` for a write-protected mailbox instead of
+  `mail.not_mailbox_admin`. The phase `recheck` also passes over open mails with a re-check order.
 - **Known limit under a protection.** The runs pass over what they can check beforehand
   (`protectedBy` of an object, the protection of a room). What they cannot check is the work of
   `dms` on the loose objects of documents (page images, unpacked parts) when it aligns rooms or

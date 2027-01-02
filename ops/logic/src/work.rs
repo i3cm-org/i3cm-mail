@@ -1070,8 +1070,17 @@ fn room_kinds_with(
                     m
                 }
             };
+            // `may` says no for a write-protected mailbox as well (kernel 0.13.0-beta.7): that
+            // one, or one in a protected room, is counted as protected
             if !may {
-                skipped += 1;
+                if crate::protect::protected_by(&view).is_some()
+                    || crate::protect::protected_as_system(host, &room) == Ok(true)
+                {
+                    protected += 1;
+                    kinded.push(room);
+                } else {
+                    skipped += 1;
+                }
                 continue;
             }
         }
@@ -1690,8 +1699,14 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
                 m
             }
         };
+        // `may` says no for a write-protected mailbox as well (kernel 0.13.0-beta.7): counted as
+        // protected, not as skipped
         if !may {
-            skipped += 1;
+            if crate::protect::write_protected(host, &mb) {
+                protected += 1;
+            } else {
+                skipped += 1;
+            }
             continue;
         }
         let mut place = |room: &str| -> Result<(), String> {
@@ -2009,7 +2024,7 @@ fn moved_page(
     }
     let (page, next) = items(&host.query_as_system(MAILBOX, &q)?);
     let mut tally = crate::relocate::Tally::default();
-    let (mut done, mut skipped, mut passed) = (0, 0, 0);
+    let (mut done, mut skipped, mut passed, mut protected) = (0, 0, 0, 0);
     let mut busy = false;
     let mut before = after.to_string();
     let mut stopped: Option<String> = None;
@@ -2023,6 +2038,13 @@ fn moved_page(
         }
         let view = match host.get_as_system(id) {
             Ok(v) if host.may(id, "write@mail:Mailbox")? => v,
+            // `may` says no for a write-protected mailbox as well (kernel 0.13.0-beta.7): counted
+            // as protected, its mails wait with the mark for the protection to go
+            Ok(v) if crate::protect::protected_by(&v).is_some() => {
+                protected += 1;
+                before = id.to_string();
+                continue;
+            }
             _ => {
                 skipped += 1;
                 before = id.to_string();
@@ -2067,6 +2089,9 @@ fn moved_page(
     };
     let mut out =
         json!({ "phase": PHASE, "done": done, "skipped": skipped, "passed": passed, "next": next });
+    if protected > 0 {
+        out["protected"] = json!(protected);
+    }
     if !tally.is_empty() {
         out["mails"] = tally.answer(host);
     }

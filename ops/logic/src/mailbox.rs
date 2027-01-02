@@ -1109,6 +1109,11 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         .map(String::from)
         .unwrap_or(given.clone());
     if !host.may(&id, "write@mail:Mailbox")? {
+        // write-protected (kernel 0.13.0-beta.7: `may` says no then): the protection, not a
+        // missing right, to a caller who reads the mailbox
+        if let Some(by) = crate::protect::protected_by(&view) {
+            return Err(crate::protect::protected_error(by, "write", &id));
+        }
         return Err(error(
             "mail.not_mailbox_admin",
             "you may not change this mailbox",

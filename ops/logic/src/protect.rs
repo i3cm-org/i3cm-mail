@@ -51,6 +51,14 @@ pub const PROTECTED: &str = "room.protected";
 /// or `create@…`; the refusal names the art alone) on object `id`, when the caller reads `id`
 /// and one of the rooms it lies in (or the room itself, for a room) is protected; `None`
 /// otherwise, and the caller answers with its own refusal.
+/// Whether object `id` is write-protected (its `protectedBy`, read as the carrier). Asked where
+/// `may` said no: from kernel 0.13.0-beta.7 it answers `false` for a write-protected object, so a
+/// run tells a protection from a missing right by it and counts the object as `protected`.
+pub(crate) fn write_protected(host: &dyn Host, id: &str) -> bool {
+    host.get_as_system(id)
+        .is_ok_and(|v| protected_by(&v).is_some())
+}
+
 pub(crate) fn refusal(host: &dyn Host, id: &str, art: &str) -> Option<String> {
     let view = host.get(id).ok()?;
     // write-protected: the kernel names the room, the same for every caller

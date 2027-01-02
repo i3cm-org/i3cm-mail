@@ -748,6 +748,15 @@ impl Fake {
     }
 
     /// The view of `id` the fake kernel keeps (the first one of that id, as `get` reads it).
+    /// Mailbox `m` of a page as the kernel names it: with its `protectedBy`.
+    fn with_protected_by(&self, m: &Value) -> Value {
+        let mut m = m.clone();
+        if let Some(by) = m["id"].as_str().and_then(|id| self.protected_by(id)) {
+            m["protectedBy"] = json!(by);
+        }
+        m
+    }
+
     fn view(&self, id: &str) -> Option<Value> {
         self.views
             .borrow()
@@ -1457,7 +1466,13 @@ impl Host for Fake {
         }
         match type_ {
             MAIL => Ok(self.docs_page(filter, &self.hidden)),
-            MAILBOX => Ok(Value::Array(self.mailboxes.clone())),
+            // whole views as the kernel's pages, with `protectedBy` (kernel 0.13.0-beta.7)
+            MAILBOX => Ok(Value::Array(
+                self.mailboxes
+                    .iter()
+                    .map(|m| self.with_protected_by(m))
+                    .collect(),
+            )),
             _ => Ok(json!([])),
         }
     }
@@ -1685,7 +1700,13 @@ impl Host for Fake {
             })
             .cloned()
             .collect();
-        let page: Vec<Value> = picked.iter().skip(start).take(limit).cloned().collect();
+        // as the kernel's pages: whole views, with `protectedBy` (kernel 0.13.0-beta.7)
+        let page: Vec<Value> = picked
+            .iter()
+            .skip(start)
+            .take(limit)
+            .map(|m| self.with_protected_by(m))
+            .collect();
         let next = if start + limit < picked.len() {
             page.last().map(|m| m["id"].clone())
         } else {
@@ -33855,4 +33876,95 @@ fn the_phase_channel_passes_over_a_mailbox_whose_room_is_protected() {
     assert_eq!(out["failed"], 0, "{out}");
     assert!(adopt_calls(&h).is_empty());
     assert_eq!(out["next"], "roomKinds:", "the cursor moves on: {out}");
+}
+
+#[test]
+fn runs_count_what_may_refuses_for_a_protection_as_protected() {
+    // kernel 0.13.0-beta.7: `may` says no for a write-protected object; the runs count it as
+    // protected, not as skipped or not writable
+    let mut h = stock_host();
+    h.protected = vec!["rA".into()];
+    assert!(
+        !h.may("mbA", "write@mail:Mailbox").unwrap(),
+        "the fake says no as beta.7"
+    );
+    let out = freeze_stock(&h, &json!({})).unwrap();
+    // all its mails lie only in the protected room: protected, none not writable
+    assert_eq!(out["skippedFor"]["notWritable"], 0, "{out}");
+    assert_eq!(out["skippedFor"]["protected"], 7, "{out}");
+    // the phase rooms: the mails of a write-protected mailbox
+    let mut h = rooms_host();
+    add_view(&h, "m1", mail_in("m1", &["rB"], Some("mbA"), None));
+    h.found.borrow_mut().push((
+        "@inMailbox".into(),
+        json!({ "items": [ { "id": "m1", "references": { "mailbox": ["mbA"] } } ], "next": null }),
+    ));
+    h.protected = vec!["rA".into()];
+    let out = prepare_stock(&h, &json!({ "after": "rooms:" })).unwrap();
+    assert_eq!(out["skipped"], 0, "{out}");
+    assert_eq!(out["protected"], 1, "{out}");
+    // linkMailboxRoom names the protection instead of a missing right
+    let e = link_mailbox_room(&h, &json!({ "id": "mbA" })).unwrap_err();
+    assert_eq!(err_id(&e), "room.protected", "{e}");
+}
+
+#[test]
+fn the_phase_roomkinds_counts_a_write_protected_mailbox_as_protected() {
+    let mut h = kindless_host(1);
+    h.may = true;
+    h.system_may = true;
+    set_view(&h, "kr0", &["created_by"], json!(SYSTEM_ACCOUNT));
+    set_view(&h, "kmb0", &["rooms"], json!(["kr0"]));
+    h.protected = vec!["kr0".into()];
+    h.found.borrow_mut().push((
+        "@roomWithoutKind".into(),
+        json!({ "items": [ { "id": "kmb0" } ], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "roomKinds:" })).unwrap();
+    assert_eq!(out["protected"], 1, "{out}");
+    assert_eq!(out["skipped"], 0, "{out}");
+}
+
+#[test]
+fn the_phase_recheck_reads_on_over_open_mails_with_a_recheck_order() {
+    let mut h = rooms_host();
+    let size =
+        |n: u64| json!({ "sha256": "ab".repeat(32), "size": n, "mediaType": "message/rfc822" });
+    let large = 20 * 1024 * 1024;
+    // a second run: every tenth mail is large and open with its re-check order already
+    let all: Vec<Value> = (0..3000)
+        .map(|i| {
+            let mut m = json!({ "id": format!("m{i:05}"), "parts": [ { "type": MAIL, "attributes": {} } ], "content": size(1000), "references": { "mailbox": ["mbA"] } });
+            if i % 10 == 0 {
+                m["content"] = size(large);
+                m["parts"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({ "type": crate::inbox::RECHECK_ORDER, "attributes": {} }));
+            }
+            m
+        })
+        .collect();
+    h.paged.push(("@recheckScan".into(), all));
+    let out = prepare_stock(&h, &json!({ "after": "recheck:" })).unwrap();
+    assert_eq!(out["done"], 0, "{out}");
+    assert_eq!(
+        out["next"], "letterheads:",
+        "one call over the whole stock: {out}"
+    );
+}
+
+#[test]
+fn the_phase_moved_mailboxes_counts_a_write_protected_mailbox_as_protected() {
+    let mut h = moving_host();
+    put_at(&h, "mb1", "/rooms", json!(["r1"]));
+    h.protected = vec!["r1".into()];
+    h.found.borrow_mut().push((
+        "@mailsMoving".into(),
+        json!({ "items": [{ "id": "mb1" }], "next": null }),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "movedMailboxes:" })).unwrap();
+    assert_eq!(out["protected"], 1, "{out}");
+    assert_eq!(out["skipped"], 0, "{out}");
+    assert!(moves_of(&h, "m1").is_empty());
 }

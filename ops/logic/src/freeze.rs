@@ -531,8 +531,12 @@ pub(crate) fn manages_mailboxes(host: &dyn Host) -> Result<bool, String> {
                 return Ok(false);
             }
             checks += 1;
+            // a mailbox the caller reads and may not write only because it is write-protected
+            // (kernel 0.13.0-beta.7: `may` says no then) counts: the run passes over its mails
+            // as protected instead of refusing the caller
             if let Some(id) = m.get("id").and_then(Value::as_str)
-                && host.may(id, &format!("write@{MAILBOX}"))?
+                && (host.may(id, &format!("write@{MAILBOX}"))?
+                    || crate::protect::protected_by(&m).is_some())
             {
                 return Ok(true);
             }
@@ -762,6 +766,19 @@ fn freeze_page(host: &dyn Host, params: &Value) -> Result<Value, String> {
         // `mailboxAdmin` reads no mails; the module freezes as its carrier, and the answer names a
         // mail only to a caller who reads it)
         let may = manages_mail(host, id, &sv, &mut writable)?;
+        // `may` says no for a write-protected mailbox or mail as well (kernel 0.13.0-beta.7):
+        // counted as protected, not as not writable
+        if !may
+            && (crate::protect::protected_by(&sv).is_some()
+                || one_ref(&sv, "mailbox")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|mb| crate::protect::write_protected(host, &mb)))
+        {
+            skipped += 1;
+            protected += 1;
+            continue;
+        }
         if !may || room_of_mail(host, &sv).is_none() {
             skipped += 1;
             not_writable += 1;
