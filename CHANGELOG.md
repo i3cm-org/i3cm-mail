@@ -25,10 +25,16 @@ world and the operations are unchanged.
   own mailbox, and `createOwnMailbox`.
 - **An operation form and a principal picker of the module** (`<mail-operation-form>`,
   `<mail-principal-picker>`) following the interface of the frame's to come, meant to be exchanged
-  by the tag once the frame brings them (not yet tried against them): fields from a schema, only set fields sent, a new `Idempotency-Key` per
-  sending (kept for a repeat after a network failure, a dry run with keys of its own), a dry run, an
-  `ask` that may answer a Promise, secrets set as a property only and emptied after every answer of
-  the server to a real sending, refusals at their field and the line of a protecting room.
+  by the tag once the frame brings them (not yet tried against them): fields from a schema (a field
+  without `kind` is text, an unknown kind is an error of the schema, `form.bad_schema`), only set
+  fields sent and text as written, numbers as decimals only and dates as real `YYYY-MM-DD`,
+  `values` read as raw values without secrets, a new `Idempotency-Key` per sending (kept for a
+  repeat after a network failure; a dry run has keys of its own and always sends its parameter
+  true), an `ask` that may answer a Promise, secrets set as a property only and emptied after an
+  answer of the server to a real sending, after success or `reset()` the values set last and the
+  defaults again, `form.no_api` without `api` and the event `i3cm-operation-form` when connected
+  without it, refusals at their field and the line of a protecting room; the picker gives `chosen`
+  (`{id, label, kind}`), chooses the first hit on Enter and never sends the form with it.
 - The CI runs the checks of the page declaration and the component tests with Node against the
   frame of the kernel checkout.
 - The refusal of `createConnectionMailbox` no longer names the connection's owner and drone; the

@@ -1,7 +1,10 @@
 // <mail-principal-picker>: a search of people, groups and drones (or of the objects of one type)
 // whose choices are ids. It stands in for the picker of the frame and keeps its interface:
-// attributes `multiple`, `include`, `ref-type`, `field-id`, `label`; property `value` (ids);
-// event `change` with `{value}`. Like the form, it imports nothing of the module.
+// attributes `multiple`, `include`, `ref-type`, `field-id`, `label`; properties `value` (ids: a
+// list with `multiple`, else one id or null), `chosen` (`[{id, label, kind}]`, label null without
+// a readable name); event `change` with `{value}`, the text field's own `change` stays inside.
+// Enter in the text field never sends a surrounding form: with hits shown it chooses the first.
+// Like the form, it imports nothing of the module.
 import { ApiError, I3cmElement, el, type Api } from "@i3cm/ui";
 
 /** The list route of each principal kind: its account type or the group type. */
@@ -11,8 +14,12 @@ export const PRINCIPAL_TYPES: Record<string, string> = {
   drone: "base:DroneAccount",
 };
 
-/** A chosen target: its id and the name shown for it (never the id while a name can be read). */
-export interface Pick { id: string; name: string | null }
+/** A chosen target: its id, the name shown for it (never the id) and its kind (person, group,
+ *  drone, object; null when set by id). */
+export interface Pick { id: string; name: string | null; kind?: string | null }
+
+/** The kind of an entry from the type it was found in. */
+const kindOf = (type: string): string => Object.keys(PRINCIPAL_TYPES).find((k) => PRINCIPAL_TYPES[k] === type) ?? "object";
 
 type T = (key: string, args?: Record<string, unknown>) => string;
 
@@ -48,14 +55,33 @@ export class MailPrincipalPicker extends I3cmElement {
     return ref ? [ref] : includeOf(this.getAttribute("include")).map((k) => PRINCIPAL_TYPES[k]);
   }
 
-  /** The chosen ids. */
-  get value(): string[] { return this.picks.map((p) => p.id); }
-  set value(v: string[] | string | null) {
-    const ids = (Array.isArray(v) ? v : v ? [v] : []).filter((x): x is string => typeof x === "string" && x !== "");
+  /** The chosen ids: a list with `multiple`, else one id or null. */
+  get value(): string[] | string | null {
+    const ids = this.picks.map((p) => p.id);
+    return this.multiple ? ids : ids[0] ?? null;
+  }
+  /** Set ids, or entries `{id, label, kind}` (as `chosen` gives them). */
+  set value(v: unknown) {
+    const given = (Array.isArray(v) ? v : v ? [v] : []) as unknown[];
+    const entries: Pick[] = [];
+    for (const x of given) {
+      const e = typeof x === "string" ? { id: x, name: null, kind: null }
+        : x && typeof x === "object" && typeof (x as { id?: unknown }).id === "string"
+          ? { id: (x as { id: string }).id, name: typeof (x as { label?: unknown }).label === "string" && (x as { label: string }).label ? (x as { label: string }).label : null, kind: typeof (x as { kind?: unknown }).kind === "string" ? (x as { kind: string }).kind : null }
+          : null;
+      if (e && e.id && !entries.some((y) => y.id === e.id)) entries.push(e);
+    }
     for (const p of this.picks) if (p.name != null && !this.names.has(p.id)) this.names.set(p.id, p.name);
-    this.picks = (this.multiple ? ids : ids.slice(0, 1)).map((id) => ({ id, name: this.names.get(id) ?? null }));
+    for (const e of entries) if (e.name != null) this.names.set(e.id, e.name);
+    const kinds = new Map(this.picks.map((p) => [p.id, p.kind ?? null]));
+    this.picks = (this.multiple ? entries : entries.slice(0, 1)).map((e) => ({ id: e.id, name: this.names.get(e.id) ?? null, kind: e.kind ?? kinds.get(e.id) ?? null }));
     this.draw();
     void this.nameAll();
+  }
+
+  /** The chosen entries: `[{id, label, kind}]`, label null for an entry without a readable name. */
+  get chosen(): Array<{ id: string; label: string | null; kind: string | null }> {
+    return this.picks.map((p) => ({ id: p.id, label: p.name, kind: p.kind ?? null }));
   }
 
   override update(): void {
@@ -99,11 +125,12 @@ export class MailPrincipalPicker extends I3cmElement {
     const found: Pick[] = [];
     try {
       for (const type of this.types) {
+        const kind = this.getAttribute("ref-type") ? "object" : kindOf(type);
         const r = await (this.api as Api)(`/v1/types/${encodeURIComponent(type)}/objects?q=${encodeURIComponent(text)}&prefix=true&seats=false&limit=20`);
         const rows = (await r.json()) as Array<{ id?: unknown; displayName?: unknown }>;
         for (const o of Array.isArray(rows) ? rows : []) {
           if (typeof o?.id !== "string" || found.some((p) => p.id === o.id)) continue;
-          found.push({ id: o.id, name: typeof o.displayName === "string" && o.displayName ? o.displayName : null });
+          found.push({ id: o.id, name: typeof o.displayName === "string" && o.displayName ? o.displayName : null, kind });
         }
       }
     } catch (e) {
@@ -121,6 +148,7 @@ export class MailPrincipalPicker extends I3cmElement {
 
   /** Choose a hit. */
   choose(p: Pick): void {
+    if (this.off) return;
     // a search answer still on its way does not open the hits again
     ++this.gen;
     if (p.name != null) this.names.set(p.id, p.name);
@@ -133,6 +161,7 @@ export class MailPrincipalPicker extends I3cmElement {
 
   /** Take a choice off again. */
   unchoose(id: string): void {
+    if (this.off) return;
     this.picks = this.picks.filter((p) => p.id !== id);
     this.draw();
     this.fire();
@@ -147,6 +176,21 @@ export class MailPrincipalPicker extends I3cmElement {
   }
 
   private parts: { chosen: HTMLElement; input: HTMLInputElement; hits: HTMLElement; msg: HTMLElement } | null = null;
+  private described: string | null = null;
+  private bad = false;
+  private off = false;
+
+  /** The text field (for the focus after an error). */
+  get input(): HTMLInputElement { this.draw(); return this.parts!.input; }
+  /** The ids of the hint and message of the field around it (`aria-describedby`). */
+  get describedBy(): string | null { return this.described; }
+  set describedBy(v: string | null) { this.described = v || null; this.draw(); }
+  /** The field around it is invalid (`aria-invalid`). */
+  get invalid(): boolean { return this.bad; }
+  set invalid(v: boolean) { this.bad = !!v; this.draw(); }
+  /** Nothing can be chosen or removed (while the form sends). */
+  get disabled(): boolean { return this.off; }
+  set disabled(v: boolean) { this.off = !!v; this.draw(); }
 
   /** Draw the chips, the hits and the message; the text field stays the same element while typing. */
   draw(): void {
@@ -157,13 +201,25 @@ export class MailPrincipalPicker extends I3cmElement {
       const input = el("input", { type: "search", class: "mail-pick-search", id: fieldId || null, role: "combobox",
         "aria-label": this.getAttribute("label"), "aria-controls": listId, "aria-expanded": "false", "aria-autocomplete": "list",
         placeholder: this.tx("mail-form-search", "Search (2 letters or more)"),
-        oninput: (ev: Event) => void this.search(String((ev.target as HTMLInputElement | null)?.value ?? "")) }) as HTMLInputElement;
+        oninput: (ev: Event) => void this.search(String((ev.target as HTMLInputElement | null)?.value ?? "")),
+        // the field's own change is not the picker's: only the picker's change (with detail) leaves it
+        onchange: (ev: Event) => { ev.stopPropagation?.(); },
+        // Enter never sends the form around the picker: it chooses the first hit, if hits are shown
+        onkeydown: (ev: Event) => {
+          const k = ev as KeyboardEvent;
+          if (k.isComposing || k.key !== "Enter") return;
+          k.preventDefault?.();
+          if (this.hits.length) this.choose(this.hits[0]);
+        } }) as HTMLInputElement;
       const hits = el("ul", { class: "mail-hits", role: "listbox", id: listId, hidden: true });
       const msg = el("p", { class: "mail-error", role: "alert", hidden: true });
       this.parts = { chosen, input, hits, msg };
       this.replaceChildren(el("div", { class: "mail-picker-box" }, chosen, input, hits, msg));
     }
     const { chosen, input, hits, msg } = this.parts;
+    if (this.described) input.setAttribute("aria-describedby", this.described); else input.removeAttribute("aria-describedby");
+    if (this.bad) input.setAttribute("aria-invalid", "true"); else input.removeAttribute("aria-invalid");
+    if (this.off) input.setAttribute("disabled", ""); else input.removeAttribute("disabled");
     chosen.replaceChildren(...this.picks.map((p) => el("li", {}, this.shown(p),
       el("button", { type: "button", class: "mail-unchoose", "aria-label": this.tx("mail-form-remove", "Remove {name}", { name: this.shown(p) }),
         onclick: () => this.unchoose(p.id),

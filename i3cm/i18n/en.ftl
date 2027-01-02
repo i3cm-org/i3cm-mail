@@ -150,15 +150,19 @@ mail-page-my-mailbox = My mailbox
 mail-form-run = Run
 mail-form-dry-run = Dry run
 mail-form-sending = Sending…
-mail-form-bad-operation = The form names no operation (ns:op).
-mail-form-not-a-number = Not a number.
-mail-form-required = Required.
-mail-form-not-an-option = Not one of the choices.
-mail-form-bad-schema = The form's schema is not readable: { $error }
+mail-form-bad-operation = This form names no operation.
+mail-form-not-a-number = Enter a number.
+mail-form-required = Fill in this field.
+mail-form-not-an-option = Choose one of the options.
+mail-form-bad-schema = The schema of this form is not JSON.
 mail-form-unnamed = (no name)
 mail-form-none = —
 mail-form-search = Search (2 letters or more)
 mail-form-remove = Remove { $name }
+mail-form-dry-done = Dry run: nothing was written.
+mail-form-no-api = This form is not connected to the server.
+mail-form-not-a-date = Enter a date (YYYY-MM-DD).
+mail-form-unknown-kind = The schema of this form names an unknown kind of field.
 
 ## Texts of the pages
 mail-ui-yes = yes

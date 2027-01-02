@@ -88,9 +88,11 @@ export const byClass = (e, cls) => walk(e).filter((x) => classes(x).includes(cls
 /** The elements below e with a tag. */
 export const byTag = (e, tag) => walk(e).filter((x) => x.localName === tag);
 
-/** Fire an event on an element: its listeners get `{type, target}`. */
+/** Fire an event on an element: `target` (value, checked) is set on it, its listeners get `{type, target}`. */
 export async function fire(e, type, target = {}) {
-  e.dispatchEvent({ type, target });
+  // what the person changed lands on the element, as in a browser (value, checked)
+  Object.assign(e, target);
+  e.dispatchEvent({ type, target: e });
   await flush();
 }
 export const click = (e) => fire(e, "click");

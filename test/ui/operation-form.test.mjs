@@ -30,7 +30,7 @@ async function form(handler, attrs = { operation: "mail:createMailbox" }, schema
   return { api, e };
 }
 
-test("only fields with a value go, booleans always, numbers as numbers, one new key per sending", async () => {
+test("only fields with a value go, text as written, booleans always, numbers as numbers, one new key per sending", async () => {
   const { api, e } = await form((req) => (req.path === "/v1/modules/mail/ops/createMailbox" ? { body: { mailbox: uid(1) } } : undefined));
   let got = null;
   e.addEventListener("done", (ev) => { got = ev.detail; });
@@ -41,15 +41,16 @@ test("only fields with a value go, booleans always, numbers as numbers, one new 
   await click(byClass(e, "mail-submit")[0]);
   const c = calls(api);
   assert.equal(c.length, 2);
-  assert.deepEqual(c[0].body, { name: "Office", count: 1.5, on: false, fetch: true });
+  assert.deepEqual(c[0].body, { name: "  Office ", count: 1.5, on: false, fetch: true });
   assert.equal(c[0].headers["X-I3cm-Request"], "1");
   assert.ok(c[0].headers["Idempotency-Key"]);
   assert.notEqual(c[0].headers["Idempotency-Key"], c[1].headers["Idempotency-Key"]);
   assert.deepEqual(got, { result: { mailbox: uid(1) } });
   // the answer is shown under the buttons by the frame's answer view
   assert.deepEqual(byTag(e, "base-action-result")[0].result, { mailbox: uid(1) });
-  // after success the fields are empty again (no keep)
+  // after success the fields go back to the values set last and the defaults (no keep)
   assert.equal(input(e, "name").value, "");
+  assert.equal(input(e, "fetch").checked, true);
 });
 
 test("keep: the fields stay after success", async () => {
@@ -59,18 +60,32 @@ test("keep: the fields stay after success", async () => {
   assert.equal(input(e, "name").value, "Office");
 });
 
-test("a required field that is empty, no number or a value outside the options stop the sending", async () => {
+test("a required field that is empty, no number, no date or a value outside the options stop the sending", async () => {
   const { api, e } = await form(ok);
   await type(e, "count", "twelve");
+  await type(e, "day", "2027-02-30");
   e.setInput("mode", "c");
-  await click(byClass(e, "mail-submit")[0]);
+  assert.equal(await e.submit(), false);
   assert.equal(calls(api).length, 0);
   assert.equal(input(e, "name").getAttribute("aria-invalid"), "true");
-  assert.match(textOf(field(e, "name")), /Required\./);
-  assert.match(textOf(field(e, "count")), /Not a number\./);
-  assert.match(textOf(field(e, "mode")), /Not one of the choices\./);
+  assert.match(textOf(field(e, "name")), /Fill in this field\./);
+  assert.match(textOf(field(e, "count")), /Enter a number\./);
+  assert.match(textOf(field(e, "day")), /Enter a date \(YYYY-MM-DD\)\./);
+  assert.match(textOf(field(e, "mode")), /Choose one of the options\./);
   assert.equal(document.activeElement, input(e, "name"));
-  assert.match(input(e, "name").getAttribute("aria-describedby"), /-error/);
+  assert.match(input(e, "name").getAttribute("aria-describedby"), /-err/);
+  // only decimals: no exponent, no hex; a date also when preset
+  for (const bad of ["1e3", "0x10", "1.000,5", "--1"]) {
+    await type(e, "count", bad);
+    await e.submit();
+    assert.match(textOf(field(e, "count")), /Enter a number\./, bad);
+  }
+  e.values = { name: "Box", day: "2027-13-01" };
+  assert.equal(await e.submit(), false);
+  assert.match(textOf(field(e, "day")), /Enter a date/);
+  e.values = { name: "Box", day: "2028-02-29", count: "-,5" };
+  assert.equal(await e.submit(), true);
+  assert.deepEqual(calls(api)[0].body, { name: "Box", count: -0.5, on: false, fetch: true, day: "2028-02-29" });
 });
 
 test("the operation may be written ns/op", async () => {
@@ -93,7 +108,8 @@ test("values fill the fields and take the defaults for the others; picked fields
   await flush();
   assert.equal(input(e, "name").value, "Box");
   assert.equal(input(e, "password").value, "");
-  assert.deepEqual(e.values, { name: "Box", on: true, fetch: true, mode: "b", who: [P] });
+  // as the frame's form: raw values, secrets left out, picked fields as ids (one or null)
+  assert.deepEqual(e.values, { name: "Box", note: "", count: "", on: true, fetch: true, mode: "b", who: [P], room: null, day: "" });
   // the preset id shows its name, read from the object
   const who = byTag(e, "mail-principal-picker")[0];
   assert.match(textOf(who), /Anna/);
@@ -164,9 +180,10 @@ test("the dry run: dry-run, no question, the fields and the secret stay; the pla
   for (const k of ["done", "dry-run"]) e.addEventListener(k, (ev) => events.push([k, ev.detail]));
   await type(e, "name", "Box");
   await type(e, "password", "pw");
-  await e.dryRun();
+  assert.equal(await e.dryRun(), true);
   await flush();
   assert.equal(calls(api)[0].body.dryRun, true);
+  assert.match(textOf(e), /Dry run: nothing was written\./);
   assert.deepEqual(events, [["dry-run", { result: { dryRun: true } }]]);
   assert.deepEqual(asked, []);
   assert.equal(input(e, "password").value, "pw");
@@ -183,6 +200,15 @@ test("the dry run: dry-run, no question, the fields and the secret stay; the pla
   // without the attribute there is no such button
   const { e: g } = await form(ok);
   assert.equal(byClass(g, "mail-dry-run").length, 0);
+  // a field of the name of the dry-run parameter: the dry run sends true over it, the normal button its value
+  const { api: a2, e: h } = await form(() => ({ body: {} }), { operation: "mail:freezeStock", "dry-run-param": "dryRun" },
+    [{ name: "dryRun", kind: "boolean", default: true }]);
+  h.ask = () => true;
+  await h.dryRun();
+  await fire(input(h, "dryRun"), "change", { checked: false });
+  await h.dryRun();
+  await h.submit();
+  assert.deepEqual(calls(a2).map((c) => c.body.dryRun), [true, true, false]);
 });
 
 test("confirm and data-confirm-label ask through ask(); no sends nothing", async () => {
@@ -220,10 +246,31 @@ test("a refusal is shown with its hint, at the field it names, and fires failed;
   assert.ok(new ApiError(409, {}) instanceof Error);
 });
 
-test("a schema attribute that is no JSON shows an error; labels come from the module's texts", async () => {
+test("a schema that is no JSON or names an unknown kind shows an error and fails; a field without kind is text", async () => {
   const api = fakeApi(ok);
   const bad = await mount("mail-operation-form", { api, attrs: { operation: "mail:x", schema: "[{nope" } });
-  assert.match(textOf(bad), /schema is not readable/);
+  assert.match(textOf(bad), /schema of this form is not JSON/);
+  const odd = await mount("mail-operation-form", { api, attrs: { operation: "mail:x" } });
+  odd.schema = [{ name: "a" }, { name: "password", kind: "secrte" }];
+  assert.match(textOf(odd), /unknown kind of field\. \(password: secrte\)/);
+  assert.equal(walk(odd).filter((x) => x.localName === "input").length, 0);
+  let failed = null;
+  odd.addEventListener("failed", (ev) => { failed = ev.detail; });
+  assert.equal(await odd.submit(), false);
+  assert.deepEqual(failed, { error: { id: "form.bad_schema", params: {}, hint: null } });
+  odd.schema = [{ name: "a" }];
+  await type(odd, "a", "x");
+  assert.equal(await odd.submit(), true);
+  assert.deepEqual(calls(api)[0].body, { a: "x" });
+  // no operation
+  const none = await mount("mail-operation-form", { api, attrs: {} });
+  none.addEventListener("failed", (ev) => { failed = ev.detail; });
+  await none.submit();
+  assert.equal(failed.error.id, "form.no_operation");
+});
+
+test("labels come from the module's texts (mt)", async () => {
+  const api = fakeApi(ok);
   const e = await mount("mail-operation-form", {
     api, attrs: { operation: "mail:x", "submit-label-key": "mail-ui-create-mailbox", schema: JSON.stringify([{ name: "limit", labelKey: "mail-ui-field-limit", kind: "number" }]) },
   });
@@ -234,6 +281,20 @@ test("a schema attribute that is no JSON shows an error; labels come from the mo
   assert.deepEqual(api.calls[0].body, { limit: 5 });
 });
 
+test("without api: connected it asks the frame (i3cm-operation-form), submit() fails with form.no_api", async () => {
+  const e = document.createElement("mail-operation-form");
+  e.setAttribute("operation", "mail:x");
+  const asked = [];
+  e.addEventListener("i3cm-operation-form", (ev) => asked.push([ev.bubbles, ev.composed]));
+  document.connect(e);
+  assert.deepEqual(asked, [[true, true]]);
+  let failed = null;
+  e.addEventListener("failed", (ev) => { failed = ev.detail; });
+  assert.equal(await e.submit(), false);
+  assert.equal(failed.error.id, "form.no_api");
+  assert.match(textOf(e), /not connected to the server/);
+});
+
 test("an enum with multiple is a list of checkboxes and goes as a list", async () => {
   const { api, e } = await form(ok, { operation: "mail:x" }, [{ name: "kinds", kind: "enum", multiple: true, options: [{ value: "a" }, { value: "b" }] }]);
   const boxes = walk(field(e, "kinds")).filter((x) => x.localName === "input");
@@ -242,12 +303,17 @@ test("an enum with multiple is a list of checkboxes and goes as a list", async (
   assert.deepEqual(calls(api)[0].body, { kinds: ["b"] });
 });
 
-test("reset goes back to the values set last", async () => {
+test("reset and success without keep go back to the values set last and the defaults", async () => {
   const { e } = await form(ok);
   e.values = { name: "Preset" };
   await type(e, "name", "Typed");
   e.reset();
   assert.equal(input(e, "name").value, "Preset");
+  await type(e, "name", "Typed");
+  await fire(input(e, "fetch"), "change", { checked: false });
+  assert.equal(await e.submit(), true);
+  assert.equal(input(e, "name").value, "Preset");
+  assert.equal(input(e, "fetch").checked, true);
 });
 
 test("a secret never stands in the DOM as an attribute", async () => {
@@ -267,7 +333,7 @@ test("ask may answer a Promise: awaited, a failure counts as no, nothing else is
   e.ask = () => new Promise((r) => { answer = r; });
   const first = e.submit();
   await flush();
-  assert.equal(await e.submit(), null, "a second sending while the question is open");
+  assert.equal(await e.submit(), false, "a second sending while the question is open");
   answer(true);
   await first;
   assert.equal(calls(api).length, 1);
@@ -279,7 +345,7 @@ test("ask may answer a Promise: awaited, a failure counts as no, nothing else is
 test("dryRun() without dry-run-param sends nothing; a dry run in between keeps the key of the repeat", async () => {
   const { api: a0, e: plain } = await form(ok);
   await type(plain, "name", "Box");
-  assert.equal(await plain.dryRun(), null);
+  assert.equal(await plain.dryRun(), false);
   assert.equal(calls(a0).length, 0);
   let down = true;
   const { api, e } = await form((req) => {
@@ -315,4 +381,36 @@ test("the picker: a value set twice while its name is read still shows the name;
   p.choose({ id: uid(23), name: "Chosen" });
   await late;
   assert.equal(byClass(p, "mail-choose").length, 0);
+});
+
+test("the picker: chosen with label and kind, Enter chooses the first hit and never sends, its field's change stays inside", async () => {
+  const A = uid(31), U = uid(32);
+  const api = fakeApi((req) => {
+    if (req.path === `/v1/objects/${U}`) return { status: 403, body: { error_id: "rights.denied" } };
+    if (req.path.startsWith("/v1/types/base%3AGroup/")) return { body: [{ id: A, displayName: "Admins" }] };
+    return { body: [] };
+  });
+  const p = await mount("mail-principal-picker", { api });
+  p.value = [U];
+  await flush();
+  assert.deepEqual(p.chosen, [{ id: U, label: null, kind: null }]);
+  assert.equal(p.value, U);
+  assert.doesNotMatch(textOf(p), new RegExp(U));
+  const box = byClass(p, "mail-pick-search")[0];
+  await fire(box, "input", { value: "ad" });
+  let prevented = false;
+  let changed = null;
+  p.addEventListener("change", (ev) => { changed = ev.detail; });
+  box.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() { prevented = true; } });
+  assert.ok(prevented);
+  assert.deepEqual(p.chosen, [{ id: A, label: "Admins", kind: "group" }]);
+  assert.deepEqual(changed, { value: A });
+  // Enter without hits does nothing but keeps the form from sending
+  prevented = false;
+  box.dispatchEvent({ type: "keydown", key: "Enter", preventDefault() { prevented = true; } });
+  assert.ok(prevented);
+  assert.equal(p.value, A);
+  let stopped = false;
+  box.dispatchEvent({ type: "change", stopPropagation() { stopped = true; } });
+  assert.ok(stopped);
 });
