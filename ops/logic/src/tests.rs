@@ -2338,7 +2338,9 @@ fn text_of(ops: &[Value], r: &str, t: &str) -> Option<String> {
         .map(|o| o["content"].as_str().unwrap().to_string())
 }
 
-const PLAIN: &str = "From: Anna Beispiel <anna@example.org>\r\nTo: Bob <bob@example.com>, carol@example.com\r\nCc: dave@example.com\r\nBcc: bob@example.com\r\nReply-To: office@example.org\r\nSubject: =?UTF-8?B?R3LDvMOfZQ==?=\r\nDate: Thu, 26 Nov 2026 10:00:00 +0100\r\nMessage-ID: <m-1@example.org>\r\nIn-Reply-To: <m-0@example.org>\r\nReferences: <m-a@example.org> <m-0@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHallo Bob,\r\nwie geht es?\r\n";
+// The subject is an RFC 2047 encoded word for the German "Grüße" on purpose: the tests decode
+// non-ASCII header content from it.
+const PLAIN: &str = "From: Anna Example <anna@example.org>\r\nTo: Bob <bob@example.com>, carol@example.com\r\nCc: dave@example.com\r\nBcc: bob@example.com\r\nReply-To: office@example.org\r\nSubject: =?UTF-8?B?R3LDvMOfZQ==?=\r\nDate: Thu, 26 Nov 2026 10:00:00 +0100\r\nMessage-ID: <m-1@example.org>\r\nIn-Reply-To: <m-0@example.org>\r\nReferences: <m-a@example.org> <m-0@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello Bob,\r\nhow are you?\r\n";
 
 // ---------------------------------------------------------------- header data
 
@@ -2352,7 +2354,7 @@ fn header_data_raw_and_complete() {
     assert_eq!(m["title"], "Grüße");
     assert_eq!(m["subject"], "Grüße");
     assert_eq!(m["from"], "anna@example.org");
-    assert_eq!(m["sender"], "Anna Beispiel");
+    assert_eq!(m["sender"], "Anna Example");
     assert_eq!(m["to"], json!(["bob@example.com", "carol@example.com"]));
     assert_eq!(m["cc"], json!(["dave@example.com"]));
     assert_eq!(m["bcc"], json!(["bob@example.com"]));
@@ -2408,11 +2410,11 @@ fn unreadable_date_and_broken_addresses_do_not_fail() {
 #[test]
 fn received_at_from_the_importer_and_folder_flags() {
     let host = Fake::new();
-    import(&host, &json!({ "mailbox": "mb1", "base64": b64(PLAIN), "receivedAt": "2026-11-27T08:00:00+01:00", "folder": "INBOX/Rechnungen", "flags": ["\\Seen", "x\r\ny"] })).unwrap();
+    import(&host, &json!({ "mailbox": "mb1", "base64": b64(PLAIN), "receivedAt": "2026-11-27T08:00:00+01:00", "folder": "INBOX/Invoices", "flags": ["\\Seen", "x\r\ny"] })).unwrap();
     let ops = host.ops();
     let m = &create(&ops, "m")["types"][MAIL];
     assert_eq!(m["receivedAt"], "2026-11-27T07:00:00Z");
-    assert_eq!(m["folder"], "INBOX/Rechnungen");
+    assert_eq!(m["folder"], "INBOX/Invoices");
     assert_eq!(m["flags"], json!(["\\Seen", "x y"]));
 }
 
@@ -2515,7 +2517,7 @@ fn only_plain_text() {
     let ops = host.ops();
     assert_eq!(
         text_of(&ops, "m", TEXT_TXT).unwrap(),
-        "Hallo Bob,\r\nwie geht es?\r\n"
+        "Hello Bob,\r\nhow are you?\r\n"
     );
     assert_eq!(text_of(&ops, "m", TEXT_MD), text_of(&ops, "m", TEXT_TXT));
     assert!(text_of(&ops, "m", TEXT_HTML).is_none());
@@ -2891,19 +2893,19 @@ fn duplicate_names_get_a_counter() {
     let host = Fake::new();
     import_eml(
         &host,
-        &with_files(&["Rechnung.pdf", "rechnung.pdf", "Rechnung.pdf"]),
+        &with_files(&["Invoice.pdf", "invoice.pdf", "Invoice.pdf"]),
     )
     .unwrap();
     assert_eq!(
         titles(&host),
-        vec!["Rechnung.pdf", "rechnung_2.pdf", "Rechnung_3.pdf"]
+        vec!["Invoice.pdf", "invoice_2.pdf", "Invoice_3.pdf"]
     );
     let ops = host.ops();
     let c = ops
         .iter()
         .find(|o| o["op"] == "content" && o["id"] == "m_a2")
         .unwrap();
-    assert_eq!(c["filename"], "rechnung_2.pdf");
+    assert_eq!(c["filename"], "invoice_2.pdf");
 }
 
 #[test]
@@ -3541,6 +3543,7 @@ fn unique_names_set_based_as_before() {
         ".pdf",
         "a.b.c",
         "a.b_2.c",
+        // German "ß" on purpose: it folds to "SS" when names are compared without case
         "Straße.txt",
         "STRASSE.txt",
         "straße_2.txt",
@@ -3586,11 +3589,12 @@ fn unique_names_set_based_as_before() {
 
 #[test]
 fn reply_uses_reply_to_and_the_reference_chain() {
+    // a non-ASCII subject (German "Grüße") on purpose: the reply subject keeps it unchanged
     let host = Fake::new();
     host.views.borrow_mut().push((
         "mail1".into(),
         json!({ "id": "mail1", "room": "r1", "parts": [ { "type": MAIL, "attributes": {
-            "title": "Grüße", "subject": "Grüße", "from": "anna@example.org", "sender": "Anna Beispiel", "replyTo": ["office@example.org"],
+            "title": "Grüße", "subject": "Grüße", "from": "anna@example.org", "sender": "Anna Example", "replyTo": ["office@example.org"],
             "sentAt": "2026-11-26T09:00:00Z", "receivedAt": "2026-11-26T09:00:05Z", "messageId": "m-1@example.org",
             "references": ["m-a@example.org", "m-0@example.org"] } } ],
             "texts": [TEXT_TXT, TEXT_MD], "references": {} }),
@@ -3610,7 +3614,7 @@ fn reply_uses_reply_to_and_the_reference_chain() {
         "{eml}"
     );
     assert!(
-        eml.contains("On 2026-11-26T09:00:00Z, Anna Beispiel wrote:"),
+        eml.contains("On 2026-11-26T09:00:00Z, Anna Example wrote:"),
         "{eml}"
     );
     assert!(host.orders.borrow().is_empty(), "reply writes nothing");
@@ -3636,6 +3640,7 @@ fn reply_without_reply_to_goes_to_from_and_needs_a_mail() {
 
 #[test]
 fn reply_subject_with_multibyte_text() {
+    // non-ASCII text on purpose: the prefix check must not cut a multibyte character
     assert_eq!(reply_subject("Grüße"), "Re: Grüße");
     assert_eq!(reply_subject("ü"), "Re: ü");
     assert_eq!(reply_subject("RE: x"), "RE: x");
@@ -4730,6 +4735,7 @@ fn cleaning_helpers() {
         "logo 1@example.org"
     );
     assert_eq!(clean::percent("a b(1).pdf"), "a%20b%281%29.pdf");
+    // non-ASCII names on purpose: they are kept, cut by characters, and made unique without case
     assert_eq!(clean::filename("Ü.pdf").unwrap(), "Ü.pdf");
     assert_eq!(
         clean::filename("\u{55}\u{308}.pdf").unwrap(),
@@ -4753,6 +4759,7 @@ fn cleaning_helpers() {
 
 #[test]
 fn reply_draft_headers_are_safe_and_folded() {
+    // a long non-ASCII subject on purpose: it is encoded and folded
     let host = Fake::new();
     host.views.borrow_mut().push(("mail9".into(), json!({ "id": "mail9", "parts": [ { "type": MAIL, "attributes": {
         "subject": "Ü".repeat(100), "replyTo": ["ok@example.org", "@x", "a@b@c", "ü@example.org", "x@y\r\nBcc: e@x"],
@@ -5576,6 +5583,7 @@ fn send_only_drafts_and_failed() {
 
 #[test]
 fn message_text_and_names_are_encoded() {
+    // German text with umlauts on purpose: subject, body and file name are encoded and read back
     let files = [File {
         name: "Offer Müller.pdf".into(),
         media_type: Some("application/pdf".into()),
@@ -6622,7 +6630,8 @@ fn resend_without_text_ends_the_old_texts() {
 
 #[test]
 fn media_types_of_attachments() {
-    let subject = format!("Grüße {}", "lang ".repeat(30));
+    // a long non-ASCII subject on purpose: it is encoded in several folded words
+    let subject = format!("Grüße {}", "long ".repeat(30));
     let eml = crate::send::build_message(&crate::send::Outgoing {
         bcc: &[],
         extra: &[],
@@ -7304,7 +7313,7 @@ fn same_name_finds_cut_and_numbered_names() {
 fn deposit_host() -> Fake {
     let mut h = sending_host();
     h.may = true;
-    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Entwürfe", "draftsUidValidity": 17, "smtpServer": "smtp.example.org", "depositWithPassword": true } } ] });
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "Office", "server": "imap.example.org", "account": "office@example.org", "credentialRef": "office", "draftsFolderName": "Office Drafts", "draftsUidValidity": 17, "smtpServer": "smtp.example.org", "depositWithPassword": true } } ] });
     add_view(&h, "d1", draft_view("draft"));
     add_view(
         &h,
@@ -7380,7 +7389,7 @@ fn with_deposit(h: &mut Fake, status: &str) -> (String, String) {
 fn preview_freezes_the_message_with_bcc_and_the_target() {
     let h = deposit_host();
     let out = deposit_preview(&h, &json!({ "id": "d1" })).unwrap();
-    assert_eq!(out["folder"], "Entwürfe");
+    assert_eq!(out["folder"], "Office Drafts");
     assert_eq!(out["bcc"], json!(["dave@example.com"]));
     assert_eq!(out["attachments"][0]["name"], "offer.pdf");
     assert!(h.orders.borrow().is_empty(), "written only as the carrier");
@@ -7394,7 +7403,7 @@ fn preview_freezes_the_message_with_bcc_and_the_target() {
     let target = d["target"].as_str().unwrap();
     assert_eq!(
         target,
-        r#"{"access":"imap-password","account":"office@example.org","credentialRef":"office","flags":["\\Draft"],"folder":"Entwürfe","mail":"d1","mailbox":"mb1","server":"imap.example.org","uidValidity":17}"#
+        r#"{"access":"imap-password","account":"office@example.org","credentialRef":"office","flags":["\\Draft"],"folder":"Office Drafts","mail":"d1","mailbox":"mb1","server":"imap.example.org","uidValidity":17}"#
     );
     let c = ops
         .iter()
@@ -7600,7 +7609,7 @@ fn deposit_job_hands_the_frozen_message_to_the_drone() {
             .contains("Bcc: dave@example.com")
     );
     assert_eq!(job["fingerprint"].as_str().unwrap().len(), 71);
-    assert_eq!(job["target"]["folder"], "Entwürfe");
+    assert_eq!(job["target"]["folder"], "Office Drafts");
     assert_eq!(job["mailbox"], "mb1");
     assert_eq!(job["flags"], json!(["\\Draft"]));
     // a message changed behind the module's back no longer gives the fingerprint
@@ -7621,7 +7630,7 @@ fn deposit_job_hands_the_frozen_message_to_the_drone() {
 #[test]
 fn deposited_records_the_report() {
     let h = queued_deposit_host();
-    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Entwürfe" })).unwrap();
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Office Drafts" })).unwrap();
     assert_eq!(out["depositStatus"], "deposited");
     let u = h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT].clone();
     assert_eq!(u["uid"], 42);
@@ -7629,7 +7638,7 @@ fn deposited_records_the_report() {
     // another folder, or another UIDVALIDITY: failed, whatever the drone says
     for p in [
         json!({ "id": "dep1", "status": "deposited", "folder": "Drafts", "uidValidity": 17 }),
-        json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 18 }),
+        json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uidValidity": 18 }),
     ] {
         let h = queued_deposit_host();
         let out = deposited(&h, &p).unwrap();
@@ -7648,7 +7657,7 @@ fn deposited_records_the_report() {
 #[test]
 fn deposited_retry_waits_and_gives_up() {
     let h = queued_deposit_host();
-    let out = deposited(&h, &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe", "error": { "class": "network", "code": "timeout", "text": "secret server text" } })).unwrap();
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "retry", "folder": "Office Drafts", "error": { "class": "network", "code": "timeout", "text": "secret server text" } })).unwrap();
     assert_eq!(out["depositStatus"], "queued");
     let u = h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT].clone();
     assert_eq!(u["retryAfter"], "2026-11-29T18:01:00Z");
@@ -7661,7 +7670,7 @@ fn deposited_retry_waits_and_gives_up() {
     let h = queued_deposit_host();
     deposited(
         &h,
-        &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe", "retryAfter": 600 }),
+        &json!({ "id": "dep1", "status": "retry", "folder": "Office Drafts", "retryAfter": 600 }),
     )
     .unwrap();
     assert_eq!(
@@ -7672,7 +7681,7 @@ fn deposited_retry_waits_and_gives_up() {
     let h = queued_deposit_host();
     deposited(
         &h,
-        &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe", "retryAfter": 5 }),
+        &json!({ "id": "dep1", "status": "retry", "folder": "Office Drafts", "retryAfter": 5 }),
     )
     .unwrap();
     assert_eq!(
@@ -7689,13 +7698,13 @@ fn deposited_retry_waits_and_gives_up() {
         .1["parts"][0]["attributes"]["depositAttempts"] = json!(7);
     let out = deposited(
         &h,
-        &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe" }),
+        &json!({ "id": "dep1", "status": "retry", "folder": "Office Drafts" }),
     )
     .unwrap();
     assert_eq!(out["depositStatus"], "failed");
     // an error with words outside the allowed set is dropped
     let h = queued_deposit_host();
-    deposited(&h, &json!({ "id": "dep1", "status": "failed", "folder": "Entwürfe", "error": { "class": "auth", "code": "LOGIN failed: pw=x" } })).unwrap();
+    deposited(&h, &json!({ "id": "dep1", "status": "failed", "folder": "Office Drafts", "error": { "class": "auth", "code": "LOGIN failed: pw=x" } })).unwrap();
     assert!(
         h.system_orders.borrow()[0]["ops"][0]["types"][DEPOSIT]
             .get("depositError")
@@ -7708,13 +7717,13 @@ fn deposited_only_for_the_depositor_and_queued() {
     let mut h = queued_deposit_host();
     h.grants
         .push((ROOM_DEPOSIT.into(), "create@mail:Report".into(), false));
-    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 })).unwrap_err()), "mail.not_depositor");
+    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uidValidity": 17 })).unwrap_err()), "mail.not_depositor");
     h.grants.clear();
     assert_eq!(
         err_id(
             &deposited(
                 &h,
-                &json!({ "id": "dep1", "status": "maybe", "folder": "Entwürfe" })
+                &json!({ "id": "dep1", "status": "maybe", "folder": "Office Drafts" })
             )
             .unwrap_err()
         ),
@@ -7734,7 +7743,7 @@ fn deposited_only_for_the_depositor_and_queued() {
         err_id(
             &deposited(
                 &h,
-                &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe" })
+                &json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts" })
             )
             .unwrap_err()
         ),
@@ -7743,7 +7752,7 @@ fn deposited_only_for_the_depositor_and_queued() {
     );
     let mut h = deposit_host();
     with_deposit(&mut h, "deposited");
-    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 })).unwrap_err()), "mail.not_deposit_queued");
+    assert_eq!(err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uidValidity": 17 })).unwrap_err()), "mail.not_deposit_queued");
 }
 
 #[test]
@@ -7762,7 +7771,7 @@ fn the_drone_records_the_drafts_folder() {
     let h = deposit_host();
     let out = drafts_folder_found(
         &h,
-        &json!({ "mailbox": "mb1", "name": "Entwürfe", "uidValidity": 17 }),
+        &json!({ "mailbox": "mb1", "name": "Office Drafts", "uidValidity": 17 }),
     )
     .unwrap();
     assert_eq!(out["unchanged"], true);
@@ -7782,7 +7791,7 @@ fn the_drone_records_the_drafts_folder() {
         "known by its create right on deposits"
     );
     let h = deposit_host();
-    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["draftsFolder"] = json!("Entwürfe");
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["draftsFolder"] = json!("Office Drafts");
     assert_eq!(
         err_id(
             &drafts_folder_found(
@@ -7934,7 +7943,7 @@ fn header_injection_is_not_possible_on_the_deposit_path() {
 #[test]
 fn a_folder_mismatch_forgets_the_drafts_folder() {
     let h = queued_deposit_host();
-    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uid": 3, "uidValidity": 99 })).unwrap();
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uid": 3, "uidValidity": 99 })).unwrap();
     assert_eq!(out["folderMismatch"], true);
     let orders = h.system_orders.borrow();
     let last = orders.last().unwrap();
@@ -8457,7 +8466,7 @@ fn deposit_job_names_a_begun_append() {
     set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00Z" }));
     deposited(
         &h,
-        &json!({ "id": "dep1", "status": "retry", "folder": "Entwürfe" }),
+        &json!({ "id": "dep1", "status": "retry", "folder": "Office Drafts" }),
     )
     .unwrap();
     assert!(dep_update(&h).get("begun").is_none(), "kept");
@@ -8473,7 +8482,7 @@ fn deposit_job_names_a_begun_append() {
 fn deposited_unclear_ends_the_deposit() {
     let h = queued_deposit_host();
     set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00Z" }));
-    let out = deposited(&h, &json!({ "id": "dep1", "status": "unclear", "folder": "Entwürfe", "uidValidity": 17, "error": { "class": "network", "code": "connection_lost" } })).unwrap();
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "unclear", "folder": "Office Drafts", "uidValidity": 17, "error": { "class": "network", "code": "connection_lost" } })).unwrap();
     assert_eq!(out["depositStatus"], "unclear");
     assert_eq!(out["folderMismatch"], false);
     let u = dep_update(&h);
@@ -8489,7 +8498,7 @@ fn deposited_unclear_ends_the_deposit() {
     let h = queued_deposit_host();
     let out = deposited(
         &h,
-        &json!({ "id": "dep1", "status": "unclear", "folder": "Entwürfe", "uidValidity": 99 }),
+        &json!({ "id": "dep1", "status": "unclear", "folder": "Office Drafts", "uidValidity": 99 }),
     )
     .unwrap();
     assert_eq!(out["depositStatus"], "unclear");
@@ -8517,7 +8526,7 @@ fn a_late_deposited_settles_an_unclear_deposit() {
         .find(|(i, _)| i == "dep1")
         .unwrap()
         .1["rooms"] = json!(["r1"]);
-    let late = json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uid": 7, "uidValidity": 17 });
+    let late = json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uid": 7, "uidValidity": 17 });
     let out = deposited(&h, &late).unwrap();
     assert_eq!(out["depositStatus"], "deposited");
     let u = dep_update(&h);
@@ -8691,7 +8700,7 @@ fn deposited_with_a_mismatch_while_an_append_may_lie_there_ends_unclear() {
     // deposited with another UIDVALIDITY while the note is set: unclear, the note kept
     let h = queued_deposit_host();
     set_dep(&h, "begun", json!({ "at": "2026-11-29T17:55:00Z" }));
-    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uid": 3, "uidValidity": 99 })).unwrap();
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uid": 3, "uidValidity": 99 })).unwrap();
     assert_eq!(out["depositStatus"], "unclear");
     assert_eq!(out["folderMismatch"], true);
     let orders = h.system_orders.borrow();
@@ -8716,7 +8725,7 @@ fn deposited_with_a_mismatch_while_an_append_may_lie_there_ends_unclear() {
     let h = queued_deposit_host();
     let out = deposited(
         &h,
-        &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 99 }),
+        &json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uidValidity": 99 }),
     )
     .unwrap();
     assert_eq!(out["depositStatus"], "failed");
@@ -8727,12 +8736,12 @@ fn the_same_settling_report_again_is_answered() {
     // unclear again on an unclear deposit, with the same values
     let mut h = deposit_host();
     with_deposit(&mut h, "unclear");
-    set_dep(&h, "folder", json!("Entwürfe"));
+    set_dep(&h, "folder", json!("Office Drafts"));
     set_dep(&h, "uidValidity", json!(17));
     set_dep(&h, "depositAttempts", json!(2));
     let out = deposited(
         &h,
-        &json!({ "id": "dep1", "status": "unclear", "folder": "Entwürfe", "uidValidity": 17 }),
+        &json!({ "id": "dep1", "status": "unclear", "folder": "Office Drafts", "uidValidity": 17 }),
     )
     .unwrap();
     assert_eq!(out["repeated"], true);
@@ -8755,15 +8764,15 @@ fn the_same_settling_report_again_is_answered() {
     // a late deposited accepted, then the same again
     let mut h = deposit_host();
     with_deposit(&mut h, "deposited");
-    set_dep(&h, "folder", json!("Entwürfe"));
+    set_dep(&h, "folder", json!("Office Drafts"));
     set_dep(&h, "uidValidity", json!(17));
     set_dep(&h, "uid", json!(7));
-    let late = json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uid": 7, "uidValidity": 17 });
+    let late = json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uid": 7, "uidValidity": 17 });
     assert_eq!(deposited(&h, &late).unwrap()["repeated"], true);
     assert!(h.system_orders.borrow().is_empty());
     // another uid: refused, as before
     assert_eq!(
-        err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uid": 8, "uidValidity": 17 })).unwrap_err()),
+        err_id(&deposited(&h, &json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uid": 8, "uidValidity": 17 })).unwrap_err()),
         "mail.not_deposit_queued"
     );
     // not from someone without the marker
@@ -8808,7 +8817,7 @@ fn freeze_stock_makes_a_begun_queued_deposit_unclear() {
 #[test]
 fn a_drone_without_begin_deposit_reports_as_before() {
     let h = queued_deposit_host();
-    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Entwürfe" })).unwrap();
+    let out = deposited(&h, &json!({ "id": "dep1", "status": "deposited", "uid": 42, "uidValidity": 17, "folder": "Office Drafts" })).unwrap();
     assert_eq!(out["depositStatus"], "deposited");
     assert!(dep_update(&h).get("begun").is_none());
     let h = queued_deposit_host();
@@ -8829,7 +8838,7 @@ fn conn_view(status: &str, address: &str, generation: i64) -> Value {
 
 fn connection_host() -> Fake {
     let h = deposit_host();
-    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1", "draftsFolderName": "Entwürfe", "draftsUidValidity": 17 } } ] });
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "_version": 3, "parts": [ { "type": MAILBOX, "attributes": { "name": "pia@example.org", "server": "postzugang", "account": "pia@example.org", "access": "davmail", "connection": "conn1", "draftsFolderName": "Office Drafts", "draftsUidValidity": 17 } } ] });
     add_view(&h, "conn1", conn_view("verbunden", "Pia@Example.org", 3));
     h
 }
@@ -9336,7 +9345,7 @@ fn forward_host() -> Fake {
         "o1",
         json!({ "id": "o1", "room": "r1",
         "parts": [ { "type": MAIL, "attributes": { "subject": "Offer", "from": "anna@example.org", "to": ["office@example.org"], "cc": ["carol@example.com"], "dateAsWritten": "Thu, 26 Nov 2026 10:00:00 +0100", "messageId": "m-1@example.org" } },
-                   { "type": DOCUMENT, "attributes": { "title": "Offer", "sender": "Anna Beispiel" } } ],
+                   { "type": DOCUMENT, "attributes": { "title": "Offer", "sender": "Anna Example" } } ],
         "texts": [TEXT_MD],
         "content": { "filename": "mail.eml", "mediaType": "message/rfc822" },
         "references": { "mailbox": ["mb1"], "attachments": ["att1", "img1"] } }),
@@ -9382,7 +9391,7 @@ fn forward_quotes_the_original_and_references_its_attachments() {
     let md = text_of(&ops, "m", TEXT_MD).unwrap();
     assert_eq!(
         md,
-        "See \\*below\\* \\<now>\n\n---------- Forwarded message ----------\nFrom: Anna Beispiel <anna@example.org>\nDate: Thu, 26 Nov 2026 10:00:00 +0100\nSubject: Offer\nTo: office@example.org\nCc: carol@example.com\n\n> Hello,\n>\n> the offer."
+        "See \\*below\\* \\<now>\n\n---------- Forwarded message ----------\nFrom: Anna Example <anna@example.org>\nDate: Thu, 26 Nov 2026 10:00:00 +0100\nSubject: Offer\nTo: office@example.org\nCc: carol@example.com\n\n> Hello,\n>\n> the offer."
     );
 }
 
@@ -9395,22 +9404,22 @@ fn forward_takes_the_prefix_once_and_new_text_as_md_or_html() {
         .find(|(i, _)| i == "o1")
         .unwrap()
         .1["parts"][0]["attributes"]["subject"] = json!("FWD: Offer");
-    forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "md": "**Bitte prüfen**" } })).unwrap();
+    forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "additionalText": { "md": "**Please check**" } })).unwrap();
     let ops = h.ops();
     assert_eq!(create(&ops, "m")["types"][MAIL]["subject"], "FWD: Offer");
     assert!(
         text_of(&ops, "m", TEXT_MD)
             .unwrap()
-            .starts_with("**Bitte prüfen**\n\n")
+            .starts_with("**Please check**\n\n")
     );
     let h = forward_host();
-    forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "subjectPrefix": "WG: ", "additionalText": { "html": "<p>Bitte <b>prüfen</b></p>" } })).unwrap();
+    forward(&h, &json!({ "id": "o1", "to": ["eve@example.com"], "subjectPrefix": "FW: ", "additionalText": { "html": "<p>Please <b>check</b></p>" } })).unwrap();
     let ops = h.ops();
-    assert_eq!(create(&ops, "m")["types"][MAIL]["subject"], "WG: Offer");
+    assert_eq!(create(&ops, "m")["types"][MAIL]["subject"], "FW: Offer");
     assert!(
         text_of(&ops, "m", TEXT_MD)
             .unwrap()
-            .starts_with("Bitte **prüfen**\n\n"),
+            .starts_with("Please **check**\n\n"),
         "{:?}",
         text_of(&ops, "m", TEXT_MD)
     );
@@ -9638,7 +9647,7 @@ fn forward_in_another_mailbox_and_a_non_ascii_original_as_a_file() {
     h.contents.retain(|(i, _)| i != "o1");
     h.contents.push((
         "o1".into(),
-        "Subject: Grüße\r\n\r\nHallo\r\n".as_bytes().to_vec(),
+        "Subject: Grüße\r\n\r\nHello\r\n".as_bytes().to_vec(),
     ));
     add_view(
         &h,
@@ -9663,7 +9672,7 @@ fn forward_subject_takes_a_prefix_only_as_a_word() {
         forward::forward_subject("Fwdx report", "Fwd"),
         "FwdFwdx report"
     );
-    assert_eq!(forward::forward_subject("WG: Angebot", "WG"), "WG: Angebot");
+    assert_eq!(forward::forward_subject("FW: Offer", "FW"), "FW: Offer");
     assert_eq!(forward::forward_subject("Fwd:Offer", "Fwd: "), "Fwd:Offer");
 }
 
@@ -15100,6 +15109,7 @@ fn a_refused_freeze_fails_the_import_after_its_store() {
 fn no_folder_name_keeps_a_mail_open() {
     for folder in [
         "INBOX/Trash",
+        // the German trash folder name on purpose: only the names the module knows close a mail
         "Trash/old",
         "Papierkorb",
         "INBOX.Drafts",
@@ -15459,6 +15469,7 @@ fn queries_of_module_code_follow_no_reference() {
 
 #[test]
 fn prepare_stock_renames_localized_drafts_and_trash_folders() {
+    // German folder names ("Entwürfe" drafts, "Papierkorb" trash) on purpose: the module knows them
     let h = rooms_host();
     let mail = |id: &str, folder: &str, extra: Value| {
         let mut a = json!({ "folder": folder });
@@ -15479,7 +15490,7 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
         "m4",
         json!({ "id": "m4", "frozen": true, "rooms": ["rA"], "parts": [ { "type": MAIL, "attributes": { "folder": "Entwürfe" } } ], "references": { "mailbox": ["mbA"] } }),
     );
-    mail("m5", "Archiv", json!({}));
+    mail("m5", "Archive", json!({}));
     // a mail imported into a room, without a mailbox
     add_view(
         &h,
@@ -15517,7 +15528,7 @@ fn prepare_stock_renames_localized_drafts_and_trash_folders() {
         "@localFolder".into(),
         json!([
             item("m1", "Entwürfe"),
-            item("m5", "Archiv"),
+            item("m5", "Archive"),
             item("mX", "INBOX")
         ]),
     ));
@@ -16188,6 +16199,7 @@ fn freeze_stock_counts_from_the_page_alone() {
     s9["rooms"] = json!(["rQ"]);
     let page = json!([
         stock_mail("s1", json!({}), json!({})),
+        // a German drafts folder name on purpose: a localized drafts folder keeps the mail open
         stock_mail("s2", json!({ "folder": "Entwürfe" }), json!({})),
         stock_mail("s4", json!({ "sendStatus": "sent" }), json!({})),
         stock_mail("s5", json!({ "sendStatus": "queued" }), json!({})),
@@ -24670,7 +24682,8 @@ fn the_phase_cuts_opens_a_reported_record_against_the_version_fail_left() {
     let mut h = Fake::new();
     h.system = true;
     // `fail` gives the mail a new version (the kernel's failure part): the record is written
-    // against the mail read again, so it is opened in the first pass
+    // against the mail read again, so it is opened in the first pass; the error text is
+    // multibyte on purpose, so that it is cut by characters
     add_view(
         &h,
         "u9",
@@ -33277,7 +33290,7 @@ fn drone_reports_under_a_protection_answer_room_protected() {
     h.protected = vec![ROOM_DEPOSIT.into()];
     let e = deposited(
         &h,
-        &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 }),
+        &json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uidValidity": 17 }),
     )
     .unwrap_err();
     assert_protected(&e, ROOM_DEPOSIT, "create");
@@ -33291,7 +33304,7 @@ fn drone_reports_under_a_protection_answer_room_protected() {
     h.hidden.push("dep1".into());
     let e = deposited(
         &h,
-        &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 }),
+        &json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uidValidity": 17 }),
     )
     .unwrap_err();
     assert_ne!(err_id(&e), "room.protected", "{e}");
@@ -33301,7 +33314,7 @@ fn drone_reports_under_a_protection_answer_room_protected() {
     h.hidden.push("dep1".into());
     let e = deposited(
         &h,
-        &json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 }),
+        &json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uidValidity": 17 }),
     )
     .unwrap_err();
     assert_ne!(err_id(&e), "room.protected", "{e}");
@@ -33512,7 +33525,7 @@ fn a_repeated_deposit_report_names_a_mismatch_of_the_stored_values() {
     assert_eq!(out["repeated"], true, "{out}");
     assert_eq!(out["folderMismatch"], true, "{out}");
     // another UIDVALIDITY than the target's
-    set_dep(&h, "folder", json!("Entwürfe"));
+    set_dep(&h, "folder", json!("Office Drafts"));
     set_dep(&h, "uidValidity", json!(99));
     let out = deposited(&h, &json!({ "id": "dep1", "status": "unclear" })).unwrap();
     assert_eq!(out["folderMismatch"], true, "{out}");
@@ -33525,8 +33538,7 @@ fn a_repeated_deposit_report_names_a_mismatch_of_the_stored_values() {
 
 #[test]
 fn a_late_deposited_on_a_frozen_deposit_is_refused_by_the_module() {
-    let late =
-        json!({ "id": "dep1", "status": "deposited", "folder": "Entwürfe", "uidValidity": 17 });
+    let late = json!({ "id": "dep1", "status": "deposited", "folder": "Office Drafts", "uidValidity": 17 });
     // the deposit itself frozen
     let mut h = deposit_host();
     with_deposit(&mut h, "unclear");
