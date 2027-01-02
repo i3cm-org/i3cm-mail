@@ -14996,6 +14996,15 @@ fn add_source_finds_the_filename_as_import_cleaned_it() {
         .unwrap();
         assert_eq!(out["created"], true, "{stored} / {given}: {out}");
     }
+    // the filename form is cleaned as a line as well, as the stored side: a double space
+    let h = imported_with(json!({ "filename": "in/Invoice  March.eml" }));
+    let out = add_source(
+        &h,
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "in/Invoice  March.eml" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], false, "{out}");
+    assert!(h.system_orders.borrow().is_empty());
     // without a folder the filename is cleaned from the raw value, control characters removed
     let h = imported_with(json!({ "filename": "a\tb.eml" }));
     let out = add_source(

@@ -285,7 +285,10 @@ export class StockElement extends I3cmElement {
     const s = this.state[op], ui = this.uiOf(op);
     if (!s || !ui) return;
     const t = this.t as T;
-    const focused = (globalThis.document as Document | undefined)?.activeElement ?? null;
+    const doc = globalThis.document as Document | undefined;
+    // inside a shadow root the document names only its host
+    const root = (this.getRootNode?.() ?? doc) as (Document | ShadowRoot | undefined);
+    const focused = root?.activeElement ?? doc?.activeElement ?? null;
     flag(ui.cont, "disabled", !s.next || s.running);
     flag(ui.stop, "hidden", !s.running);
     flag(ui.stop, "disabled", s.stop);

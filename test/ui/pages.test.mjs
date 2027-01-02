@@ -423,6 +423,27 @@ test("stock: the buttons and the status line stay across calls, so the focus sta
   assert.equal(document.activeElement, status);
 });
 
+test("stock: inside a shadow root the focus is read at the root, not at the document", async () => {
+  let release;
+  const { e, sec } = await stockPage(async (req) => {
+    if (req.body.after) await new Promise((r) => { release = r; });
+    return { body: { done: 1, next: req.body.after ? null : "c1" } };
+  });
+  const s = sec("prepareStock");
+  await byTag(s, "mail-operation-form")[0].submit();
+  await flush();
+  const box = byClass(s, "mail-run-state")[0];
+  const cont = byClass(box, "mail-continue")[0], stop = byClass(box, "mail-stop")[0];
+  // the document names the host; the shadow root names Continue
+  const root = { activeElement: cont };
+  e.getRootNode = () => root;
+  document.activeElement = e;
+  await click(cont);
+  assert.equal(document.activeElement, stop);
+  release();
+  await flush();
+});
+
 test("stock: a refusal while going on stops and is shown", async () => {
   let first = true;
   const api = fakeApi(() => {

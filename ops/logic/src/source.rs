@@ -145,7 +145,9 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
         // without a folder the import recorded the filename as `import` cleans it (NFC, no
         // leading dots or spaces, no path, at most 200 bytes): the path given is compared in that
         // form as well, so the importer's own provenance is found again
-        // only for a mail without `folder`: with one the import recorded the folder, which is
+        // only for a mail without `folder` (a limit: `folder` can be edited later, so a mail filed
+        // after its import loses this form and one whose folder was cleared regains it): with one
+        // the import recorded the folder, which is
         // compared as a line (`INBOX/Archive` is not the folder `Archive`). The filename form is
         // made from the raw parameter, as `import` makes it (control characters removed)
         let stored_path = stored("importedPath");
@@ -160,6 +162,8 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 .get("path")
                 .and_then(Value::as_str)
                 .and_then(clean::filename)
+                // then cleaned as a line, as the stored side is
+                .and_then(|f| cleaned(&f))
         };
         if IMPORT_WAYS.contains(&origin.as_str())
             && stored("importedVia").as_deref() == Some(origin.as_str())

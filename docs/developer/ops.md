@@ -460,8 +460,10 @@ marker.
   `path` given is also compared as `import` cleans a filename (NFC, no path, no leading dots or
   spaces, at most 200 bytes), so the filename it gave is found as the import stored it; only for
   a mail without `folder` (with one the import recorded the folder, compared as a line:
-  `INBOX/Archive` is a further source to a mail from `Archive`); what `addSource` stores is
-  unchanged (one line). `addSource` works
+  `INBOX/Archive` is a further source to a mail from `Archive`), and cleaned as a line afterwards
+  like the stored side; what `addSource` stores is unchanged (one line). Limit: `folder` can be
+  edited later, so a mail filed after its import loses the filename form (its filename given again
+  makes a further source), and one whose folder was cleared regains it. `addSource` works
   on frozen mails, since the source is an object of its own.
 - `recordDeliveryEvent`: while the mail is open the event goes into its send log, expecting the
   version read (a concurrent report fails with `version.changed`: call again). `events` keeps the
@@ -681,7 +683,7 @@ reads, and an error a run ends with leaves out parameters naming objects it cann
 | `mail.no_smtp` | 422 | `send` or `sendRendered` from a mailbox without `smtpServer`; from `sendJob` with `params.attempt` and `params.final: true` |
 | `mail.no_deposit_way` | 422 | `deposit` of a deposit no way module deposits (for example `access` `graph`); from 0.23.0 also `depositPreview`, `deposit` and `beginDeposit` for a mailbox with `access` `imap-oauth`, or an IMAP password without `depositWithPassword: true` (`reason` `oauth` or `password`) |
 | `mail.bad_parent` | 422 | `createMailbox` with a `parent` outside `mail` |
-| `room.protected` | 403 | from 0.23.0 (kernel 0.13.0-beta.6; from 0.24.0 with kernel 0.13.0-beta.7 403 on every path, through module operations and for `fail` under a protection as well): where the module's own check of a right refused a caller who reads the object, and the object is write-protected (its `protectedBy`, from 0.24.0: none of its own placements lies outside a protected area) or a room of the object (for `import`, `addSource` and `linkMailboxRoom` the room the mailbox's mails go to, for `createMailbox` the `parent`, for a report of a drone its work room) is protected against writing; `params` `{room, art, id, hint}` (`room` the protecting room, `art` as the kernel names it; not the kernel's `type`, `op_index`); for a room of the module's own the protection is read as the carrier when the caller cannot ask about it; transient: report again later, never redo the work outside (see [interfaces.md](interfaces.md#what-an-importer-does-with-each-answer-of-import)) |
+| `room.protected` | 403 | from 0.23.0 (kernel 0.13.0-beta.6; from 0.24.0 with kernel 0.13.0-beta.7 403 on every path, through module operations and for `fail` under a protection as well): where the module's own check of a right refused a caller who reads the object, and the object is write-protected (its `protectedBy`, from 0.24.0: none of its own placements lies outside a protected area) or a room of the object (for `import` and `addSource` the room the mailbox's mails go to, for `linkMailboxRoom` the rooms the mailbox lies in, the module's work rooms left out, and the room it points to, for `createMailbox` the `parent`, for a report of a drone its work room) is protected against writing; `params` `{room, art, id, hint}` (`room` the protecting room, `art` as the kernel names it; not the kernel's `type`, `op_index`); for a room of the module's own the protection is read as the carrier when the caller cannot ask about it; transient: report again later, never redo the work outside (see [interfaces.md](interfaces.md#what-an-importer-does-with-each-answer-of-import)) |
 
 Kernel errors pass through unchanged, for example `rights.denied`, `object.not_found`,
 `room.unknown`, `upload.not_found`, `upload.consumed`, `integrity.not_unique`, `version.changed`,
