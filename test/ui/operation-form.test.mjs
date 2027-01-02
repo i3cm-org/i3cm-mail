@@ -49,14 +49,14 @@ test("only fields with a value go, booleans always, numbers as numbers, one new 
   // the answer is shown under the buttons by the frame's answer view
   assert.deepEqual(byTag(e, "base-action-result")[0].result, { mailbox: uid(1) });
   // after success the fields are empty again (no keep)
-  assert.equal(input(e, "name").getAttribute("value"), "");
+  assert.equal(input(e, "name").value, "");
 });
 
 test("keep: the fields stay after success", async () => {
   const { e } = await form(ok, { operation: "mail:x", keep: "" });
   await type(e, "name", "Office");
   await click(byClass(e, "mail-submit")[0]);
-  assert.equal(input(e, "name").getAttribute("value"), "Office");
+  assert.equal(input(e, "name").value, "Office");
 });
 
 test("a required field that is empty, no number or a value outside the options stop the sending", async () => {
@@ -91,8 +91,8 @@ test("values fill the fields and take the defaults for the others; picked fields
   });
   e.values = { name: "Box", mode: "b", on: true, who: [P], password: "never" };
   await flush();
-  assert.equal(input(e, "name").getAttribute("value"), "Box");
-  assert.equal(input(e, "password").getAttribute("value"), "");
+  assert.equal(input(e, "name").value, "Box");
+  assert.equal(input(e, "password").value, "");
   assert.deepEqual(e.values, { name: "Box", on: true, fetch: true, mode: "b", who: [P] });
   // the preset id shows its name, read from the object
   const who = byTag(e, "mail-principal-picker")[0];
@@ -141,7 +141,7 @@ test("a secret is emptied after any answer of the server, kept with the key afte
   await type(e, "password", "s3cret");
   assert.equal(e.values.password, undefined);
   await click(byClass(e, "mail-submit")[0]);
-  assert.equal(input(e, "password").getAttribute("value"), "s3cret");
+  assert.equal(input(e, "password").value, "s3cret");
   mode = "ok";
   await click(byClass(e, "mail-submit")[0]);
   const c = calls(api);
@@ -152,7 +152,7 @@ test("a secret is emptied after any answer of the server, kept with the key afte
   await type(e, "password", "again");
   mode = "refused";
   await click(byClass(e, "mail-submit")[0]);
-  assert.equal(input(e, "password").getAttribute("value"), "");
+  assert.equal(input(e, "password").value, "");
   assert.notEqual(calls(api)[2].headers["Idempotency-Key"], c[0].headers["Idempotency-Key"]);
 });
 
@@ -169,8 +169,8 @@ test("the dry run: dry-run, no question, the fields and the secret stay; the pla
   assert.equal(calls(api)[0].body.dryRun, true);
   assert.deepEqual(events, [["dry-run", { result: { dryRun: true } }]]);
   assert.deepEqual(asked, []);
-  assert.equal(input(e, "password").getAttribute("value"), "pw");
-  assert.equal(input(e, "name").getAttribute("value"), "Box");
+  assert.equal(input(e, "password").value, "pw");
+  assert.equal(input(e, "name").value, "Box");
   await click(byClass(e, "mail-submit")[0]);
   assert.equal(calls(api)[1].body.dryRun, false);
   assert.deepEqual(asked, ["Really?"]);
@@ -247,5 +247,72 @@ test("reset goes back to the values set last", async () => {
   e.values = { name: "Preset" };
   await type(e, "name", "Typed");
   e.reset();
-  assert.equal(input(e, "name").getAttribute("value"), "Preset");
+  assert.equal(input(e, "name").value, "Preset");
+});
+
+test("a secret never stands in the DOM as an attribute", async () => {
+  const { e } = await form(() => { throw new TypeError("Failed to fetch"); });
+  await type(e, "name", "Box");
+  await type(e, "password", "s3cret");
+  await click(byClass(e, "mail-submit")[0]);
+  const pw = input(e, "password");
+  assert.equal(pw.value, "s3cret");
+  assert.equal(pw.getAttribute("value"), null);
+  for (const x of walk(e)) for (const [, v] of x.attributes ?? []) assert.doesNotMatch(String(v), /s3cret/);
+});
+
+test("ask may answer a Promise: awaited, a failure counts as no, nothing else is sent meanwhile", async () => {
+  const { api, e } = await form(ok, { operation: "mail:x", confirm: "Really?" }, [{ name: "limit", kind: "number" }]);
+  let answer = null;
+  e.ask = () => new Promise((r) => { answer = r; });
+  const first = e.submit();
+  await flush();
+  assert.equal(await e.submit(), null, "a second sending while the question is open");
+  answer(true);
+  await first;
+  assert.equal(calls(api).length, 1);
+  e.ask = async () => { throw new Error("closed"); };
+  await e.submit();
+  assert.equal(calls(api).length, 1);
+});
+
+test("dryRun() without dry-run-param sends nothing; a dry run in between keeps the key of the repeat", async () => {
+  const { api: a0, e: plain } = await form(ok);
+  await type(plain, "name", "Box");
+  assert.equal(await plain.dryRun(), null);
+  assert.equal(calls(a0).length, 0);
+  let down = true;
+  const { api, e } = await form((req) => {
+    if (req.method !== "POST") return undefined;
+    if (down && req.body.dryRun === false) throw new TypeError("Failed to fetch");
+    return { body: {} };
+  }, { operation: "mail:freezeStock", "dry-run-param": "dryRun" }, [{ name: "limit", kind: "number" }]);
+  await click(byClass(e, "mail-submit")[0]);
+  await e.dryRun();
+  down = false;
+  await click(byClass(e, "mail-submit")[0]);
+  const c = calls(api);
+  assert.equal(c.length, 3);
+  assert.equal(c[2].headers["Idempotency-Key"], c[0].headers["Idempotency-Key"]);
+  assert.notEqual(c[1].headers["Idempotency-Key"], c[0].headers["Idempotency-Key"]);
+});
+
+test("the picker: a value set twice while its name is read still shows the name; a late search answer stays closed", async () => {
+  const P = uid(21);
+  let hold = null;
+  const api = fakeApi(async (req) => {
+    if (req.path === `/v1/objects/${P}`) { await new Promise((r) => { hold = r; }); return { body: { id: P, types: [{ displayName: "Paula" }] } }; }
+    return { body: [{ id: uid(22), displayName: "Late" }] };
+  });
+  const p = await mount("mail-principal-picker", { api, attrs: { multiple: "" } });
+  p.value = [P];
+  await flush();
+  p.value = [P];
+  hold();
+  await flush();
+  assert.match(textOf(p), /Paula/);
+  const late = p.search("la");
+  p.choose({ id: uid(23), name: "Chosen" });
+  await late;
+  assert.equal(byClass(p, "mail-choose").length, 0);
 });

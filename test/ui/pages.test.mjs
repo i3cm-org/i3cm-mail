@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { byClass, byTag, click, fakeApi, fire, flush, mount, textOf, uid, walk } from "./helpers.mjs";
 // after helpers.mjs installed the DOM: the components extend the frame's element class
-const { addAnswer, emptyTotals, nextParams, sumRows } = await import("../../i3cm/ui/stock.ts");
+const { addAnswer, emptyTotals, firstParams, limitOf, madeProgress, nextParams, RUNS, sumRows } = await import("../../i3cm/ui/stock.ts");
 const { CREATE_MAILBOX_SCHEMA } = await import("../../i3cm/ui/mailboxes.ts");
 
 const MB = uid(11), MB2 = uid(12), ROOM = uid(13), PROT = uid(14);
@@ -122,12 +122,30 @@ test("stock: the cursors of the next call, the totals and the first failure", ()
   assert.deepEqual(nextParams("upgradeStock", { next: null, inbox: { next: "i" }, flags: { next: "f" } }, {}), { inboxAfter: "i", flagsAfter: "f" });
   assert.equal(nextParams("upgradeStock", { next: null, inbox: { next: null }, flags: { next: null } }, {}), null);
   const tot = emptyTotals();
-  addAnswer(tot, { done: 2, skipped: 1, firstFailure: null, inbox: { done: 1 }, protectedRooms: 1 });
-  addAnswer(tot, { done: 3, refused: 1, failed: 2, firstFailure: { mail: uid(1), error: "lock.held" }, protectedRooms: [uid(2)] });
+  addAnswer(tot, { done: 2, skipped: 1, firstFailure: null, inbox: { done: 1 } });
+  addAnswer(tot, { done: 3, refused: 1, failed: 2, firstFailure: { mail: uid(1), error: "lock.held" }, busy: true });
   addAnswer(tot, { done: 1, firstFailure: { mail: uid(3), error: "later" } });
   assert.deepEqual(tot.firstFailure, { mail: uid(1), error: "lock.held" });
-  assert.deepEqual(tot.protectedRooms, [uid(2)]);
-  assert.deepEqual(sumRows(tot), [["done", 6], ["inbox.done", 1], ["skipped", 1], ["refused", 1], ["failed", 2], ["protectedRooms", 1]]);
+  assert.deepEqual(sumRows(tot), [["done", 6], ["inbox.done", 1], ["skipped", 1], ["refused", 1], ["failed", 2]]);
+  // progress is read from the answer: work done, or the room of letterheads made
+  assert.equal(madeProgress({ done: 0, skipped: 3, next: "a" }), false);
+  assert.equal(madeProgress({ done: 0, inbox: { done: 2 } }), true);
+  assert.equal(madeProgress({ frozen: 1 }), true);
+  assert.equal(madeProgress({ phase: "letterheads", done: 0, next: "letterheads:", madeRoom: "letterheads" }), true);
+});
+
+test("stock: limit as the frame's form gives it (raw text) and as the stand-in gives it", () => {
+  const [prepare, , freeze] = RUNS;
+  assert.equal(limitOf("20"), 20);
+  assert.equal(limitOf(" 7 "), 7);
+  assert.equal(limitOf(""), undefined);
+  assert.equal(limitOf(null), undefined);
+  assert.equal(limitOf("1e3"), undefined);
+  assert.equal(limitOf(30), 30);
+  assert.deepEqual(firstParams(prepare, { limit: "" }, false), {});
+  assert.deepEqual(firstParams(prepare, { limit: "20" }, false), { limit: 20 });
+  assert.deepEqual(firstParams(freeze, { limit: 5 }, true), { limit: 5, dryRun: true });
+  assert.deepEqual(firstParams(freeze, {}, false), { dryRun: false });
 });
 
 test("stock: the form starts a run, Continue goes on with the cursor until none is left", async () => {
@@ -155,18 +173,117 @@ test("stock: the form starts a run, Continue goes on with the cursor until none 
   assert.ok(byClass(sec, "mail-continue")[0].hasAttribute("disabled"));
 });
 
-test("stock: automatic runs go on by themselves; the same cursor twice stops; freezeStock keeps its dry run", async () => {
+const stockPage = async (handler) => {
+  const api = fakeApi(handler);
+  const e = await mount("mail-stock", { api });
+  e.pause = 0;
+  return { api, e, sec: (op) => walk(e).find((x) => x.getAttribute?.("data-op") === op) };
+};
+const autoOn = (sec) => fire(byClass(sec, "mail-auto-box")[0], "change", { checked: true });
+
+test("stock: automatic runs go on by themselves; freezeStock keeps its dry run and says so", async () => {
   const sent = [];
   let n = 0;
-  const api = fakeApi((req) => { sent.push(req.body); n++; return { body: { frozen: 1, next: n < 3 ? `c${n}` : "c2", dryRun: req.body.dryRun } }; });
-  const e = await mount("mail-stock", { api });
-  const sec = walk(e).find((x) => x.getAttribute?.("data-op") === "freezeStock");
-  await fire(byClass(sec, "mail-auto-box")[0], "change", { checked: true });
-  const form = byTag(sec, "mail-operation-form")[0];
-  await form.dryRun();
+  const { sec } = await stockPage((req) => { sent.push(req.body); n++; return { body: { frozen: 1, next: n < 3 ? `c${n}` : null, dryRun: req.body.dryRun } }; });
+  const s = sec("freezeStock");
+  await autoOn(s);
+  await byTag(s, "mail-operation-form")[0].dryRun();
   for (let i = 0; i < 5; i++) await flush();
   assert.deepEqual(sent, [{ dryRun: true }, { after: "c1", dryRun: true }, { after: "c2", dryRun: true }]);
-  assert.match(textOf(sec), /same cursor again/);
+  assert.match(textOf(s), /Dry run: nothing was written\. 3 calls; the run is through/);
+  assert.match(textOf(byClass(s, "mail-sums")[0]), /Totals of the dry run/);
+});
+
+test("stock: a cursor named again without progress makes the automatic run wait; Continue goes on with it", async () => {
+  const sent = [];
+  const answers = [{ done: 1, next: "a" }, { done: 0, next: "b" }, { done: 0, next: "a" }, { done: 1, next: null }];
+  const { sec } = await stockPage((req) => { sent.push(req.body); return { body: answers.shift() }; });
+  const s = sec("prepareStock");
+  await autoOn(s);
+  await byTag(s, "mail-operation-form")[0].submit();
+  for (let i = 0; i < 5; i++) await flush();
+  // a, b, a again without work in between (A-B-A): it waits with next kept
+  assert.deepEqual(sent, [{}, { after: "a" }, { after: "b" }]);
+  assert.match(textOf(s), /named a cursor again without progress/);
+  assert.ok(!byClass(s, "mail-continue")[0].hasAttribute("disabled"));
+  await click(byClass(s, "mail-continue")[0]);
+  for (let i = 0; i < 3; i++) await flush();
+  assert.deepEqual(sent.slice(3), [{ after: "a" }]);
+  assert.match(textOf(s), /4 calls; the run is through/);
+});
+
+test("stock: the room of letterheads made names the same cursor and goes on", async () => {
+  const sent = [];
+  const answers = [{ phase: "letterheads", done: 0, next: "letterheads:" }, { phase: "letterheads", done: 0, next: "letterheads:", madeRoom: "letterheads" },
+    { phase: "letterheads", done: 1, next: null }];
+  const { sec } = await stockPage((req) => { sent.push(req.body); return { body: answers.shift() }; });
+  const s = sec("prepareStock");
+  await autoOn(s);
+  await byTag(s, "mail-operation-form")[0].submit();
+  for (let i = 0; i < 5; i++) await flush();
+  assert.deepEqual(sent, [{}, { after: "letterheads:" }, { after: "letterheads:" }]);
+  assert.match(textOf(s), /3 calls; the run is through/);
+});
+
+test("stock: busy is not through: the same call waits for Continue", async () => {
+  const sent = [];
+  const answers = [{ done: 0, passed: 0, next: null, busy: true, inbox: { next: null }, flags: { next: null } }, { done: 2, passed: 1, protected: 1, next: null, inbox: { next: null }, flags: { next: null } }];
+  const { sec } = await stockPage((req) => { sent.push(req.body); return { body: answers.shift() }; });
+  const s = sec("upgradeStock");
+  await autoOn(s);
+  const f = byTag(s, "mail-operation-form")[0];
+  f.values = { limit: "20" };
+  await f.submit();
+  for (let i = 0; i < 3; i++) await flush();
+  assert.deepEqual(sent, [{ limit: 20 }]);
+  assert.match(textOf(s), /The server is busy: continue later\./);
+  assert.match(textOf(s), /not through yet/);
+  await click(byClass(s, "mail-continue")[0]);
+  for (let i = 0; i < 3; i++) await flush();
+  assert.deepEqual(sent, [{ limit: 20 }, { limit: 20 }]);
+  assert.match(textOf(s), /counted per call/);
+});
+
+test("stock: starting again during an automatic run stops the old one; Stop ends the new one; leaving stops", async () => {
+  const sent = [];
+  const gates = [];
+  let n = 0;
+  const { e, sec } = await stockPage(async (req) => {
+    sent.push(req.body);
+    if (req.body.after) await new Promise((r) => { gates.push(r); });
+    n++;
+    return { body: { done: 1, next: `c${n}` } };
+  });
+  const s = sec("prepareStock");
+  await autoOn(s);
+  const f = byTag(s, "mail-operation-form")[0];
+  await f.submit();
+  await flush();
+  assert.deepEqual(sent, [{}, { after: "c1" }], "the first call and the first automatic one, which hangs");
+  // start again while the automatic call hangs
+  f.values = { limit: "5" };
+  await f.submit();
+  await flush();
+  assert.deepEqual(sent.slice(2), [{ limit: 5 }, { limit: 5, after: "c2" }]);
+  // the old call answers: its loop ends without a further call and without touching the new run
+  gates[0]();
+  await flush();
+  assert.equal(sent.length, 4);
+  assert.equal(e.state.prepareStock.first.limit, 5);
+  assert.equal(e.state.prepareStock.totals.calls, 1);
+  // Stop ends the new run after the call under way
+  await click(byClass(s, "mail-stop")[0]);
+  gates[1]();
+  await flush();
+  assert.equal(sent.length, 4);
+  assert.equal(e.state.prepareStock.running, false);
+  // leaving the page stops a run after the call under way
+  await click(byClass(s, "mail-continue")[0]);
+  assert.equal(sent.length, 5);
+  e.disconnectedCallback();
+  gates[2]();
+  await flush();
+  assert.equal(sent.length, 5);
 });
 
 test("stock: a refusal while going on stops and is shown", async () => {
@@ -233,7 +350,7 @@ test("letterheads: the old ones with whether they were brought over, and the way
   });
   const e = await mount("mail-letterheads", { api });
   const text = textOf(e);
-  assert.match(text, /2 letterheads, 1 not brought over yet/);
+  assert.match(text, /2 letterheads that you read, 1 not brought over yet/);
   assert.match(text, /yes, open the series/);
   assert.equal(byClass(e, "mail-link-tpl")[0].getAttribute("href"), "#p=tpl/main");
   assert.ok(walk(e).some((x) => x.getAttribute?.("href") === `#a=_id&n=o:${S}`));

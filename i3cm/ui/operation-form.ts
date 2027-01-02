@@ -167,10 +167,14 @@ export class MailOperationForm extends I3cmElement {
   private refusal: HTMLElement | null = null;
   private resultView: ResultView | null = null;
   private started = false;
-  /** The request that got no answer: the same values again repeat it with its key. */
-  private pending: { body: string; key: string } | null = null;
-  /** The question before sending; the page may set its own (answers true to send). */
-  ask: (question: string) => boolean = (q) => (typeof globalThis.confirm === "function" ? globalThis.confirm(q) : false);
+  /** The question before sending is open: nothing else is sent meanwhile. */
+  private asking = false;
+  /** Per kind of sending, the request that got no answer: the same values again repeat it with
+   *  its key. A dry run has its own slot, so one in between keeps the key of the repeat. */
+  #pending: { submit: { body: string; key: string } | null; dry: { body: string; key: string } | null } = { submit: null, dry: null };
+  /** The question before sending; the page may set its own (true sends; a Promise is awaited,
+   *  a failure counts as no). */
+  ask: (question: string) => boolean | Promise<boolean> = (q) => (typeof globalThis.confirm === "function" ? globalThis.confirm(q) : true);
   /** The texts of the module of `operation`; without them the element's own `t`. */
   mt: T | null = null;
   /** The answer of the last successful sending (read only). */
@@ -230,7 +234,7 @@ export class MailOperationForm extends I3cmElement {
     this.errorBox = null;
     this.refusal = null;
     this.resultView = null;
-    this.pending = null;
+    this.#pending = { submit: null, dry: null };
     this.draw();
   }
 
@@ -239,7 +243,7 @@ export class MailOperationForm extends I3cmElement {
       this.started = true;
       if (!this.schemaProp) this.loadSchema();
     }
-    for (const p of this.pickers.values()) Object.assign(p, { api: this.api, t: this.t });
+    for (const p of this.pickers.values()) Object.assign(p, { api: this.api, t: this.mt ?? this.t });
     this.draw();
   }
 
@@ -255,7 +259,8 @@ export class MailOperationForm extends I3cmElement {
 
   /** A text of the form itself. */
   private ftext(key: string, fallback: string, args: Record<string, unknown> = {}): string {
-    const s = (this.t as T)(key, args);
+    // the stand-in is module code: its own texts are the module's
+    const s = ((this.mt ?? this.t) as T)(key, args);
     if (s && s !== key) return s;
     return fallback.replace(/\{(\w+)\}/g, (_, k: string) => String(args[k] ?? ""));
   }
@@ -284,7 +289,9 @@ export class MailOperationForm extends I3cmElement {
   dryRun(): Promise<unknown> { return this.send(true); }
 
   private async send(dry: boolean): Promise<unknown> {
-    if (this.busy) return null;
+    if (this.busy || this.asking) return null;
+    // without the parameter there is no dry run: nothing is sent
+    if (dry && !this.getAttribute("dry-run-param")) return null;
     const name = splitOperation(this.getAttribute("operation"));
     if (!name || this.schemaError) {
       this.errorBox = el("p", { class: "mail-error", role: "alert" },
@@ -308,11 +315,18 @@ export class MailOperationForm extends I3cmElement {
     if (dryParam) b.params[dryParam] = dry;
     if (!dry) {
       const q = this.question();
-      if (q && !this.ask(q)) return null;
+      if (q) {
+        this.asking = true;
+        let yes = false;
+        try { yes = (await this.ask(q)) === true; } catch { yes = false; } finally { this.asking = false; }
+        if (!yes) return null;
+      }
     }
     const [ns, op] = name;
     const body = JSON.stringify(b.params);
-    const key = this.pending && this.pending.body === body ? this.pending.key : freshKey();
+    const slot = dry ? "dry" : "submit";
+    const waiting = this.#pending[slot];
+    const key = waiting && waiting.body === body ? waiting.key : freshKey();
     this.busy = true;
     this.errorBox = null;
     this.refusal = null;
@@ -330,7 +344,7 @@ export class MailOperationForm extends I3cmElement {
       const text = await r.text();
       let result: unknown = {};
       if (text) { try { result = JSON.parse(text); } catch { result = text; } }
-      this.pending = null;
+      this.#pending[slot] = null;
       this.result = result;
       this.error = null;
       this.busy = false;
@@ -344,7 +358,7 @@ export class MailOperationForm extends I3cmElement {
     } catch (e) {
       answered = answered || e instanceof ApiError;
       // no answer: the same values again repeat this request with its key, and a secret stays
-      this.pending = answered ? null : { body, key };
+      this.#pending[slot] = answered ? null : { body, key };
       if (answered && !dry) this.clearSecrets();
       this.error = formError(e);
       this.busy = false;
@@ -398,7 +412,7 @@ export class MailOperationForm extends I3cmElement {
         "ref-type": f.kind === "ref" ? f.refType ?? null : null,
       }) as Picker;
       p.addEventListener("change", (ev: Event) => { this.raw[f.name] = [...((ev as CustomEvent).detail?.value ?? [])]; });
-      Object.assign(p, { api: this.api, t: this.t });
+      Object.assign(p, { api: this.api, t: this.mt ?? this.t });
       p.value = (this.raw[f.name] as string[] | undefined) ?? [];
       this.pickers.set(f.name, p);
     }
@@ -426,7 +440,8 @@ export class MailOperationForm extends I3cmElement {
         return el("div", { class: "mail-field mail-check", "data-field": f.name },
           el("label", {}, el("input", { ...common, type: "checkbox", checked: value === true, onchange: onInput }), " ", this.labelOf(f)), hint, msg);
       case "textarea":
-        input = el("textarea", { ...common, rows: "3", oninput: onInput }, String(value ?? ""));
+        input = el("textarea", { ...common, rows: "3", oninput: onInput });
+        (input as HTMLTextAreaElement).value = String(value ?? "");
         break;
       case "enum":
         if (isList(f)) {
@@ -455,8 +470,10 @@ export class MailOperationForm extends I3cmElement {
           type: f.kind === "secret" ? "password" : f.kind === "number" ? "text" : f.kind === "date" ? "date" : "text",
           inputmode: f.kind === "number" ? "decimal" : null,
           autocomplete: f.kind === "secret" ? "new-password" : null,
-          value: String(value ?? ""), oninput: onInput,
+          oninput: onInput,
         });
+        // the value as a property, never as an attribute: a secret must not stand in the DOM
+        (input as HTMLInputElement).value = String(value ?? "");
     }
     return el("div", { class: "mail-field", "data-field": f.name }, el("label", { for: id }, label), input, hint, msg);
   }

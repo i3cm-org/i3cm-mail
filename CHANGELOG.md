@@ -14,18 +14,21 @@ world and the operations are unchanged.
 - **Mail stock** (module administration): `prepareStock`, `upgradeStock` and `freezeStock` (with a
   dry run) called again with the cursors of their answers (`next`, for `upgradeStock` also
   `inbox.next` and `flags.next`) until none is left, by "Continue" or by themselves with "Stop";
-  each answer and the totals are shown, with the first failure and the protected rooms passed
-  over. A run that names the same cursor twice stops.
+  each answer and the totals are shown, with the first failure. An answer `busy: true`, or a
+  cursor named again without work done in between (the call that makes the room of letterheads
+  names its cursor again and goes on), makes the automatic run wait with the cursor kept, for
+  "Continue". A dry run is marked as one; starting a run again stops the one under way.
 - **Letterheads** (module administration): the letterheads of earlier versions and whether
   `prepareStock` brought each over to `tpl`, with the way to `tpl`. The profile `mailboxAdmin`
   now reads `mail:Letterhead` for it.
 - **My mailbox** (own settings, for whoever may make an own mailbox): whether the person has an
   own mailbox, and `createOwnMailbox`.
 - **An operation form and a principal picker of the module** (`<mail-operation-form>`,
-  `<mail-principal-picker>`) with the interface of the frame's, to be exchanged by the tag once the
-  frame brings them: fields from a schema, only set fields sent, a new `Idempotency-Key` per
-  sending (kept for a repeat after a network failure), a dry run, secrets emptied after every
-  answer of the server, refusals at their field and the line of a protecting room.
+  `<mail-principal-picker>`) following the interface of the frame's to come, meant to be exchanged
+  by the tag once the frame brings them (not yet tried against them): fields from a schema, only set fields sent, a new `Idempotency-Key` per
+  sending (kept for a repeat after a network failure, a dry run with keys of its own), a dry run, an
+  `ask` that may answer a Promise, secrets set as a property only and emptied after every answer of
+  the server to a real sending, refusals at their field and the line of a protecting room.
 - The CI runs the checks of the page declaration and the component tests with Node against the
   frame of the kernel checkout.
 - The refusal of `createConnectionMailbox` no longer names the connection's owner and drone; the

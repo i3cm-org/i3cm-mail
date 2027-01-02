@@ -113,6 +113,8 @@ export class MailboxesElement extends I3cmElement {
   private list: ListView | null = null;
   private form: HTMLElement | null = null;
   private action: HTMLElement | null = null;
+  /** The last link answered `more`: the person is told to press it again. */
+  private moreNote = false;
   private seats: Seats | null = null;
   private detailBox: HTMLElement | null = null;
   private started = false;
@@ -177,7 +179,7 @@ export class MailboxesElement extends I3cmElement {
         if (isId(r.mailbox)) void this.select(r.mailbox);
       });
       this.form.append(f);
-      Object.assign(f, { api: this.api, t: this.t, lang: this.lang, theme: this.theme });
+      Object.assign(f, { api: this.api, mt: this.t });
     }
   }
 
@@ -194,7 +196,7 @@ export class MailboxesElement extends I3cmElement {
       const r = Array.isArray(ends) ? ends.find((x) => typeof x?.id === "string")?.id : undefined;
       this.room = typeof r === "string" ? r : null;
       this.draft = { depositWithPassword: this.selected.depositWithPassword, fetch: this.selected.fetch };
-      if (idBefore !== id) this.action = null;
+      if (idBefore !== id) { this.action = null; this.moreNote = false; }
       if (idBefore !== id || roomBefore !== this.room) this.seats = null;
     } catch (e) {
       if (gen !== this.readGen) return;
@@ -225,7 +227,8 @@ export class MailboxesElement extends I3cmElement {
       this.busy = false;
       this.changed({ id: m.id });
       await this.select(m.id);
-      this.message = el("p", { class: "mail-done", role: "status" }, text(this.t, "mail-ui-saved", "Saved."));
+      // a failed read after saving keeps its message
+      if (this.selected) this.message = el("p", { class: "mail-done", role: "status" }, text(this.t, "mail-ui-saved", "Saved."));
       if (this.list) this.list.source = this.source();
     } catch (e) {
       this.busy = false;
@@ -249,8 +252,10 @@ export class MailboxesElement extends I3cmElement {
       text(this.t, "mail-ui-link-room", "Link to its room"));
     a.addEventListener("done", (ev: Event) => {
       const r = ((ev as CustomEvent).detail ?? {}) as { more?: unknown; next?: unknown };
-      // a move that needs further calls goes on with the same action
-      a.setAttribute("params", JSON.stringify(r.more === true && typeof r.next === "string" ? { id: m.id, next: r.next } : { id: m.id }));
+      // a move that needs further calls goes on with the same action: the person presses it again
+      const more = r.more === true && typeof r.next === "string";
+      a.setAttribute("params", JSON.stringify(more ? { id: m.id, next: r.next } : { id: m.id }));
+      this.moreNote = more;
       void this.select(m.id);
     });
     this.action = a;
@@ -295,7 +300,8 @@ export class MailboxesElement extends I3cmElement {
       protectedLine(m.protectedBy, this.api) ?? "",
       dl, switches,
       this.message ?? "",
-      el("div", { class: "mail-actions" }, this.actionOf(m)),
+      el("div", { class: "mail-actions" }, this.actionOf(m),
+        this.moreNote ? el("p", { class: "mail-status", role: "status" }, text(t, "mail-ui-link-more", "Not all mails were moved yet: press “Link to its room” again.")) : ""),
       this.room ? this.seatsOf(m, this.room) : "");
   }
 }

@@ -1514,12 +1514,14 @@ From 0.25.0 the module declares pages (`pages` in `i3cm/module.ts`, templates in
 | Page | Level (place in the frame) | Who sees it | What it does |
 |---|---|---|---|
 | Mailboxes (`#p=mail/mailboxes`) | module administration (Administration › Mail) | whoever may write `mail:Mailbox` in the room `mail` (`mailboxAdmin`, the tenant administrator) | lists and searches the mailboxes the caller reads (name, access, server and account, the switches `fetch` and `depositWithPassword`, a mailbox connection, write protection); "New mailbox" calls `createMailbox` with all its parameters (readers chosen from people, groups and drones); at a mailbox: the two switches (one update against the version read), the line of the room that protects it, "Link to its room" (`linkMailboxRoom`, called on while the move needs more) and the seats of its room |
-| Mail stock (`#p=mail/stock`) | module administration | as Mailboxes | `prepareStock`, `upgradeStock` and `freezeStock` (with a dry run), each called again with the cursors of its answer ("Continue", or by itself with "Stop") until none is left; shows each answer and the totals (`done`, `skipped`, `protected`, `refused`, `failed`, …), the first failure and the protected rooms passed over |
+| Mail stock (`#p=mail/stock`) | module administration | as Mailboxes | `prepareStock`, `upgradeStock` and `freezeStock` (with a dry run), each called again with the cursors of its answer ("Continue", or by itself with "Stop") until none is left; an answer `busy: true`, or a cursor named again without work done in between, makes the automatic run wait with its cursor kept ("Continue" goes on); a dry run is marked as one; shows each answer and the totals (`done`, `skipped`, `protected`, `refused`, `failed`, …; `passed` and `protected` of `upgradeStock` count per call) and the first failure; starting a run again stops the one under way |
 | Letterheads (`#p=mail/letterheads`) | module administration | as Mailboxes | lists the letterheads of earlier versions (`mail:Letterhead`) and whether `prepareStock` brought each over to a series of `tpl`; letterheads themselves are kept in `tpl` |
 | My mailbox (`#p=mail/my-mailbox`) | own settings (the person menu) | whoever may make an own mailbox (`mailboxUser`) | tells whether the person has an own mailbox (name, address, access) and makes one (`createOwnMailbox`, people only) |
 
-`<mail-operation-form>` and `<mail-principal-picker>` carry the interface of the frame's operation
-form and principal picker, so that the pages keep working when the tags are exchanged.
+`<mail-operation-form>` and `<mail-principal-picker>` follow the interface of the operation form
+and principal picker the frame is to bring; the pages give them the module's texts as `mt` and read
+the values of the fields as the frame's form gives them (raw text), so that exchanging the tags is
+meant to be the only change. That has not yet been tried against the frame's components.
 
 ## Views
 

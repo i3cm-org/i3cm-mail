@@ -61,12 +61,12 @@ export class LetterheadsElement extends I3cmElement {
       return;
     }
     if (!this.rows.length) {
-      this.replaceChildren(...intro, el("p", { class: "mail-status" }, text(t, "mail-ui-letterheads-none", "No letterheads of earlier versions.")));
+      this.replaceChildren(...intro, el("p", { class: "mail-status" }, text(t, "mail-ui-letterheads-none", "No letterheads of earlier versions that you read.")));
       return;
     }
     const open = this.rows.filter((r) => !r.convertedTo).length;
     this.replaceChildren(...intro,
-      el("p", { class: "mail-status" }, text(t, "mail-ui-letterheads-count", "{n} letterheads, {open} not brought over yet.", { n: this.rows.length, open })),
+      el("p", { class: "mail-status" }, text(t, "mail-ui-letterheads-count", "{n} letterheads that you read, {open} not brought over yet.", { n: this.rows.length, open })),
       el("table", { class: "mail-rows" },
         el("thead", {}, el("tr", {},
           el("th", { scope: "col" }, text(t, "mail-ui-field-name", "Name")),

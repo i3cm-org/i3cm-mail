@@ -87,7 +87,7 @@ export class MyMailboxElement extends I3cmElement {
     const f = el("mail-operation-form", { operation: "mail:createOwnMailbox", "submit-label-key": "mail-ui-create-own", "submit-label": "Create my mailbox" }) as Form;
     f.schema = CREATE_OWN_SCHEMA;
     f.addEventListener("done", () => void this.load());
-    Object.assign(f, { api: this.api, t: this.t, lang: this.lang, theme: this.theme });
+    Object.assign(f, { api: this.api, mt: this.t });
     this.form = f;
     return f;
   }

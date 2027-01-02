@@ -38,6 +38,8 @@ export class MailPrincipalPicker extends I3cmElement {
   private message: string | null = null;
   /** Ids whose names are read, once each. */
   private naming = new Set<string>();
+  /** The names read, by id (null: none readable), for every pick of that id. */
+  private names = new Map<string, string | null>();
 
   get multiple(): boolean { return this.hasAttribute("multiple"); }
   /** The types searched: `ref-type`, else the account and group types of `include`. */
@@ -50,8 +52,8 @@ export class MailPrincipalPicker extends I3cmElement {
   get value(): string[] { return this.picks.map((p) => p.id); }
   set value(v: string[] | string | null) {
     const ids = (Array.isArray(v) ? v : v ? [v] : []).filter((x): x is string => typeof x === "string" && x !== "");
-    const known = new Map(this.picks.map((p) => [p.id, p.name]));
-    this.picks = (this.multiple ? ids : ids.slice(0, 1)).map((id) => ({ id, name: known.get(id) ?? null }));
+    for (const p of this.picks) if (p.name != null && !this.names.has(p.id)) this.names.set(p.id, p.name);
+    this.picks = (this.multiple ? ids : ids.slice(0, 1)).map((id) => ({ id, name: this.names.get(id) ?? null }));
     this.draw();
     void this.nameAll();
   }
@@ -72,14 +74,18 @@ export class MailPrincipalPicker extends I3cmElement {
     const api = this.api as Api | undefined;
     if (!api) return;
     for (const p of this.picks) {
-      if (p.name != null || this.naming.has(p.id)) continue;
+      if (p.name != null || this.naming.has(p.id) || this.names.has(p.id)) continue;
       this.naming.add(p.id);
+      let name: string | null = null;
       try {
-        const o = await (await api(`/v1/objects/${encodeURIComponent(p.id)}`)).json();
-        p.name = nameOf(o);
+        name = nameOf(await (await api(`/v1/objects/${encodeURIComponent(p.id)}`)).json());
       } catch {
-        p.name = null;
+        name = null;
       }
+      // by id: a value set again meanwhile has new picks of the same id
+      this.names.set(p.id, name);
+      this.naming.delete(p.id);
+      for (const x of this.picks) if (x.id === p.id) x.name = name;
       this.draw();
     }
   }
@@ -115,6 +121,9 @@ export class MailPrincipalPicker extends I3cmElement {
 
   /** Choose a hit. */
   choose(p: Pick): void {
+    // a search answer still on its way does not open the hits again
+    ++this.gen;
+    if (p.name != null) this.names.set(p.id, p.name);
     this.picks = this.multiple ? (this.picks.some((x) => x.id === p.id) ? this.picks : [...this.picks, p]) : [p];
     this.hits = [];
     this.query = "";
