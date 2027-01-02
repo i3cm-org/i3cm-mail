@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError, byClass, byTag, click, fakeApi, fire, flush, mount, t, textOf, uid, walk } from "./helpers.mjs";
 const { composeCall, composeValues, splitAddresses, NO_SUBJECT } = await import("../../i3cm/ui/compose.ts");
-const { CAP, END_PAGE, MD_OPTIONS, COUNT_PARALLEL, BATCH_PARALLEL, COUNT_LIMIT, countText, addressOf, mailWindow, mailRowOf, replyAllCc, stateOf, stateText } = await import("../../i3cm/ui/work.ts");
+const { CAP, END_PAGE, MD_OPTIONS, CALLS_PARALLEL, COUNT_PARALLEL, BATCH_PARALLEL, COUNT_LIMIT, countText, addressOf, mailWindow, mailRowOf, replyAllCc, stateOf, stateText } = await import("../../i3cm/ui/work.ts");
 
 const MB = uid(21), MB2 = uid(22), PROT = uid(23), ATT = uid(24), SRC = uid(25);
 const M = (n) => uid(100 + n);
@@ -745,26 +745,36 @@ test("the form keeps its key for the same values after no answer or a gateway's 
   assert.notEqual(keys[5], keys[4], "changed values get a new key");
 });
 
-test("the counts are read a few mailboxes at a time", async () => {
-  let running = 0, most = 0;
+test("the counts are read a few mailboxes at a time, and the page has at most four calls open, the counts included", async () => {
+  let running = 0, most = 0, counting = 0, mostCounting = 0;
   const ids = Array.from({ length: 10 }, (_, i) => uid(500 + i));
+  const mails = {};
+  for (let i = 0; i < 300; i++) mails[uid(70000 + i)] = { id: uid(70000 + i), _version: 1, parts: [{ type: "mail:Mail", attributes: { subject: `m ${i}` } }], references: { mailbox: [ids[0]] } };
   const api = fakeApi(async (req) => {
-    if (req.path.startsWith("/v1/types/mail%3AMailbox/objects")) return { body: ids.map((id) => ({ id })) };
-    if (req.path === "/v1/objects/batch") return { body: { objects: req.body.ids.map((id) => mailbox(id, { name: id })) } };
-    if (req.path.includes("/eval?")) {
-      running++; most = Math.max(most, running);
+    running++; most = Math.max(most, running);
+    const count = req.path.includes("/eval?");
+    if (count) { counting++; mostCounting = Math.max(mostCounting, counting); }
+    try {
       await new Promise((r) => setTimeout(r, 1));
+      if (req.path.startsWith("/v1/types/mail%3AMailbox/objects")) return { body: ids.map((id) => ({ id })) };
+      if (req.path === "/v1/objects/batch") return { body: { objects: req.body.ids.map((id) => mails[id] ?? mailbox(id, { name: id })).filter(Boolean) } };
+      if (count) return { body: [req.path.includes(ids[0]) ? 300 : 2] };
+      if (req.path.includes(`/${ids[0]}/ends/mails`)) return { body: Object.keys(mails).map((id) => ({ id })) };
+      if (req.path.includes("/ends/mails")) return { body: [] };
+      return undefined;
+    } finally {
       running--;
-      return { body: [2] };
+      if (count) counting--;
     }
-    if (req.path.includes("/ends/mails")) return { body: [] };
-    return undefined;
   });
   const e = await mount("mail-work", { api });
-  await flush(40);
+  await flush(80);
   assert.equal(byClass(e, "mail-work-count").length, 10);
-  // the list of the mailbox chosen counts it once more, beside the counts
-  assert.ok(most <= COUNT_PARALLEL + 1 && most > 1, `at most ${COUNT_PARALLEL} at once, and the list's (${most})`);
+  assert.equal(e.rows.length, 300);
+  assert.equal(CALLS_PARALLEL, 4);
+  // the counts, the list's count and its batches of mails share the page's four places
+  assert.ok(most <= CALLS_PARALLEL && mostCounting > 1, `at most ${CALLS_PARALLEL} calls at once (${most}), counts ${mostCounting}`);
+  assert.ok(mostCounting <= COUNT_PARALLEL);
 });
 
 test("the page's Markdown goes through the frame's renderMarkdown with images as text; where it cannot run, the text stays text", async () => {
@@ -779,4 +789,62 @@ test("the page's Markdown goes through the frame's renderMarkdown with images as
   assert.equal(byTag(body, "pre").length, 1);
   assert.match(textOf(body), /javascript:alert/);
   for (const x of walk(e)) assert.ok(!["script", "img", "a"].includes(x.localName) || x.getAttribute("href")?.startsWith("#"), x.localName);
+});
+
+test("choosing another mail or mailbox closes an open form, and asks first when it holds changes", async () => {
+  const api = server({ texts: { [`${M(2)}:md`]: "Hi" } });
+  const e = await mount("mail-work", { api });
+  const asked = [];
+  let answer = false;
+  e.ask = (q) => { asked.push(q); return answer; };
+  await e.choose(MB);
+  await click(byClass(e, "mail-work-open")[1]);
+  // an untouched form closes without a question
+  await click(byClass(e, "mail-work-edit")[0]);
+  assert.equal(byTag(e, "mail-compose").length, 1);
+  await click(byClass(e, "mail-work-open")[0]);
+  assert.equal(byTag(e, "mail-compose").length, 0);
+  assert.equal(asked.length, 0);
+  assert.equal(e.reading.row.id, M(1));
+  // a form with changes: the person says no, the form and the mail shown stay
+  e.newMail();
+  const form = byTag(e, "mail-compose")[0];
+  await fire(byClass(form, "mail-compose-input-subject")[0], "input", { value: "Hello" });
+  await click(byClass(e, "mail-work-open")[1]);
+  assert.deepEqual(asked, ["Discard the changes in the open form?"]);
+  assert.equal(byTag(e, "mail-compose").length, 1);
+  assert.equal(byClass(form, "mail-compose-input-subject")[0].value, "Hello");
+  assert.equal(e.reading.row.id, M(1));
+  await e.choose(MB2);
+  assert.equal(asked.length, 2);
+  assert.equal(e.mailbox, MB);
+  assert.equal(byTag(e, "mail-compose").length, 1);
+  // the same mail again, or the mailbox chosen, asks nothing
+  await click(byClass(e, "mail-work-open")[0]);
+  await e.choose(MB);
+  assert.equal(asked.length, 2);
+  assert.equal(byTag(e, "mail-compose").length, 1);
+  // yes: the form closes and the other mailbox is shown; nothing was saved
+  answer = true;
+  await e.choose(MB2);
+  assert.equal(asked.length, 3);
+  assert.equal(e.mailbox, MB2);
+  assert.equal(byTag(e, "mail-compose").length, 0);
+  assert.ok(!byClass(e, "mail-work-new")[0].hasAttribute("disabled"));
+  assert.equal(ops(api, "draft").length, 0);
+  // a question answered later (a dialog of the page) is awaited; a failure is no
+  e.newMail();
+  await fire(byClass(byTag(e, "mail-compose")[0], "mail-compose-input-subject")[0], "input", { value: "x" });
+  e.ask = () => Promise.reject(new Error("closed"));
+  await e.choose(MB);
+  assert.equal(e.mailbox, MB2);
+  let release;
+  e.ask = () => new Promise((r) => { release = r; });
+  const choosing = e.choose(MB);
+  await flush(5);
+  assert.equal(e.mailbox, MB2);
+  release(true);
+  await choosing;
+  assert.equal(e.mailbox, MB);
+  assert.equal(byTag(e, "mail-compose").length, 0);
 });

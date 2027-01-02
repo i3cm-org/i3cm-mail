@@ -4,7 +4,10 @@
 // frame's sanitizer, or the plain text; never the mail's HTML), its attachments as links to their
 // documents, where it was found and the line of a protecting room. Reply, reply to all, forward,
 // a new draft and the edit of a draft go through <mail-compose>; sending and taking a sending back
-// are the frame's <base-action> on `send` and `withdrawSending`. The server checks every call.
+// are the frame's <base-action> on `send` and `withdrawSending`. Choosing another mail or mailbox
+// closes an open form, after asking when it holds changes not saved. The page has at most
+// `CALLS_PARALLEL` calls of its own open at a time, the counts included. The server checks every
+// call.
 import { I3cmElement, el, loadBatches, objectHref, pageHref, renderMarkdown, type Api } from "@i3cm/ui";
 import { attrsOf, errorView, getJson, isId, operation, pageStyle, protectedLine, text, type Obj, type T } from "./common.ts";
 import { addressOf, type ComposeMode, type ComposeValues, type MailCompose, type Reread } from "./compose.ts";
@@ -39,6 +42,9 @@ export interface RefObj extends Obj {
 /** A mailbox of the list on the left. */
 export interface MailboxEntry { id: string; name: string; account: string; sendFrom: string; smtpAccount: string; count: number | null }
 
+/** The most calls the page has open at the same time: the counts of the mailboxes, the list and
+ *  the mail read share them. */
+export const CALLS_PARALLEL = 4;
 /** Mailboxes counted at the same time. */
 export const COUNT_PARALLEL = 4;
 /** Batches of mails read at the same time. */
@@ -46,6 +52,24 @@ export const BATCH_PARALLEL = 4;
 /** The most `mails.count()` tells: the kernel evaluates a path over at most as many objects of an
  *  end, so a count of this many means "at least this many". */
 export const COUNT_LIMIT = 1000;
+
+/** `api` with at most `n` calls open at a time; further calls wait in turn. A call's place is free
+ *  again once its answer came (or it failed). */
+export function gated(api: Api, n: number): Api {
+  let open = 0;
+  const waiting: Array<() => void> = [];
+  return (async (...args: Parameters<Api>) => {
+    if (open < n) open++;
+    else await new Promise<void>((r) => waiting.push(r));
+    try {
+      return await api(...args);
+    } finally {
+      // the place goes to the next call waiting, else it is free
+      const next = waiting.shift();
+      if (next) next(); else open--;
+    }
+  }) as Api;
+}
 
 /** A count as shown: exact below the limit, else "1000+". */
 export const countText = (n: number): string => (n >= COUNT_LIMIT ? `${COUNT_LIMIT}+` : String(n));
@@ -384,6 +408,16 @@ export class MailWorkElement extends I3cmElement {
   private boxesBox: HTMLElement | null = null;
   private composeBox: HTMLElement | null = null;
   private toolbar: HTMLElement | null = null;
+  /** The question before an open form with changes is closed: true or false, or a Promise of it
+   *  (awaited; a failure is no); the browser's confirm by default. */
+  ask: (question: string) => boolean | Promise<boolean> = (q) => (typeof globalThis.confirm === "function" ? globalThis.confirm(q) : true);
+  private gate: { api: Api; calls: Api } | null = null;
+
+  /** The page's own calls: `api`, at most `CALLS_PARALLEL` at a time. */
+  private get calls(): Api {
+    if (this.gate?.api !== this.api) this.gate = { api: this.api, calls: gated(this.api, CALLS_PARALLEL) };
+    return this.gate.calls;
+  }
 
   override update(): void {
     if (!this.api) return;
@@ -412,7 +446,7 @@ export class MailWorkElement extends I3cmElement {
   async loadBoxes(): Promise<void> {
     let counting: Promise<void> | null = null;
     try {
-      const { boxes, truncated } = await loadMailboxes(this.api);
+      const { boxes, truncated } = await loadMailboxes(this.calls);
       this.boxes = boxes;
       this.boxesTruncated = truncated;
       this.loadError = null;
@@ -425,15 +459,29 @@ export class MailWorkElement extends I3cmElement {
     this.drawAll();
     if (!this.loadError) {
       const boxes = this.boxes;
-      counting = countMailboxes(this.api, boxes, () => { if (this.boxes === boxes) this.drawBoxes(); });
+      counting = countMailboxes(this.calls, boxes, () => { if (this.boxes === boxes) this.drawBoxes(); });
     }
     if (this.mailbox) await this.reload();
     await counting;
   }
 
-  /** Choose a mailbox: its list from the start. */
+  /** Close an open form before the page shows something else; a form with changes not saved is
+   *  closed only when the person says so (`ask`). False when it stays open. */
+  async leaveCompose(): Promise<boolean> {
+    if (!this.composing) return true;
+    if (this.compose?.dirty()) {
+      let yes = false;
+      try { yes = !!(await this.ask(text(this.t as T, "mail-ui-compose-leave", "Discard the changes in the open form?"))); } catch { yes = false; }
+      if (!yes) return false;
+    }
+    if (this.composing) this.closeCompose();
+    return true;
+  }
+
+  /** Choose a mailbox: its list from the start. An open form closes first (`leaveCompose`). */
   async choose(id: string): Promise<void> {
     if (!this.boxes.some((b) => b.id === id)) return;
+    if (id !== this.mailbox && !(await this.leaveCompose())) return;
     this.mailbox = id;
     // a mail still being read belongs to the mailbox left
     this.readGen++;
@@ -468,7 +516,7 @@ export class MailWorkElement extends I3cmElement {
     this.drawList();
     try {
       if (!first && !hasOlder(this.cursor)) { this.listBusy = false; this.drawList(); return; }
-      const { rows, cursor, total } = await mailWindow(this.api, mb, this.query, first ? null : this.cursor);
+      const { rows, cursor, total } = await mailWindow(this.calls, mb, this.query, first ? null : this.cursor);
       if (gen !== this.listGen) return;
       const seen = new Set(this.rows.map((r) => r.id));
       this.rows = sortRows([...this.rows, ...rows.filter((r) => !seen.has(r.id))]);
@@ -482,13 +530,20 @@ export class MailWorkElement extends I3cmElement {
     this.drawList();
   }
 
+  /** Open a mail of the list: another mail than the one shown closes an open form first. */
+  async open(id: string): Promise<void> {
+    if (id !== this.reading?.row.id && !(await this.leaveCompose())) return;
+    await this.read(id);
+  }
+
   /** Read a mail for the reading view. */
   async read(id: string, message: HTMLElement | null = null): Promise<void> {
     const gen = ++this.readGen;
     this.readError = null;
     if (this.reading?.row.id !== id) this.actions.clear();
     try {
-      const o = (await getJson(this.api, `/v1/objects/${encodeURIComponent(id)}`)) as RefObj;
+      const api = this.calls;
+      const o = (await getJson(api, `/v1/objects/${encodeURIComponent(id)}`)) as RefObj;
       const known = this.rows.find((r) => r.id === id);
       const own = mailRowOf(o);
       const row = { ...own, mailbox: known?.mailbox ?? this.mailbox, attachments: known?.attachments ?? own.forwarded.length, attachmentsMore: known?.attachmentsMore ?? false };
@@ -496,22 +551,22 @@ export class MailWorkElement extends I3cmElement {
       // a text the mail has but that cannot be read is a failure, never "no text"
       const textOf = async (type: string): Promise<string | null> => {
         if (!texts.includes(type)) return null;
-        return (await this.api(`/v1/objects/${encodeURIComponent(id)}/texts/${encodeURIComponent(type)}`)).text();
+        return (await api(`/v1/objects/${encodeURIComponent(id)}/texts/${encodeURIComponent(type)}`)).text();
       };
       let md: string | null = null, mdError: unknown = null;
       try { md = await textOf("dms:md"); } catch (e) { mdError = e; }
       const txt = md == null ? await textOf("dms:txt").catch(() => null) : null;
       const ends = async (end: string, limit: number) => {
-        const r = await this.api(`/v1/objects/${encodeURIComponent(id)}/ends/${end}?limit=${limit}`);
+        const r = await api(`/v1/objects/${encodeURIComponent(id)}/ends/${end}?limit=${limit}`);
         const v = (await r.json()) as Array<{ id?: unknown; displayName?: unknown }>;
         return { items: Array.isArray(v) ? v : [], more: r.headers?.get?.("I3cm-Next") != null };
       };
       const att = await ends("attachments", 100).catch(() => ({ items: [], more: false }));
       const src = await ends("sources", 50).catch(() => ({ items: [], more: false }));
       const srcIds = src.items.map((x) => x?.id).filter(isId);
-      const srcObjs = srcIds.length ? await loadBatches<Obj>(this.api, srcIds).catch(() => [] as Obj[]) : [];
+      const srcObjs = srcIds.length ? await loadBatches<Obj>(api, srcIds).catch(() => [] as Obj[]) : [];
       // what a forward draft sends along: mails or documents, named by their subject or title
-      const fwd = row.forwarded.length ? await loadBatches<Obj>(this.api, row.forwarded).catch(() => [] as Obj[]) : [];
+      const fwd = row.forwarded.length ? await loadBatches<Obj>(api, row.forwarded).catch(() => [] as Obj[]) : [];
       const fwdName = new Map(fwd.map((f) => [String(f.id).toLowerCase(), str(attrsOf(f, DOCUMENT).title) || str(attrsOf(f, MAIL).subject)]));
       if (gen !== this.readGen) return;
       this.message = message;
@@ -728,7 +783,7 @@ export class MailWorkElement extends I3cmElement {
       const body = this.rows.map((r) => el("tr", { class: "mail-work-row", "data-id": r.id, "aria-current": this.reading?.row.id === r.id ? "true" : false },
         el("td", {}, formatDate(r.date, this.lang)),
         el("td", {}, outgoing(r) ? `→ ${r.to.join(", ")}` : (r.sender && r.sender !== r.from ? `${r.sender} <${r.from}>` : r.from)),
-        el("td", {}, el("button", { type: "button", class: "mail-work-open", onclick: () => void this.read(r.id) },
+        el("td", {}, el("button", { type: "button", class: "mail-work-open", onclick: () => void this.open(r.id) },
           r.subject || text(t, "mail-ui-no-subject", "(no subject)"))),
         el("td", {}, r.attachments ? `${r.attachments}${r.attachmentsMore ? "+" : ""}` : ""),
         el("td", { class: `mail-work-state mail-work-state-${r.state}` }, stateText(t, r))));

@@ -167,6 +167,8 @@ export class MailCompose extends I3cmElement {
   private base: EditFields = editFieldsOf(composeValues());
   private keys = new RetryKeys();
   private uid = `mc${++seq}`;
+  /** The values the form opened with, to tell whether something was typed since. */
+  private opened = "";
 
   override update(): void { /* drawn by start() */ }
 
@@ -181,8 +183,14 @@ export class MailCompose extends I3cmElement {
     this.conflict = false;
     this.busy = false;
     this.keys = new RetryKeys();
+    this.opened = JSON.stringify(this.values);
     this.draw();
     (this.querySelector<HTMLElement>("[data-focus=\"first\"]"))?.focus();
+  }
+
+  /** Whether the values differ from those the form opened with: changes not saved yet. */
+  dirty(): boolean {
+    return JSON.stringify(this.values) !== this.opened;
   }
 
   private heading(t: T): string {
