@@ -55,18 +55,19 @@ export async function postJson(api: Api, path: string, body: unknown, key: strin
  * is not replayed when the call is made again).
  */
 export class RetryKeys {
-  #open = new Map<string, string>();
+  /** The one request without an answer yet, with its key; any other request drops it. */
+  #open: { what: string; key: string } | null = null;
 
   async post(api: Api, path: string, body: unknown): Promise<unknown> {
     const what = `${path}\n${JSON.stringify(body)}`;
-    const key = this.#open.get(what) ?? newKey();
-    this.#open.set(what, key);
+    const key = this.#open?.what === what ? this.#open.key : newKey();
+    this.#open = { what, key };
     try {
       const answer = await postJson(api, path, body, key);
-      this.#open.delete(what);
+      if (this.#open?.key === key) this.#open = null;
       return answer;
     } catch (e) {
-      if (e instanceof ApiError) this.#open.delete(what);
+      if (e instanceof ApiError && this.#open?.key === key) this.#open = null;
       throw e;
     }
   }

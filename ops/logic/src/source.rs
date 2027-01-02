@@ -78,7 +78,8 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
         )
     };
     // the right first: whoever may not store mails there learns nothing about the id (whether it
-    // exists, or is a mail)
+    // exists, or is a mail); under a protection of the mailbox's room a reader of the mailbox
+    // learns that it names an object of that mailbox (`protection` below)
     let read = host.get_as_system(&mail).ok();
     let mailbox = match &read {
         Some(v) => crate::freeze::one_ref(v, "mailbox"),
@@ -144,8 +145,22 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
         // without a folder the import recorded the filename as `import` cleans it (NFC, no
         // leading dots or spaces, no path, at most 200 bytes): the path given is compared in that
         // form as well, so the importer's own provenance is found again
+        // only for a mail without `folder`: with one the import recorded the folder, which is
+        // compared as a line (`INBOX/Archive` is not the folder `Archive`). The filename form is
+        // made from the raw parameter, as `import` makes it (control characters removed)
         let stored_path = stored("importedPath");
-        let as_file = path.as_deref().and_then(clean::filename);
+        let has_folder = part(&sv, MAIL)
+            .and_then(|m| m.get("folder"))
+            .and_then(Value::as_str)
+            .is_some_and(|f| !f.trim().is_empty());
+        let as_file = if has_folder {
+            None
+        } else {
+            params
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(clean::filename)
+        };
         if IMPORT_WAYS.contains(&origin.as_str())
             && stored("importedVia").as_deref() == Some(origin.as_str())
             && stored("importedAccount").is_some_and(|a| a.to_lowercase() == account.to_lowercase())
@@ -192,7 +207,10 @@ pub fn add_source(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// The kernel's `room.protected` for `addSource` refused at mail `mail` (`read`, as the carrier
 /// read it): for a caller who reads the mail's mailbox, a protected room the mailbox's mails go
 /// to; for a mail without mailbox, to a caller who reads the mail, its protected room. `None`
-/// otherwise: the caller gets `mail.not_importer`, which tells it nothing.
+/// otherwise: the caller gets `mail.not_importer`, which tells it nothing. `params.id` is the mail
+/// as given. So while the mailbox's room is protected a reader of the mailbox learns that the id
+/// names an object of that mailbox (also a mail it cannot read itself); a drone that reads the
+/// mailbox but not its mails must learn of the protection, and it names no other id.
 fn protection(host: &dyn Host, mail: &str, read: Option<&Value>) -> Option<String> {
     let read = read?;
     match crate::freeze::one_ref(read, "mailbox") {
@@ -200,7 +218,7 @@ fn protection(host: &dyn Host, mail: &str, read: Option<&Value>) -> Option<Strin
             let mine = host.get(&mb).ok()?;
             part(&mine, crate::MAILBOX)?;
             let view = host.get_as_system(&mb).unwrap_or(mine);
-            crate::protect::mailbox_refusal(host, &mb, &view, "create@mail:Mail")
+            crate::protect::mailbox_refusal(host, &mb, &view, "create@mail:Mail", mail)
         }
         Ok(None) => {
             host.get(mail).ok()?;

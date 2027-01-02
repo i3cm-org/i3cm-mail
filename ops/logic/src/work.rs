@@ -1957,6 +1957,11 @@ fn prepare_page(host: &dyn Host, params: &Value, cursor: &str) -> Result<Value, 
             }
             _ => {}
         }
+        // a placing phase that found the object in place already wrote nothing: passed, not done
+        if matches!(phase, "mailboxes" | "smtp" | "deposits") && ops.len() == ops_before {
+            passed += 1;
+            continue;
+        }
         if !unprotected(host, &mut ops, ops_before) {
             aligned.retain(|a| a != id);
             protected += 1;

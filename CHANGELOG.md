@@ -11,16 +11,22 @@ Fixes on 0.25.0. `minKernel` stays 0.13.0-beta.7; the WIT world and the operatio
   protecting room in `params.room`) instead of `mail.not_mailbox_admin`; one who cannot read the
   mailbox gets the refusal as before. The page Mailboxes shows the line of the protecting room
   when `protectedBy` is set, and otherwise, where `_may` says the caller may not write the
-  mailbox, the note "Writing only through an unprotected room of the mailbox".
+  mailbox and a room of it is protected, the note "Writing only through an unprotected room of the
+  mailbox". The rooms asked are those the mailbox lies in (without the work rooms) and the room it
+  points to, only after `may` said no.
 - **`createMailbox` with a protected `parent`** answers `room.protected` to a caller who reads
   the room, instead of `rights.denied`.
 - **`addSource` under a protection** answers `room.protected` (403) to a reader of the mailbox,
   by the rule of `import`, instead of `mail.not_importer`. It also compares `path` as `import`
   cleans a filename (NFC, no path, no leading dots or spaces, at most 200 bytes), so an importer's
   own provenance recorded without a folder is found again and no extra source is made; what it
-  stores is unchanged, so earlier sources stay valid.
+  stores is unchanged, so earlier sources stay valid. The filename form counts only for a mail
+  imported without a folder, so a further folder (`INBOX/Archive` to a mail from `Archive`) is
+  still recorded. `params.id` of the refusal is the mail given: a reader of the mailbox learns that
+  the mailbox is protected, nothing about other mails.
 - **`prepareStock`, phase `deniedMailboxes`,** counts `done` only for a mailbox it takes out of the
-  work room; one that does not lie there counts in `passed`, so a second run is empty.
+  work room; one that does not lie there counts in `passed`, so a second run is empty. The
+  placing phases `mailboxes`, `smtp` and `deposits` count an object already in place as `passed`.
 - **Pages:** the operation form gives the focus back to the button that sent, and after a
   refusal without a field to the failure line; Mail stock keeps its buttons, status line and
   answers across calls, so a focused "Stop" keeps the focus and an opened list stays open;

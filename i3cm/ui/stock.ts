@@ -291,9 +291,9 @@ export class StockElement extends I3cmElement {
     flag(ui.stop, "disabled", s.stop);
     // the focus follows the run: Continue started it (now disabled) → Stop; Stop gone → Continue,
     // or the status line when there is nothing to continue
-    if (s.running && focused === ui.cont) ui.stop.focus();
-    else if (!s.running && focused === ui.stop) (s.next ? ui.cont : ui.status).focus();
     flag(ui.status, "hidden", !s.answers.length);
+    if (s.running && focused === ui.cont) ui.stop.focus();
+    else if (!s.running && focused === ui.stop) (s.next || !s.answers.length ? ui.cont : ui.status).focus();
     const line = !s.answers.length ? ""
       : `${s.dry ? `${text(t, "mail-ui-dry-run", "Dry run: nothing was written.")} ` : ""}${s.running ? text(t, "mail-ui-running", "Running… {n} calls so far.", { n: s.totals.calls })
         : s.next ? text(t, "mail-ui-more", "{n} calls; not through yet: continue.", { n: s.totals.calls })

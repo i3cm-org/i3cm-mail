@@ -83,17 +83,39 @@ function mayWriteOf(o: Obj): boolean | null {
 /**
  * The line of a protection at a chosen mailbox: the protecting room when the mailbox is
  * write-protected (`protectedBy`); without it, where the caller may not write the mailbox
- * (`_may`), the note that it is written only through an unprotected room of the mailbox. A
- * mailbox that lies in an unprotected room as well (a work room of the module) carries no
- * `protectedBy`, and the kernel counts a right under a protection only along a path outside
- * protected rooms.
+ * (`_may`) and a room of the mailbox is protected (`roomProtected`), the note that it is written
+ * only through an unprotected room of the mailbox. A mailbox that lies in an unprotected room as
+ * well (a work room of the module) carries no `protectedBy`, and the kernel counts a right under
+ * a protection only along a path outside protected rooms. Without any protection a missing right
+ * is only that: no note.
  */
-export function protectionOf(t: T, m: MailboxRow, api: Api | undefined): HTMLElement | null {
+export function protectionOf(t: T, m: MailboxRow, api: Api | undefined, roomProtected = false): HTMLElement | null {
   const line = protectedLine(m.protectedBy, api);
   if (line) return line;
-  if (m.mayWrite !== false) return null;
+  if (m.mayWrite !== false || !roomProtected) return null;
   return el("p", { class: "mail-hint mail-write-note" },
     text(t, "mail-ui-write-unprotected-only", "Writing only through an unprotected room of the mailbox."));
+}
+
+/** The rooms an object names it lies in (`room`, `rooms`, `placements`). */
+function roomsOfObj(o: Obj): string[] {
+  const out: string[] = [];
+  if (typeof o.room === "string") out.push(o.room);
+  if (Array.isArray(o.rooms)) for (const x of o.rooms) if (typeof x === "string") out.push(x);
+  if (Array.isArray(o.placements)) for (const p of o.placements as Array<{ room?: unknown }>) if (typeof p?.room === "string") out.push(p.room);
+  return out;
+}
+
+/** Whether one of `rooms` is protected against writing (`GET /v1/rooms/{id}`, `protected`); a
+ *  room the caller cannot read counts as not protected. */
+export async function anyProtected(api: Api, rooms: string[]): Promise<boolean> {
+  for (const room of [...new Set(rooms)]) {
+    try {
+      const v = (await getJson(api, `/v1/rooms/${encodeURIComponent(room)}`)) as { protected?: unknown };
+      if (v?.protected === true) return true;
+    } catch { /* not readable: not known as protected */ }
+  }
+  return false;
 }
 
 /** An item of `<base-list-view>`: the name, the access and server line, the switches as badge. */
@@ -137,6 +159,8 @@ export class MailboxesElement extends I3cmElement {
   creating = false;
   selected: MailboxRow | null = null;
   room: string | null = null;
+  /** A room of the chosen mailbox is protected against writing (asked only without the right). */
+  roomProtected = false;
   /** The switches as edited, before they are saved. */
   draft: { depositWithPassword: boolean; fetch: boolean } | null = null;
   busy = false;
@@ -227,10 +251,15 @@ export class MailboxesElement extends I3cmElement {
     try {
       const o = (await getJson(this.api, `/v1/objects/${encodeURIComponent(id)}`)) as Obj;
       const ends = (await getJson(this.api, `/v1/objects/${encodeURIComponent(id)}/ends/room?limit=1`)) as Array<{ id?: unknown }>;
+      const r = Array.isArray(ends) ? ends.find((x) => typeof x?.id === "string")?.id : undefined;
+      const row = rowOf(o);
+      // without protectedBy and without the right: is a room of the mailbox protected?
+      const protectedRoom = row.mayWrite === false && !row.protectedBy
+        ? await anyProtected(this.api, [...(typeof r === "string" ? [r] : []), ...roomsOfObj(o)]) : false;
       if (gen !== this.readGen) return;
       const roomBefore = this.room, idBefore = this.selected?.id;
-      this.selected = rowOf(o);
-      const r = Array.isArray(ends) ? ends.find((x) => typeof x?.id === "string")?.id : undefined;
+      this.selected = row;
+      this.roomProtected = protectedRoom;
       this.room = typeof r === "string" ? r : null;
       this.draft = { depositWithPassword: this.selected.depositWithPassword, fetch: this.selected.fetch };
       if (idBefore !== id) { this.action = null; this.moreNote = false; }
@@ -336,14 +365,18 @@ export class MailboxesElement extends I3cmElement {
       el("button", { type: "button", class: "mail-save", "data-focus": "save", disabled: this.busy, onclick: () => void this.saveSwitches() }, text(t, "mail-ui-save", "Save")));
     // drawn anew: a switch or Save that had the focus has it again (while saving Save is
     // disabled, and the focus waits on the detail)
-    const doc = globalThis.document as Document | undefined, active = doc?.activeElement ?? null;
+    const doc = globalThis.document as Document | undefined;
+    // inside a shadow root the document names only its host
+    const root = (box.getRootNode?.() ?? doc) as (Document | ShadowRoot | undefined);
+    const active = root?.activeElement ?? doc?.activeElement ?? null;
     const had = active && box.contains(active) ? active.getAttribute("data-focus")
-      // lost to the drawing before (on the page's body): the same place again
+      // lost to the drawing while saving (on the page's body): the same place again
       : !active || active === doc?.body ? this.lastFocus : null;
-    this.lastFocus = had;
+    // kept only across a save under way; given back once, then forgotten
+    this.lastFocus = this.busy ? had : null;
     box.replaceChildren(
       el("h3", {}, m.name || m.id),
-      protectionOf(t, m, this.api) ?? "",
+      protectionOf(t, m, this.api, this.roomProtected) ?? "",
       dl, switches,
       this.message ?? "",
       el("div", { class: "mail-actions" }, this.actionOf(m),

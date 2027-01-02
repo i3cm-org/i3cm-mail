@@ -1125,7 +1125,7 @@ pub fn link_mailbox_room(host: &dyn Host, params: &Value) -> Result<Value, Strin
         if let Some(by) = crate::protect::protected_by(&view) {
             return Err(crate::protect::protected_error(by, "write", &id));
         }
-        if let Some(e) = crate::protect::mailbox_refusal(host, &id, &view, "write@mail:Mailbox") {
+        if let Some(e) = crate::protect::mailbox_write_refusal(host, &id, "write@mail:Mailbox") {
             return Err(e);
         }
         return Err(error(

@@ -69,7 +69,9 @@ test("mailboxes: without protectedBy, a mailbox the caller may not write names w
   // lies in a work room as well: no protectedBy, but the kernel refuses writing under the protection
   const only = mailbox(MB, { name: "Office", server: "s", account: "a", depositWithPassword: true },
     { _may: { write: false, writeTypes: { "mail:Mailbox": false } } });
+  let roomProtected = true;
   const serve = (o) => fakeApi((req) => {
+    if (req.method === "GET" && req.path === `/v1/rooms/${ROOM}`) return { body: { id: ROOM, protected: roomProtected } };
     if (req.method === "GET" && req.path === `/v1/objects/${MB}`) return { body: o };
     if (req.method === "GET" && req.path === `/v1/objects/${MB}/ends/room?limit=1`) return { body: [{ id: ROOM }] };
     if (req.method === "GET" && req.path.startsWith("/v1/types/")) return { body: [] };
@@ -81,6 +83,13 @@ test("mailboxes: without protectedBy, a mailbox the caller may not write names w
   assert.equal(byTag(e, "base-protected-by").length, 0);
   assert.equal(byClass(e, "mail-write-note").length, 1);
   assert.match(textOf(byClass(e, "mail-write-note")[0]), /Writing only through an unprotected room of the mailbox/);
+  // no room of the mailbox protected: a missing right is only that, no note
+  roomProtected = false;
+  e = await mount("mail-mailboxes", { api: serve(only) });
+  await e.select(MB);
+  await flush();
+  assert.equal(byClass(e, "mail-write-note").length + byTag(e, "base-protected-by").length, 0);
+  roomProtected = true;
   // write-protected: the line of the protecting room, no note
   e = await mount("mail-mailboxes", { api: serve({ ...only, protectedBy: PROT }) });
   await e.select(MB);
@@ -532,6 +541,17 @@ test("stock and switches: sent again after a network failure, the same key; afte
   assert.equal(orders[0], orders[1]);
   assert.equal(orders[1], orders[2]);
   assert.notEqual(orders[2], orders[3]);
+  // only the last request without an answer keeps its key: A (no answer), B, A again is new
+  const { RetryKeys } = await import("../../i3cm/ui/common.ts");
+  const seen = [];
+  let down = true;
+  const k = new RetryKeys();
+  const kApi = fakeApi((req) => { seen.push(req.headers["Idempotency-Key"]); if (down) throw new TypeError("down"); return { body: {} }; });
+  await k.post(kApi, "/v1/orders", { a: 1 }).catch(() => {});
+  down = false;
+  await k.post(kApi, "/v1/orders", { b: 1 });
+  await k.post(kApi, "/v1/orders", { a: 1 });
+  assert.equal(new Set(seen).size, 3);
 });
 
 test("letterheads: the old ones with whether they were brought over, and the way to tpl", async () => {

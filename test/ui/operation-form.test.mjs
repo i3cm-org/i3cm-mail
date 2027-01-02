@@ -502,6 +502,7 @@ test("the picker on its own: without api it asks the frame, and a search says it
 test("the focus after sending: the button that sent, the field a refusal names, else the failure line", async () => {
   let answer = { body: { mailbox: uid(1) } };
   const { e } = await form(() => answer, { operation: "mail:x", keep: "", "dry-run-param": "dryRun" });
+  document.activeElement = null;
   await type(e, "name", "Office");
   await click(byClass(e, "mail-submit")[0]);
   assert.equal(document.activeElement, byClass(e, "mail-submit")[0]);
@@ -520,4 +521,18 @@ test("the focus after sending: the button that sent, the field a refusal names, 
   assert.equal(line.getAttribute("tabindex"), "-1");
   assert.equal(document.activeElement, line);
   assert.match(textOf(line), /you may not/);
+});
+
+test("the focus after sending stays where the person put it meanwhile", async () => {
+  let release;
+  const { e } = await form(() => new Promise((r) => { release = () => r({ body: {} }); }), { operation: "mail:x", keep: "" });
+  await type(e, "name", "Office");
+  const elsewhere = document.createElement("button");
+  const sending = e.submit();
+  await flush();
+  elsewhere.focus();
+  release();
+  await sending;
+  await flush();
+  assert.equal(document.activeElement, elsewhere);
 });

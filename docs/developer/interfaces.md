@@ -137,7 +137,7 @@ Every answer of `import` falls into one class, which tells an importer what to d
 |---|---|---|---|---|
 | success (`{mail, ...}`) | 200 | `done` | yes | goes on; with the kernel's `Idempotent-Replay: true` it is a replay of an earlier success (`replayed`) |
 | `mail.duplicate` | 409 | `duplicate` | yes | records where it found the mail (`addSource`) and goes on |
-| `integrity.not_unique` (kernel) | 409 | `duplicate` | yes | not an answer of `import` since 0.13: the key is no longer declared unique per room, so two imports of the same mail at the same moment are both stored (see below). Should it come, it is taken as `mail.duplicate`, without `params.existing` |
+| `integrity.not_unique` (kernel) | 409 | `duplicate` | yes | not an answer of `import` since module 0.13: the key is no longer declared unique per room, so two imports of the same mail at the same moment are both stored (see below). Should it come, it is taken as `mail.duplicate`, without `params.existing` |
 | `mail.bad_params` | 400 | `skip` | yes | leaves this message and reports it; the call is wrong for it (see `params.param`) |
 | `mail.too_large` | 422 | `skip` | yes | only for `base64` over 16 MiB: give the original as `upload` instead, which takes any size |
 | `module.content_too_large` (kernel) | | `skip` | yes | as `mail.too_large` |
@@ -187,9 +187,15 @@ like. Only a caller who reads the object (the mailbox for `import`, `addSource` 
 module's refusal as before. A mailbox that also lies in an unprotected room by a placement of its
 own (one that deposits with the password lies in a work room) carries no `protectedBy`, yet a
 caller whose rights lie only inside the protected mailbox room is refused: the kernel counts a
-right under a protection only along a path outside protected rooms. From 0.25.1 `linkMailboxRoom`
-and `addSource` find that case through the rooms the mailbox's mails go to (as `import`), and the
-mailboxes page notes it where `_may` says the caller may not write the mailbox. Its `params` are the module's `{room, art, id, hint}`, not the
+right under a protection only along a path outside protected rooms. From 0.25.1 `addSource` finds
+that case through the rooms the mailbox's mails go to (as `import`), `linkMailboxRoom` through the
+rooms the mailbox lies in (the module's work rooms left out) and the room it points to; both ask
+only after `may` said no, so they never answer `room.protected` where the kernel would allow. The
+mailboxes page notes it where `_may` says the caller may not write the mailbox and a room of the
+mailbox is protected. `params.id` is always the id the caller gave (for `addSource` the mail):
+under a protection of the mailbox's room a reader of the mailbox learns that the mailbox is
+protected, and, at `addSource`, that the id it gave names an object of that mailbox; nothing about
+other mails, and a caller who does not read the mailbox learns nothing. Its `params` are the module's `{room, art, id, hint}`, not the
 kernel's (`type`, `op_index`). Unlike the kernel, which gives a caller who would lack the right
 anyway its usual refusal, the module cannot tell that case apart: such a caller gets
 `room.protected` too, so under a protection both answers may be transient. A write the module

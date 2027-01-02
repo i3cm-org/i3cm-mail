@@ -455,8 +455,9 @@ export class MailOperationForm extends I3cmElement {
     }
     this.#result = { dry: dryRun, answer };
     this.#sync();
-    // the focus back on the button that sent (it was disabled while sending)
-    this.#button(dryRun ? "dry-run" : "submit")?.focus();
+    // the focus back on the button that sent (it was disabled while sending), unless the person
+    // moved on meanwhile
+    if (this.#focusLost()) this.#button(dryRun ? "dry-run" : "submit")?.focus();
     this.dispatchEvent(new CustomEvent(dryRun ? "dry-run" : "done", { detail: { result: answer }, bubbles: true, composed: true }));
     return true;
   }
@@ -478,7 +479,7 @@ export class MailOperationForm extends I3cmElement {
     this.#sync();
     // the focus on the field the refusal names, else on the line of the failure
     if (field) this.#focusFirst();
-    else this.#alert?.querySelector<HTMLElement>('[data-focus="failure"]')?.focus();
+    else if (this.#focusLost()) this.#alert?.querySelector<HTMLElement>('[data-focus="failure"]')?.focus();
     this.dispatchEvent(new CustomEvent("failed", { detail: dryRun ? { error: detail, dryRun: true } : { error: detail }, bubbles: true, composed: true }));
   }
 
@@ -490,6 +491,15 @@ export class MailOperationForm extends I3cmElement {
     const line = el("base-protected-by", { room, refusal: true }) as HTMLElement & { api?: unknown };
     line.api = this.api;
     return line;
+  }
+
+  /** Whether the focus is nowhere, on the page's body or inside the form: a sending may give it
+   *  a place; one the person put elsewhere meanwhile stays. */
+  #focusLost(): boolean {
+    const doc = globalThis.document as Document | undefined;
+    const root = (this.getRootNode?.() ?? doc) as (Document | ShadowRoot | undefined);
+    const a = root?.activeElement ?? doc?.activeElement ?? null;
+    return !a || a === doc?.body || this.contains(a);
   }
 
   /** The button of the bar with `data-focus` `key` (`submit`, `dry-run`). */

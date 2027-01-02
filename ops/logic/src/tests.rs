@@ -3712,6 +3712,20 @@ fn create_mailbox_in_a_protected_parent_answers_room_protected() {
     let e = create_mailbox(&h, &params).unwrap_err();
     assert_protected(&e, "room-mail", "create");
     assert!(h.system_orders.borrow().is_empty());
+    // protected through a room above: the protecting room is named
+    add_view(
+        &h,
+        "rc",
+        json!({ "id": "rc", "parts": [ { "type": ROOM, "attributes": { "name": "c" } } ], "references": { "parent": ["room-mail"] } }),
+    );
+    h.room_grants
+        .push(("rc".into(), "create@mail:Mailbox+dms:Channel".into()));
+    let below = json!({ "name": "Inbox", "server": "imap.example.org:993", "account": "acc", "parent": "rc" });
+    assert_protected(
+        &create_mailbox(&h, &below).unwrap_err(),
+        "room-mail",
+        "create",
+    );
     // a caller who cannot read the parent learns nothing: the rights refusal, as before
     h.hidden.push("room-mail".into());
     assert_eq!(
@@ -4270,6 +4284,39 @@ fn link_mailbox_room_names_a_protected_room_of_a_mailbox_that_lies_in_a_work_roo
         "mail.not_a_mailbox"
     );
     assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn link_mailbox_room_asks_the_rooms_the_mailbox_lies_in() {
+    // a further room the mailbox lies in is protected, its room is not: the caller's right lay
+    // only in the protected one
+    let mut h = admin_host();
+    h.views.borrow_mut()[0].1 = json!({ "id": "mb1", "room": "r1", "rooms": ["r1", "r2"],
+        "placements": [ { "room": "r1", "origin": "own" }, { "room": "r2", "origin": "own" } ],
+        "created_at": "2026-11-01T10:00:00Z",
+        "parts": [ { "type": MAILBOX, "attributes": { "name": "n", "server": "s", "account": "a" } } ] });
+    h.protected = vec!["r2".into()];
+    h.grants
+        .push(("mb1".into(), "write@mail:Mailbox".into(), false));
+    assert_protected(
+        &link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err(),
+        "r2",
+        "write",
+    );
+    // a connection mailbox does not lie in `mail-private`: its protection is no reason here
+    let mut h = admin_host();
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["connection"] = json!("conn1");
+    h.protected = vec![ROOM_PRIVATE.into()];
+    h.grants
+        .push(("mb1".into(), "write@mail:Mailbox".into(), false));
+    assert_eq!(
+        err_id(&link_mailbox_room(&h, &json!({ "id": "mb1" })).unwrap_err()),
+        "mail.not_mailbox_admin"
+    );
+    // with the right: never `room.protected` where the kernel allows
+    let mut h = admin_host();
+    h.protected = vec!["r9".into()];
+    assert!(link_mailbox_room(&h, &json!({ "id": "mb1" })).is_ok());
 }
 
 #[test]
@@ -8293,6 +8340,33 @@ fn prepare_stock_takes_mailboxes_that_may_not_deposit_out_of_the_work_room() {
     assert!(m.contains(
         "{ type: \"mail:Mailbox\", on: \"update\", phase: \"after\", op: \"endDeposits\" }"
     ));
+}
+
+#[test]
+fn prepare_stock_places_and_counts_done_only_what_it_placed() {
+    let h = rooms_host();
+    add_view(
+        &h,
+        "mbD",
+        json!({ "id": "mbD", "rooms": ["rD", ROOM_DEPOSIT], "parts": [ { "type": MAILBOX, "attributes": { "name": "D", "server": "s", "account": "d", "access": "davmail" } } ], "references": { "room": ["rD"] } }),
+    );
+    add_view(
+        &h,
+        "mbE",
+        json!({ "id": "mbE", "rooms": ["rE"], "parts": [ { "type": MAILBOX, "attributes": { "name": "E", "server": "s", "account": "e", "access": "davmail" } } ], "references": { "room": ["rE"] } }),
+    );
+    h.found.borrow_mut().push((
+        "@reachedOverImap".into(),
+        json!([{ "id": "mbD" }, { "id": "mbE" }]),
+    ));
+    let out = prepare_stock(&h, &json!({ "after": "mailboxes:" })).unwrap();
+    assert_eq!(out["phase"], "mailboxes");
+    assert_eq!(out["done"], 1, "{out}");
+    assert_eq!(out["passed"], 1, "mbD lies there already: {out}");
+    assert_eq!(
+        last_sys(&h),
+        json!([{ "op": "place", "id": "mbE", "room": ROOM_DEPOSIT }])
+    );
 }
 
 #[test]
@@ -14080,7 +14154,7 @@ const PLAIN_MAIL: &str =
 
 #[test]
 fn an_imported_mail_stays_open_with_its_marker_and_archive_order() {
-    for folder in [None, Some("INBOX/Archiv"), Some("Junk")] {
+    for folder in [None, Some("INBOX/Archive"), Some("Junk")] {
         let h = Fake::new();
         let out = import_into(&h, folder, PLAIN_MAIL).unwrap();
         assert_eq!(out["frozen"], false, "{folder:?}");
@@ -14808,10 +14882,15 @@ fn imported_with(extra: Value) -> Fake {
     // the stored mail, read again by a later call
     let h = Fake::new();
     set_account(&h);
+    // the folder stays at the mail, as `import` stores it
+    let mut mail = json!({ "subject": "s" });
+    if let Some(f) = extra.get("folder").and_then(Value::as_str) {
+        mail["folder"] = json!(crate::clean::line(f));
+    }
     add_view(
         &h,
         "m1",
-        json!({ "id": "m1", "rooms": ["r1"], "parts": [ { "type": MAIL, "attributes": { "subject": "s" } },
+        json!({ "id": "m1", "rooms": ["r1"], "parts": [ { "type": MAIL, "attributes": mail },
             { "type": "mail:Imported", "attributes": values } ], "references": { "mailbox": ["mb1"] } }),
     );
     h
@@ -14820,10 +14899,10 @@ fn imported_with(extra: Value) -> Fake {
 #[test]
 fn add_source_after_a_repeated_import_records_nothing_new() {
     // with a folder: the account in any case and the same folder are the mail's own import
-    let h = imported_then(Some("INBOX/Archiv"));
+    let h = imported_then(Some("INBOX/Archive"));
     let out = add_source(
         &h,
-        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": " INBOX/Archiv " }),
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": " INBOX/Archive " }),
     )
     .unwrap();
     assert_eq!(
@@ -14832,10 +14911,10 @@ fn add_source_after_a_repeated_import_records_nothing_new() {
     );
     assert!(h.system_orders.borrow().is_empty());
     // another folder is a further source
-    let h = imported_then(Some("INBOX/Archiv"));
+    let h = imported_then(Some("INBOX/Archive"));
     let out = add_source(
         &h,
-        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "inbox/archiv" }),
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "inbox/archive" }),
     )
     .unwrap();
     assert_eq!(out["created"], true);
@@ -14861,10 +14940,10 @@ fn add_source_after_a_repeated_import_records_nothing_new() {
 fn add_source_finds_the_filename_as_import_cleaned_it() {
     // without a folder the import stored the filename cleaned (no path, no leading dots or
     // spaces, NFC): the importer gives the name as it had it, and its own provenance is found
-    let raw = "exports/../  ..Rechnung Ma\u{0308}rz.eml";
+    let raw = "exports/../  ..Invoice Ma\u{0308}rch.eml";
     let h = imported_with(json!({ "filename": raw }));
     let stored = h.get("m1").unwrap()["parts"][1]["attributes"]["importedPath"].clone();
-    assert_eq!(stored, json!("Rechnung M\u{00e4}rz.eml"));
+    assert_eq!(stored, json!("Invoice M\u{00e4}rch.eml"));
     let out = add_source(
         &h,
         &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": raw }),
@@ -14878,7 +14957,7 @@ fn add_source_finds_the_filename_as_import_cleaned_it() {
     // the name as stored is found as before
     let out = add_source(
         &h,
-        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "Rechnung M\u{00e4}rz.eml" }),
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "Invoice M\u{00e4}rch.eml" }),
     )
     .unwrap();
     assert_eq!(out["created"], false, "{out}");
@@ -14895,13 +14974,36 @@ fn add_source_finds_the_filename_as_import_cleaned_it() {
         .unwrap();
     assert_eq!(c["types"][SOURCE]["path"], "exports/other.eml");
     // a folder stays a folder: compared as a line, never cut to its last step
-    let h = imported_then(Some("INBOX/Archiv"));
+    let h = imported_then(Some("INBOX/Archive"));
     let out = add_source(
         &h,
-        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "Archiv" }),
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "Archive" }),
     )
     .unwrap();
     assert_eq!(out["created"], true, "{out}");
+    // and the other way round: a stored folder is never met by the last step of a longer path,
+    // nor by a name that loses its leading dot as a filename
+    for (stored, given) in [
+        ("Archive", "INBOX/Archive"),
+        ("Sent", ".Sent"),
+        ("Sent", "INBOX\\Sent"),
+    ] {
+        let h = imported_then(Some(stored));
+        let out = add_source(
+            &h,
+            &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": given }),
+        )
+        .unwrap();
+        assert_eq!(out["created"], true, "{stored} / {given}: {out}");
+    }
+    // without a folder the filename is cleaned from the raw value, control characters removed
+    let h = imported_with(json!({ "filename": "a\tb.eml" }));
+    let out = add_source(
+        &h,
+        &json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "a\tb.eml" }),
+    )
+    .unwrap();
+    assert_eq!(out["created"], false, "{out}");
 }
 
 #[test]
@@ -14911,7 +15013,10 @@ fn add_source_under_a_protection_of_the_mailbox_room_answers_room_protected() {
     h.protected = vec!["r1".into()];
     let p =
         json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "Other" });
-    assert_protected(&add_source(&h, &p).unwrap_err(), "r1", "create");
+    let e = add_source(&h, &p).unwrap_err();
+    assert_protected(&e, "r1", "create");
+    // the id given, not the mailbox: no id the caller did not name
+    assert_eq!(err_params(&e)["id"], "m1", "{e}");
     assert!(h.system_orders.borrow().is_empty());
     // a caller who cannot read the mailbox: the module's refusal, which tells it nothing
     h.hidden.push("mb1".into());
@@ -14923,6 +15028,46 @@ fn add_source_under_a_protection_of_the_mailbox_room_answers_room_protected() {
     let mut h = imported_then(Some("INBOX"));
     h.protected = vec!["r9".into()];
     assert_eq!(add_source(&h, &p).unwrap()["created"], true);
+}
+
+#[test]
+fn add_source_of_a_mail_without_mailbox_names_the_protection_to_a_reader_of_the_mail() {
+    let mut h = imported_then(Some("INBOX"));
+    h.views
+        .borrow_mut()
+        .iter_mut()
+        .find(|(i, _)| i == "m1")
+        .unwrap()
+        .1["references"] = json!({});
+    h.protected = vec!["r1".into()];
+    let p =
+        json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "Other" });
+    let e = add_source(&h, &p).unwrap_err();
+    assert_protected(&e, "r1", "create");
+    assert_eq!(err_params(&e)["id"], "m1");
+    // a caller who cannot read the mail learns nothing
+    h.hidden.push("m1".into());
+    assert_eq!(
+        err_id(&add_source(&h, &p).unwrap_err()),
+        "mail.not_importer"
+    );
+    assert!(h.system_orders.borrow().is_empty());
+}
+
+#[test]
+fn add_source_at_a_connection_mailbox_asks_mail_private_as_well() {
+    // the mails of a connection's mailbox are created in `mail-private`: its protection counts
+    let mut h = imported_then(Some("INBOX"));
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["connection"] = json!("conn1");
+    h.views.borrow_mut()[0].1["parts"][0]["attributes"]["access"] = json!("davmail");
+    h.protected = vec![ROOM_PRIVATE.into()];
+    h.grants
+        .push(("r1".into(), "create@mail:Mail".into(), false));
+    let p =
+        json!({ "mail": "m1", "origin": "imap", "account": "pia@example.org", "path": "Other" });
+    let e = add_source(&h, &p).unwrap_err();
+    assert_protected(&e, ROOM_PRIVATE, "create");
+    assert_eq!(err_params(&e)["id"], "m1");
 }
 
 // ---------------------------------------------------------------- review fixes

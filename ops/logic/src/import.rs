@@ -711,7 +711,7 @@ pub fn import(host: &dyn Host, params: &Value) -> Result<Value, String> {
                 // are created)
                 if readable
                     && let Some(e) =
-                        crate::protect::mailbox_refusal(host, mb, &view, "create@mail:Mail")
+                        crate::protect::mailbox_refusal(host, mb, &view, "create@mail:Mail", mb)
                 {
                     return Err(e);
                 }
