@@ -34,8 +34,12 @@ queue and reports back. Received and sent mails are frozen: they can no longer b
 deleted. An archiving worker (also a separate program) makes a PDF/A copy of each frozen mail,
 which the module stores beside the mail. The module does not fetch or send mail itself.
 
-From 0.23 it needs kernel 0.13.0-beta.6 (`minKernel`, with the feature `host-room-protection`:
-a write refused under a room protected against writing answers the kernel's `room.protected`).
+From 0.24 it needs kernel 0.13.0-beta.7 (`minKernel`, with the features `room-kind-later`,
+`object-protected-by` and `hook-report`: only an object's own placements lift a protection, the
+module answers with the object's `protectedBy`, gives rooms their kind in `prepareStock` and
+reports what its lifecycle hook passed over). From 0.23 it needed kernel 0.13.0-beta.6 (with the
+feature `host-room-protection`: a write refused under a room protected against writing answers
+the kernel's `room.protected`).
 From 0.22 it needed kernel 0.13.0-beta.5 with room kinds and seats (the kernel
 features `room-kinds`, `seats` and `query-room`, besides `module-transactions`, `failures` and
 `weak-references`): the room of every mailbox is of the room kind `mail:mailbox`, with the seats `informed`,
@@ -806,7 +810,8 @@ or depositing drone has work on an object, the object lies in its work room as w
   moved mail's attachments follow it: the module calls `dms:alignRooms` for them afterwards.
 - `setup` (lifecycle hooks `activate` and `upgrade`) does no work over the stock but the phase
   `roomKinds` (the rooms of mailboxes made before 0.22 get the room kind, at most 50 per section;
-  from 0.23.1 a room protected against writing is passed over and counted) and the tenant's key
+  from 0.23.1 a room protected against writing is passed over and counted, from 0.24.0 reported
+  in the hook's `report` and given its kind by `prepareStock` once the protection is lifted) and the tenant's key
   of the sealed cursors (the kernel runs each section as one order within 10 s and holds the
   module back until it succeeds); it answers `{"linked": 0, "created": 0, "skipped": [], "more",
   "state"?, "roomKinds", "protectedRooms", "pendingMailboxRooms", "pendingChannels",

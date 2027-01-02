@@ -147,7 +147,7 @@ Every answer of `import` falls into one class, which tells an importer what to d
 | `mail.order_result` | 400 | `retry` | no | tries again later: the kernel answered the module unexpectedly |
 | `dms.channel_paused` (from 0.15) | | `wait` | no | waits and tries again later; nothing is lost |
 | `dms.channel_retired` (from 0.15) | | `stop` | yes | stops for this mailbox for good |
-| `room.protected` (kernel, from kernel 0.13.0-beta.6; passed on from mail 0.23.0) | 400 (403 from a later kernel) | `wait` | no | transient: the mailbox's room (or a room above it) is protected against writing; reports again later, once the protection is lifted, and never redoes the work outside because of it (no second fetch, append or send); tell it by the id, not by the status: through a module operation kernel 0.13.0-beta.6 answers it with 400 |
+| `room.protected` (kernel, from kernel 0.13.0-beta.6; passed on from mail 0.23.0) | 403 | `wait` | no | transient: the object, or the room it is written in, is protected against writing; reports again later, once the protection is lifted, and never redoes the work outside because of it (no second fetch, append or send). From mail 0.24.0 (kernel 0.13.0-beta.7) it is 403 on every path, through module operations and for a failed attempt reported without a lock (`fail`) as well; tell it by the id all the same. Met at an object a drone holds work on, it is a fault of operation (someone protected a room while work was open): log it, pause, report again |
 | `mail.connection_unavailable` (`createConnectionMailbox`) | 404 | `stop` | yes | stops for this connection: the caller cannot read it |
 | `mail.connection_unplaced` (`createConnectionMailbox`) | 422 | `stop` | yes | stops for this connection: it lies in no room of its own or in more than one; not worth a retry until it is placed in exactly one |
 | any other `error_id` | | by status | | 5xx `retry`, anything else `skip`; an unknown id is never a reason to stop |
@@ -156,26 +156,47 @@ The class decides, not the status: where the status is left open, it is the kern
 
 **Protected rooms.** From kernel 0.13.0-beta.6 a room can be protected against writing; every
 write there is refused with `room.protected` (403, `params.room` the protecting room, `params.art`
-the art), and `may` answers `false` there. From 0.23.0 the module passes it on wherever its own
-check of a right would have refused instead (`import`, `send`, `cancelSend`, the reports of the
-drones and workers: `sent`, `beginAttempt`, `recordAttempt`, `beginDeposit`, `deposited`,
-`storeArchivePdf`, `addTnefParts`, `cutMail`, `failCut`, the re-check reports, `attachArchivePdf`):
-it reads the protection of the object's rooms (`room-protection`, in the caller's identity; of a
-work room, and of a room of the module's own below `mail` or `mail-private` the caller cannot ask
-about, as the module's carrier; for a mailbox of a mailbox connection also `mail-private`, where
-its mails are created) and answers `room.protected` instead of `mail.not_importer`,
-`mail.not_a_mail`, `mail.not_dispatcher` and the like. Only a caller who reads the object (the
-mailbox for `import`) learns of it; one who does not gets the module's refusal as before. Its
-`params` are the module's `{room, art, id, hint}`, not the kernel's (`type`, `op_index`). Unlike
-the kernel, which gives a caller who would lack the right anyway its usual refusal, the module
-cannot tell that case apart: such a caller gets `room.protected` too, so under a protection both
-answers may be transient. A write the module makes as its carrier into a protected room fails
-with the kernel's own `room.protected`. For every caller the class is `wait`: transient, report again later, never redo the
-work outside (a fetch, an append, a send) because of it. A protection of the mailbox's room alone does not keep a job from a drone: the job lies in
-the way's work room, which stays open, so the drone's filter lock still hands it out and every
-report about it is refused. The drone reports again with a pause and does not hold up its other
-jobs meanwhile; it starts no new attempt (`beginAttempt` and `beginDeposit` answer
-`room.protected`).
+the art), and `may` answers `false` there. From kernel 0.13.0-beta.7 (mail 0.24.0) only an
+object's own placements (created, placed or moved there) lift a protection: an object none of
+whose own placements lies outside a protected area, and that lies in one (also through its whole,
+as an attachment through its mail), is write-protected. It is then not written, frozen, hidden,
+given a type, or placed or moved anywhere else, and the kernel names the protecting room in
+`protectedBy` of its view, the same for every caller. An object with an own placement outside
+(a queued mail or deposit placed in the way's work room) stays writable through the rights there.
+
+From 0.23.0 the module passes `room.protected` on wherever its own check of a right would have
+refused instead (`import`, `send`, `cancelSend`, the reports of the drones and workers: `sent`,
+`beginAttempt`, `recordAttempt`, `beginDeposit`, `deposited`, `storeArchivePdf`, `addTnefParts`,
+`cutMail`, `failCut`, the re-check reports, `attachArchivePdf`). From 0.24.0 it answers with the
+object's `protectedBy`; for an object that is not write-protected but refuses the caller because
+the caller's rights lie only inside a protected area, it reads the protection of the object's
+rooms (`room-protection`, in the caller's identity; of a work room, and of a room of the module's
+own below `mail` or `mail-private` the caller cannot ask about, as the module's carrier; for a
+mailbox of a mailbox connection also `mail-private`, where its mails are created). It answers
+`room.protected` instead of `mail.not_importer`, `mail.not_a_mail`, `mail.not_dispatcher` and the
+like. Only a caller who reads the object (the mailbox for `import`) learns of it; one who does not
+gets the module's refusal as before. Its `params` are the module's `{room, art, id, hint}`, not the
+kernel's (`type`, `op_index`). Unlike the kernel, which gives a caller who would lack the right
+anyway its usual refusal, the module cannot tell that case apart: such a caller gets
+`room.protected` too, so under a protection both answers may be transient. A write the module
+makes as its carrier into a protected room fails with the kernel's own `room.protected`.
+
+For every caller the class is `wait`: transient, report again later, never redo the work outside
+(a fetch, an append, a send) because of it. At an object a drone holds work on it is a fault of
+operation: someone protected a room while the work was open. The drone logs it, reports again with
+a pause and does not hold up its other jobs meanwhile. The only exception is the sending drone
+after the SMTP server accepted the mail: it keeps its journal of the accepted send until
+`recordAttempt` goes through, however long the protection lasts. A protection of the mailbox's
+room alone does not keep a job from a drone when the mail or deposit lies in the way's work room
+by a placement of its own: it is not write-protected then, and the drone's reports go through the
+rights of the work room. A mail that lies only in protected rooms answers `room.protected` to
+`beginAttempt` as well, and the drone starts no attempt.
+
+The runs over the stock (`prepareStock`, `freezeReady`, `freezeStock`, `convertStock`,
+`upgradeStock`, the passes of `linkMailboxRoom`) pass over write-protected objects and protected
+rooms, count them (`protected`, in `prepareStock` moves `left` with the reason `protected`), move
+their cursor on and find them again once the protection is lifted; they neither fail nor write a
+log line per run for them.
 
 Since version 0.14 `import` refuses no message for its content: one the module cannot read or cut
 (`mail.unparsable`, `mail.too_many_parts`, too deep a nesting, a MIME limit) is stored uncut and cut

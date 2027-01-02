@@ -9,7 +9,7 @@ archive PDFs and unpack TNEF attachments are separate programs the operator runs
 
 | Item | Requirement |
 |---|---|
-| Kernel | 0.13.0-beta.6 or later (`minKernel`; from mail 0.23.0, the first kernel release with rooms protected against writing and `room-protection` for module code; from mail 0.22 0.13.0-beta.5, the first kernel release with room kinds and seats, the hook parameters `new` and `deletedWith` the module's hooks go by, and seat groups that end with their room) with the kernel features `module-transactions`, `failures`, `weak-references`, `room-kinds`, `seats`, `query-room` and `host-room-protection` (`kernelFeatures`): from mail 0.23.0 the component imports `room-protection`, so that a write refused under a protected room answers the kernel's `room.protected` rather than a refusal of the module; from mail 0.22 the rooms of mailboxes are of the room kind `mail:mailbox` with seats, `readers` is derived from the seats (`@seat`), the component imports `seat-holders` and `seats-of`, and the room of a deleted mailbox is checked with `query` by room (`query-room`) before it goes, so mail 0.22 needs a kernel that has room kinds, seats and that query; from mail 0.19 `readers` of a mailbox is a weak reference, which an earlier kernel would ignore (the reference would protect its target there); from mail 0.18 the component imports `blockers` (what would stand in the way of a delete), which earlier kernels do not offer, and relies on references protecting their target. A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit), and a kernel before 0.13.0-beta.6 refuses this version by its `minKernel`. Check a kept package before upgrading the kernel with `i3cm-server module check`. |
+| Kernel | 0.13.0-beta.7 or later (`minKernel`; from mail 0.24.0, with `room-kind-later`, `object-protected-by` and `hook-report`; from mail 0.23.0 0.13.0-beta.6, the first kernel release with rooms protected against writing and `room-protection` for module code; from mail 0.22 0.13.0-beta.5, the first kernel release with room kinds and seats, the hook parameters `new` and `deletedWith` the module's hooks go by, and seat groups that end with their room) with the kernel features `module-transactions`, `failures`, `weak-references`, `room-kinds`, `seats`, `query-room` and `host-room-protection` (`kernelFeatures`): from mail 0.23.0 the component imports `room-protection`, so that a write refused under a protected room answers the kernel's `room.protected` rather than a refusal of the module; from mail 0.22 the rooms of mailboxes are of the room kind `mail:mailbox` with seats, `readers` is derived from the seats (`@seat`), the component imports `seat-holders` and `seats-of`, and the room of a deleted mailbox is checked with `query` by room (`query-room`) before it goes, so mail 0.22 needs a kernel that has room kinds, seats and that query; from mail 0.19 `readers` of a mailbox is a weak reference, which an earlier kernel would ignore (the reference would protect its target there); from mail 0.18 the component imports `blockers` (what would stand in the way of a delete), which earlier kernels do not offer, and relies on references protecting their target. A kernel from 0.12.2 to 0.13.0-alpha.1 refuses the package (`module.bad_part`); a kernel of 0.13.0-alpha.2 or later checks the component at installation (`module.code_mismatch` for code that does not fit), and a kernel before 0.13.0-beta.6 refuses this version by its `minKernel`. Check a kept package before upgrading the kernel with `i3cm-server module check`. |
 | Modules | `base`, `tpl` 0.5.0-alpha.3 or later (from mail 0.17: letterheads are template series of `tpl`; from mail 0.18 of kind `letterhead`, which `tpl` has from 0.5.0-alpha.3; it needs kernel 0.13.0-alpha.3 and `tasks`), and `dms` 0.7.0-alpha.22 or later (from mail 0.20: `dms:alignRooms` with `from` for the module that owns a document's type, with which the mails follow their mailbox into another room; from mail 0.19.1 0.7.0-alpha.20 or later: its records of a document, its `concerns` and its channel readers are weak references, which protect no target, so the module no longer counts them as released by `dms`; from mail 0.18 0.7.0-alpha.15 or later: its delete guard asks for `dms:Document` or a type of the document's own module, so a right on a type another module attached to a mail does not delete it; from mail 0.16.2 0.7.0-alpha.9 or later: the filter `withoutChannel` reads `formerRooms` of a channel, and the documents of a channel move along when its mailbox changes room; on kernel 0.13.0-alpha.2 and later `dms:adoptChannel` fails on earlier versions with `object.not_found`). Upgrade `dms` right after the kernel and before `mail` |
 | Module world | the component is built against `i3cm:module@0.13.0` of kernel 0.13.0-beta.6 and imports the seats of the kernel (`seat-holders`, `seats-of`) and `room-protection` (besides explicit transactions, `fail` and `blockers` for module code; `minKernel` and `kernelFeatures` in `module.ts`). Since WIT 0.10 `may(<room>, "create@…")` answers as an order creating in the room would, also when the caller cannot read the room |
 | Mandatory | yes: the module is active in every tenant |
@@ -211,6 +211,29 @@ caller who may create mailboxes at once with nothing done and `next` null. Mails
 (imported into a room) are a stock of their own: with any mail in the tenant the runs refuse a
 caller who manages no mailbox, as before.
 
+## Upgrading to module 0.24: kernel 0.13.0-beta.7 first
+
+Upgrade the kernel to 0.13.0-beta.7 or later first (with the features `room-kind-later`,
+`object-protected-by` and `hook-report` beside those of 0.23); an earlier kernel refuses the module
+by its `minKernel`. The kernel protects more strictly now: only an object's own placements lift a
+protection, and a write-protected object is not placed elsewhere. `room.protected` is 403 on every
+path.
+
+- The lifecycle hook `setup` reports the mailbox rooms it passed over for a protection in the sync
+  report (`report.protectedRooms`). `prepareStock` catches up once the protection is lifted: its new
+  phase `roomKinds` (after `channel`, before `seats`) gives those rooms their kind, for the rooms the
+  module's carrier made; a room still protected is counted in `protected`, one someone else made in
+  `notOwn` (it gets its kind in a later upgrade). Run `prepareStock` after lifting the protection.
+- The runs over the stock (`prepareStock`, `freezeReady`, `freezeStock`, `convertStock`,
+  `upgradeStock`, the passes of `linkMailboxRoom`) pass over write-protected mails and protected
+  rooms, count them (`protected`; moves of mails in `left` with the reason `protected`) and take
+  them up again once the protection is lifted. The phase `seats` leaves a protected room as it is
+  (`refused.protected`).
+- A mailbox administrator holds the fetching drone back from a mailbox with the new switch
+  `fetch: false` (filter `fetching`); missing means fetching, as before.
+- The phase `recheck` of `prepareStock` pages through all top mails and judges them by size
+  (filter `recheckScan`), so it moves on over a large stock instead of running out of time.
+
 ## Upgrading to module 0.23: kernel 0.13.0-beta.6 first
 
 From 0.23.1 an upgrade does not hang under a room protected against writing: the lifecycle hook
@@ -218,12 +241,12 @@ From 0.23.1 an upgrade does not hang under a room protected against writing: the
 in `protectedRooms`; until the room has its kind the phase `seats` of `prepareStock` refuses it
 with the reason `room`, and nobody can be seated there. **Lift the protection of mailbox rooms
 before the upgrade**, and protect them again afterwards. A room skipped because it was protected
-gets its kind with a later module version, which catches up in `prepareStock` once the kernel
-allows it (kernel 0.13.0-beta.7).
+gets its kind from `prepareStock` once the protection is lifted (phase `roomKinds`, from 0.24.0
+with kernel 0.13.0-beta.7).
 
 Upgrade the kernel to 0.13.0-beta.6 or later first (with the feature `host-room-protection`
 beside those of 0.22); an earlier kernel refuses the module by its `minKernel`. Under a room protected against writing, imports, sends and the reports of drones and
-workers now answer the kernel's `room.protected` (HTTP 400 through module operations on kernel 0.13.0-beta.6, 403 from a later kernel; tell it by the id) instead of a refusal of the module
+workers now answer the kernel's `room.protected` (HTTP 400 through module operations on kernel 0.13.0-beta.6, 403 from kernel 0.13.0-beta.7 and mail 0.24.0; tell it by the id) instead of a refusal of the module
 (`mail.not_importer`, `mail.not_a_mail`, …); the drones report again once the protection is
 lifted. Deactivated accounts are no longer seated: `createMailbox` returns them in
 `readers.notSeated`, and the phase `seats` of `prepareStock` keeps their old assignments and counts

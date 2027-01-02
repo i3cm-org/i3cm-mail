@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.24.0 (2027-01-02)
+
+Follows kernel 0.13.0-beta.7: stricter room protection, `protectedBy` on objects, a room kind
+given later outside the lifecycle hook and the hook's `report`. Built against kernel
+0.13.0-beta.7; **`minKernel` rises to 0.13.0-beta.7**, with the new kernel features
+`room-kind-later`, `object-protected-by` and `hook-report` in `kernelFeatures`. The WIT world is
+unchanged.
+
+- **Only own placements lift a protection.** From kernel 0.13.0-beta.7 an object none of whose own
+  placements lies outside a protected area is write-protected, also when its whole or a placement
+  rule puts it into an unprotected room (an attachment through its mail), and it is not placed or
+  moved elsewhere. Where the module's own check of a right refuses, it now answers `room.protected`
+  with the object's `protectedBy`; for an object that is not write-protected but refuses a caller
+  whose rights lie only inside a protected area it reads the protection of the object's rooms, as
+  before.
+- **`room.protected` is 403 on every path.** Through module operations and for a failed attempt
+  reported without a lock (`fail`) the kernel answers 403 now, no longer 400 or 404. At an object a
+  drone holds work on it is a fault of operation (a room was protected while work was open): report
+  again later; the sending drone keeps its journal after the SMTP server accepted a mail.
+- **The runs over the stock pass over what a protection keeps them from writing.** `prepareStock`,
+  `freezeReady`, `freezeStock`, `convertStock`, `upgradeStock`, the inbox upgrade and the passes of
+  `linkMailboxRoom` pass over write-protected objects and operations into, out of or on protected
+  rooms, count them (`protected`; moves of mails in `left` with the reason `protected`; `freezeStock`
+  in `skippedFor.protected`), move their cursor on and take them up again once the protection is
+  lifted, without failing and without a log line per run. A freeze the kernel refuses with
+  `room.protected` because a part lies in a protected area counts the same. A moved mailbox keeps
+  its `movedFrom` while a mail is left for a protection. `convertStock` reads on over pages of
+  passed mails only (at most 10 per run). The phase `seats` leaves a protected room as it is
+  (`refused.protected`).
+- **`prepareStock` gives the rooms `setup` passed over their kind.** A mailbox room the lifecycle
+  hook passed over because it was protected gets the room kind in the new phase `roomKinds` of
+  `prepareStock` (after `channel`, before `seats`) once the protection is lifted, as the module's
+  carrier, for mailboxes the caller may write and rooms the carrier made itself (kernel feature
+  `room-kind-later`). A room still protected is counted in `protected`, one someone else made in
+  `notOwn`. Cursors of earlier versions go on where they were.
+- **`setup` reports what it passed over.** The last section of the lifecycle hook answers
+  `report: {protectedRooms, hint?}` (kernel feature `hook-report`), the rooms passed over for a
+  protection in all sections (counted in `state.protectedRooms`) and that `prepareStock` gives them
+  their kind; the kernel logs it and puts it into the tenant's sync report.
+- **Mailbox switch `fetch`.** A mailbox administrator holds the fetching drone back from a mailbox
+  with `fetch: false`; missing or `true` means fetching. `createMailbox` takes it. The new filter
+  `fetching` lists the mailboxes the fetching drone fetches: `fetch` not `false`, no mailbox
+  connection, no person's own mailbox (`access` `client`). `import` does not refuse a mailbox with
+  `fetch: false`: mails of a fetch under way still arrive.
+- **The phase `recheck` of `prepareStock` moves on over a large stock.** It paged through
+  `recheckCandidate`, whose `_content.size` lies on no index: on a stock of a million mails each
+  call got one candidate and then ran out of time. It now pages through the new filter
+  `recheckScan` (every top mail, 200 per page), takes the candidates by the size the page names and
+  reads on over pages without any (at most 25 per call, within the time budget). A cursor
+  `recheck:<id>` of an earlier version goes on after that mail.
+- **A run stops at `order.aborted`.** Should a run over many items meet `order.aborted` (the
+  database aborted the call's order; nothing written after it lasts), it ends with its `next` as
+  for a busy kernel instead of counting every further item as refused.
+
 ## 0.23.1 (2026-12-31)
 
 A fix release. Built against kernel 0.13.0-beta.6; `minKernel` stays 0.13.0-beta.6.

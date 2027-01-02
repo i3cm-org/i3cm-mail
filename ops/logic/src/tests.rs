@@ -30182,7 +30182,7 @@ fn setup_passes_over_protected_rooms_and_counts_them() {
     // without the check the kernel would refuse the section's order: the room is really written
     // nowhere
     assert!(!sys_ops(&h).iter().any(|o| o["id"] == "kr1"));
-    // the next upgrade after the protection is lifted gives it the kind
+    // prepareStock (phase roomKinds) gives it the kind once the protection is lifted
     let mut h = kindless_host(3);
     h.protected = vec!["kr1".into()];
     setup(&h, &json!({})).unwrap();

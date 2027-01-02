@@ -142,8 +142,8 @@ pub(crate) fn is_protected(e: &str) -> bool {
 /// `None`: an object an operation names (`id`) that is write-protected (its `protectedBy`, read
 /// as the carrier), or a room an operation creates in, places into, removes from or moves out
 /// of that is protected (or whose protection cannot be read now). Local names of the same order
-/// are no objects yet and pass (`room.unknown`). For the runs over the stock, which pass over such an object instead
-/// of letting the refusal abort their order.
+/// are no objects yet and pass (`room.unknown`). For the runs over the stock, which pass over such
+/// an object instead of letting the refusal abort their order.
 pub(crate) fn blocking(host: &dyn Host, ops: &[Value]) -> Option<String> {
     let mut objects: Vec<String> = vec![];
     let mut rooms: Vec<String> = vec![];

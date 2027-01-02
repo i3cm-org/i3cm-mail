@@ -787,8 +787,8 @@ fn give_room(
 /// `prepareStock` (mailboxes without a `room`: filter `roomToGive`, phase `mailboxRooms`;
 /// mailboxes that are no channel of `dms` yet: filter `channelToAdopt`, phase `channel`), and a
 /// mailbox becomes a channel too when it is created or moved to another room. Answers `{linked:
-/// 0, created: 0, skipped: [], more, state?, report?, roomKinds, protectedRooms, pendingMailboxRooms,
-/// pendingChannels}` (`roomKinds`: the rooms given their kind in this section; `protectedRooms`:
+/// 0, created: 0, skipped: [], more, state?, report?, roomKinds, protectedRooms,
+/// pendingMailboxRooms, pendingChannels}` (`roomKinds`: the rooms given their kind in this section; `protectedRooms`:
 /// those passed over for a protection, or one that could not be read, in this section):
 /// `pendingMailboxRooms` is true when a mailbox without a `room` and without a connection is left
 /// for `prepareStock` (one outside the module room, which `prepareStock` leaves, counts too);
@@ -878,8 +878,8 @@ fn setup_report(protected: usize) -> Value {
 
 /// The phase `roomKinds` of `prepareStock`: the rooms of mailboxes without the room kind that
 /// `setup` passed over (protected then) get it now, as the carrier, outside the lifecycle hook
-/// (kernel 0.13.0-beta.7, feature `room-kind-later`), for the mailboxes the caller may write and the
-/// rooms the carrier created itself, at most `limit` (and `KINDS_MAX`) mailboxes per call. A room
+/// (kernel 0.13.0-beta.7, feature `room-kind-later`), for the mailboxes the caller may write and
+/// the rooms the carrier created itself, at most `limit` (and `KINDS_MAX`) mailboxes per call. A room
 /// still protected is passed over and counted (`protected`), one someone else created as well
 /// (`notOwn`: the kernel gives it its kind only in the hook); the cursor moves on. Answers `{phase,
 /// done, skipped, passed, protected, notOwn, next}`.

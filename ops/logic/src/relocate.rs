@@ -616,8 +616,8 @@ pub(crate) struct Outcome {
 /// carrier may not remove is left as it is (asked first: a refused order aborts the whole request)
 /// and named in `left`; so is a mail whose move a protection against writing would refuse
 /// (`protect::blocking`, reason `protected`, `room` the protecting room), which a later pass moves
-/// once the protection is lifted. A large mail is only moved: its chain comes back untouched, for the next
-/// call.
+/// once the protection is lifted. A large mail is only moved: its chain comes back untouched, for
+/// the next call.
 pub(crate) fn carry_out(
     host: &dyn Host,
     plan: Plan,

@@ -967,8 +967,8 @@ export const filters: Record<string, FilterDef> = {
  *   `mail:mailbox` (an `update` as the carrier; the kernel lets only a lifecycle hook do that),
  *   at most 50 mailboxes per section, answering `more: true` with `state` while some are left and
  *   only after progress; a room protected against writing is passed over and counted
- *   (`protectedRooms`), and gets its kind with a later module version, which catches up in
- *   `prepareStock` once the kernel allows it (kernel 0.13.0-beta.7); nobody is seated and
+ *   (`protectedRooms`, and in the `report` of the last section), and `prepareStock` gives it its
+ *   kind once the protection is lifted (phase `roomKinds`); nobody is seated and
  *   no assignment ends; it answers `{linked: 0, created: 0, skipped: [], more, state?, roomKinds,
  *   protectedRooms, pendingMailboxRooms, pendingChannels}`, the
  *   two flags true while mailboxes are left for the phases `mailboxRooms` and `channel` of `prepareStock`;
