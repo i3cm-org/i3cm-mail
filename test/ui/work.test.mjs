@@ -999,3 +999,40 @@ test("the gate gives a call's place up when it is aborted or has no answer in ti
   gone.abort();
   await assert.rejects(g("/x", { signal: gone.signal }), { name: "AbortError" });
 });
+
+test("choosing another mailbox gives up the read of the mail left; one question at a time; the timeout text is the page's", async () => {
+  let hold = null;
+  const base = server({ on: (req) => (req.path === `/v1/objects/${M(1)}` && hold ? hold : undefined) });
+  const signals = [];
+  const api = (p, init = {}) => { signals.push([p, init.signal]); return base(p, init); };
+  api.calls = base.calls;
+  const e = await mount("mail-work", { api });
+  await e.choose(MB);
+  hold = new Promise(() => undefined);
+  const reading = e.read(M(1));
+  await flush(5);
+  const [, signal] = signals.find(([p]) => p === `/v1/objects/${M(1)}`);
+  assert.equal(signal.aborted, false);
+  await e.choose(MB2);
+  assert.equal(signal.aborted, true);
+  await reading;
+  assert.equal(e.reading, null);
+  hold = null;
+  // repeated clicks while the question is open: only one question, the later click is ignored
+  e.newMail();
+  await fire(byClass(byTag(e, "mail-compose")[0], "mail-compose-input-subject")[0], "input", { value: "x" });
+  let answer, asked = 0;
+  e.ask = () => { asked++; return new Promise((r) => { answer = r; }); };
+  const first = e.choose(MB);
+  await flush(2);
+  await e.choose(MB);
+  await e.open(M(1));
+  assert.equal(asked, 1);
+  answer(true);
+  await first;
+  assert.equal(e.mailbox, MB);
+  assert.equal(byTag(e, "mail-compose").length, 0);
+  // the gate's timeout says what the page gives it
+  const g = gated(() => new Promise(() => undefined), 1, 10, () => "translated");
+  await assert.rejects(g("/x"), { name: "TimeoutError", message: "translated" });
+});

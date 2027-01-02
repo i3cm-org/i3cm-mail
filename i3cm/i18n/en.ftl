@@ -316,6 +316,7 @@ mail-ui-compose-conflict = Someone else changed the draft meanwhile. Your values
 mail-ui-compose-dropped = Left out, not plain addresses: { $list }
 mail-ui-compose-saved = The draft was saved.
 mail-ui-compose-leave = Discard the changes in the open form?
+mail-ui-call-timeout = The server did not answer in time. Try again.
 mail-ui-text-failed = The text of this mail could not be read; a draft cannot be edited until it is read.
 mail-ui-work-partial = Showing the { $n } most recent of { $total } mails of this mailbox; use the search, or load more.
 mail-ui-compose-reread = Read the draft again

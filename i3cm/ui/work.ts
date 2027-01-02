@@ -55,7 +55,8 @@ export const BATCH_PARALLEL = 4;
 export const COUNT_LIMIT = 1000;
 
 /** How long a call of the page may go without an answer before its place is given up. */
-export const CALL_TIMEOUT_MS = 60_000;
+/** Above the frame's own wait of up to 60 s on a 503 with Retry-After (an upgrade). */
+export const CALL_TIMEOUT_MS = 90_000;
 
 const givenUp = (why: string, name: string) => Object.assign(new Error(why), { name });
 
@@ -66,7 +67,7 @@ const givenUp = (why: string, name: string) => Object.assign(new Error(why), { n
  * an own signal that aborts with the caller's and at the timeout, for an `api` that passes it on
  * to `fetch`.
  */
-export function gated(api: Api, n: number, timeoutMs = CALL_TIMEOUT_MS): Api {
+export function gated(api: Api, n: number, timeoutMs = CALL_TIMEOUT_MS, timeoutText: () => string = () => "no answer in time"): Api {
   let open = 0;
   const waiting: Array<() => void> = [];
   const release = () => {
@@ -97,7 +98,7 @@ export function gated(api: Api, n: number, timeoutMs = CALL_TIMEOUT_MS): Api {
     try {
       const ends: Array<Promise<Response>> = [
         api(path, own ? { ...init, signal: own.signal } : init),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => { own?.abort(); reject(givenUp("no answer in time", "TimeoutError")); }, timeoutMs); }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => { own?.abort(); reject(givenUp(timeoutText(), "TimeoutError")); }, timeoutMs); }),
       ];
       if (signal) ends.push(new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(givenUp("the call was given up", "AbortError")), { once: true })));
       return await Promise.race(ends);
@@ -461,7 +462,8 @@ export class MailWorkElement extends I3cmElement {
 
   /** The page's own calls: `api`, at most `CALLS_PARALLEL` at a time. */
   private get calls(): Api {
-    if (this.gate?.api !== this.api) this.gate = { api: this.api, calls: gated(this.api, CALLS_PARALLEL) };
+    if (this.gate?.api !== this.api) this.gate = { api: this.api, calls: gated(this.api, CALLS_PARALLEL, CALL_TIMEOUT_MS,
+      () => text(this.t as T, "mail-ui-call-timeout", "The server did not answer in time. Try again.")) };
     return this.gate.calls;
   }
 
@@ -515,6 +517,15 @@ export class MailWorkElement extends I3cmElement {
    *  closed only when the person says so (`ask`). False when it stays open. */
   async leaveCompose(): Promise<boolean> {
     if (!this.composing) return true;
+    // one leave at a time: a further click while it waits (a save, the question) is ignored
+    if (this.leaving) return false;
+    this.leaving = true;
+    try { return await this.leaveNow(); } finally { this.leaving = false; }
+  }
+
+  private leaving = false;
+
+  private async leaveNow(): Promise<boolean> {
     // a save under way is not cut off: its answer is waited for, and a saved form has closed
     if (this.compose?.busy) {
       await this.compose.settled();
@@ -535,8 +546,9 @@ export class MailWorkElement extends I3cmElement {
     if (id !== this.mailbox && !(await this.leaveCompose())) return;
     this.viewGen++;
     this.mailbox = id;
-    // a mail still being read belongs to the mailbox left
+    // a mail still being read belongs to the mailbox left: its calls are given up
     this.readGen++;
+    this.readAbort?.abort();
     this.reading = null;
     this.readError = null;
     this.message = null;

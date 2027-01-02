@@ -1019,7 +1019,8 @@ export const pages: PageDef[] = [
  *   most 50 per call; pages whose mails all lie in place are passed over, up to 40 pages per call
  *   within its budget), work rooms, ways, the queued deposits of mailboxes that may not be
  *   deposited in ended (`depositRights`: `failed`, or `unclear` when an append was begun; adds
- *   `failed` and `firstFailure`) and deposits, and last `recheck`, the re-checks of mails
+ *   `failed` and `firstFailure`, and `protected` for a mailbox a protection keeps from being
+ *   written, answered when above 0) and deposits, and last `recheck`, the re-checks of mails
  *   stored from a stripped copy; `{phase, done, skipped, passed, next}`, where `passed` counts
  *   objects passed over that need nothing), for mailboxes the caller may write; the phases
  *   `mailboxRooms` and `channel` add `failed` (mailboxes passed over and reported) and

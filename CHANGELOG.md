@@ -24,7 +24,8 @@ A bugfix release. `minKernel` stays 0.13.0-beta.7; the WIT world and the types a
   of the mailbox chosen (its count, its ids and its batches of mails) and the mail read share four
   places; before, the counts ran four at a time beside the list. The form, Reply and the actions
   call beside them. A list or a mail left gives up its calls, and a call without an answer within
-  60 s gives up its place.
+  90 s gives up its place (with a translated message). While the page waits to leave a form (a
+  save, the question), further clicks are ignored, so only one question comes.
 - **Tests:** the test data are English (names, greetings, invoices, folders); German or other
   non-ASCII content stays only where a test needs it (encoded headers, file names compared without
   case, the localized drafts and trash folders the module knows), with a comment saying why.
