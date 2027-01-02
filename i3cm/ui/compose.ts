@@ -42,6 +42,46 @@ export function splitAddresses(s: string): string[] {
   return out;
 }
 
+/** The address of an entry as a header names it: `Name <a@x.org>` and `"Doe, J." <a@x.org>` give
+ *  `a@x.org`, a plain address itself; null when it is no plain address as the module takes one
+ *  (one `@`, printable ASCII without blanks and without `<>,;:"()[]\`; a group, a name only). */
+export function addressOf(entry: string): string | null {
+  const s = String(entry ?? "").trim();
+  const angle = /<([^<>]*)>\s*$/.exec(s);
+  const a = (angle ? angle[1] : s).trim();
+  return /^[!-~]+$/.test(a) && /^[^@<>()\[\]",;:\\]+@[^@<>()\[\]",;:\\]+$/.test(a) ? a : null;
+}
+
+/** The entries of the form that are no plain address. */
+export function badAddresses(v: Pick<ComposeValues, "to" | "cc" | "bcc">): string[] {
+  return [...v.to, ...v.cc, ...v.bcc].filter((a) => addressOf(a) !== a);
+}
+
+/** The fields an edit writes, compared with the draft as read to keep only one's own changes. */
+export type EditFields = Pick<ComposeValues, "to" | "cc" | "bcc" | "subject" | "markdown">;
+const EDIT_FIELDS = ["to", "cc", "bcc", "subject", "markdown"] as const;
+const sameValue = (a: string | string[], b: string | string[]) => (Array.isArray(a) ? a.join("\n") : a) === (Array.isArray(b) ? b.join("\n") : b);
+const editFieldsOf = (v: EditFields): EditFields => ({ to: [...v.to], cc: [...v.cc], bcc: [...v.bcc], subject: v.subject, markdown: v.markdown });
+
+/** A draft read again after a conflict: its version, recipients, subject and text. */
+export interface Reread { version: number | null; to: string[]; cc: string[]; bcc: string[]; subject: string; readMarkdown: string | null }
+
+/**
+ * After a conflict: the values to save over the draft read again. A field one did not change
+ * (equal to `base`, the draft as first read) takes the newer value; a field one changed stays.
+ * `both` names the fields changed here and there to different values (one's own are kept).
+ */
+export function mergeReread(values: EditFields, base: EditFields, fresh: Reread): { values: EditFields; base: EditFields; both: Array<keyof EditFields> } {
+  const theirs: EditFields = { to: [...fresh.to], cc: [...fresh.cc], bcc: [...fresh.bcc], subject: fresh.subject, markdown: fresh.readMarkdown ?? "" };
+  const out = editFieldsOf(values), both: Array<keyof EditFields> = [];
+  for (const k of EDIT_FIELDS) {
+    const mine = !sameValue(values[k], base[k]);
+    if (!mine) (out as Record<string, unknown>)[k] = Array.isArray(theirs[k]) ? [...(theirs[k] as string[])] : theirs[k];
+    else if (!sameValue(theirs[k], base[k]) && !sameValue(theirs[k], values[k])) both.push(k);
+  }
+  return { values: out, base: theirs, both };
+}
+
 /** Empty values, over which given ones are put. */
 export function composeValues(v: Partial<ComposeValues> = {}): ComposeValues {
   return {
@@ -119,10 +159,12 @@ export class MailCompose extends I3cmElement {
   notes: string[] = [];
   busy = false;
   failure: unknown = null;
-  /** After a conflict while editing: reads the draft's version and text again (the page's). */
-  reread: ((id: string) => Promise<{ version: number | null; readMarkdown: string | null }>) | null = null;
+  /** After a conflict while editing: reads the draft again (the page's). */
+  reread: ((id: string) => Promise<Reread>) | null = null;
   /** The edit met a newer version: the form offers to read it again, the values typed stay. */
   conflict = false;
+  /** The draft as read (edit): a field equal to it is one the person did not change. */
+  private base: EditFields = editFieldsOf(composeValues());
   private keys = new RetryKeys();
   private uid = `mc${++seq}`;
 
@@ -132,6 +174,7 @@ export class MailCompose extends I3cmElement {
   start(mode: ComposeMode, values: Partial<ComposeValues>, notes: string[] = []): void {
     this.mode = mode;
     this.values = composeValues(values);
+    this.base = editFieldsOf(this.values);
     if (!this.values.mailbox && mode !== "forward" && mode !== "edit" && this.mailboxes.length === 1) this.values.mailbox = this.mailboxes[0].id;
     this.notes = notes;
     this.failure = null;
@@ -147,7 +190,9 @@ export class MailCompose extends I3cmElement {
       case "reply": return text(t, "mail-ui-compose-reply", "Reply");
       case "replyAll": return text(t, "mail-ui-compose-reply-all", "Reply to all");
       case "forward": return text(t, "mail-ui-compose-forward", "Forward");
-      case "edit": return text(t, "mail-ui-compose-edit", "Edit draft");
+      case "edit": return this.base.subject.trim()
+        ? text(t, "mail-ui-compose-edit-of", "Edit draft: {subject}", { subject: this.base.subject })
+        : text(t, "mail-ui-compose-edit", "Edit draft");
       default: return text(t, "mail-ui-compose-new", "New mail");
     }
   }
@@ -214,20 +259,29 @@ export class MailCompose extends I3cmElement {
         buttons));
   }
 
-  /** After a conflict: take the draft's current version and text as the base, keep every value
-   *  typed; saving then writes them over that version. */
+  /** After a conflict: read the draft again and take its version as the base. What one did not
+   *  change takes the newer value; what one changed stays, and a field changed on both sides is
+   *  named. Saving then writes over that version. */
   async readAgain(): Promise<void> {
     const id = this.values.id, reread = this.reread;
     if (!this.conflict || !reread || !isId(id) || this.busy) return;
     this.busy = true;
     this.draw();
     try {
-      const { version, readMarkdown } = await reread(id);
-      this.values.version = version;
-      this.values.readMarkdown = readMarkdown;
+      const fresh = await reread(id);
+      const t = this.t as T;
+      const merged = mergeReread(this.values, this.base, fresh);
+      Object.assign(this.values, merged.values, { version: fresh.version, readMarkdown: fresh.readMarkdown });
+      this.base = merged.base;
       this.conflict = false;
       this.failure = null;
-      this.notes = [...this.notes, text(this.t as T, "mail-ui-compose-reread-done", "The draft was read again; your values are kept. Save to write them over the newer version.")];
+      const names: Record<keyof EditFields, string> = {
+        to: text(t, "mail-ui-compose-to", "To"), cc: text(t, "mail-ui-compose-cc", "Cc"), bcc: text(t, "mail-ui-compose-bcc", "Bcc"),
+        subject: text(t, "mail-ui-compose-subject", "Subject"), markdown: text(t, "mail-ui-compose-text", "Text"),
+      };
+      this.notes = [...this.notes, merged.both.length
+        ? text(t, "mail-ui-compose-reread-both", "The draft was read again. Changed there and here: {list}; your values are kept there. What you did not change shows the newer version. Save to write it.", { list: merged.both.map((k) => names[k]).join(", ") })
+        : text(t, "mail-ui-compose-reread-done", "The draft was read again: what you did not change shows the newer version, your changes are kept. Save to write them.")];
     } catch (e) {
       this.failure = e;
     }
@@ -242,6 +296,12 @@ export class MailCompose extends I3cmElement {
     if ((this.mode !== "edit" && this.mode !== "forward" && !isId(v.mailbox)) || ((this.mode === "edit" || this.mode === "forward") && !isId(v.id))
       || (this.mode === "edit" && v.version == null)) {
       this.failure = new Error(text(t, "mail-ui-compose-no-mailbox", "Choose the mailbox to write from."));
+      this.draw();
+      return false;
+    }
+    const bad = badAddresses(v);
+    if (bad.length) {
+      this.failure = new Error(text(t, "mail-ui-compose-bad-address", "Not a plain address: {list}", { list: bad.join(", ") }));
       this.draw();
       return false;
     }

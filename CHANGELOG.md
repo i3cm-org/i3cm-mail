@@ -8,11 +8,14 @@ are unchanged.
 - **Work page Mail** (`#p=mail`, the page `main` at the level `work`, icon `ui/icons/mail.svg`),
   listed for whoever holds `mail:reader`, `mail:seatReader` or `mail:mailboxUser` (directly or
   through a profile that includes one of them). It shows the mailboxes the caller reads with the
-  number of mails linked to each that the caller reads (`mails.count()`, four at a time), and the
-  mails of the one chosen from its end `mails` (paged with `I3cm-Next`, the search slot `q`, the
-  mails that are no part of another mail), up to 2,000 at a time, sorted newest first in the page;
-  a larger mailbox says that the most recent of the first 2,000 are shown, and "Load more" reads
-  on. The columns: date, from or to, subject, attachments and state (draft, being sent, sending
+  number of mails linked to each that the caller reads (`mails.count()`, four at a time, after the
+  mailboxes are shown), and the mails of the one chosen from its end `mails` (paged with
+  `I3cm-Next`, the search slot `q`, the mails that are no part of another mail). The end lists its
+  links oldest first, so the page counts the mailbox, lists the ids from the count less 2,000 to
+  the end (further back where fewer come), reads only the last 2,000 and sorts them newest first;
+  new mails and new drafts are always in the list. A larger mailbox says "Showing the 2000 most
+  recent of N mails", a search "the 2000 most recent mails found", and "Load more" reads the 2,000
+  before them. The columns: date, from or to, subject, attachments and state (draft, being sent, sending
   failed and waiting, unclear, sent, failed, received, frozen). A mail shows its header, its
   Markdown text through the frame's sanitizer with images as their text, or its plain text (the
   HTML text is never read), its attachments as links to their documents, its sources and the line
@@ -22,9 +25,12 @@ are unchanged.
   `smtpAccount`, `sendFrom` and `account`, and names the entries left out), Forward (`forward`),
   New mail (`draft`) and Edit draft (one order: recipients, `recipients`, subject and `title`, and
   the text `dms:md` only when it changed, against the version read; after a conflict "Read the
-  draft again" keeps the values typed) go through the form `<mail-compose>`; Send (`send`) and
-  Take the sending back (`withdrawSending`) are the frame's `<base-action>`, built once per mail so
-  that their answers stay. Without a mailbox the page leads to My mailbox. Refusals stay in the
+  draft again" takes the newer value of every field one did not change, keeps one's own changes
+  and names the fields changed on both sides; addresses that are no plain address, as the module
+  takes one, are refused before the call) go through the form `<mail-compose>`; Send (`send`) and
+  Take the sending back (`withdrawSending`) are the frame's `<base-action>`, built once per mail;
+  their answer and its warnings stay under the mail after its state changed. A forward draft lists
+  what `forwarded` sends along, and the column Attachments counts it. Without a mailbox the page leads to My mailbox. Refusals stay in the
   page, `room.protected` with the line of the protecting room.
 - **Keys of repeated calls:** the operation form and the page calls with a kept key
   (`RetryKeys`) follow the frame's rule: the key (and a secret) stay for the same values after no

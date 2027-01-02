@@ -36,9 +36,10 @@ to (for drafts and sent mails), subject, number of attachments and state:
 | frozen | shown beside the state: the mail can no longer be changed |
 
 **Search** looks through what the kernel's full-text index holds of a mail (its subject and its
-texts; the last word also as the start of a word). The page reads the first 2,000 mails of a
-mailbox and sorts them itself; in a larger mailbox it says that it shows the most recent of them,
-and **Load more** reads the next 2,000 (the search finds mails beyond them at once).
+texts; the last word also as the start of a word). The page reads the 2,000 mails most recently
+linked to a mailbox and sorts them itself, so new mails and new drafts are always there; in a larger
+mailbox it says "Showing the 2000 most recent of N mails", and **Load more** reads the next 2,000
+older ones. A search shows its most recent 2,000 hits the same way.
 
 ## Reading a mail
 
@@ -62,11 +63,16 @@ A line above names the room that protects a mail against writing, when there is 
   attachment; a text of your own goes above the quote.
 - **Edit draft** changes the recipients, the subject and the text of a draft (written in Markdown).
   If someone else changed the draft meanwhile, your values stay in the form: **Read the draft
-  again** takes the newer version, and saving then writes your values over it. A draft whose text
-  could not be read is not offered for editing.
+  again** reads the newer version. Each field you did not change then shows the newer value; the
+  fields you changed keep your values, and the form names those the other person changed as well.
+  Saving writes that over the newer version. A draft whose text could not be read is not offered
+  for editing. An address that is not a plain address is refused before anything is written.
 - **Send** places a draft for sending (you need to be allowed to send from the mailbox: profile
   `sender` or the seat `responsible`); **Take the sending back** withdraws it while the drone has
-  not begun. Both ask first.
+  not begun. Both ask first. What the server answered (with its warnings) stays under the mail
+  after its state changed.
 
 Addresses are plain addresses (`anna@example.org`), separated by commas. The form cannot attach
-files yet; attachments of a forwarded mail go along.
+files yet; attachments of a forwarded mail go along. A forward draft lists them under
+**Forwarded with this mail** (the attachments of the original, or the original itself when it is
+forwarded as an attachment), and the Attachments column counts them.

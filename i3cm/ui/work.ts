@@ -7,18 +7,20 @@
 // are the frame's <base-action> on `send` and `withdrawSending`. The server checks every call.
 import { I3cmElement, el, loadBatches, objectHref, pageHref, renderMarkdown, type Api } from "@i3cm/ui";
 import { attrsOf, errorView, getJson, isId, operation, pageStyle, protectedLine, text, type Obj, type T } from "./common.ts";
-import { splitAddresses, type ComposeMode, type ComposeValues, type MailCompose } from "./compose.ts";
+import { addressOf, type ComposeMode, type ComposeValues, type MailCompose, type Reread } from "./compose.ts";
 import { MAILBOX } from "./mailboxes.ts";
 
 export const MAIL = "mail:Mail";
 const DOCUMENT = "dms:Document";
 const SOURCE = "mail:Source";
 
-/** The mails of a mailbox read at once (positions of its end `mails`), before the page says it
- *  shows only the most recent of them; "Load more" reads the next as many. */
+export { addressOf };
+
+/** The mails of a mailbox read at once: the most recent links of its end `mails`; beyond them the
+ *  page says it shows only part, and "Load more" reads as many older ones. */
 export const CAP = 2000;
-/** Positions of the end read per request. */
-export const END_PAGE = 500;
+/** Positions of the end listed per request (ids only; the kernel's most for a list). */
+export const END_PAGE = 1000;
 /** Mailboxes read per request, and the most requests. */
 const MAILBOX_PAGE = 500;
 const MAILBOX_PAGES = 10;
@@ -57,6 +59,8 @@ export interface MailRow {
   frozen: boolean;
   mailbox: string | null;
   folder: string;
+  /** What `forward` named to go along when the draft is sent (`forwarded`). */
+  forwarded: string[];
   /** Whether the caller may write the mail (`_may` of `GET /v1/objects/{id}`, its part
    *  `mail:Mail` first); null where the answer does not say. Only a display aid. */
   mayWrite: boolean | null;
@@ -111,6 +115,7 @@ export function mailRowOf(o: RefObj): MailRow {
   const atts = refs(o, "attachments");
   const truncated = Array.isArray(o.referencesTruncated) && o.referencesTruncated.includes("attachments");
   const mb = refs(o, "mailbox");
+  const forwarded = list(m.forwarded).filter(isId);
   return {
     id: String(o.id ?? ""),
     version: typeof o._version === "number" ? o._version : null,
@@ -119,12 +124,14 @@ export function mailRowOf(o: RefObj): MailRow {
     sender: get("sender"),
     to: list(m.to), cc: list(m.cc), bcc: list(m.bcc),
     subject,
-    attachments: atts.length,
+    // what a forward draft sends along counts as its attachments
+    attachments: atts.length + forwarded.length,
     attachmentsMore: truncated,
     state,
     frozen: o.frozen === true,
     mailbox: mb[0] ?? null,
     folder: get("folder"),
+    forwarded,
     mayWrite: mayWriteOf(o),
   };
 }
@@ -157,34 +164,72 @@ export function sortRows(rows: MailRow[]): MailRow[] {
   return rows.sort((a, b) => at(b) - at(a) || a.id.localeCompare(b.id));
 }
 
-/**
- * One part of the list: the mailbox's end `mails` (`GET /v1/objects/{mailbox}/ends/mails`, every
- * mail linked to the mailbox that the caller reads, paged by offset with `I3cm-Next`, the search
- * slot with `q`), from `offset` on, at most `CAP` positions; read in batches with their
- * references, the mails that are part of another mail left out. The end is in the order of its
- * links, so the page sorts by date itself. `next` is the offset to go on from (null at the end).
- */
-export async function mailChunk(api: Api, mailbox: string, q: string, offset: number): Promise<{ rows: MailRow[]; next: number | null }> {
-  const rows: MailRow[] = [];
-  let at = offset;
-  while (at - offset < CAP) {
-    let path = `/v1/objects/${encodeURIComponent(mailbox)}/ends/mails?limit=${Math.min(END_PAGE, CAP - (at - offset))}&offset=${at}`;
+/** Where the list of a mailbox stands: the ids of its end found but not read yet (oldest first),
+ *  and the position of the end from which on every link was listed. */
+export interface EndCursor { older: string[]; start: number }
+
+/** Whether older mails than those read are left. */
+export const hasOlder = (c: EndCursor | null): boolean => !!c && (c.older.length > 0 || c.start > 0);
+
+/** The ids at the end `mails` from position `from` up to `to` (null: to its end), in link order.
+ *  Positions count every link, unreadable ones too, which are left out after paging: a short or
+ *  empty page is not the end, only a missing `I3cm-Next` is. */
+async function endIds(api: Api, mailbox: string, q: string, from: number, to: number | null): Promise<string[]> {
+  const ids: string[] = [];
+  let at = from;
+  while (to == null || at < to) {
+    let path = `/v1/objects/${encodeURIComponent(mailbox)}/ends/mails?limit=${to == null ? END_PAGE : Math.min(END_PAGE, to - at)}&offset=${at}`;
     if (q.trim()) path += `&q=${encodeURIComponent(q.trim())}&prefix=true`;
     const r = await api(path);
     const found = (await r.json()) as Array<{ id?: unknown }>;
-    const ids = (Array.isArray(found) ? found : []).map((x) => x?.id).filter(isId);
-    for (const o of ids.length ? await loadWithRefs(api, ids) : []) if (!refs(o, "carrier").length) rows.push(mailRowOf(o));
-    // unreadable mails are left out after paging: only a missing I3cm-Next ends the end
+    ids.push(...(Array.isArray(found) ? found : []).map((x) => x?.id).filter(isId));
     const n = r.headers?.get?.("I3cm-Next");
     const next = n != null && /^\d+$/.test(n) ? Number(n) : null;
-    if (next == null || next <= at) return { rows, next: null };
+    if (next == null || next <= at) break;
     at = next;
   }
-  return { rows, next: at };
+  return ids;
 }
 
-/** The mailboxes the caller reads, by name, with the number of the mails linked to each that the
- *  caller reads where the kernel tells it (`mails.count()`; null when it cannot be read). */
+/** The number of mails linked to a mailbox that the caller reads (`mails.count()`, evaluated with
+ *  the caller's rights, nested mails linked to it included); null when it cannot be read. */
+export async function mailCount(api: Api, mailbox: string): Promise<number | null> {
+  try {
+    const v = (await getJson(api, `/v1/objects/${encodeURIComponent(mailbox)}/eval?expr=${encodeURIComponent("mails.count()")}`)) as unknown[];
+    const n = Array.isArray(v) ? v[0] : null;
+    return typeof n === "number" && n >= 0 ? n : null;
+  } catch { return null; }
+}
+
+/**
+ * The most recent part of a mailbox's list: its end `mails` (every mail linked to it that the
+ * caller reads, the search slot with `q`) is in the order of its links, oldest first. Without a
+ * search the page counts them (`mails.count()`) and lists from `count - CAP` to the end; the count
+ * leaves unreadable links out and positions do not, so this starts early enough, and when fewer
+ * than `CAP` come (or with a search, which lists from the start) it lists further back. The last
+ * `CAP` ids are read in batches with their references, mails that are part of another mail left
+ * out; the page sorts them by date. With `cursor` it goes on with the older ones.
+ */
+export async function mailWindow(api: Api, mailbox: string, q: string, cursor: EndCursor | null): Promise<{ rows: MailRow[]; cursor: EndCursor; total: number | null }> {
+  let ids: string[], start: number, total: number | null = null;
+  if (cursor) { ids = [...cursor.older]; start = cursor.start; }
+  else {
+    total = q.trim() ? null : await mailCount(api, mailbox);
+    start = total == null ? 0 : Math.max(0, total - CAP);
+    ids = await endIds(api, mailbox, q, start, null);
+  }
+  while (ids.length < CAP && start > 0) {
+    const from = Math.max(0, start - Math.max(CAP - ids.length, END_PAGE));
+    ids = [...(await endIds(api, mailbox, q, from, start)), ...ids];
+    start = from;
+  }
+  const take = ids.slice(-CAP);
+  const objects = take.length ? await loadWithRefs(api, take) : [];
+  const rows = objects.filter((o) => !refs(o, "carrier").length).map(mailRowOf);
+  return { rows, cursor: { older: ids.slice(0, ids.length - take.length), start }, total };
+}
+
+/** The mailboxes the caller reads, by name; their counts are read after (`countMailboxes`). */
 export async function loadMailboxes(api: Api): Promise<{ boxes: MailboxEntry[]; truncated: boolean }> {
   const ids: string[] = [];
   let after: string | null = null, truncated = false;
@@ -201,30 +246,20 @@ export async function loadMailboxes(api: Api): Promise<{ boxes: MailboxEntry[]; 
     const a = attrsOf(o, MAILBOX);
     return { id: String(o.id), name: str(a.name), account: str(a.account), sendFrom: str(a.sendFrom), smtpAccount: str(a.smtpAccount), count: null as number | null };
   }).sort((x, y) => (x.name || x.id).localeCompare(y.name || y.id));
-  // `mails.count()` is evaluated with the caller's rights over the end `mails` (the objects it
-  // reads that are linked to the mailbox, nested mails linked to it included); a few at a time
+  return { boxes, truncated };
+}
+
+/** The number of mails of each mailbox (`mailCount`), a few at a time; `each` after every one. */
+export async function countMailboxes(api: Api, boxes: MailboxEntry[], each: () => void = () => undefined): Promise<void> {
   let i = 0;
   const worker = async () => {
     while (i < boxes.length) {
       const b = boxes[i++];
-      try {
-        const v = (await getJson(api, `/v1/objects/${encodeURIComponent(b.id)}/eval?expr=${encodeURIComponent("mails.count()")}`)) as unknown[];
-        const n = Array.isArray(v) ? v[0] : null;
-        b.count = typeof n === "number" ? n : null;
-      } catch { b.count = null; }
+      b.count = await mailCount(api, b.id);
+      each();
     }
   };
   await Promise.all(Array.from({ length: Math.min(COUNT_PARALLEL, boxes.length) }, worker));
-  return { boxes, truncated };
-}
-
-/** The address of an entry as a header names it: `Name <a@x.org>` and `"Doe, J." <a@x.org>` give
- *  `a@x.org`, a plain address itself; null when it is no plain address (a group, a name only). */
-export function addressOf(entry: string): string | null {
-  const s = String(entry ?? "").trim();
-  const angle = /<([^<>]*)>\s*$/.exec(s);
-  const a = (angle ? angle[1] : s).trim();
-  return /^[^\s@<>()\[\]",;:\\]+@[^\s@<>()\[\]",;:\\]+$/.test(a) ? a : null;
 }
 
 /** "Reply to all" besides the recipients of `reply`: the mail's To and Cc as addresses, without
@@ -278,6 +313,8 @@ interface Reading {
   txt: string | null;
   attachments: Array<{ id: string; name: string }>;
   attachmentsMore: boolean;
+  /** What goes along when the draft is sent (`forwarded`), with the names found. */
+  forwarded: Array<{ id: string; name: string }>;
   sources: SourceRow[];
 }
 
@@ -302,8 +339,10 @@ export class MailWorkElement extends I3cmElement {
   mailbox: string | null = null;
   query = "";
   rows: MailRow[] = [];
-  /** Where the end `mails` goes on (null: read to its end). */
-  next: number | null = null;
+  /** Where the older mails of the end `mails` go on (null: nothing older is left). */
+  cursor: EndCursor | null = null;
+  /** How many mails the mailbox holds that the caller reads (without a search; null: unknown). */
+  total: number | null = null;
   listBusy = false;
   listError: unknown = null;
   reading: Reading | null = null;
@@ -347,8 +386,9 @@ export class MailWorkElement extends I3cmElement {
     this.drawAll();
   }
 
-  /** Read the mailboxes; the first is chosen. */
+  /** Read the mailboxes; the first is chosen; their counts come after they are shown. */
   async loadBoxes(): Promise<void> {
+    let counting: Promise<void> | null = null;
     try {
       const { boxes, truncated } = await loadMailboxes(this.api);
       this.boxes = boxes;
@@ -361,13 +401,20 @@ export class MailWorkElement extends I3cmElement {
     const keep = this.mailbox && this.boxes.some((b) => b.id === this.mailbox) ? this.mailbox : null;
     this.mailbox = keep ?? this.boxes[0]?.id ?? null;
     this.drawAll();
+    if (!this.loadError) {
+      const boxes = this.boxes;
+      counting = countMailboxes(this.api, boxes, () => { if (this.boxes === boxes) this.drawBoxes(); });
+    }
     if (this.mailbox) await this.reload();
+    await counting;
   }
 
   /** Choose a mailbox: its list from the start. */
   async choose(id: string): Promise<void> {
     if (!this.boxes.some((b) => b.id === id)) return;
     this.mailbox = id;
+    // a mail still being read belongs to the mailbox left
+    this.readGen++;
     this.reading = null;
     this.readError = null;
     this.message = null;
@@ -384,7 +431,8 @@ export class MailWorkElement extends I3cmElement {
   /** The list from the start. */
   async reload(): Promise<void> {
     this.rows = [];
-    this.next = null;
+    this.cursor = null;
+    this.total = null;
     await this.more(true);
   }
 
@@ -397,11 +445,13 @@ export class MailWorkElement extends I3cmElement {
     this.listError = null;
     this.drawList();
     try {
-      const { rows, next } = await mailChunk(this.api, mb, this.query, first ? 0 : this.next ?? 0);
+      if (!first && !hasOlder(this.cursor)) { this.listBusy = false; this.drawList(); return; }
+      const { rows, cursor, total } = await mailWindow(this.api, mb, this.query, first ? null : this.cursor);
       if (gen !== this.listGen) return;
       const seen = new Set(this.rows.map((r) => r.id));
       this.rows = sortRows([...this.rows, ...rows.filter((r) => !seen.has(r.id))]);
-      this.next = next;
+      this.cursor = hasOlder(cursor) ? cursor : null;
+      if (first) this.total = total;
     } catch (e) {
       if (gen !== this.listGen) return;
       this.listError = e;
@@ -418,7 +468,8 @@ export class MailWorkElement extends I3cmElement {
     try {
       const o = (await getJson(this.api, `/v1/objects/${encodeURIComponent(id)}`)) as RefObj;
       const known = this.rows.find((r) => r.id === id);
-      const row = { ...mailRowOf(o), mailbox: known?.mailbox ?? this.mailbox, attachments: known?.attachments ?? 0, attachmentsMore: known?.attachmentsMore ?? false };
+      const own = mailRowOf(o);
+      const row = { ...own, mailbox: known?.mailbox ?? this.mailbox, attachments: known?.attachments ?? own.forwarded.length, attachmentsMore: known?.attachmentsMore ?? false };
       const texts = list(o.texts);
       // a text the mail has but that cannot be read is a failure, never "no text"
       const textOf = async (type: string): Promise<string | null> => {
@@ -437,6 +488,9 @@ export class MailWorkElement extends I3cmElement {
       const src = await ends("sources", 50).catch(() => ({ items: [], more: false }));
       const srcIds = src.items.map((x) => x?.id).filter(isId);
       const srcObjs = srcIds.length ? await loadBatches<Obj>(this.api, srcIds).catch(() => [] as Obj[]) : [];
+      // what a forward draft sends along: mails or documents, named by their subject or title
+      const fwd = row.forwarded.length ? await loadBatches<Obj>(this.api, row.forwarded).catch(() => [] as Obj[]) : [];
+      const fwdName = new Map(fwd.map((f) => [String(f.id).toLowerCase(), str(attrsOf(f, DOCUMENT).title) || str(attrsOf(f, MAIL).subject)]));
       if (gen !== this.readGen) return;
       this.message = message;
       this.reading = {
@@ -445,6 +499,7 @@ export class MailWorkElement extends I3cmElement {
         md, mdError, txt,
         attachments: att.items.filter((x) => isId(x?.id)).map((x) => ({ id: String(x.id), name: str(x.displayName) || String(x.id) })),
         attachmentsMore: att.more,
+        forwarded: row.forwarded.map((f) => ({ id: f, name: fwdName.get(f.toLowerCase()) || f })),
         sources: srcObjs.map((s) => attrsOf(s, SOURCE)).map((a) => ({ origin: str(a.origin), account: str(a.account), path: str(a.path), at: str(a.at) })),
       };
     } catch (e) {
@@ -480,13 +535,14 @@ export class MailWorkElement extends I3cmElement {
     return c;
   }
 
-  /** The version and text of a draft read again (after a conflict while editing); a text that
-   *  cannot be read fails, so that the edit does not lose it. */
-  async reread(id: string): Promise<{ version: number | null; readMarkdown: string | null }> {
+  /** A draft read again (after a conflict while editing): its version, recipients, subject and
+   *  text; a text that cannot be read fails, so that the edit does not lose it. */
+  async reread(id: string): Promise<Reread> {
     const o = (await getJson(this.api, `/v1/objects/${encodeURIComponent(id)}`)) as RefObj;
     const md = list(o.texts).includes("dms:md")
       ? await (await this.api(`/v1/objects/${encodeURIComponent(id)}/texts/${encodeURIComponent("dms:md")}`)).text() : null;
-    return { version: typeof o._version === "number" ? o._version : null, readMarkdown: md };
+    const r = mailRowOf(o);
+    return { version: r.version, to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, readMarkdown: md };
   }
 
   /** Open the form. */
@@ -497,18 +553,21 @@ export class MailWorkElement extends I3cmElement {
     this.message = null;
     this.composeBox?.replaceChildren(c);
     c.start(mode, values, notes);
-    // the actions of the mail wait while the form is open
+    // the actions of the mail and New mail wait while the form is open
+    this.drawToolbar();
     this.drawRead();
   }
 
   closeCompose(): void {
     this.composing = false;
     this.composeBox?.replaceChildren();
+    this.drawToolbar();
     this.drawRead();
   }
 
   /** "New mail": a draft in the mailbox chosen. */
   newMail(): void {
+    if (this.composing) return;
     this.openCompose("new", { mailbox: this.mailbox ?? "" });
   }
 
@@ -556,12 +615,33 @@ export class MailWorkElement extends I3cmElement {
     const a = el("base-action", op === "send"
       ? { op: "mail/send", params: JSON.stringify({ id }), appearance: "primary", "data-confirm-label": "mail-ui-confirm-send", confirm: "Send this mail now?", class: "mail-work-send" }
       : { op: "mail/withdrawSending", params: JSON.stringify({ id }), "data-confirm-label": "mail-ui-confirm-withdraw", confirm: "Take the sending of this mail back?", class: "mail-work-withdraw" }, label);
-    a.addEventListener("done", () => {
+    a.addEventListener("done", (ev: Event) => {
+      // the answer goes into the page: the mail's state changes, and the action with it
+      const note = this.outcome(op, (ev as CustomEvent).detail);
+      this.actions.delete(`${op}:${id}`);
       this.changed({ id });
-      void this.reload().then(() => this.read(id));
+      void this.reload().then(() => this.read(id, note));
     });
     this.actions.set(`${op}:${id}`, a);
     return a;
+  }
+
+  /** What an action answered: that it is done, and its warnings (texts as given, or a warning's
+   *  description or id with its hint). */
+  outcome(op: "send" | "withdrawSending", answer: unknown): HTMLElement {
+    const t = this.t as T;
+    const raw = (answer as { warnings?: unknown } | null)?.warnings;
+    const warnings = (Array.isArray(raw) ? raw : []).map((w) => {
+      if (typeof w === "string") return w;
+      const x = (w ?? {}) as { description?: unknown; message?: unknown; error_id?: unknown; params?: { hint?: unknown } };
+      const what = str(x.description) || str(x.message) || str(x.error_id);
+      const hint = str(x.params?.hint);
+      return [what, hint].filter(Boolean).join(" — ");
+    }).filter(Boolean);
+    return el("div", { class: "mail-done mail-work-outcome", role: "status" },
+      el("p", {}, op === "send" ? text(t, "mail-ui-sent-placed", "The mail is placed for sending.") : text(t, "mail-ui-withdrawn", "The sending was taken back.")),
+      warnings.length ? el("p", { class: "mail-hint" }, text(t, "mail-ui-warnings", "Warnings:")) : null,
+      warnings.length ? el("ul", { class: "mail-work-warnings" }, ...warnings.map((w) => el("li", {}, w))) : null);
   }
 
   drawAll(): void {
@@ -610,7 +690,7 @@ export class MailWorkElement extends I3cmElement {
     input.value = this.query;
     bar.replaceChildren(input,
       el("button", { type: "button", class: "mail-work-search-go", onclick: () => void this.reload() }, text(t, "mail-ui-work-search-go", "Search")),
-      el("button", { type: "button", class: "mail-new mail-work-new", onclick: () => this.newMail() }, text(t, "mail-ui-compose-new", "New mail")));
+      el("button", { type: "button", class: "mail-new mail-work-new", disabled: this.composing, onclick: () => this.newMail() }, text(t, "mail-ui-compose-new", "New mail")));
   }
 
   drawList(): void {
@@ -631,7 +711,7 @@ export class MailWorkElement extends I3cmElement {
         el("td", {}, r.attachments ? `${r.attachments}${r.attachmentsMore ? "+" : ""}` : ""),
         el("td", { class: `mail-work-state mail-work-state-${r.state}` }, stateText(t, r))));
       parts.push(el("table", { class: "mail-rows mail-work-table" }, el("thead", {}, head), el("tbody", {}, ...body)));
-    } else if (!this.listBusy && !this.listError && this.next == null) {
+    } else if (!this.listBusy && !this.listError && this.cursor == null) {
       parts.push(el("p", { class: "mail-status mail-work-empty" }, this.query.trim()
         ? text(t, "mail-ui-work-no-hits", "No mail of this mailbox matches the search.")
         : text(t, "mail-ui-work-empty", "This mailbox holds no mail that you read.")));
@@ -639,10 +719,12 @@ export class MailWorkElement extends I3cmElement {
     if (this.listError) parts.push(errorView(this.listError, this.api),
       el("button", { type: "button", class: "mail-retry", onclick: () => void (this.rows.length ? this.more() : this.reload()) }, text(t, "mail-ui-retry", "Try again")));
     if (this.listBusy) parts.push(el("p", { class: "mail-status", "aria-busy": "true" }, text(t, "mail-ui-loading", "Loading…")));
-    else if (this.next != null && !this.listError) {
-      // not read to the end: say how far, never "no mail"
-      parts.push(el("p", { class: "mail-hint mail-work-partial", role: "status" },
-        text(t, "mail-ui-work-partial", "Showing the most recent of the first {n} mails of this mailbox; use the search, or load more.", { n: this.next })));
+    else if (this.cursor != null && !this.listError) {
+      // older mails are left: say so, never "no mail"
+      const n = this.rows.length;
+      parts.push(el("p", { class: "mail-hint mail-work-partial", role: "status" }, this.total != null
+        ? text(t, "mail-ui-work-partial", "Showing the {n} most recent of {total} mails of this mailbox; use the search, or load more.", { n, total: this.total })
+        : text(t, "mail-ui-work-partial-some", "Showing the {n} most recent mails found; load more for older ones.", { n })));
       parts.push(el("button", { type: "button", class: "mail-work-more", onclick: () => void this.more() }, text(t, "mail-ui-load-more", "Load more")));
     }
     put(box, ...parts);
@@ -687,6 +769,9 @@ export class MailWorkElement extends I3cmElement {
       el("h4", {}, text(t, "mail-ui-attachments", "Attachments")),
       el("ul", {}, ...v.attachments.map((a) => el("li", {}, el("a", { href: objectHref(a.id) }, a.name)))),
       v.attachmentsMore ? el("p", { class: "mail-hint" }, text(t, "mail-ui-truncated", "Only the first entries are shown.")) : null) : null;
+    const forwarded = v.forwarded.length ? el("section", { class: "mail-work-forwarded" },
+      el("h4", {}, text(t, "mail-ui-forwarded", "Forwarded with this mail")),
+      el("ul", {}, ...v.forwarded.map((f) => el("li", {}, el("a", { href: objectHref(f.id) }, f.name))))) : null;
     const sources = v.sources.length ? el("section", { class: "mail-work-sources" },
       el("h4", {}, text(t, "mail-ui-sources", "Found at")),
       el("ul", {}, ...v.sources.map((s) => el("li", {}, [s.origin, s.account, s.path, formatDate(s.at, this.lang)].filter(Boolean).join(" · "))))) : null;
@@ -710,6 +795,6 @@ export class MailWorkElement extends I3cmElement {
       head,
       el("div", { class: "mail-actions" }, ...actions, el("a", { class: "mail-work-open-object", href: objectHref(r.id) }, text(t, "mail-ui-open-object", "Open as object"))),
       this.message,
-      body, atts, sources);
+      body, atts, forwarded, sources);
   }
 }
