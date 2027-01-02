@@ -1334,7 +1334,8 @@ nothing.
   sign-in. The caller must read the connection and may create a `mail:Mailbox` with its
   `dms:Channel` part in the connection's room (asked at the connection: `may(connection, "read")`
   and `may(connection, "create@mail:Mailbox+dms:Channel")`; the connection's module must grant its
-  owner and its drone create on both types, `mail:Mailbox` and `dms:Channel`), else
+  caller create on both types, `mail:Mailbox` and `dms:Channel`; from `postzugang` 0.14.1 the
+  account that module acts as calls it), else
   `rights.denied` (404). The connection must be `verbunden` and have an address
   (`mail.connection_unavailable`, `mail.connection_not_ready`). As the carrier `system`, in one
   order, the module creates the mailbox in `mail-private` (`name` and `account` the address in

@@ -622,7 +622,7 @@ fn own_mailbox_of(
 /// `createConnectionMailbox {connection}`: the mailbox of a mailbox connection (`postzugang:Connection`,
 /// read in the caller's identity: readable, `verbunden`, with an address). The caller must read the
 /// connection and be allowed to create a mailbox in the connection's room (`may(<connection>,
-/// "create@mail:Mailbox+dms:Channel")`, rights the connection's module gives its owner and drone), else
+/// "create@mail:Mailbox+dms:Channel")`, rights the connection's module gives its caller), else
 /// `rights.denied`. As carrier `system`, in one order: the mailbox (`access` `davmail`, `server`
 /// `postzugang`, `account` and `name` the connection's address, `connection` its id) in
 /// `mail-private` (which no profile of a person names), and its room below the room of the
@@ -647,7 +647,7 @@ pub fn create_connection_mailbox(host: &dyn Host, params: &Value) -> Result<Valu
     let denied = || {
         error(
             "rights.denied",
-            "only the owner or the drone of the connection makes its mailbox",
+            "only an account that may create a mailbox in the connection's room makes its mailbox",
             json!({ "connection": conn, "hint": "call it as an account that may create a mailbox in the connection's room" }),
         )
     };

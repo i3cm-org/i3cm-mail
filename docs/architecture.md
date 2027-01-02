@@ -375,8 +375,10 @@ earlier versions froze a mail at its import or when it was reported sent.
   administrator (`dryRun` counts first). The work of earlier versions (archive tasks, mails waiting
   for TNEF in `mail-work/tnef`) becomes orders through `upgradeStock` and the schedule
   `convertStock`; received mails without `mail:Imported` get it through `upgradeStock` only.
-- **Origins.** A further origin of a stored mail is a `mail:Source` beside it, added by `addSource`
-  after `mail.duplicate`, also at a frozen mail.
+- **Origins.** `import` records the first origin of a mail itself, in `mail:Imported` at the mail
+  (`importedVia` the origin, the mailbox account, the folder or file name, the time). A further
+  origin of a stored mail is a `mail:Source` beside it, added by `addSource` after
+  `mail.duplicate`, also at a frozen mail.
 - **Links.** A frozen mail keeps the references it holds itself (`mailbox`, `carrier`,
   `duplicateOf`, `concerns`); the module never writes `concerns`. Objects of other modules that
   relate to a mail hold the reference on their side, which stays free at a frozen mail. The
@@ -396,5 +398,3 @@ The following is **not built yet**. Names and details may change.
 - **Frozen state and incoming links in the views.** Showing whether a mail is frozen needs the
   kernel to resolve `_frozen` in view paths; a tab "Linked with" listing objects of other modules
   that point to a mail needs a general form in the user interface.
-- **The first origin of a mail** recorded by `import` itself as a `mail:Source`; today only further
-  origins are recorded, with `addSource`.

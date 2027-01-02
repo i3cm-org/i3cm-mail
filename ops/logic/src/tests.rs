@@ -8981,11 +8981,17 @@ fn create_connection_mailbox_makes_one_mailbox_per_connection() {
         "create@mail:Mailbox+dms:Channel".into(),
         false,
     ));
+    let e: Value = serde_json::from_str(
+        &create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err(),
+    )
+    .unwrap();
+    assert_eq!(e["error_id"], "rights.denied", "no id for others");
+    // the text names the right, not who holds it (the connection's module decides that)
     assert_eq!(
-        err_id(&create_connection_mailbox(&h, &json!({ "connection": "conn1" })).unwrap_err()),
-        "rights.denied",
-        "no id for others"
+        e["description"],
+        "only an account that may create a mailbox in the connection's room makes its mailbox"
     );
+    assert!(!e["description"].as_str().unwrap().contains("drone"));
 }
 
 #[test]

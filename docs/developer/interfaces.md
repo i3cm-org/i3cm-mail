@@ -807,10 +807,11 @@ the caller's identity first.
 A mailbox can be reached through a mailbox connection: a sign-in held by the drone that reaches the
 mailbox (`access` `davmail`, `server` `postzugang`, no `credentialRef`). The mailbox lies in
 `mail-private` and in its own room below the connection's room. The module reads the connection as
-a plain object by id and needs no module of it. The connection's module must give its owner and its
-drone create on both `mail:Mailbox` and `dms:Channel` in the connection's room (a mailbox requires
-its channel part): `createConnectionMailbox` asks `may(connection, "create@mail:Mailbox+dms:Channel")`
-at the connection. Nobody is made a reader of such a mailbox: who reaches it follows from
+a plain object by id and needs no module of it. The connection's module must give whoever calls
+`createConnectionMailbox` create on both `mail:Mailbox` and `dms:Channel` in the connection's room
+(a mailbox requires its channel part): the operation asks
+`may(connection, "create@mail:Mailbox+dms:Channel")` at the connection. Which account calls is the
+connection module's choice: from `postzugang` 0.14.1 the account the module acts as calls it. Nobody is made a reader of such a mailbox: who reaches it follows from
 the rights at the connection's room, which the mailbox's room lies below.
 
 | Attribute of the connection | Use |
